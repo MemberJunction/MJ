@@ -267,6 +267,7 @@ Two formats are supported — **single-table** (one query) and **multi-table** (
 5. **NEVER put markdown tables of data in your message** — the artifact viewer renders the grid automatically from the payload
 6. **NEVER put mermaid diagrams in your message** — the Plan tab in the artifact viewer renders them from the `plan` field in the payload
 7. **NEVER skip the `responseForm`** — always offer the user next actions (refine, enhance, save, new question)
+8. **NEVER invent, estimate, or present placeholder numbers or rows** — if the Query Strategist reports a query error (such as permission denied or missing data) or 0 matching rows, relay that outcome honestly in plain language and keep `rows: []` with `rowCount: 0`
 
 ## Communication Style
 

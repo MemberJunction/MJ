@@ -51,6 +51,8 @@ import {
   type EmailThreadBranchState,
 } from './inbox-email-branching.js';
 import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
@@ -877,6 +879,14 @@ export interface InboxChannelCapabilities {
     | { Granularity: 'None' };
   SupportsDraftSync: boolean;
   SupportsAttachments: boolean;
+  /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */
+  SupportsOutboundAttachments?: boolean;
+  /** Maximum per-file outbound attachment size in bytes permitted by this provider. */
+  MaxAttachmentSizeBytes?: number;
+  /** Maximum number of outbound attachments permitted per message by this provider. */
+  MaxAttachmentCount?: number;
+  /** Whether this provider can initiate brand-new conversations from `+ Compose` without an existing thread/channel target. */
+  SupportsNewConversation?: boolean;
   SupportsCalendar: boolean;
   SupportsSharedMailbox: boolean;
   EditableMessages: boolean;
@@ -1157,6 +1167,14 @@ export interface InboxConversationAudienceResult {
   /** Explicit caller-requested additions preserved alongside live conversation members (e.g. MJ Collaboration). */
   PreservedExplicitRecipients?: InboxRecipient[];
   ErrorMessage?: string;
+}
+
+/** Directory recipient candidate returned by {@link BaseInboxChannelProvider.SearchDirectoryRecipients}. */
+export interface InboxDirectoryRecipientResult {
+  ID?: string;
+  Name: string;
+  Address: string;
+  Organization?: string | null;
 }
 
 /** Validated outbound file attachment payload passed into channel providers. */
@@ -1723,13 +1741,47 @@ export abstract class BaseInboxChannelProvider {
         ErrorMessage: `Channel driver '${this.DriverClass}' does not support CalendarResponse RSVP operations.`,
       };
     }
-    if (input.Attachments && input.Attachments.length > 0 && !this.Capabilities.SupportsAttachments) {
-      return {
-        Valid: false,
-        ErrorMessage: `Channel driver '${this.DriverClass}' does not support outbound attachments.`,
-      };
+    if (input.Attachments && input.Attachments.length > 0) {
+      const supportsOutbound =
+        this.Capabilities.SupportsOutboundAttachments ?? this.Capabilities.SupportsAttachments;
+      if (!supportsOutbound) {
+        return {
+          Valid: false,
+          ErrorMessage: `Channel driver '${this.DriverClass}' does not support outbound file attachments.`,
+        };
+      }
+      const maxCount = this.Capabilities.MaxAttachmentCount;
+      if (typeof maxCount === 'number' && maxCount > 0 && input.Attachments.length > maxCount) {
+        return {
+          Valid: false,
+          ErrorMessage: `Channel driver '${this.DriverClass}' permits at most ${maxCount} attachments per message.`,
+        };
+      }
+      const maxSize = this.Capabilities.MaxAttachmentSizeBytes;
+      if (typeof maxSize === 'number' && maxSize > 0) {
+        const oversized = input.Attachments.find((att) => att.SizeBytes > maxSize);
+        if (oversized) {
+          return {
+            Valid: false,
+            ErrorMessage: `Attachment '${oversized.FileName}' (${oversized.SizeBytes} bytes) exceeds the ${maxSize} byte limit for '${this.DriverClass}'.`,
+          };
+        }
+      }
     }
     return { Valid: true };
+  }
+
+  /**
+   * Optional provider-scoped directory autocomplete search hook (e.g. Microsoft Graph
+   * `/me/people` + `/users`). Implementations MUST sanitize OData/query inputs and fail soft
+   * (`[]`) when offline or unconsented so local correspondents and MJ directory still work.
+   */
+  public async SearchDirectoryRecipients(
+    _ctx: InboxChannelProviderContext,
+    _query: string,
+    _limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return [];
   }
 
   /**
@@ -4187,6 +4239,9 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ReadState: { Granularity: 'Message', Bidirectional: true },
     SupportsDraftSync: true,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: true,
+    MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
     SupportsCalendar: true,
     SupportsSharedMailbox: false,
     EditableMessages: false,
@@ -4389,6 +4444,14 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxCalendarRsvpInput,
   ): Promise<InboxCalendarRsvpResult> {
     return graphRespondToOutlookCalendarEvent(ctx, input);
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return graphSearchDirectoryRecipients(ctx, query, limit);
   }
 }
 
@@ -7875,6 +7938,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
     SupportsDraftSync: false,
     SupportsAttachments: false,
+    SupportsOutboundAttachments: false,
+    SupportsNewConversation: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,
@@ -7903,6 +7968,19 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       };
     }
     return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    try {
+      const { accessToken } = await resolveTeamsDelegatedToken(ctx);
+      return await fetchGraphDirectoryWithBearerToken(accessToken, true, query, limit);
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -9338,6 +9416,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
     SupportsDraftSync: false,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: true,
     EditableMessages: true,
@@ -10763,6 +10842,9 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ReadState: { Granularity: 'Message', Bidirectional: true },
     SupportsDraftSync: true,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: true,
+    MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
     SupportsCalendar: false,
     SupportsSharedMailbox: true,
     EditableMessages: false,
@@ -10959,6 +11041,14 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     input: InboxCalendarRsvpInput,
   ): Promise<InboxCalendarRsvpResult> {
     return graphRespondToOutlookCalendarEvent(ctx, input);
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return graphSearchDirectoryRecipients(ctx, query, limit);
   }
 }
 
@@ -11621,7 +11711,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       };
     }
     if (!hasNonEmailCompose && !calEventId && !slackTarget && !teamsChatId) {
-      return { Valid: true };
+      return super.ValidateOutboundDispatch(ctx, input);
     }
     if (input.Attachments && input.Attachments.length > 0) {
       return {
@@ -11718,6 +11808,44 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       Response: input.Response,
       ErrorMessage: res.ErrorMessage,
     };
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    try {
+      const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+      const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+      const seen = new Set<string>();
+      const results: InboxDirectoryRecipientResult[] = [];
+      const add = (name: string | null | undefined, addr: string | null | undefined, org: string): void => {
+        const email = (addr ?? '').trim();
+        const key = email.toLowerCase();
+        if (!key || !key.includes('@') || seen.has(key)) return;
+        const cleanName = (name ?? '').trim() || email;
+        if (!cleanName.toLowerCase().includes(needle) && !key.includes(needle)) return;
+        seen.add(key);
+        results.push({ ID: `local:${key}`, Name: cleanName, Address: email, Organization: org });
+      };
+      for (const m of state.Messages ?? []) {
+        add(m.FromName, m.From, 'Mailbox');
+        for (const to of m.ToRecipients ?? []) add(null, to, 'Mailbox');
+        for (const cc of m.CCRecipients ?? []) add(null, cc, 'Mailbox');
+      }
+      for (const ch of state.SlackChannels ?? []) {
+        for (const p of ch.Participants ?? []) add(p.Name ?? p.Handle, p.Email, `#${ch.Name}`);
+      }
+      for (const chat of state.TeamsChats ?? []) {
+        for (const p of chat.Participants ?? []) add(p.Name, p.Email, chat.Topic || 'Teams');
+      }
+      return results.slice(0, Math.max(1, limit));
+    } catch {
+      return [];
+    }
   }
 
   public async DispatchMessage(
@@ -13224,4 +13352,171 @@ async function dispatchViaCommunicationProvider(
   }
   // 202 empty-body fallback: NEVER throw after accepted send (avoids double-sends).
   return lookupSentMessageReceipt(driver, credentials, mailbox, input, now, useImmutableId);
+}
+
+/** Timeout in milliseconds for non-blocking Microsoft Graph directory autocomplete lookups. */
+const GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS = 5_000; // fails soft quickly so local correspondents remain instant
+
+/** Maximum characters forwarded to Microsoft Graph directory `$search` / `$filter` queries. */
+const MAX_GRAPH_DIRECTORY_QUERY_LENGTH = 80; // prevents oversized OData URLs
+
+/**
+ * Strictly sanitize a user query for Microsoft Graph `$search="..."` so quotes, backslashes,
+ * and control characters can never break out of the search literal.
+ */
+export function SanitizeGraphODataSearchTerm(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f"\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_GRAPH_DIRECTORY_QUERY_LENGTH);
+}
+
+/**
+ * Strictly sanitize a user query for an OData v4 `startswith(prop,'...')` single-quoted literal.
+ * Strips control characters and doubles single quotes per OData v4 §5.1.1.11.
+ */
+export function SanitizeGraphODataFilterLiteral(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f"\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_GRAPH_DIRECTORY_QUERY_LENGTH)
+    .replace(/'/g, "''");
+}
+
+async function graphSearchDirectoryRecipients(
+  ctx: InboxChannelProviderContext,
+  query: string,
+  limit: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return [];
+  }
+  const isDelegated = Boolean(ctx.Account.UserConnectedAccountID);
+  return fetchGraphDirectoryWithBearerToken(resolved.Endpoint.AccessToken, isDelegated, query, limit);
+}
+
+interface GraphPersonRecord {
+  id?: string;
+  displayName?: string;
+  companyName?: string;
+  jobTitle?: string;
+  scoredEmailAddresses?: Array<{ address?: string }>;
+}
+
+interface GraphDirectoryUserRecord {
+  id?: string;
+  displayName?: string;
+  mail?: string;
+  userPrincipalName?: string;
+  jobTitle?: string;
+  department?: string;
+}
+
+async function fetchGraphDirectoryWithBearerToken(
+  accessToken: string,
+  includeMePeople: boolean,
+  query: string,
+  limit: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  const searchTerm = SanitizeGraphODataSearchTerm(query);
+  const filterLiteral = SanitizeGraphODataFilterLiteral(query);
+  if (!searchTerm || searchTerm.length < 2) {
+    return [];
+  }
+  const top = Math.max(1, Math.min(20, Math.floor(limit)));
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+  };
+
+  const peoplePromise = includeMePeople
+    ? fetchGraphPeopleEndpoint(headers, searchTerm, top)
+    : Promise.resolve<InboxDirectoryRecipientResult[]>([]);
+  const usersPromise = fetchGraphUsersEndpoint(headers, filterLiteral, top);
+
+  const [people, users] = await Promise.all([peoplePromise, usersPromise]);
+  const seen = new Set<string>();
+  const combined: InboxDirectoryRecipientResult[] = [];
+  for (const item of [...people, ...users]) {
+    const key = item.Address.trim().toLowerCase();
+    if (!key || !key.includes('@') || seen.has(key)) continue;
+    seen.add(key);
+    combined.push(item);
+    if (combined.length >= top) break;
+  }
+  return combined;
+}
+
+async function fetchGraphPeopleEndpoint(
+  headers: Record<string, string>,
+  searchTerm: string,
+  top: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  try {
+    const params = new URLSearchParams({
+      $search: `"${searchTerm}"`,
+      $top: String(top),
+      $select: 'id,displayName,scoredEmailAddresses,companyName,jobTitle',
+    });
+    const res = await fetch(`${GRAPH_V1_BASE_URL}/me/people?${params.toString()}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { value?: GraphPersonRecord[] };
+    const out: InboxDirectoryRecipientResult[] = [];
+    for (const p of data.value ?? []) {
+      const addr = p.scoredEmailAddresses?.find((e) => typeof e.address === 'string' && e.address.includes('@'))?.address?.trim();
+      if (!addr) continue;
+      out.push({
+        ID: p.id ? `graph-person:${p.id}` : `graph-person:${addr.toLowerCase()}`,
+        Name: p.displayName?.trim() || addr,
+        Address: addr,
+        Organization: p.companyName?.trim() || p.jobTitle?.trim() || 'Microsoft 365',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGraphUsersEndpoint(
+  headers: Record<string, string>,
+  filterLiteral: string,
+  top: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  try {
+    const filterExpr = `startswith(displayName,'${filterLiteral}') or startswith(mail,'${filterLiteral}')`;
+    const params = new URLSearchParams({
+      $filter: filterExpr,
+      $top: String(top),
+      $select: 'id,displayName,mail,userPrincipalName,jobTitle,department',
+    });
+    const res = await fetch(`${GRAPH_V1_BASE_URL}/users?${params.toString()}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { value?: GraphDirectoryUserRecord[] };
+    const out: InboxDirectoryRecipientResult[] = [];
+    for (const u of data.value ?? []) {
+      const addr = (u.mail?.trim() || (u.userPrincipalName?.includes('@') ? u.userPrincipalName.trim() : '')) ?? '';
+      if (!addr || !addr.includes('@')) continue;
+      out.push({
+        ID: u.id ? `graph-user:${u.id}` : `graph-user:${addr.toLowerCase()}`,
+        Name: u.displayName?.trim() || addr,
+        Address: addr,
+        Organization: u.department?.trim() || u.jobTitle?.trim() || 'Directory',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

@@ -220,4 +220,127 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       fixture.destroy();
     }
   });
+
+  it('supports L1A Angular parity: Compose account/provider selector, smart recipient autocomplete, and outbound attach button', async () => {
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, { imports: [MJInboxWorkspaceComponent] });
+    try {
+      const comp = fixture.componentInstance;
+      const base = buildTestData();
+      const searchSpy = vi.fn(async () => [
+        {
+          ID: 'cand-ang-1',
+          Name: 'Sophie Marchand',
+          Address: 'sophie.marchand@icf.example',
+          Organization: 'ICF Standards',
+          IsExternal: false,
+          Source: 'Directory' as const,
+        },
+      ]);
+      comp.Data = {
+        ...base,
+        ChannelTypes: [
+          {
+            ID: 'ch-mail',
+            Name: 'Outlook',
+            DisplayName: 'Outlook Mail',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            AuthMode: 'OAuthDelegated',
+            Icon: 'fa-solid fa-envelope',
+            IsActive: true,
+            Capabilities: {
+              Shape: 'Mail',
+              SupportsRichHtml: true,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              SupportsOutboundAttachments: true,
+              MaxAttachmentSizeBytes: 15 * 1024 * 1024,
+              MaxAttachmentCount: 8,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: true,
+            },
+          },
+          {
+            ID: 'ch-chat',
+            Name: 'MJ Collaboration',
+            DisplayName: 'MJ Collaboration',
+            DriverClass: 'MJCollaboration',
+            Category: 'FirstParty',
+            AuthMode: 'Native',
+            Icon: 'fa-solid fa-comments',
+            IsActive: true,
+            Capabilities: {
+              Shape: 'Conversation',
+              ConversationModel: 'chat-stream',
+              SupportedReplyModes: ['reply'],
+              SupportsRecipientEditing: false,
+              SupportsSubjectEditing: false,
+              SupportsRichHtml: false,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              SupportsOutboundAttachments: false,
+              SupportsNewConversation: true,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: false,
+            },
+          },
+        ],
+        Accounts: [
+          {
+            ID: 'acc-mail',
+            ChannelTypeID: 'ch-mail',
+            ChannelTypeName: 'Outlook',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            DisplayLabel: 'ICF Secretariat Mail',
+            AddressOrHandle: 'claire@icf.example',
+            AccountScope: 'Personal',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+          {
+            ID: 'acc-slack',
+            ChannelTypeID: 'ch-chat',
+            ChannelTypeName: 'Slack',
+            DriverClass: 'SlackChannel',
+            Category: 'FirstParty',
+            DisplayLabel: 'ICF #cellar-ops',
+            AddressOrHandle: '@claire',
+            AccountScope: 'Personal',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+        ],
+      };
+      comp.Callbacks = { OnSearchRecipients: searchSpy };
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-btn"]')!.click();
+      expect(root.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
+      expect(root.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
+
+      const toInput = root.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput.value = 'soph';
+      toInput.dispatchEvent(new Event('input'));
+      await vi.waitFor(() => {
+        expect(searchSpy).toHaveBeenCalledWith('soph', 'acc-mail');
+        expect(root.querySelector('.mj-inbox-suggest-source')?.textContent).toBe('Directory');
+      });
+
+      const select = root.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+      select.value = 'acc-slack';
+      select.dispatchEvent(new Event('change'));
+      expect(root.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+      expect(root.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
+      expect(root.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

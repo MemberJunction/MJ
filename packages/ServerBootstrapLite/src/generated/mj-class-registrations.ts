@@ -2070,7 +2070,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (86 classes)
+// @memberjunction/inbox-server (87 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2129,6 +2129,7 @@ import {
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSaveUserViewServerOperation,
+    InboxSearchRecipientsServerOperation,
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
@@ -4094,6 +4095,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSaveUserViewServerOperation,
+    InboxSearchRecipientsServerOperation,
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
@@ -4125,11 +4127,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     TeamsDelegatedChatInboxProvider,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
-    ExecuteScheduledJobNowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
@@ -4240,7 +4242,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1890;
+export const CLASS_REGISTRATIONS_COUNT = 1891;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

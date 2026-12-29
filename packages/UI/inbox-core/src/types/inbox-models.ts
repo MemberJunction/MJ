@@ -96,6 +96,14 @@ export interface InboxChannelCapabilitiesModel {
   SupportsRichHtml: boolean;
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
+  /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */
+  SupportsOutboundAttachments?: boolean;
+  /** Maximum per-file attachment size in bytes permitted by this provider. */
+  MaxAttachmentSizeBytes?: number;
+  /** Maximum number of attachments permitted per outbound message by this provider. */
+  MaxAttachmentCount?: number;
+  /** Whether the provider can start brand-new conversations from `+ Compose` without an existing thread/channel target (defaults to true). */
+  SupportsNewConversation?: boolean;
   /** Whether the channel supports calendar/meeting invite cards and RSVP actions. */
   SupportsCalendar?: boolean;
   /** Whether the channel supports quoting an individual message into the reply composer. */
@@ -1195,7 +1203,10 @@ export interface InboxCategoryOptionModel {
   Description?: string | null;
 }
 
-/** Autocomplete candidate for People / Organization recipient picker. */
+/** Origin source hint for a smart recipient autocomplete candidate. */
+export type InboxRecipientCandidateSource = 'Recent' | 'Directory';
+
+/** Autocomplete candidate for People / Organization / Recent / Directory recipient picker. */
 export interface InboxRecipientCandidate {
   ID: string;
   Name: string;
@@ -1203,6 +1214,14 @@ export interface InboxRecipientCandidate {
   Organization?: string | null;
   EntityName?: string | null;
   IsExternal: boolean;
+  /** Ranked origin pill shown in the autocomplete dropdown (`Recent` frequent correspondent vs `Directory`). */
+  Source?: InboxRecipientCandidateSource;
+  /** Interaction count for `Recent` correspondents (used for ranking). */
+  Frequency?: number;
+  /** ISO-8601 timestamp of most recent interaction with this correspondent. */
+  LastInteractionAt?: string | null;
+  /** Optional validated avatar URL when available. */
+  AvatarUrl?: string | null;
 }
 
 /** W3C-style TextQuoteAnchor for durable inline entity links and click-to-redact spans. */
