@@ -44,6 +44,8 @@ import {
 } from './artifact-presence-locator';
 import {
   PrevalidateGovernedToolInvocation,
+  RestoreStoredArtifactSuggestions,
+  SnapshotStoredArtifactSuggestionsForArtifact,
   ValidatePostExecutionToolMutation,
 } from './artifact-tools/governed-artifact-dispatch-helper';
 import { ResolveValidatedToolDefinition } from './artifact-tools/artifact-inheritance-policy';
@@ -1096,6 +1098,8 @@ export class ArtifactToolManager {
         });
       }
 
+      const suggestionSnapshot = SnapshotStoredArtifactSuggestionsForArtifact(targetEntry.artifactId);
+      let suggestionCommitted = false;
       try {
       const ownerUserId = await this.resolveEntryOwnerUserId(targetEntry);
       // Wrap InvokeTool so any exception inside a handler becomes a structured
@@ -1740,17 +1744,12 @@ export class ArtifactToolManager {
             : undefined;
       }
 
-      const stored: StoredToolResult = {
-        artifactId: call.artifactId,
-        tool: call.tool,
-        input: sanitizedInput,
-        result: storedResult,
-        timestamp: new Date(),
-        durationMs: Date.now() - startedAt,
-      };
+      if (storedResult.success) suggestionCommitted = true;
+      const stored: StoredToolResult = { artifactId: call.artifactId, tool: call.tool, input: sanitizedInput, result: storedResult, timestamp: new Date(), durationMs: Date.now() - startedAt };
       this.toolResults.push(stored);
       return stored;
       } finally {
+        if (!suggestionCommitted) RestoreStoredArtifactSuggestions(suggestionSnapshot);
         if (presenceEmittedWorking && presenceArtifactId && this.contextUser) {
           const postLocation =
             ExtractAgentTargetLocation(call.tool, sanitizedInput, settledContent, targetEntry.typeName, settledData) ??

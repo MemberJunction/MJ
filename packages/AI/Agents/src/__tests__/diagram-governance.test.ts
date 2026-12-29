@@ -9,9 +9,11 @@ import {
     type MJArtifactTypeEntity,
 } from '@memberjunction/core-entities';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { GovernedArtifactService } from '../GovernedArtifactService';
 import { ArtifactToolManager } from '../ArtifactToolManager';
 import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../artifact-tools/workflow-visual-tools';
+import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import { WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
 import { DIAGRAM_SCHEMA_VERSION, NormalizeDiagramDocument, SerializeDiagramJson } from '@memberjunction/diagram-core';
@@ -46,6 +48,7 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
 
     afterEach(() => {
         setArtifactTypes([]);
+        ClearStoredArtifactSuggestions();
         vi.restoreAllMocks();
     });
 
@@ -445,5 +448,304 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
         });
         expect(editBlocked.success).toBe(false);
         expect(editBlocked.errorMessage).toMatch(/Permission denied/i);
+    });
+
+    it('rejects invalid Workflow visual inputs through GovernedArtifactService and keeps inherited Diagram reads/exports green after every visual tool (F-1)', async () => {
+        const gas = GovernedArtifactService.Instance;
+        const wfArtifactId = '71717171-7171-4717-8717-717171717171';
+        const draft = CreateWorkflowDraft({ Name: 'ICF Visual Validation Flow' });
+        draft.StepsByID['intake'] = { Name: 'Intake', StepType: 'Human', StartingStep: true };
+        draft.StepsByID['jury'] = { Name: 'Jury', StepType: 'Human', StartingStep: false };
+        draft.PathsByID['path-1'] = { OriginStepID: 'intake', DestinationStepID: 'jury', Priority: 1, Sequence: 1 };
+
+        let currentDraftJson = JSON.stringify(draft);
+        let currentVersionNumber = 1;
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        const provider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: wfArtifactId, Name: 'ICF Visual Validation Flow', TypeID: WORKFLOW_ID, Type: 'Workflow', UserID: 'u-1' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: `v-${currentVersionNumber}`, VersionNumber: currentVersionNumber, ContentMode: 'Text', Content: currentDraftJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => ({
+                ID: `v-${currentVersionNumber + 1}`,
+                Content: '',
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: vi.fn(),
+                Save: vi.fn(async function (this: { Content?: string; LatestResult: { CompleteMessage: string } }) {
+                    if (!ParseWorkflowDraftContent(this.Content ?? '')) {
+                        this.LatestResult.CompleteMessage = 'Invalid workflow draft content.';
+                        return false;
+                    }
+                    currentDraftJson = this.Content ?? '';
+                    currentVersionNumber += 1;
+                    return true;
+                }),
+                Delete: vi.fn().mockResolvedValue(true),
+            })),
+        } as unknown as IMetadataProvider;
+
+        const claire = { ID: 'u-1', Name: 'Claire Dubois' } as UserInfo;
+        const baseCall = {
+            provider,
+            contextUser: claire,
+            artifactId: wfArtifactId,
+            agentId: AGENT_MANAGER_METADATA_ID,
+            agentName: 'Agent Manager',
+        };
+
+        // Invalid Shape ('rectangle', 'diamond') and invalid Routing ('zigzag') and AccentToken must be refused before Save
+        for (const bad of [
+            { tool: 'set_visual_geometry', input: { ExpectedRevision: 0, StepID: 'intake', Shape: 'rectangle' } },
+            { tool: 'set_visual_geometry', input: { ExpectedRevision: 0, StepID: 'intake', Shape: 'diamond' } },
+            { tool: 'set_visual_geometry', input: { ExpectedRevision: 0, StepID: 'intake', AccentToken: 'not-a-color!' } },
+            { tool: 'set_visual_edge', input: { ExpectedRevision: 0, PathID: 'path-1', Routing: 'zigzag' } },
+            { tool: 'set_visual_edge', input: { ExpectedRevision: 0, PathID: 'path-1', Routing: 'bezier' } },
+            { tool: 'set_visual_edge', input: { ExpectedRevision: 0, PathID: 'path-1', LabelPlacement: 'offside' } },
+        ]) {
+            const refused = await gas.MutateGovernedArtifact({ ...baseCall, tool: bad.tool, input: bad.input });
+            expect(refused.success, `Expected ${bad.tool} ${JSON.stringify(bad.input)} to fail`).toBe(false);
+        }
+        expect(currentVersionNumber).toBe(1);
+
+        // Apply every visual tool in sequence and assert inherited Diagram reads/validation/export succeed after EACH one
+        const visualSequence: Array<{ tool: string; input: Record<string, unknown> }> = [
+            {
+                tool: 'upsert_visual_group',
+                input: {
+                    ExpectedRevision: 0,
+                    GroupID: 'phase-intake',
+                    Group: { Kind: 'swimlane', Label: 'Intake Lane', Position: { X: 40, Y: 40 }, Size: { Width: 360, Height: 240 }, Orientation: 'horizontal', AccentToken: 'var(--mj-brand-primary)' },
+                },
+            },
+            {
+                tool: 'set_visual_geometry',
+                input: { ExpectedRevision: 1, StepID: 'intake', Position: { X: 80, Y: 80 }, Size: { Width: 240, Height: 88 }, GroupID: 'phase-intake', Shape: 'decision', AccentToken: 'var(--mj-status-info)' },
+            },
+            {
+                tool: 'set_visual_edge',
+                input: { ExpectedRevision: 2, PathID: 'path-1', Routing: 'curved', LabelPlacement: 'center', Waypoints: [{ X: 200, Y: 168 }] },
+            },
+            {
+                tool: 'upsert_visual_annotation',
+                input: {
+                    ExpectedRevision: 3,
+                    AnnotationID: 'note-rubric',
+                    Annotation: { Kind: 'sticky', Text: 'ICF blind scoring note', Position: { X: 420, Y: 80 }, Size: { Width: 180, Height: 80 } },
+                },
+            },
+            { tool: 'layout_workflow', input: { ExpectedRevision: 4, Direction: 'LR' } },
+            { tool: 'apply_workflow_theme', input: { ExpectedRevision: 5, Appearance: 'light', PresetID: 'icf-clean' } },
+            { tool: 'import_flowchart', input: { ExpectedRevision: 6, Format: 'mermaid', Source: 'flowchart TD\nA[Start] --> B[End]' } },
+            { tool: 'remove_visual_annotation', input: { ExpectedRevision: 7, AnnotationID: 'note-rubric' } },
+            { tool: 'remove_visual_group', input: { ExpectedRevision: 8, GroupID: 'phase-intake' } },
+        ];
+
+        for (const step of visualSequence) {
+            const mutated = await gas.MutateGovernedArtifact({ ...baseCall, tool: step.tool, input: step.input as never });
+            expect(mutated.success, `${step.tool} failed: ${mutated.errorMessage ?? ''}`).toBe(true);
+
+            for (const readCheck of [
+                { tool: 'get_diagram_summary', input: {} },
+                { tool: 'validate_diagram', input: {} },
+                { tool: 'export_diagram', input: { format: 'svg' } },
+            ]) {
+                const inspected = await gas.InspectGovernedArtifact({
+                    provider,
+                    contextUser: claire,
+                    artifactId: wfArtifactId,
+                    tool: readCheck.tool,
+                    input: readCheck.input,
+                });
+                expect(inspected.success, `${readCheck.tool} after ${step.tool} failed: ${inspected.errorMessage ?? ''}`).toBe(true);
+            }
+        }
+    });
+
+    it('denies read-only propose_suggestion and rolls back in-memory suggestion store on persistence failure so editors see zero leaked suggestions (F-2)', async () => {
+        ClearStoredArtifactSuggestions();
+        const gas = GovernedArtifactService.Instance;
+        const diagArtifactId = 'efefefef-efef-4efe-8efe-efefefefefef';
+        const diagramJson = SerializeDiagramJson(
+            NormalizeDiagramDocument({
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: 'icf-proposal-guard',
+                Title: 'ICF Proposal Guard',
+                Direction: 'vertical',
+                DefaultRouting: 'orthogonal',
+                Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+                Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+                Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Original Label', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' }],
+                Edges: [],
+                Groups: [],
+                Annotations: [],
+            }),
+            false,
+        );
+
+        const readerUser = { ID: 'reader-u1', Name: 'ICF Reader' } as UserInfo;
+        const editorUser = { ID: 'editor-u2', Name: 'Claire Dubois' } as UserInfo;
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(async (_provider, _artifactId, user) => ({
+            CanRead: true,
+            CanEdit: user.ID === editorUser.ID,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: user.ID === editorUser.ID,
+        }));
+
+        let forceSaveFailure = false;
+        const saveMock = vi.fn(async function (this: { UserID?: string; LatestResult: { CompleteMessage: string } }) {
+            // Mirrors MJArtifactVersionEntityServer.Save requiring CanEdit
+            if (this.UserID !== editorUser.ID) {
+                this.LatestResult.CompleteMessage = 'Permission denied: CanEdit required to save artifact version.';
+                return false;
+            }
+            if (forceSaveFailure) {
+                this.LatestResult.CompleteMessage = 'Simulated persistence failure';
+                return false;
+            }
+            return true;
+        });
+
+        const provider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: diagArtifactId, Name: 'ICF Proposal Guard', TypeID: DIAGRAM_ID, Type: 'Diagram', UserID: editorUser.ID }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'v-1', VersionNumber: 1, ContentMode: 'Text', Content: diagramJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'v-2',
+                UserID: '',
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: vi.fn(),
+                Save: saveMock,
+                Delete: vi.fn().mockResolvedValue(true),
+            })),
+        } as unknown as IMetadataProvider;
+
+        const proposalInput = {
+            anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'n1' },
+            originalSlice: 'Original Label',
+            proposedReplacement: 'Tampered Label',
+            rationale: 'Attempt unauthorized proposal',
+        };
+
+        // 1. Reader proposes via MutateGovernedArtifact -> refused; editor lists 0 suggestions
+        const readerMutateRes = await gas.MutateGovernedArtifact({
+            provider,
+            contextUser: readerUser,
+            artifactId: diagArtifactId,
+            tool: 'propose_suggestion',
+            input: proposalInput,
+        });
+        expect(readerMutateRes.success).toBe(false);
+        expect(readerMutateRes.errorMessage).toMatch(/Permission denied/i);
+        expect(saveMock).not.toHaveBeenCalled();
+
+        const editorListAfterReader = await gas.InspectGovernedArtifact({
+            provider,
+            contextUser: editorUser,
+            artifactId: diagArtifactId,
+            tool: 'list_suggestions',
+            input: {},
+        });
+        expect(editorListAfterReader.success).toBe(true);
+        expect((editorListAfterReader.data as { suggestions: unknown[]; count: number }).count).toBe(0);
+        expect((editorListAfterReader.data as { suggestions: unknown[] }).suggestions).toEqual([]);
+
+        // 2. Reader proposes via ArtifactToolManager -> refused; editor still lists 0 suggestions
+        const readerAtm = new ArtifactToolManager();
+        readerAtm.Initialize(
+            [{ artifactId: diagArtifactId, name: 'ICF Proposal Guard', typeName: 'Diagram', content: diagramJson }],
+            { contextUser: readerUser, provider },
+        );
+        const atmReaderRes = await readerAtm.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'propose_suggestion',
+            input: proposalInput,
+        });
+        expect(atmReaderRes.result.success).toBe(false);
+        expect(atmReaderRes.result.errorMessage).toMatch(/Permission denied/i);
+
+        const editorListAfterAtmReader = await gas.InspectGovernedArtifact({
+            provider,
+            contextUser: editorUser,
+            artifactId: diagArtifactId,
+            tool: 'list_suggestions',
+            input: {},
+        });
+        expect((editorListAfterAtmReader.data as { count: number }).count).toBe(0);
+
+        // 3. Editor proposes when DB Save() fails -> call fails AND in-memory store rolls back to 0 suggestions
+        forceSaveFailure = true;
+        const failedEditorGas = await gas.MutateGovernedArtifact({
+            provider,
+            contextUser: editorUser,
+            artifactId: diagArtifactId,
+            tool: 'propose_suggestion',
+            input: proposalInput,
+        });
+        expect(failedEditorGas.success).toBe(false);
+        expect(failedEditorGas.errorMessage).toMatch(/Simulated persistence failure/i);
+
+        const listAfterGasSaveFail = await gas.InspectGovernedArtifact({
+            provider,
+            contextUser: editorUser,
+            artifactId: diagArtifactId,
+            tool: 'list_suggestions',
+            input: {},
+        });
+        expect((listAfterGasSaveFail.data as { count: number }).count).toBe(0);
+
+        // Same persistence failure rollback through ArtifactToolManager
+        const editorAtm = new ArtifactToolManager();
+        editorAtm.Initialize(
+            [{ artifactId: diagArtifactId, name: 'ICF Proposal Guard', typeName: 'Diagram', content: diagramJson }],
+            { contextUser: editorUser, provider },
+        );
+        const failedEditorAtm = await editorAtm.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'propose_suggestion',
+            input: proposalInput,
+        });
+        expect(failedEditorAtm.result.success).toBe(false);
+
+        const listAfterAtmSaveFail = await gas.InspectGovernedArtifact({
+            provider,
+            contextUser: editorUser,
+            artifactId: diagArtifactId,
+            tool: 'list_suggestions',
+            input: {},
+        });
+        expect((listAfterAtmSaveFail.data as { count: number }).count).toBe(0);
     });
 });

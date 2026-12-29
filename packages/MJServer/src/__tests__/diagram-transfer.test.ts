@@ -499,4 +499,276 @@ describe('DiagramTransferEngine (§3, §5.1, PR1-S39)', () => {
         expect(importOut.ImportedCount).toBe(2);
         expect(importOut.Results.map((r) => `${r.FileName}:${r.Status}`)).toEqual(['flow.mmd:Imported', 'notes.md:Imported']);
     });
+
+    it('requires AcceptLosses=true before overwriting an existing Diagram with a lossy import in single and bulk NewVersion flows (F-3)', async () => {
+        const engine = DiagramTransferEngine.Instance;
+        const existingId = '22222222-2222-4222-8222-222222222222';
+        const lossyDrawioXml =
+            '<mxfile><diagram id="p1" name="Page 1"><mxGraphModel><root>' +
+            '<mxCell id="0"/><mxCell id="1" parent="0"/>' +
+            '<mxCell id="2" value="Unsupported Cloud" style="shape=mxgraph.aws4.lambda_function;" vertex="1" parent="1">' +
+            '<mxGeometry x="40" y="40" width="160" height="60" as="geometry"/></mxCell>' +
+            '</root></mxGraphModel></diagram></mxfile>';
+        const lossyDrawioB64 = Buffer.from(lossyDrawioXml, 'utf8').toString('base64');
+        const cleanMmdB64 = Buffer.from('flowchart TD\nA[Intake] --> B[Award]', 'utf8').toString('base64');
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        const versionSave = vi.fn().mockResolvedValue(true);
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Artifacts') {
+                    return {
+                        ID: existingId,
+                        Name: 'icf-cloud',
+                        TypeID: DIAGRAM_TYPE_ID,
+                        Type: 'Diagram',
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn().mockResolvedValue(true),
+                        Delete: vi.fn().mockResolvedValue(true),
+                    };
+                }
+                return { ID: 'ver-next', Save: versionSave, Delete: vi.fn().mockResolvedValue(true) };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Artifacts' && params.ExtraFilter?.includes('icf-cloud')) {
+                    return { Success: true, Results: [{ ID: existingId }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return { Success: true, Results: [{ VersionNumber: 1, Configuration: null }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. Single replace with AcceptLosses omitted -> refused before writing
+        await expect(
+            engine.ImportDiagramPayload(
+                { FileName: 'icf-cloud.drawio', Base64Bytes: lossyDrawioB64, ExistingArtifactID: existingId },
+                provider,
+                claireUser,
+            ),
+        ).rejects.toThrow(/LOSSY_IMPORT_CONFIRMATION_REQUIRED/);
+        expect(versionSave).not.toHaveBeenCalled();
+
+        // 2. Single replace with AcceptLosses=false -> refused before writing
+        await expect(
+            engine.ImportDiagramPayload(
+                { FileName: 'icf-cloud.drawio', Base64Bytes: lossyDrawioB64, ExistingArtifactID: existingId, AcceptLosses: false },
+                provider,
+                claireUser,
+            ),
+        ).rejects.toThrow(/LOSSY_IMPORT_CONFIRMATION_REQUIRED/);
+        expect(versionSave).not.toHaveBeenCalled();
+
+        // 3. Single replace with AcceptLosses=true -> saves new version and returns Losses
+        const accepted = await engine.ImportDiagramPayload(
+            { FileName: 'icf-cloud.drawio', Base64Bytes: lossyDrawioB64, ExistingArtifactID: existingId, AcceptLosses: true },
+            provider,
+            claireUser,
+        );
+        expect(accepted.VersionNumber).toBe(2);
+        expect(accepted.Losses.length).toBeGreaterThan(0);
+        expect(versionSave).toHaveBeenCalledTimes(1);
+
+        // 4. Bulk import with ConflictPolicy=NewVersion: omitted and false refuse only the lossy existing file; true updates it
+        const delegateNoop = vi.fn();
+        for (const acceptFlag of [undefined, false] as const) {
+            versionSave.mockClear();
+            const bulkRefused = await engine.ImportLibraryFolderWithDiagrams(
+                {
+                    ConflictPolicy: 'NewVersion',
+                    ...(acceptFlag !== undefined ? { AcceptLosses: acceptFlag } : {}),
+                    Files: [
+                        { RelativePath: 'icf-cloud.drawio', FileName: 'icf-cloud.drawio', Base64Bytes: lossyDrawioB64 },
+                        { RelativePath: 'icf-clean.mmd', FileName: 'icf-clean.mmd', Base64Bytes: cleanMmdB64 },
+                    ],
+                },
+                provider,
+                claireUser,
+                delegateNoop,
+            );
+            expect(bulkRefused.FailedCount).toBe(1);
+            expect(bulkRefused.ImportedCount).toBe(1);
+            expect(bulkRefused.UpdatedVersionCount).toBe(0);
+            const cloudRow = bulkRefused.Results.find((r) => r.FileName === 'icf-cloud.drawio');
+            expect(cloudRow?.Status).toBe('Failed');
+            expect(cloudRow?.Message).toMatch(/LOSSY_IMPORT_CONFIRMATION_REQUIRED/);
+            const cleanRow = bulkRefused.Results.find((r) => r.FileName === 'icf-clean.mmd');
+            expect(cleanRow?.Status).toBe('Imported');
+            // Only the clean new diagram wrote a version; the refused lossy replace did not
+            expect(versionSave).toHaveBeenCalledTimes(1);
+        }
+
+        versionSave.mockClear();
+        const bulkAccepted = await engine.ImportLibraryFolderWithDiagrams(
+            {
+                ConflictPolicy: 'NewVersion',
+                AcceptLosses: true,
+                Files: [{ RelativePath: 'icf-cloud.drawio', FileName: 'icf-cloud.drawio', Base64Bytes: lossyDrawioB64 }],
+            },
+            provider,
+            claireUser,
+            delegateNoop,
+        );
+        expect(bulkAccepted.FailedCount).toBe(0);
+        expect(bulkAccepted.UpdatedVersionCount).toBe(1);
+        expect(bulkAccepted.Results[0].Status).toBe('UpdatedVersion');
+        expect(versionSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves prior Version.Configuration (pending suggestions and connected-drive link) on ExistingArtifactID import and warns on orphaned suggestion targets (F-4)', async () => {
+        const engine = DiagramTransferEngine.Instance;
+        const existingId = '33333333-3333-4333-8333-333333333333';
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        const priorConfig = JSON.stringify({
+            connectedDriveLink: {
+                ExternalFileID: 'ICF/Diagrams/judging-pipeline.drawio',
+                ProviderType: 'SharePoint',
+                ProviderIntegrationID: 'drive-acct-icf-1',
+                ETag: 'etag-v1-77',
+            },
+            suggestions: [
+                {
+                    SuggestionID: 'sug-orphaned-1',
+                    Domain: 'diagram',
+                    ArtifactID: existingId,
+                    Anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'node-removed' },
+                    OriginalSlice: 'Old Step',
+                    ProposedReplacement: 'Renamed Step',
+                    Rationale: 'Update judging step label',
+                    AuthorName: 'Claire Dubois',
+                    CreatedAt: '2026-12-28T10:00:00.000Z',
+                    Status: 'Pending',
+                },
+                {
+                    SuggestionID: 'sug-still-present-2',
+                    Domain: 'diagram',
+                    ArtifactID: existingId,
+                    Anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'node-kept' },
+                    OriginalSlice: 'Kept Step',
+                    ProposedReplacement: 'Polished Kept Step',
+                    Rationale: 'Clarify copy',
+                    AuthorName: 'Claire Dubois',
+                    CreatedAt: '2026-12-28T10:05:00.000Z',
+                    Status: 'Pending',
+                },
+                {
+                    SuggestionID: 'sug-accepted-3',
+                    Domain: 'diagram',
+                    ArtifactID: existingId,
+                    Anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'node-historical' },
+                    OriginalSlice: 'Legacy',
+                    ProposedReplacement: 'Done',
+                    Rationale: 'Already accepted',
+                    AuthorName: 'Claire Dubois',
+                    CreatedAt: '2026-12-27T09:00:00.000Z',
+                    Status: 'Accepted',
+                },
+            ],
+        });
+
+        const nextDiagramDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-updated-map',
+            Title: 'ICF Updated Map',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-1', Name: 'Judging', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                {
+                    ID: 'node-kept',
+                    Kind: 'process',
+                    Label: 'Kept Step',
+                    Position: { X: 80, Y: 80 },
+                    Size: { Width: 180, Height: 64 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const nextJsonB64 = Buffer.from(SerializeDiagramJson(nextDiagramDoc, false), 'utf8').toString('base64');
+
+        let savedConfiguration: string | null = null;
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Artifacts') {
+                    return {
+                        ID: existingId,
+                        Name: 'ICF Updated Map',
+                        TypeID: DIAGRAM_TYPE_ID,
+                        Type: 'Diagram',
+                        Load: vi.fn().mockResolvedValue(true),
+                    };
+                }
+                return {
+                    ID: 'ver-2',
+                    Configuration: null as string | null,
+                    Save: vi.fn(async function (this: { Configuration: string | null }) {
+                        savedConfiguration = this.Configuration;
+                        return true;
+                    }),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return { Success: true, Results: [{ VersionNumber: 1, Configuration: priorConfig }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const imported = await engine.ImportDiagramPayload(
+            {
+                FileName: 'icf-updated.json',
+                Base64Bytes: nextJsonB64,
+                ExistingArtifactID: existingId,
+            },
+            provider,
+            claireUser,
+        );
+
+        expect(imported.VersionNumber).toBe(2);
+        expect(savedConfiguration).toBeTruthy();
+        const parsedSavedCfg = JSON.parse(savedConfiguration!) as {
+            connectedDriveLink?: { ExternalFileID?: string; ProviderIntegrationID?: string; ETag?: string };
+            suggestions?: Array<{ SuggestionID: string; Status: string }>;
+        };
+        expect(parsedSavedCfg.connectedDriveLink).toEqual({
+            ExternalFileID: 'ICF/Diagrams/judging-pipeline.drawio',
+            ProviderType: 'SharePoint',
+            ProviderIntegrationID: 'drive-acct-icf-1',
+            ETag: 'etag-v1-77',
+        });
+        expect(parsedSavedCfg.suggestions?.map((s) => s.SuggestionID)).toEqual([
+            'sug-orphaned-1',
+            'sug-still-present-2',
+            'sug-accepted-3',
+        ]);
+
+        // Only the orphaned Pending suggestion ('sug-orphaned-1' targeting 'node-removed') emits a warning
+        const orphanWarnings = imported.Warnings.filter((w) => w.Code === 'SUGGESTION_TARGET_MISSING');
+        expect(orphanWarnings).toHaveLength(1);
+        expect(orphanWarnings[0].ElementID).toBe('node-removed');
+        expect(orphanWarnings[0].Message).toContain('sug-orphaned-1');
+    });
 });

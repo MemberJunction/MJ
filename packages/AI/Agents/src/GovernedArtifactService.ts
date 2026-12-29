@@ -26,8 +26,6 @@ import {
   MJArtifactTypeEntity,
   MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
-  MJConversationDetailEntity,
-  MJConversationEntity,
   MJEnvironmentEntityExtended,
   MJFileEntity,
   ParseArtifactVersionConfiguration,
@@ -55,6 +53,9 @@ import {
   PrevalidateGovernedToolInvocation,
   ResolveGovernedArtifactLibrary,
   ResolveTrustedWorkflowAgentId,
+  RestoreStoredArtifactSuggestions,
+  RollbackAppliedCommentOps,
+  SnapshotStoredArtifactSuggestionsForArtifact,
   ValidateFinalGovernedMutationPermissions,
   ValidateGovernedStepMutationOutput,
 } from './artifact-tools/governed-artifact-dispatch-helper';
@@ -1270,6 +1271,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       agentName: params.agentName,
     };
 
+    const toolInput = this.sanitizeToolInput(params.input);
+
     if (requestedTool) {
       const check = PrevalidateGovernedToolInvocation({
         Library: lib,
@@ -1278,13 +1281,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         Permissions: state.permissions,
         Context: toolContext,
         Mode: 'inspect',
+        Input: toolInput,
       });
       if (!check.Allowed) {
         return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
       }
     }
 
-    const toolInput = this.sanitizeToolInput(params.input);
     const domain = ResolvePresenceDomain(state.typeName);
     const location = ExtractAgentTargetLocation(requestedTool || 'inspect', toolInput, state.content, state.typeName);
     let workingEmitted = false;
@@ -1642,6 +1645,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         Permissions: state.permissions,
         Context: toolContext,
         Mode: 'mutate',
+        Input: this.sanitizeToolInput(op.input),
       });
       if (!check.Allowed) {
         return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
@@ -1655,6 +1659,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     let workingXlsxBytes = state.originalXlsxBytes;
     const warnings: string[] = [];
     let workingEmitted = false;
+    const suggestionSnapshot = SnapshotStoredArtifactSuggestionsForArtifact(state.artifactId);
+    let suggestionCommitted = false;
 
     try {
       const execOutcome = await this.executeToolOperations({
@@ -1696,6 +1702,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         !isUntouchedBinaryBuffer &&
         (Buffer.isBuffer(workingContent) || finalContentStr !== previousContentStr);
       if (!hasContentChange && !latestConfigurationPatch) {
+        suggestionCommitted = true;
         return {
           success: true,
           artifactId: state.artifactId,
@@ -1716,7 +1723,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         Definitions: resolvedDefinitions,
       });
       if (finalPermError) {
-        await this.rollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
+        await RollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
         return { success: false, artifactId: state.artifactId, errorMessage: finalPermError };
       }
 
@@ -1749,7 +1756,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         agentName: params.agentName,
       });
       if (!persisted.success) {
-        await this.rollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
+        await RollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
         return {
           success: false,
           artifactId: state.artifactId,
@@ -1757,6 +1764,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         };
       }
 
+      suggestionCommitted = true;
       return {
         success: true,
         artifactId: state.artifactId,
@@ -1775,6 +1783,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         errorMessage: `MutateGovernedArtifact error: ${err instanceof Error ? err.message : String(err)}`,
       };
     } finally {
+      if (!suggestionCommitted) RestoreStoredArtifactSuggestions(suggestionSnapshot);
       if (workingEmitted) {
         await this.EmitAgentPresence({
           artifactId: state.artifactId,
@@ -1783,42 +1792,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           agentRunId: params.agentRunId,
           agentName: params.agentName,
         });
-      }
-    }
-  }
-
-  private async rollbackAppliedCommentOps(
-    provider: IMetadataProvider,
-    contextUser: UserInfo,
-    appliedComments: ReadonlyArray<{ kind: 'thread' | 'reply'; threadId?: string; commentId?: string }>
-  ): Promise<void> {
-    for (let i = appliedComments.length - 1; i >= 0; i--) {
-      const entry = appliedComments[i];
-      try {
-        if (entry.commentId && IsValidUUID(entry.commentId)) {
-          const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
-            'MJ: Conversation Details',
-            contextUser
-          );
-          if (detail && (await detail.Load(entry.commentId))) {
-            await detail.Delete();
-          }
-        }
-        if (entry.kind === 'thread' && entry.threadId && IsValidUUID(entry.threadId)) {
-          const conv = await provider.GetEntityObject<MJConversationEntity>(
-            'MJ: Conversations',
-            contextUser
-          );
-          if (conv && (await conv.Load(entry.threadId))) {
-            await conv.Delete();
-          }
-        }
-      } catch (rollbackErr) {
-        LogError(
-          `GovernedArtifactService: comment rollback error: ${
-            rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
-          }`
-        );
       }
     }
   }
@@ -1858,9 +1831,10 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     for (const op of input.ops) {
       const toolName = (op.tool ?? '').trim();
       if (!toolName) {
-        await this.rollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
+        await RollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
         return { success: false, errorMessage: 'Each operation requires a non-empty tool name.' };
       }
+      const toolInput = this.sanitizeToolInput(op.input);
       const check = PrevalidateGovernedToolInvocation({
         Library: input.lib,
         ToolName: toolName,
@@ -1868,14 +1842,14 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         Permissions: input.permissions,
         Context: input.toolContext,
         Mode: 'mutate',
+        Input: toolInput,
       });
       if (!check.Allowed) {
         if (input.toolContext.provider && input.toolContext.contextUser) {
-          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
         }
         return { success: false, errorMessage: check.ErrorMessage ?? `Tool '${toolName}' authorization failed.` };
       }
-      const toolInput = this.sanitizeToolInput(op.input);
       lastToolName = toolName;
       lastToolInput = toolInput;
       lastLocation = ExtractAgentTargetLocation(toolName, toolInput, workingContent, input.artifactTypeName);
@@ -1896,7 +1870,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const res = await input.lib.InvokeTool(toolName, toolInput, workingContent, input.toolContext);
       if (!res.success) {
         if (input.toolContext.provider && input.toolContext.contextUser) {
-          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
         }
         return {
           success: false,
@@ -1916,7 +1890,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       });
       if (postMutationError) {
         if (input.toolContext.provider && input.toolContext.contextUser) {
-          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
         }
         return { success: false, errorMessage: postMutationError };
       }

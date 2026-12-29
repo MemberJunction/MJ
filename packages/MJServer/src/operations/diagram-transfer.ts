@@ -96,7 +96,19 @@ export interface DiagramServerImportRequest {
     Title?: string | null;
     VersionComment?: string | null;
     EnvironmentID?: string | null;
+    /** When `true`, confirms replacing an existing Diagram when the format adapter reports fidelity losses (§3.2). */
+    AcceptLosses?: boolean | null;
 }
+
+/** Additive input shape accepting optional `AcceptLosses` on `Artifact.ImportDocument` calls for Diagrams. */
+export type DiagramAwareImportDocumentInput = ArtifactImportDocumentInput & {
+    AcceptLosses?: boolean | null;
+};
+
+/** Additive input shape accepting optional `AcceptLosses` on `Library.ImportFolder` calls for Diagrams. */
+export type DiagramAwareLibraryImportFolderInput = LibraryImportFolderInput & {
+    AcceptLosses?: boolean | null;
+};
 
 export interface DiagramServerImportResult {
     ArtifactID: string;
@@ -172,6 +184,114 @@ function decodeBoundedBase64(base64Bytes: string): Uint8Array {
         );
     }
     return bytes;
+}
+
+function readOptionalStringProp(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+    for (const key of keys) {
+        const val = record[key];
+        if (typeof val === 'string' && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Checks pending suggestions preserved in `priorConfiguration` against the newly imported
+ * `DiagramDocument`, returning a diagnostic warning for every suggestion whose anchored
+ * target element or page no longer exists (§3.2, PR1-M05 F-4).
+ */
+function collectOrphanedSuggestionWarnings(
+    priorConfiguration: string | null,
+    nextDoc: DiagramDocument,
+): DiagramFormatDiagnostic[] {
+    if (!priorConfiguration || !priorConfiguration.trim()) {
+        return [];
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(priorConfiguration);
+    } catch {
+        return [];
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return [];
+    }
+    const suggestions = (parsed as Record<string, unknown>).suggestions;
+    if (!Array.isArray(suggestions) || suggestions.length === 0) {
+        return [];
+    }
+
+    const pageIds = new DiagramIdSet((nextDoc.Pages ?? []).map((p) => p.ID));
+    const layerIds = new DiagramIdSet((nextDoc.Layers ?? []).map((l) => l.ID));
+    const nodeIds = new DiagramIdSet(nextDoc.Nodes.map((n) => n.ID));
+    const edgeIds = new DiagramIdSet(nextDoc.Edges.map((e) => e.ID));
+    const groupIds = new DiagramIdSet(nextDoc.Groups.map((g) => g.ID));
+    const annotationIds = new DiagramIdSet((nextDoc.Annotations ?? []).map((a) => a.ID));
+    const allElementIds = new DiagramIdSet([
+        ...(nextDoc.Pages ?? []).map((p) => p.ID),
+        ...(nextDoc.Layers ?? []).map((l) => l.ID),
+        ...nextDoc.Nodes.map((n) => n.ID),
+        ...nextDoc.Edges.map((e) => e.ID),
+        ...nextDoc.Groups.map((g) => g.ID),
+        ...(nextDoc.Annotations ?? []).map((a) => a.ID),
+    ]);
+
+    const warnings: DiagramFormatDiagnostic[] = [];
+    for (const rawItem of suggestions) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+            continue;
+        }
+        const rec = rawItem as Record<string, unknown>;
+        const status = typeof rec.Status === 'string' ? rec.Status.trim().toLowerCase() : 'pending';
+        if (status === 'accepted' || status === 'rejected') {
+            continue;
+        }
+        const suggestionId = readOptionalStringProp(rec, ['SuggestionID', 'suggestionId']) ?? 'unknown';
+        const rawAnchor = rec.Anchor ?? rec.anchor;
+        if (!rawAnchor || typeof rawAnchor !== 'object' || Array.isArray(rawAnchor)) {
+            continue;
+        }
+        const anchor = rawAnchor as Record<string, unknown>;
+        const pageId = readOptionalStringProp(anchor, ['pageId', 'PageId', 'PageID']);
+        const elementKind = readOptionalStringProp(anchor, ['elementKind', 'ElementKind', 'kind', 'Kind'])?.toLowerCase();
+        const elementId = readOptionalStringProp(anchor, ['elementId', 'ElementId', 'ElementID', 'regionId', 'RegionId', 'RegionID']);
+
+        if (elementId) {
+            const exists =
+                elementKind === 'node'
+                    ? nodeIds.Has(elementId)
+                    : elementKind === 'edge'
+                      ? edgeIds.Has(elementId)
+                      : elementKind === 'group'
+                        ? groupIds.Has(elementId)
+                        : elementKind === 'annotation'
+                          ? annotationIds.Has(elementId)
+                          : elementKind === 'page'
+                            ? pageIds.Has(elementId)
+                            : elementKind === 'layer'
+                              ? layerIds.Has(elementId)
+                              : allElementIds.Has(elementId);
+            if (!exists) {
+                warnings.push({
+                    Code: 'SUGGESTION_TARGET_MISSING',
+                    Message: `Pending suggestion '${suggestionId}' targets ${elementKind || 'element'} '${elementId}' which no longer exists after import.`,
+                    ...(pageId ? { PageID: pageId } : {}),
+                    ElementID: elementId,
+                });
+                continue;
+            }
+        }
+        if (pageId && !pageIds.Has(pageId)) {
+            warnings.push({
+                Code: 'SUGGESTION_TARGET_MISSING',
+                Message: `Pending suggestion '${suggestionId}' targets page '${pageId}' which no longer exists after import.`,
+                PageID: pageId,
+                ...(elementId ? { ElementID: elementId } : {}),
+            });
+        }
+    }
+    return warnings;
 }
 
 function mapDiagnosticsToTransferWarnings(
@@ -306,6 +426,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         let artifact: MJArtifactEntity;
         let createdArtifact = false;
         let versionNumber = 1;
+        let priorConfiguration: string | null = null;
 
         if (request.ExistingArtifactID?.trim()) {
             const existingId = request.ExistingArtifactID.trim();
@@ -326,7 +447,18 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
                     `Cannot import a Diagram into existing artifact '${existingId}' of type '${targetTypeName}'. Diagram import can only update existing Diagram artifacts.`,
                 );
             }
-            versionNumber = (await this.getLatestVersionNumber(provider, user, existingId)) + 1;
+            if (imported.Losses.length > 0 && request.AcceptLosses !== true) {
+                const lossPreview = imported.Losses.slice(0, 3)
+                    .map((loss) => `${loss.Code}: ${loss.Message}`)
+                    .join('; ');
+                throw new RemoteOperationError(
+                    'INVALID_INPUT',
+                    `LOSSY_IMPORT_CONFIRMATION_REQUIRED: Importing "${request.FileName}" into existing diagram '${existingId}' reports ${imported.Losses.length} fidelity loss(es) (${lossPreview}). Set AcceptLosses=true to confirm replacement.`,
+                );
+            }
+            const latestVersion = await this.getLatestVersionState(provider, user, existingId);
+            versionNumber = latestVersion.VersionNumber + 1;
+            priorConfiguration = latestVersion.Configuration;
         } else {
             artifact = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', user);
             artifact.Name = title;
@@ -344,6 +476,9 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             createdArtifact = true;
         }
 
+        const orphanedSuggestionWarnings = collectOrphanedSuggestionWarnings(priorConfiguration, normalizedDoc);
+        const allWarnings: DiagramFormatDiagnostic[] = [...imported.Warnings, ...orphanedSuggestionWarnings];
+
         const version = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
         version.ArtifactID = artifact.ID;
         version.VersionNumber = versionNumber;
@@ -358,7 +493,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         version.ContentSizeBytes = contentBytes;
 
         const configWithPreview = BuildArtifactVersionConfigurationWithPreview(
-            null,
+            priorConfiguration,
             serialized,
             diagramType.DriverClass ?? 'DiagramArtifactViewerPlugin',
             title,
@@ -369,6 +504,8 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         );
         if (configWithPreview) {
             version.Configuration = configWithPreview;
+        } else if (priorConfiguration) {
+            version.Configuration = priorConfiguration;
         }
 
         const versionSaved = await version.Save();
@@ -408,14 +545,14 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             ArtifactTypeName: 'Diagram',
             DetectedFormat: imported.Format,
             PageCount: (normalizedDoc.Pages ?? []).length || 1,
-            Warnings: imported.Warnings,
+            Warnings: allWarnings,
             Losses: imported.Losses,
         };
     }
 
     /** Adapter bridging `ArtifactImportDocumentServerOperation` for Diagram files. */
     public async ImportSingleDiagramArtifact(
-        input: ArtifactImportDocumentInput,
+        input: DiagramAwareImportDocumentInput,
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<ArtifactImportDocumentOutput> {
@@ -427,6 +564,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
                 ExistingArtifactID: input.ExistingArtifactID,
                 Title: input.Title,
                 VersionComment: input.VersionComment,
+                AcceptLosses: input.AcceptLosses,
             },
             provider,
             user,
@@ -683,7 +821,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
      * while Office/ODF/Markdown/CSV files go through `LibraryTransferEngine`.
      */
     public async ImportLibraryFolderWithDiagrams(
-        input: LibraryImportFolderInput,
+        input: DiagramAwareLibraryImportFolderInput,
         provider: IMetadataProvider,
         user: UserInfo,
         delegateOfficeImport: (
@@ -790,6 +928,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
                         CollectionID: destCollectionId,
                         ExistingArtifactID: existingArtifactId,
                         Title: finalTitle,
+                        AcceptLosses: input.AcceptLosses,
                     },
                     provider,
                     user,
@@ -1322,24 +1461,28 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         return res.Success && res.Results?.length ? res.Results[0] : null;
     }
 
-    private async getLatestVersionNumber(
+    private async getLatestVersionState(
         provider: IMetadataProvider,
         user: UserInfo,
         artifactId: string,
-    ): Promise<number> {
+    ): Promise<{ VersionNumber: number; Configuration: string | null }> {
         const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<{ VersionNumber: number }>(
+        const res = await rv.RunView<{ VersionNumber: number; Configuration?: string | null }>(
             {
                 EntityName: 'MJ: Artifact Versions',
                 ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
                 OrderBy: 'VersionNumber DESC',
-                Fields: ['VersionNumber'],
+                Fields: ['VersionNumber', 'Configuration'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
             user,
         );
-        return res.Success && res.Results?.length ? res.Results[0].VersionNumber : 0;
+        const row = res.Success && res.Results?.length ? res.Results[0] : undefined;
+        return {
+            VersionNumber: row?.VersionNumber ?? 0,
+            Configuration: typeof row?.Configuration === 'string' && row.Configuration.length > 0 ? row.Configuration : null,
+        };
     }
 
     private async loadTargetVersion(

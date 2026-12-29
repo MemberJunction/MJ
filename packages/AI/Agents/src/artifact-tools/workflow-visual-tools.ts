@@ -16,11 +16,15 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import {
     AutoLayoutDiagramDocument,
+    CheckDiagramColor,
     DIAGRAM_SCHEMA_VERSION,
     NormalizeDiagramDocument,
+    ResolveConcreteColor,
+    ResolveDiagramExportTheme,
     type DiagramAnnotation,
     type DiagramDocument,
     type DiagramEdge,
+    type DiagramEdgeRouting,
     type DiagramGroup,
     type DiagramNode,
     type DiagramPoint,
@@ -154,6 +158,56 @@ export function CheckWorkflowAgentManagerAuthority(
     return { Allowed: true };
 }
 
+/** Allowed visual shape kinds for Workflow step projections (excludes `page-reference` and `card` which require fields workflow steps do not carry). */
+export const WORKFLOW_VISUAL_SHAPE_KINDS: readonly DiagramShapeKind[] = [
+    'process',
+    'decision',
+    'start-end',
+    'database',
+    'note',
+    'swimlane',
+    'group',
+    'subprocess',
+    'data',
+    'document',
+    'actor',
+    'manual-operation',
+    'sticky',
+    'callout',
+    'lifeline',
+    'table',
+    'custom',
+] as const;
+
+/** Allowed edge routing algorithms matching `@memberjunction/diagram-core` `DiagramEdgeRouting`. */
+export const WORKFLOW_VISUAL_EDGE_ROUTINGS: readonly DiagramEdgeRouting[] = [
+    'orthogonal',
+    'curved',
+    'straight',
+] as const;
+
+/** Allowed label placement values for Workflow path overlays. */
+export const WORKFLOW_VISUAL_LABEL_PLACEMENTS = ['start', 'center', 'end'] as const;
+
+const WORKFLOW_VISUAL_GROUP_KINDS = ['group', 'swimlane'] as const;
+const WORKFLOW_VISUAL_GROUP_ORIENTATIONS = ['horizontal', 'vertical'] as const;
+const WORKFLOW_VISUAL_ANNOTATION_KINDS = ['sticky', 'callout', 'label'] as const;
+const WORKFLOW_VISUAL_DIRECTIONS = ['TB', 'LR'] as const;
+const WORKFLOW_VISUAL_APPEARANCES = ['system', 'light', 'dark'] as const;
+const WORKFLOW_VISUAL_IMPORT_FORMATS = ['vsdx', 'drawio', 'lucid', 'mermaid', 'svg', 'json'] as const;
+const WORKFLOW_VISUAL_SOURCE_ENCODINGS = ['utf8', 'base64'] as const;
+
+const WORKFLOW_VISUAL_SHAPE_KIND_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_SHAPE_KINDS);
+const WORKFLOW_VISUAL_EDGE_ROUTING_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_EDGE_ROUTINGS);
+const WORKFLOW_VISUAL_LABEL_PLACEMENT_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_LABEL_PLACEMENTS);
+const WORKFLOW_VISUAL_GROUP_KIND_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_GROUP_KINDS);
+const WORKFLOW_VISUAL_GROUP_ORIENTATION_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_GROUP_ORIENTATIONS);
+const WORKFLOW_VISUAL_ANNOTATION_KIND_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_ANNOTATION_KINDS);
+const WORKFLOW_VISUAL_DIRECTION_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_DIRECTIONS);
+const WORKFLOW_VISUAL_APPEARANCE_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_APPEARANCES);
+const WORKFLOW_VISUAL_IMPORT_FORMAT_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_IMPORT_FORMATS);
+const WORKFLOW_VISUAL_SOURCE_ENCODING_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_SOURCE_ENCODINGS);
+
 /** Returns the 9 closed, classified Workflow visual tool definitions (§4.3). */
 export function GetWorkflowVisualToolDefinitions(): ArtifactToolDefinition[] {
     const pointSchema: ArtifactToolArgs = { type: 'object', properties: { X: { type: 'number' }, Y: { type: 'number' } }, required: ['X', 'Y'], additionalProperties: false };
@@ -172,15 +226,15 @@ export function GetWorkflowVisualToolDefinitions(): ArtifactToolDefinition[] {
         Permission: 'edit',
     });
     return [
-        visualTool('set_visual_geometry', 'Updates visual position, size, group membership, shape, or accent token for an existing workflow step.', { StepID: strProp, Position: pointSchema, Size: sizeSchema, GroupID: { type: ['string', 'null'] }, Shape: strProp, Collapsed: { type: 'boolean' }, AccentToken: strProp }, ['StepID']),
-        visualTool('set_visual_edge', 'Updates visual routing, waypoints, or label placement for an existing workflow path.', { PathID: strProp, Routing: { type: 'string', enum: ['orthogonal', 'bezier', 'straight', 'step'] }, Waypoints: { type: 'array', items: pointSchema }, LabelPlacement: { type: 'string', enum: ['start', 'center', 'end'] } }, ['PathID']),
-        visualTool('upsert_visual_group', 'Creates or updates a visual phase or swimlane group overlay on the workflow canvas.', { GroupID: strProp, Group: { type: 'object', properties: { Kind: { type: 'string', enum: ['group', 'swimlane'] }, Label: strProp, Position: pointSchema, Size: sizeSchema, ParentGroupID: { type: ['string', 'null'] }, Orientation: { type: 'string', enum: ['horizontal', 'vertical'] }, AccentToken: strProp }, required: ['Kind', 'Label', 'Position', 'Size'], additionalProperties: false } }, ['GroupID', 'Group']),
+        visualTool('set_visual_geometry', 'Updates visual position, size, group membership, shape, or accent token for an existing workflow step.', { StepID: strProp, Position: pointSchema, Size: sizeSchema, GroupID: { type: ['string', 'null'] }, Shape: { type: 'string', enum: [...WORKFLOW_VISUAL_SHAPE_KINDS] }, Collapsed: { type: 'boolean' }, AccentToken: strProp }, ['StepID']),
+        visualTool('set_visual_edge', 'Updates visual routing, waypoints, or label placement for an existing workflow path.', { PathID: strProp, Routing: { type: 'string', enum: [...WORKFLOW_VISUAL_EDGE_ROUTINGS] }, Waypoints: { type: 'array', items: pointSchema }, LabelPlacement: { type: 'string', enum: [...WORKFLOW_VISUAL_LABEL_PLACEMENTS] } }, ['PathID']),
+        visualTool('upsert_visual_group', 'Creates or updates a visual phase or swimlane group overlay on the workflow canvas.', { GroupID: strProp, Group: { type: 'object', properties: { Kind: { type: 'string', enum: [...WORKFLOW_VISUAL_GROUP_KINDS] }, Label: strProp, Position: pointSchema, Size: sizeSchema, ParentGroupID: { type: ['string', 'null'] }, Orientation: { type: 'string', enum: [...WORKFLOW_VISUAL_GROUP_ORIENTATIONS] }, AccentToken: strProp }, required: ['Kind', 'Label', 'Position', 'Size'], additionalProperties: false } }, ['GroupID', 'Group']),
         visualTool('remove_visual_group', 'Removes a visual group overlay from the workflow canvas and clears member references.', { GroupID: strProp }, ['GroupID']),
-        visualTool('upsert_visual_annotation', 'Creates or updates a visual sticky note, callout, or label annotation on the workflow canvas.', { AnnotationID: strProp, Annotation: { type: 'object', properties: { Kind: { type: 'string', enum: ['sticky', 'callout', 'label'] }, Text: strProp, Position: pointSchema, Size: sizeSchema, Anchor: { type: 'object' } }, required: ['Kind', 'Text', 'Position', 'Size'], additionalProperties: false } }, ['AnnotationID', 'Annotation']),
+        visualTool('upsert_visual_annotation', 'Creates or updates a visual sticky note, callout, or label annotation on the workflow canvas.', { AnnotationID: strProp, Annotation: { type: 'object', properties: { Kind: { type: 'string', enum: [...WORKFLOW_VISUAL_ANNOTATION_KINDS] }, Text: strProp, Position: pointSchema, Size: sizeSchema, Anchor: { type: 'object' } }, required: ['Kind', 'Text', 'Position', 'Size'], additionalProperties: false } }, ['AnnotationID', 'Annotation']),
         visualTool('remove_visual_annotation', 'Removes a visual annotation overlay from the workflow canvas.', { AnnotationID: strProp }, ['AnnotationID']),
-        visualTool('layout_workflow', 'Computes deterministic hierarchical layout (TB or LR) for all workflow steps in one revision.', { Direction: { type: 'string', enum: ['TB', 'LR'] } }),
-        visualTool('apply_workflow_theme', 'Binds a Brand Kit, preset, or appearance setting to the workflow visual overlay.', { BrandKitID: strProp, BrandKitVersionID: strProp, PresetID: strProp, Appearance: { type: 'string', enum: ['system', 'light', 'dark'] } }),
-        visualTool('import_flowchart', 'Validates and converts an imported flowchart (.vsdx, .drawio, .lucid, Mermaid, SVG, JSON) into visual overlay groups/annotations and unbound candidate step proposals without inferring executable bindings.', { Format: { type: 'string', enum: ['vsdx', 'drawio', 'lucid', 'mermaid', 'svg', 'json'] }, Source: { type: 'string', description: 'Inline text or base64-encoded binary diagram payload.' }, SourceEncoding: { type: 'string', enum: ['utf8', 'base64'] }, FileName: strProp }, ['Source']),
+        visualTool('layout_workflow', 'Computes deterministic hierarchical layout (TB or LR) for all workflow steps in one revision.', { Direction: { type: 'string', enum: [...WORKFLOW_VISUAL_DIRECTIONS] } }),
+        visualTool('apply_workflow_theme', 'Binds a Brand Kit, preset, or appearance setting to the workflow visual overlay.', { BrandKitID: strProp, BrandKitVersionID: strProp, PresetID: strProp, Appearance: { type: 'string', enum: [...WORKFLOW_VISUAL_APPEARANCES] } }),
+        visualTool('import_flowchart', 'Validates and converts an imported flowchart (.vsdx, .drawio, .lucid, Mermaid, SVG, JSON) into visual overlay groups/annotations and unbound candidate step proposals without inferring executable bindings.', { Format: { type: 'string', enum: [...WORKFLOW_VISUAL_IMPORT_FORMATS] }, Source: { type: 'string', description: 'Inline text or base64-encoded binary diagram payload.' }, SourceEncoding: { type: 'string', enum: [...WORKFLOW_VISUAL_SOURCE_ENCODINGS] }, FileName: strProp }, ['Source']),
     ];
 }
 
@@ -218,10 +272,34 @@ function assertExpectedRevision(draft: WorkflowDraftWithVisuals, input: Artifact
 function assertSafeKey(raw: unknown, label: string, requireSlug: boolean = false): string {
     if (typeof raw !== 'string' || !raw.trim()) throw new Error(`${label} must be a non-empty string.`);
     const trimmed = raw.trim();
-    if (UNSAFE_KEYS.has(trimmed)) throw new Error(`${label} "${trimmed}" is reserved.`);
+    if (UNSAFE_KEYS.has(trimmed) || /[\x00-\x1f]/.test(trimmed)) throw new Error(`${label} "${trimmed}" is reserved or invalid.`);
     if (requireSlug && !SLUG_RE.test(trimmed)) {
         throw new Error(`${label} "${trimmed}" must be a lowercase slug (a-z, 0-9, -, _).`);
     }
+    return trimmed;
+}
+
+function assertEnumValue<T extends string>(
+    raw: unknown,
+    allowed: readonly T[],
+    allowedSet: ReadonlySet<string>,
+    label: string,
+): T {
+    if (typeof raw !== 'string' || !allowedSet.has(raw.trim())) {
+        throw new Error(`Invalid ${label} ${JSON.stringify(raw)}. Allowed values: ${allowed.join(', ')}.`);
+    }
+    return raw.trim() as T;
+}
+
+function assertValidAccentToken(raw: unknown, label: string): string {
+    if (typeof raw !== 'string' || !raw.trim()) {
+        throw new Error(`${label} must be a non-empty CSS color or var(--mj-...) token.`);
+    }
+    const trimmed = raw.trim();
+    CheckDiagramColor(trimmed, label);
+    const defaultTheme = ResolveDiagramExportTheme({ Appearance: 'light' });
+    // Fail closed on unresolved CSS variables (e.g. var(--unknown)) or currentColor so SVG/PDF exports never fail.
+    ResolveConcreteColor(trimmed, defaultTheme.Appearance, defaultTheme.CssTokens, defaultTheme.Surface, label);
     return trimmed;
 }
 
@@ -290,28 +368,43 @@ export function ExecuteWorkflowVisualTool(
         const next = cloneDraft(draft);
         const containers = ensureVisualContainers(next);
 
+        let result: ArtifactToolResult;
         switch (toolName) {
             case 'set_visual_geometry':
-                return handleSetVisualGeometry(next, containers, input);
+                result = handleSetVisualGeometry(next, containers, input);
+                break;
             case 'set_visual_edge':
-                return handleSetVisualEdge(next, containers, input);
+                result = handleSetVisualEdge(next, containers, input);
+                break;
             case 'upsert_visual_group':
-                return handleUpsertVisualGroup(next, containers, input);
+                result = handleUpsertVisualGroup(next, containers, input);
+                break;
             case 'remove_visual_group':
-                return handleRemoveVisualGroup(next, containers, input);
+                result = handleRemoveVisualGroup(next, containers, input);
+                break;
             case 'upsert_visual_annotation':
-                return handleUpsertVisualAnnotation(next, containers, input);
+                result = handleUpsertVisualAnnotation(next, containers, input);
+                break;
             case 'remove_visual_annotation':
-                return handleRemoveVisualAnnotation(next, containers, input);
+                result = handleRemoveVisualAnnotation(next, containers, input);
+                break;
             case 'layout_workflow':
-                return handleLayoutWorkflow(next, containers, input);
+                result = handleLayoutWorkflow(next, containers, input);
+                break;
             case 'apply_workflow_theme':
-                return handleApplyWorkflowTheme(next, containers, input);
+                result = handleApplyWorkflowTheme(next, containers, input);
+                break;
             case 'import_flowchart':
-                return handleImportFlowchart(next, containers, input);
+                result = handleImportFlowchart(next, containers, input);
+                break;
             default:
                 return { success: false, data: null, errorMessage: `Unsupported workflow visual tool "${toolName}".` };
         }
+        if (result.success) {
+            // Verify the mutated draft projects to a schema-valid DiagramDocument before saving (§4.3).
+            ProjectWorkflowDraftToDiagram(next);
+        }
+        return result;
     } catch (error) {
         return {
             success: false,
@@ -355,14 +448,15 @@ function handleSetVisualGeometry(
             current.GroupID = gid;
         }
     }
-    if (typeof input.Shape === 'string' && input.Shape.trim()) {
-        current.Shape = input.Shape.trim() as DiagramShapeKind;
+    if (input.Shape !== undefined) {
+        current.Shape = assertEnumValue(input.Shape, WORKFLOW_VISUAL_SHAPE_KINDS, WORKFLOW_VISUAL_SHAPE_KIND_SET, 'Shape');
     }
-    if (typeof input.Collapsed === 'boolean') {
+    if (input.Collapsed !== undefined) {
+        if (typeof input.Collapsed !== 'boolean') throw new Error('Collapsed must be a boolean.');
         current.Collapsed = input.Collapsed;
     }
-    if (typeof input.AccentToken === 'string' && input.AccentToken.trim()) {
-        current.AccentToken = input.AccentToken.trim();
+    if (input.AccentToken !== undefined) {
+        current.AccentToken = assertValidAccentToken(input.AccentToken, 'AccentToken');
     }
 
     containers.nodes[stepKey] = current;
@@ -384,8 +478,8 @@ function handleSetVisualEdge(
 
     const path: WorkflowDraftPath = next.PathsByID[pathKey];
     const current: WorkflowVisualEdgeRow = { ...(containers.edges[pathKey] ?? {}) };
-    if (typeof input.Routing === 'string') {
-        current.Routing = input.Routing as DiagramEdge['Routing'];
+    if (input.Routing !== undefined) {
+        current.Routing = assertEnumValue(input.Routing, WORKFLOW_VISUAL_EDGE_ROUTINGS, WORKFLOW_VISUAL_EDGE_ROUTING_SET, 'Routing');
     }
     if (input.Waypoints !== undefined) {
         if (!Array.isArray(input.Waypoints)) throw new Error('Waypoints must be an array of points.');
@@ -393,8 +487,13 @@ function handleSetVisualEdge(
         current.Waypoints = pts;
         path.PathPoints = JSON.stringify(pts);
     }
-    if (input.LabelPlacement === 'start' || input.LabelPlacement === 'center' || input.LabelPlacement === 'end') {
-        current.LabelPlacement = input.LabelPlacement;
+    if (input.LabelPlacement !== undefined) {
+        current.LabelPlacement = assertEnumValue(
+            input.LabelPlacement,
+            WORKFLOW_VISUAL_LABEL_PLACEMENTS,
+            WORKFLOW_VISUAL_LABEL_PLACEMENT_SET,
+            'LabelPlacement',
+        );
     }
 
     containers.edges[pathKey] = current;
@@ -412,7 +511,7 @@ function handleUpsertVisualGroup(
 ): ArtifactToolResult {
     const groupId = assertSafeKey(input.GroupID, 'GroupID', true);
     if (!isObjectRecord(input.Group)) throw new Error('Group object is required.');
-    const kind = input.Group.Kind === 'swimlane' ? 'swimlane' : 'group';
+    const kind = assertEnumValue(input.Group.Kind, WORKFLOW_VISUAL_GROUP_KINDS, WORKFLOW_VISUAL_GROUP_KIND_SET, 'Group.Kind');
     const label = typeof input.Group.Label === 'string' && input.Group.Label.trim() ? input.Group.Label.trim() : '';
     if (!label) throw new Error('Group.Label must be a non-empty string.');
     const position = parseFinitePoint(input.Group.Position, 'Group.Position');
@@ -429,12 +528,12 @@ function handleUpsertVisualGroup(
         }
     }
     const orientation =
-        input.Group.Orientation === 'horizontal' || input.Group.Orientation === 'vertical'
-            ? input.Group.Orientation
+        input.Group.Orientation !== undefined
+            ? assertEnumValue(input.Group.Orientation, WORKFLOW_VISUAL_GROUP_ORIENTATIONS, WORKFLOW_VISUAL_GROUP_ORIENTATION_SET, 'Group.Orientation')
             : undefined;
     const accentToken =
-        typeof input.Group.AccentToken === 'string' && input.Group.AccentToken.trim()
-            ? input.Group.AccentToken.trim()
+        input.Group.AccentToken !== undefined
+            ? assertValidAccentToken(input.Group.AccentToken, 'Group.AccentToken')
             : undefined;
 
     containers.groups[groupId] = {
@@ -484,8 +583,12 @@ function handleUpsertVisualAnnotation(
 ): ArtifactToolResult {
     const annId = assertSafeKey(input.AnnotationID, 'AnnotationID', true);
     if (!isObjectRecord(input.Annotation)) throw new Error('Annotation object is required.');
-    const kind =
-        input.Annotation.Kind === 'callout' || input.Annotation.Kind === 'label' ? input.Annotation.Kind : 'sticky';
+    const kind = assertEnumValue(
+        input.Annotation.Kind,
+        WORKFLOW_VISUAL_ANNOTATION_KINDS,
+        WORKFLOW_VISUAL_ANNOTATION_KIND_SET,
+        'Annotation.Kind',
+    );
     const text = typeof input.Annotation.Text === 'string' ? input.Annotation.Text.trim() : '';
     if (!text) throw new Error('Annotation.Text must be a non-empty string.');
     const position = parseFinitePoint(input.Annotation.Position, 'Annotation.Position');
@@ -542,7 +645,10 @@ function handleLayoutWorkflow(
     containers: ReturnType<typeof ensureVisualContainers>,
     input: ArtifactToolArgs
 ): ArtifactToolResult {
-    const direction: 'TB' | 'LR' = input.Direction === 'LR' ? 'LR' : input.Direction === 'TB' ? 'TB' : containers.settings.Direction ?? 'TB';
+    const direction: 'TB' | 'LR' =
+        input.Direction !== undefined
+            ? assertEnumValue(input.Direction, WORKFLOW_VISUAL_DIRECTIONS, WORKFLOW_VISUAL_DIRECTION_SET, 'Direction')
+            : containers.settings.Direction ?? 'TB';
     const projected = ProjectWorkflowDraftToDiagram(next);
     const laidOut = AutoLayoutDiagramDocument(projected, {
         Direction: direction === 'LR' ? 'horizontal' : 'vertical',
@@ -594,16 +700,18 @@ function handleApplyWorkflowTheme(
     input: ArtifactToolArgs
 ): ArtifactToolResult {
     const appearance =
-        input.Appearance === 'light' || input.Appearance === 'dark' || input.Appearance === 'system'
-            ? input.Appearance
+        input.Appearance !== undefined
+            ? assertEnumValue(input.Appearance, WORKFLOW_VISUAL_APPEARANCES, WORKFLOW_VISUAL_APPEARANCE_SET, 'Appearance')
             : 'system';
+    const brandKitId = input.BrandKitID !== undefined ? assertSafeKey(input.BrandKitID, 'BrandKitID') : undefined;
+    const brandKitVersionId =
+        input.BrandKitVersionID !== undefined ? assertSafeKey(input.BrandKitVersionID, 'BrandKitVersionID') : undefined;
+    const presetId = input.PresetID !== undefined ? assertSafeKey(input.PresetID, 'PresetID') : undefined;
     const theme: DiagramThemeBinding = {
         Appearance: appearance,
-        ...(typeof input.BrandKitID === 'string' && input.BrandKitID.trim() ? { BrandKitID: input.BrandKitID.trim() } : {}),
-        ...(typeof input.BrandKitVersionID === 'string' && input.BrandKitVersionID.trim()
-            ? { BrandKitVersionID: input.BrandKitVersionID.trim() }
-            : {}),
-        ...(typeof input.PresetID === 'string' && input.PresetID.trim() ? { PresetID: input.PresetID.trim() } : {}),
+        ...(brandKitId ? { BrandKitID: brandKitId } : {}),
+        ...(brandKitVersionId ? { BrandKitVersionID: brandKitVersionId } : {}),
+        ...(presetId ? { PresetID: presetId } : {}),
     };
     containers.settings.Theme = theme;
     next.Revision += 1;
@@ -620,20 +728,47 @@ function handleImportFlowchart(
 ): ArtifactToolResult {
     const source = typeof input.Source === 'string' ? input.Source : '';
     if (!source.trim()) throw new Error('Source payload is required for import_flowchart.');
-    const encoding = input.SourceEncoding === 'base64' ? 'base64' : 'utf8';
+    const encoding =
+        input.SourceEncoding !== undefined
+            ? assertEnumValue(input.SourceEncoding, WORKFLOW_VISUAL_SOURCE_ENCODINGS, WORKFLOW_VISUAL_SOURCE_ENCODING_SET, 'SourceEncoding')
+            : 'utf8';
     const archive = CreateDiagramArchiveAdapter();
     const payload: string | Uint8Array = encoding === 'base64' ? archive.DecodeBase64(source) : source;
-    const format = typeof input.Format === 'string' ? (input.Format as DiagramFormatId) : undefined;
+    const format: DiagramFormatId | undefined =
+        input.Format !== undefined
+            ? assertEnumValue(input.Format, WORKFLOW_VISUAL_IMPORT_FORMATS, WORKFLOW_VISUAL_IMPORT_FORMAT_SET, 'Format')
+            : undefined;
     const fileName = typeof input.FileName === 'string' ? input.FileName : undefined;
 
     const imported = ImportDiagram(payload, { Format: format, FileName: fileName, Archive: archive });
     const importedDoc = imported.Document;
 
+    const usedIds = new Set<string>([
+        WORKFLOW_PAGE_ID,
+        WORKFLOW_LAYER_ID,
+        ...Object.keys(next.StepsByID),
+        ...Object.keys(next.PathsByID),
+        ...Object.keys(containers.groups),
+        ...Object.keys(containers.annotations),
+    ]);
+    const allocUniqueSlug = (raw: string, fallback: string): string => {
+        const base = toSafeSlug(raw, fallback);
+        if (!usedIds.has(base)) {
+            usedIds.add(base);
+            return base;
+        }
+        let n = 2;
+        while (usedIds.has(`${base}-${n}`)) n++;
+        const unique = `${base}-${n}`;
+        usedIds.add(unique);
+        return unique;
+    };
+
     // Import visual groups & annotations into the workflow overlay; emit candidate unbound step/path proposals
     // without synthesizing executable expressions, actions, prompts, or live bindings (§5.3).
     const importedGroups: string[] = [];
     for (const group of importedDoc.Groups) {
-        const slug = toSafeSlug(group.ID, 'group');
+        const slug = allocUniqueSlug(group.ID, 'group');
         containers.groups[slug] = {
             ID: slug,
             Kind: group.Kind === 'swimlane' ? 'swimlane' : 'group',
@@ -647,7 +782,7 @@ function handleImportFlowchart(
 
     const importedAnnotations: string[] = [];
     for (const ann of importedDoc.Annotations ?? []) {
-        const slug = toSafeSlug(ann.ID, 'note');
+        const slug = allocUniqueSlug(ann.ID, 'note');
         containers.annotations[slug] = {
             ID: slug,
             Kind: ann.Kind,
@@ -725,6 +860,14 @@ export function ProjectWorkflowDraftToDiagram(draft: WorkflowDraftWithVisuals): 
     const visualEdges = draft.VisualEdgesByID ?? {};
     const visualGroups = draft.VisualGroupsByID ?? {};
     const visualAnnotations = draft.VisualAnnotationsByID ?? {};
+    const resolvedTheme = ResolveDiagramExportTheme({
+        Appearance: draft.VisualSettings?.Theme?.Appearance ?? 'light',
+        ThemeBinding: draft.VisualSettings?.Theme,
+    });
+    const resolveAccent = (token: string | undefined, label: string): string | undefined => {
+        if (!token) return undefined;
+        return ResolveConcreteColor(token, resolvedTheme.Appearance, resolvedTheme.CssTokens, resolvedTheme.Surface, label);
+    };
 
     const stepEntries = Object.entries(draft.StepsByID).sort(([a], [b]) => a.localeCompare(b));
     const nodes: DiagramNode[] = stepEntries.map(([stepId, step], idx) => {
@@ -734,6 +877,7 @@ export function ProjectWorkflowDraftToDiagram(draft: WorkflowDraftWithVisuals): 
         const width = visual?.Size?.Width ?? step.Width ?? DEFAULT_STEP_WIDTH;
         const height = visual?.Size?.Height ?? step.Height ?? DEFAULT_STEP_HEIGHT;
         const groupId = visual?.GroupID && Object.hasOwn(visualGroups, visual.GroupID) ? visual.GroupID : undefined;
+        const accentColor = resolveAccent(visual?.AccentToken, `VisualNodesByID.${stepId}.AccentToken`);
         return {
             ID: stepId,
             Kind: mapStepToShape(step, visual),
@@ -747,7 +891,7 @@ export function ProjectWorkflowDraftToDiagram(draft: WorkflowDraftWithVisuals): 
             ],
             ...(groupId ? { GroupID: groupId } : {}),
             ...(visual?.Collapsed !== undefined ? { Collapsed: visual.Collapsed } : {}),
-            ...(visual?.AccentToken ? { AccentColor: visual.AccentToken } : {}),
+            ...(accentColor ? { AccentColor: accentColor } : {}),
             PageID: WORKFLOW_PAGE_ID,
             LayerID: WORKFLOW_LAYER_ID,
         };
@@ -778,18 +922,21 @@ export function ProjectWorkflowDraftToDiagram(draft: WorkflowDraftWithVisuals): 
 
     const groups: DiagramGroup[] = Object.values(visualGroups)
         .sort((a, b) => a.ID.localeCompare(b.ID))
-        .map((g) => ({
-            ID: g.ID,
-            Kind: g.Kind,
-            Label: g.Label,
-            Position: g.Position,
-            Size: g.Size,
-            ...(g.ParentGroupID && Object.hasOwn(visualGroups, g.ParentGroupID) ? { ParentGroupID: g.ParentGroupID } : {}),
-            ...(g.Orientation ? { Orientation: g.Orientation } : {}),
-            ...(g.AccentToken ? { AccentColor: g.AccentToken } : {}),
-            PageID: WORKFLOW_PAGE_ID,
-            LayerID: WORKFLOW_LAYER_ID,
-        }));
+        .map((g) => {
+            const accentColor = resolveAccent(g.AccentToken, `VisualGroupsByID.${g.ID}.AccentToken`);
+            return {
+                ID: g.ID,
+                Kind: g.Kind,
+                Label: g.Label,
+                Position: g.Position,
+                Size: g.Size,
+                ...(g.ParentGroupID && Object.hasOwn(visualGroups, g.ParentGroupID) ? { ParentGroupID: g.ParentGroupID } : {}),
+                ...(g.Orientation ? { Orientation: g.Orientation } : {}),
+                ...(accentColor ? { AccentColor: accentColor } : {}),
+                PageID: WORKFLOW_PAGE_ID,
+                LayerID: WORKFLOW_LAYER_ID,
+            };
+        });
 
     const annotations: DiagramAnnotation[] = Object.values(visualAnnotations)
         .sort((a, b) => a.ID.localeCompare(b.ID))

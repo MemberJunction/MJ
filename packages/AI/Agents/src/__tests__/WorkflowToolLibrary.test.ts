@@ -3,7 +3,12 @@ import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { ArtifactToolManager } from '../ArtifactToolManager';
 import { RegisterWorkflowToolRuntimeHost, WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
-import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../artifact-tools/workflow-visual-tools';
+import {
+    AGENT_MANAGER_METADATA_ID,
+    WORKFLOW_VISUAL_EDGE_ROUTINGS,
+    WORKFLOW_VISUAL_SHAPE_KINDS,
+    type WorkflowDraftWithVisuals,
+} from '../artifact-tools/workflow-visual-tools';
 import { ExtractAgentTargetLocation, SetArtifactLiveContentReaderHook } from '../artifact-presence-locator';
 import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 
@@ -238,5 +243,142 @@ describe('WorkflowToolLibrary', () => {
             ContextUser: context.contextUser,
             ArtifactID: 'icf',
         });
+    });
+
+    it('publishes real Diagram shape/routing enums and rejects invalid Shape, Routing, LabelPlacement, AccentToken, and visual enum values (F-1)', async () => {
+        const defs = library.GetToolList();
+        const geomSchema = defs.find((d) => d.name === 'set_visual_geometry')?.inputSchema as {
+            properties?: { Shape?: { enum?: string[] } };
+        };
+        const edgeSchema = defs.find((d) => d.name === 'set_visual_edge')?.inputSchema as {
+            properties?: { Routing?: { enum?: string[] }; LabelPlacement?: { enum?: string[] } };
+        };
+        expect(geomSchema.properties?.Shape?.enum).toEqual([...WORKFLOW_VISUAL_SHAPE_KINDS]);
+        expect(geomSchema.properties?.Shape?.enum).toContain('decision');
+        expect(geomSchema.properties?.Shape?.enum).not.toContain('rectangle');
+        expect(geomSchema.properties?.Shape?.enum).not.toContain('diamond');
+        expect(geomSchema.properties?.Shape?.enum).not.toContain('page-reference');
+        expect(geomSchema.properties?.Shape?.enum).not.toContain('card');
+        expect(edgeSchema.properties?.Routing?.enum).toEqual([...WORKFLOW_VISUAL_EDGE_ROUTINGS]);
+        expect(edgeSchema.properties?.Routing?.enum).toEqual(['orthogonal', 'curved', 'straight']);
+        expect(edgeSchema.properties?.LabelPlacement?.enum).toEqual(['start', 'center', 'end']);
+
+        const addedA = await library.InvokeTool('add_step', add, content, context);
+        expect(addedA.success).toBe(true);
+        const draft1 = (addedA.data as { updatedContent: string }).updatedContent;
+        const addedB = await library.InvokeTool(
+            'add_step',
+            { StepID: 'judge', ExpectedRevision: 1, Step: { Name: 'Judge', StartingStep: false, StepType: 'Human' } },
+            draft1,
+            context,
+        );
+        expect(addedB.success).toBe(true);
+        const draft2 = (addedB.data as { updatedContent: string }).updatedContent;
+        const connected = await library.InvokeTool(
+            'connect_steps',
+            {
+                PathID: 'p-roast-judge',
+                ExpectedRevision: 2,
+                Path: { OriginStepID: 'roast', DestinationStepID: 'judge', Priority: 1 },
+            },
+            draft2,
+            context,
+        );
+        expect(connected.success).toBe(true);
+        const draft3 = (connected.data as { updatedContent: string }).updatedContent;
+
+        // Invalid Shape values must be refused
+        for (const badShape of ['rectangle', 'diamond', 'page-reference', 'card', '']) {
+            const res = await library.InvokeTool(
+                'set_visual_geometry',
+                { ExpectedRevision: 3, StepID: 'roast', Shape: badShape },
+                draft3,
+                context,
+            );
+            expect(res.success, `Shape "${badShape}" must fail`).toBe(false);
+        }
+
+        // Invalid AccentToken values must be refused (including unresolved custom CSS vars & currentColor)
+        for (const badToken of ['not a color', 'javascript:alert(1)', '--mj-brand-primary', 'var(--unknown-token)', 'currentColor', '']) {
+            const res = await library.InvokeTool(
+                'set_visual_geometry',
+                { ExpectedRevision: 3, StepID: 'roast', AccentToken: badToken },
+                draft3,
+                context,
+            );
+            expect(res.success, `AccentToken "${badToken}" must fail`).toBe(false);
+        }
+
+        // Invalid Routing & LabelPlacement values must be refused
+        for (const badRouting of ['zigzag', 'bezier', 'step', '']) {
+            const res = await library.InvokeTool(
+                'set_visual_edge',
+                { ExpectedRevision: 3, PathID: 'p-roast-judge', Routing: badRouting },
+                draft3,
+                context,
+            );
+            expect(res.success, `Routing "${badRouting}" must fail`).toBe(false);
+        }
+        const badLabelPlacement = await library.InvokeTool(
+            'set_visual_edge',
+            { ExpectedRevision: 3, PathID: 'p-roast-judge', LabelPlacement: 'diagonal' },
+            draft3,
+            context,
+        );
+        expect(badLabelPlacement.success).toBe(false);
+
+        // Invalid group kind / orientation / accentToken / annotation kind / direction / appearance must be refused
+        const badGroupKind = await library.InvokeTool(
+            'upsert_visual_group',
+            {
+                ExpectedRevision: 3,
+                GroupID: 'phase-1',
+                Group: { Kind: 'box', Label: 'Phase', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 120 } },
+            },
+            draft3,
+            context,
+        );
+        expect(badGroupKind.success).toBe(false);
+
+        const badGroupColor = await library.InvokeTool(
+            'upsert_visual_group',
+            {
+                ExpectedRevision: 3,
+                GroupID: 'phase-1',
+                Group: {
+                    Kind: 'group',
+                    Label: 'Phase',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 200, Height: 120 },
+                    AccentToken: 'url(https://evil.example/x)',
+                },
+            },
+            draft3,
+            context,
+        );
+        expect(badGroupColor.success).toBe(false);
+
+        const badAnnKind = await library.InvokeTool(
+            'upsert_visual_annotation',
+            {
+                ExpectedRevision: 3,
+                AnnotationID: 'note-1',
+                Annotation: { Kind: 'tooltip', Text: 'Note', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 60 } },
+            },
+            draft3,
+            context,
+        );
+        expect(badAnnKind.success).toBe(false);
+
+        const badDir = await library.InvokeTool('layout_workflow', { ExpectedRevision: 3, Direction: 'RL' }, draft3, context);
+        expect(badDir.success).toBe(false);
+
+        const badAppearance = await library.InvokeTool(
+            'apply_workflow_theme',
+            { ExpectedRevision: 3, Appearance: 'neon' },
+            draft3,
+            context,
+        );
+        expect(badAppearance.success).toBe(false);
     });
 });

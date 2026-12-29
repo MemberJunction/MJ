@@ -5,13 +5,26 @@
  */
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID } from '@memberjunction/global';
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine, type MJArtifactTypeEntity } from '@memberjunction/core-entities';
+import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import {
+    ArtifactMetadataEngine,
+    type MJArtifactTypeEntity,
+    type MJConversationDetailEntity,
+    type MJConversationEntity,
+} from '@memberjunction/core-entities';
+import {
+    DeleteStoredArtifactSuggestions,
+    GetStoredArtifactSuggestions,
+    SetStoredArtifactSuggestions,
+    type ArtifactSuggestionRecord,
+} from './artifact-comment-suggestion-helper';
 import {
     BaseArtifactToolLibrary,
+    ValidateJsonAgainstSchemaSubset,
     type ArtifactToolArgs,
     type ArtifactToolDefinition,
     type ArtifactToolExecutionContext,
+    type JsonSchemaSubset,
 } from '@memberjunction/ai-core-plus';
 import {
     DIAGRAM_SCHEMA_VERSION,
@@ -265,7 +278,7 @@ export function BuildInitialDiagramArtifactContent(
     return { content: SerializeDiagramJson(emptyDiagram, false), mimeType: DIAGRAM_MIME_TYPE };
 }
 
-/** Pre-validates tool definition and authorization for a single governed invocation (§4.1, §4.3). */
+/** Pre-validates tool definition, input schema, and authorization for a single governed invocation (§4.1, §4.3). */
 export function PrevalidateGovernedToolInvocation(params: {
     Library: BaseArtifactToolLibrary;
     ToolName: string;
@@ -273,6 +286,7 @@ export function PrevalidateGovernedToolInvocation(params: {
     Permissions?: { CanRead: boolean; CanEdit: boolean };
     Context?: ArtifactToolExecutionContext;
     Mode: 'inspect' | 'mutate' | 'session';
+    Input?: ArtifactToolArgs;
 }): { Allowed: boolean; Definition?: ArtifactToolDefinition; ErrorMessage?: string } {
     const resolvedDef = ResolveValidatedToolDefinition(params.Library, params.ToolName);
     if (!resolvedDef.Definition) {
@@ -290,9 +304,23 @@ export function PrevalidateGovernedToolInvocation(params: {
         Context: params.Context,
         Mode: params.Mode,
     });
-    return auth.Allowed
-        ? { Allowed: true, Definition: resolvedDef.Definition }
-        : { Allowed: false, ErrorMessage: auth.ErrorMessage };
+    if (!auth.Allowed) {
+        return { Allowed: false, ErrorMessage: auth.ErrorMessage };
+    }
+    if (params.Input !== undefined && resolvedDef.Definition.inputSchema) {
+        const schemaErrors = ValidateJsonAgainstSchemaSubset(
+            params.Input,
+            resolvedDef.Definition.inputSchema as JsonSchemaSubset,
+            '$',
+        );
+        if (schemaErrors.length > 0) {
+            return {
+                Allowed: false,
+                ErrorMessage: `Invalid parameters for tool '${params.ToolName}': ${schemaErrors.join('; ')}`,
+            };
+        }
+    }
+    return { Allowed: true, Definition: resolvedDef.Definition };
 }
 
 /** Validates post-execution persistent mutations returned by a tool call (§4.1). */
@@ -309,12 +337,7 @@ export function ValidatePostExecutionToolMutation(params: {
     if (params.Definition && !params.Definition.Mutates) {
         return `Read-only tool '${params.ToolName}' attempted to return a persistent mutation and was blocked.`;
     }
-    if (
-        params.HasConfigPatchMutation &&
-        params.Permissions &&
-        !params.Permissions.CanEdit &&
-        params.Definition?.Permission !== 'propose'
-    ) {
+    if (params.HasConfigPatchMutation && params.Permissions && !params.Permissions.CanEdit) {
         return 'Permission denied: user does not have edit access to modify artifact configuration';
     }
     return null;
@@ -390,18 +413,70 @@ export function ValidateFinalGovernedMutationPermissions(params: {
         return `Permission denied: user lacks Edit access to modify content of artifact '${params.ArtifactId}'.`;
     }
     if (params.HasConfigurationPatch && !params.CanEdit) {
-        const allAllowed =
-            params.Definitions.length > 0 &&
-            params.Definitions.every(
-                (def) =>
-                    def.Permission === 'propose' ||
-                    def.Permission === 'comment' ||
-                    def.Permission === 'resolve-thread' ||
-                    def.Permission === 'read',
-            );
-        if (!allAllowed) {
-            return `Permission denied: user lacks Edit access to update configuration of artifact '${params.ArtifactId}'.`;
-        }
+        return `Permission denied: user lacks Edit access to update configuration of artifact '${params.ArtifactId}'.`;
     }
     return null;
+}
+
+/** Point-in-time snapshot of an artifact's in-process suggestion cache used for persistence rollback. */
+export interface ArtifactSuggestionStoreSnapshot {
+    Key: string;
+    Suggestions: ArtifactSuggestionRecord[];
+}
+
+/** Captures the current in-process suggestion store entry for `artifactId` so failed persistence can roll it back. */
+export function SnapshotStoredArtifactSuggestionsForArtifact(
+    artifactId: string | undefined,
+): ArtifactSuggestionStoreSnapshot | null {
+    const trimmed = artifactId?.trim();
+    if (!trimmed) return null;
+    const key = `artifact:${NormalizeUUID(trimmed)}`;
+    return { Key: key, Suggestions: GetStoredArtifactSuggestions(key) };
+}
+
+/** Restores or deletes the in-process suggestion store entry captured before a failed persistence attempt. */
+export function RestoreStoredArtifactSuggestions(snapshot: ArtifactSuggestionStoreSnapshot | null): void {
+    if (!snapshot) return;
+    if (snapshot.Suggestions.length === 0) {
+        DeleteStoredArtifactSuggestions(snapshot.Key);
+        return;
+    }
+    SetStoredArtifactSuggestions(snapshot.Key, snapshot.Suggestions);
+}
+
+/** Deletes newly created anchored comment threads/replies when a multi-step governed mutation rolls back. */
+export async function RollbackAppliedCommentOps(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    appliedComments: ReadonlyArray<{ kind: 'thread' | 'reply'; threadId?: string; commentId?: string }>,
+): Promise<void> {
+    for (let i = appliedComments.length - 1; i >= 0; i--) {
+        const entry = appliedComments[i];
+        try {
+            if (entry.commentId && IsValidUUID(entry.commentId)) {
+                const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+                    'MJ: Conversation Details',
+                    contextUser,
+                );
+                if (detail && (await detail.Load(entry.commentId))) {
+                    await detail.Delete();
+                }
+            }
+            if (entry.kind === 'thread' && entry.threadId && IsValidUUID(entry.threadId)) {
+                const conv = await provider.GetEntityObject<MJConversationEntity>(
+                    'MJ: Conversations',
+                    contextUser,
+                );
+                if (conv && (await conv.Load(entry.threadId))) {
+                    await conv.Delete();
+                }
+            }
+        } catch (rollbackErr) {
+            LogError(
+                `GovernedArtifactService: comment rollback error: ${
+                    rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+                }`,
+            );
+        }
+    }
 }

@@ -408,12 +408,16 @@ export function AuthorizeArtifactToolInvocation(params: {
                 }
                 break;
             case 'propose':
-                if (leafLower === 'workflow') {
-                    if (!Permissions.CanEdit) {
-                        return { Allowed: false, ErrorMessage: 'Permission denied: workflow proposals require edit access.' };
-                    }
-                } else if (!Permissions.CanRead) {
-                    return { Allowed: false, ErrorMessage: 'Permission denied: user does not have read access to propose suggestions.' };
+                // Version-saving artifact tool routes persist via MJ: Artifact Versions (which requires CanEdit);
+                // comment-only reviewers must use the separate server proposal operation (§4.1).
+                if (!Permissions.CanEdit) {
+                    return {
+                        Allowed: false,
+                        ErrorMessage:
+                            leafLower === 'workflow'
+                                ? 'Permission denied: workflow proposals require edit access.'
+                                : 'Permission denied: user does not have edit access to propose suggestions on this artifact.',
+                    };
                 }
                 break;
             case 'create-draft':
