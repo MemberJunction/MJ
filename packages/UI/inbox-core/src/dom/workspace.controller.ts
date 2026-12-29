@@ -158,6 +158,16 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import { InboxPaneSplitters } from './pane-splitter.js';
+import type {
+  RelatedContextConfirmRequest,
+  RelatedContextConfirmResult,
+  RelatedContextDismissRequest,
+  RelatedContextDismissResult,
+} from '@memberjunction/record-preview-core';
+import {
+  InboxRelatedContextBridge,
+  type InboxRelatedContextLoadResult,
+} from './inbox-related-context.bridge.js';
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
@@ -294,6 +304,21 @@ export interface InboxWorkspaceControllerCallbacks {
     plugin: InboxChannelTypeModel,
   ) => Promise<{ Success: boolean; Plugin?: InboxChannelTypeModel; ErrorMessage?: string } | void> | void;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
+  /** Load Decision-Model Related Context items (`Graph.GetRelatedContext`) for the active thread. */
+  OnLoadRelatedContext?: (
+    threadID: string,
+    options?: { BypassCache?: boolean },
+  ) => Promise<InboxRelatedContextLoadResult>;
+  /** Confirm a Related Context item (`Graph.ConfirmRelatedContext`) and lock its edge type/weight. */
+  OnConfirmRelatedContext?: (
+    threadID: string,
+    request: RelatedContextConfirmRequest,
+  ) => Promise<RelatedContextConfirmResult>;
+  /** Dismiss a Related Context suggestion (`Graph.DismissRelatedContext`) so it stays suppressed. */
+  OnDismissRelatedContext?: (
+    threadID: string,
+    request: RelatedContextDismissRequest,
+  ) => Promise<RelatedContextDismissResult>;
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
   OnConfirmSenderCandidate?: (
@@ -426,6 +451,8 @@ export class MJInboxWorkspaceController {
   private inspectorPaneEl: HTMLElement | null = null;
   private inlineThreadSlotEl: HTMLElement | null = null;
   private rightRailSlotEl: HTMLElement | null = null;
+  private relatedContextSlotEl: HTMLElement | null = null;
+  private relatedContextBridge: InboxRelatedContextBridge | null = null;
   private toastRegionEl: HTMLElement | null = null;
 
   constructor(options: InboxWorkspaceControllerOptions) {
@@ -529,6 +556,13 @@ export class MJInboxWorkspaceController {
 
   public UpdateCallbacks(nextCallbacks: InboxWorkspaceControllerCallbacks): void {
     this.callbacks = nextCallbacks;
+    this.relatedContextBridge?.UpdateCallbacks({
+      OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
+      OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
+      OnResolveHovercard: this.callbacks.OnResolveHovercard,
+      OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
+    });
     this.syncView(false);
   }
 
@@ -693,6 +727,7 @@ export class MJInboxWorkspaceController {
   public InvalidatePreviewCache(recordKey?: string): void {
     this.revocationEpoch++;
     this.threadDetailCtrl?.InvalidatePreviewCache(recordKey);
+    this.relatedContextBridge?.Invalidate(recordKey);
   }
 
   public OpenAttachmentPreview(
@@ -796,6 +831,7 @@ export class MJInboxWorkspaceController {
     this.rulesCtrl?.Destroy();
     this.viewsModalCtrl?.Destroy();
     this.contextMenuCtrl?.Destroy();
+    this.relatedContextBridge?.Destroy();
     this.threadListCtrl = null;
     this.threadDetailCtrl = null;
     this.composerCtrl = null;
@@ -806,6 +842,8 @@ export class MJInboxWorkspaceController {
     this.rulesCtrl = null;
     this.viewsModalCtrl = null;
     this.contextMenuCtrl = null;
+    this.relatedContextBridge = null;
+    this.relatedContextSlotEl = null;
   }
 
   /**
@@ -997,6 +1035,20 @@ export class MJInboxWorkspaceController {
     this.inspectorPaneEl = inspector;
     const records = CreateEl(doc, 'div');
     inspector.appendChild(records);
+    const relatedContextSlot = CreateEl(doc, 'div', 'mj-inbox-related-context-slot');
+    relatedContextSlot.dataset['testid'] = 'inbox-related-context-slot';
+    relatedContextSlot.hidden = true;
+    inspector.appendChild(relatedContextSlot);
+    this.relatedContextSlotEl = relatedContextSlot;
+    this.relatedContextBridge?.Destroy();
+    this.relatedContextBridge = new InboxRelatedContextBridge();
+    this.relatedContextBridge.Mount(relatedContextSlot, {
+      OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
+      OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
+      OnResolveHovercard: this.callbacks.OnResolveHovercard,
+      OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
+    });
     const detailHost = CreateEl(doc, 'div');
     this.threadDetailCtrl = new MJInboxThreadDetailController({
       InspectorHost: records,
@@ -1345,6 +1397,11 @@ export class MJInboxWorkspaceController {
         ClearEl(this.inlineThreadSlotEl);
       }
     }
+
+    this.relatedContextBridge?.Sync(
+      selectedThread?.ID ?? null,
+      Boolean(this.layoutPrefs.InspectorCollapsed),
+    );
 
     const requireExternalConfirm = this.resolveRequireExternalConfirmation();
     const undoSendDelaySeconds = this.layoutPrefs.UndoSendDelaySeconds ?? 0;
