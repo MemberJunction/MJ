@@ -34,10 +34,17 @@ const entityInfo = new EntityInfo({
         { ID: 'f-id', Sequence: 1, Name: 'ID', Entity: ENTITY, Type: 'uniqueidentifier', IsPrimaryKey: true },
         { ID: 'f-name', Sequence: 2, Name: 'Name', Entity: ENTITY, Type: 'nvarchar', AllowUpdateAPI: true },
         {
-            ID: 'f-values', Sequence: 3, Name: 'Values', Entity: ENTITY, Type: 'nvarchar', AllowUpdateAPI: true,
+            ID: 'f-values', Sequence: 3, Name: 'Values', CodeName: 'Values_', Entity: ENTITY, Type: 'nvarchar', AllowUpdateAPI: true,
             Encrypt: true, EncryptionKeyID: 'key-1', AllowDecryptInAPI: true, SendEncryptedValue: true,
         },
     ],
+});
+
+/** An entity that extends `MJ: Credentials` and holds only its own key, so `Values` is inherited. */
+const CHILD = 'Vendor Credentials';
+const childInfo = new EntityInfo({
+    ID: 'e-vendor-credentials', ParentID: 'e-credentials', Name: CHILD, SchemaName: 'dbo', BaseTable: 'VendorCredential', BaseView: 'vwVendorCredentials', Permissions: [],
+    Fields: [{ ID: 'f-child-id', Sequence: 1, Name: 'ID', Entity: CHILD, Type: 'uniqueidentifier', IsPrimaryKey: true }],
 });
 
 const user = new UserInfo(undefined, { ID: 'u-1', Name: 'Owner', Email: 'owner@example.com', Type: 'Owner' });
@@ -50,10 +57,10 @@ function buildProvider(entity: FakeEntity) {
         'MJ: List Details': [{ ID: 'ld-1', RecordID: CREDENTIAL_ID, Sequence: 1, Status: 'Active', AdditionalData: null }],
     };
     return {
-        Entities: [entityInfo],
+        Entities: [entityInfo, childInfo],
         CurrentUser: user,
-        EntityByName: (name: string) => (name === ENTITY ? entityInfo : undefined),
-        EntityByID: () => entityInfo,
+        EntityByName: (name: string) => [entityInfo, childInfo].find((e) => e.Name === name),
+        EntityByID: (id: string) => (id === childInfo.ID ? childInfo : entityInfo),
         GetEntityObject: async () => entity,
         RunView: async (params: RunViewParams) => {
             const results = rows[params.EntityName ?? ''] ?? [];
@@ -120,5 +127,17 @@ describe('record actions mask encrypted fields the API may not decrypt', () => {
         const updated = await outputOf(new UpdateRecordAction(), { ...byKey, Fields: { Values: 'new', Name: 'Renamed' } }, 'UpdatedFields');
         expect(updated).toEqual({ Values: { newValue: 'new' }, Name: { oldValue: 'Prod Key', newValue: 'Renamed' } });
         expect(entity.values.Values).toBe('new');
+    });
+
+    // The value sent equals the stored one: reporting NO_CHANGES would confirm a guess.
+    it.each([
+        ['an inherited field', CHILD, 'Values'],
+        ['the field by its CodeName', ENTITY, 'Values_'],
+    ])('Update Record neither echoes nor compares %s', async (_case, entityName, fieldName) => {
+        entity = new FakeEntity(['ID', 'Name', fieldName], { ID: CREDENTIAL_ID, Name: 'Prod Key', [fieldName]: 'guess' });
+        provider = buildProvider(entity);
+        Metadata.Provider = provider as unknown as IMetadataProvider;
+        const inputs = { EntityName: entityName, PrimaryKey: { ID: CREDENTIAL_ID }, Fields: { [fieldName]: 'guess' } };
+        expect(await outputOf(new UpdateRecordAction(), inputs, 'UpdatedFields')).toEqual({ [fieldName]: { newValue: 'guess' } });
     });
 });
