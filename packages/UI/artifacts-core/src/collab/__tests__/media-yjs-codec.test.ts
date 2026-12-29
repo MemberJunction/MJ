@@ -12,6 +12,7 @@ import {
   GenerateOrderKeySequence,
   HasYDocStructuredContent,
   HydrateYDocFromRoomResetPayload,
+  MAX_MEDIA_SUGGESTION_ID_LENGTH,
   MEDIA_YJS_MAP_NAMES,
   MEDIA_YJS_MAX_BYTES,
   ReadEffectiveContentFromYDoc,
@@ -781,6 +782,433 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
       }
     } finally {
       doc.destroy();
+    }
+  });
+
+  it('rejects Y.Text attributes (binary, base64, HTML, scalar) on narration lines and root content, Y.Array _map entries, and Y.XmlText, and allows attribute-removal recovery (F-1)', () => {
+    const base = makeAudioFixture();
+
+    const makeBaseDoc = (): Y.Doc => {
+      const doc = new Y.Doc();
+      expect(WriteMediaProjectToYDoc(doc, base)).toBe(true);
+      return doc;
+    };
+
+    // 1. Narration line Y.Text attributes: binary (200 KB & 500 KB), base64, HTML/SVG, and scalar
+    const narrationPayloads: Array<{ Label: string; AttrKey: string; Value: unknown }> = [
+      { Label: 'binary 200 KB Uint8Array', AttrKey: 'bin', Value: new Uint8Array(200_000) },
+      { Label: 'binary 500 KB Uint8Array', AttrKey: 'x', Value: new Uint8Array(500_000) },
+      { Label: 'base64 data URI', AttrKey: 'img', Value: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==' },
+      { Label: 'HTML/SVG script', AttrKey: 'markup', Value: '<svg><script>alert(1)</script></svg>' },
+      { Label: 'scalar metadata', AttrKey: 'note', Value: 'hidden-attr' },
+    ];
+
+    for (const payload of narrationPayloads) {
+      const doc = makeBaseDoc();
+      const roundTripDoc = new Y.Doc();
+      try {
+        const yLine = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+        yLine.setAttribute(payload.AttrKey, payload.Value);
+
+        const directCheck = ValidateMediaYDocState(doc);
+        expect(directCheck.Valid, `direct narration attr (${payload.Label}) must fail`).toBe(false);
+        expect(directCheck.Errors.some((e) => e.includes(payload.AttrKey))).toBe(true);
+
+        // Survives encode/apply round-trip and is still rejected on the receiving doc
+        Y.applyUpdate(roundTripDoc, Y.encodeStateAsUpdate(doc));
+        const roundTripCheck = ValidateMediaYDocState(roundTripDoc);
+        expect(roundTripCheck.Valid, `round-trip narration attr (${payload.Label}) must fail`).toBe(false);
+      } finally {
+        doc.destroy();
+        roundTripDoc.destroy();
+      }
+    }
+
+    // 2. Root Y.Text('content') attributes: binary, base64, HTML — direct, remote-untyped, and AllowEmptySpec
+    const contentPayloads: Array<{ Label: string; AttrKey: string; Value: unknown }> = [
+      { Label: 'binary 200 KB Uint8Array', AttrKey: 'bin', Value: new Uint8Array(200_000) },
+      { Label: 'base64 data URI', AttrKey: 'uri', Value: 'data:audio/mp3;base64,SUQzAwAAAAAA' },
+      { Label: 'HTML/SVG script', AttrKey: 'html', Value: '<svg><script>evil()</script></svg>' },
+    ];
+
+    for (const payload of contentPayloads) {
+      const doc = makeBaseDoc();
+      const remoteDoc = new Y.Doc();
+      const emptyAttrDoc = new Y.Doc();
+      try {
+        doc.getText('content').setAttribute(payload.AttrKey, payload.Value);
+        expect(ValidateMediaYDocState(doc).Valid, `direct content attr (${payload.Label}) must fail`).toBe(false);
+
+        // Fresh doc never opened 'content' (untyped Y.AbstractType) still rejects it
+        Y.applyUpdate(remoteDoc, Y.encodeStateAsUpdate(doc));
+        expect(ValidateMediaYDocState(remoteDoc).Valid, `remote content attr (${payload.Label}) must fail`).toBe(false);
+
+        // Empty-spec Media doc with ONLY a content attribute also fails even with AllowEmptySpec: true
+        emptyAttrDoc.getText('content').setAttribute(payload.AttrKey, payload.Value);
+        expect(
+          ValidateMediaYDocState(emptyAttrDoc, { AllowEmptySpec: true }).Valid,
+          `AllowEmptySpec content attr (${payload.Label}) must fail`,
+        ).toBe(false);
+      } finally {
+        doc.destroy();
+        remoteDoc.destroy();
+        emptyAttrDoc.destroy();
+      }
+    }
+
+    // 3. Y.Array root with non-deleted _map entries (via remote Y.Map update applied to opened Y.Array)
+    const mapSourceDoc = new Y.Doc();
+    const arrayTargetDoc = makeBaseDoc();
+    try {
+      mapSourceDoc.getMap('hiddenRoot').set('blob', new Uint8Array(1024));
+      arrayTargetDoc.getArray('hiddenRoot');
+      Y.applyUpdate(arrayTargetDoc, Y.encodeStateAsUpdate(mapSourceDoc));
+      expect(arrayTargetDoc.getArray('hiddenRoot').length).toBe(0);
+      const arrCheck = ValidateMediaYDocState(arrayTargetDoc);
+      expect(arrCheck.Valid).toBe(false);
+      expect(arrCheck.Errors.some((e) => e.includes('hiddenRoot') && e.includes('blob'))).toBe(true);
+    } finally {
+      mapSourceDoc.destroy();
+      arrayTargetDoc.destroy();
+    }
+
+    // 4. Y.XmlText inserted into narrationLinesById is rejected
+    const xmlDoc = makeBaseDoc();
+    try {
+      const xmlText = new Y.XmlText();
+      xmlText.insert(0, 'ICF xml narration');
+      xmlDoc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).set('line-1', xmlText);
+      expect(ValidateMediaYDocState(xmlDoc).Valid).toBe(false);
+    } finally {
+      xmlDoc.destroy();
+    }
+
+    // 5. EvaluateMediaYDocRecovery accepts removing poisoned attributes (both single-step and staged multi-attr)
+    const poisonedDoc = makeBaseDoc();
+    try {
+      const yLine = poisonedDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      yLine.setAttribute('bigBin', new Uint8Array(500_000));
+      yLine.setAttribute('badHtml', '<svg><script>x</script></svg>');
+      poisonedDoc.getText('content').setAttribute('contentBin', new Uint8Array(100_000));
+      expect(ValidateMediaYDocState(poisonedDoc).Valid).toBe(false);
+
+      // Step 1: removing bigBin from line-1 reduces both StateExcessBytes and RawErrors
+      const step1Doc = new Y.Doc();
+      Y.applyUpdate(step1Doc, Y.encodeStateAsUpdate(poisonedDoc));
+      step1Doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('bigBin');
+      expect(EvaluateMediaYDocRecovery(poisonedDoc, step1Doc).IsRecovery).toBe(true);
+
+      // Step 2: removing badHtml from line-1 (while content attribute still exists) reduces RawErrors
+      const step2Doc = new Y.Doc();
+      Y.applyUpdate(step2Doc, Y.encodeStateAsUpdate(step1Doc));
+      step2Doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('badHtml');
+      expect(EvaluateMediaYDocRecovery(step1Doc, step2Doc).IsRecovery).toBe(true);
+
+      // Step 3: removing contentBin from content restores full validity
+      const step3Doc = new Y.Doc();
+      Y.applyUpdate(step3Doc, Y.encodeStateAsUpdate(step2Doc));
+      step3Doc.getText('content').removeAttribute('contentBin');
+      expect(EvaluateMediaYDocRecovery(step2Doc, step3Doc).IsRecovery).toBe(true);
+      expect(ValidateMediaYDocState(step3Doc).Valid).toBe(true);
+
+      // Negative recovery: adding a new attribute while removing an old one is REJECTED
+      const swapAttrDoc = new Y.Doc();
+      Y.applyUpdate(swapAttrDoc, Y.encodeStateAsUpdate(step2Doc));
+      swapAttrDoc.getText('content').removeAttribute('contentBin');
+      swapAttrDoc.getText('content').setAttribute('newBad', 'still-bad');
+      expect(EvaluateMediaYDocRecovery(step2Doc, swapAttrDoc).IsRecovery).toBe(false);
+
+      step1Doc.destroy();
+      step2Doc.destroy();
+      step3Doc.destroy();
+      swapAttrDoc.destroy();
+    } finally {
+      poisonedDoc.destroy();
+    }
+  });
+
+  it('rejects map-key smuggling (base64, HTML, unknown mediaMeta keys, mismatched/long suggestions keys), truncates error keys, and recovers by deletion and rewrite/restore (Cycle 4 F-1)', () => {
+    const base = makeAudioFixture();
+    const makeBaseDoc = (): Y.Doc => {
+      const doc = new Y.Doc();
+      expect(WriteMediaProjectToYDoc(doc, base)).toBe(true);
+      return doc;
+    };
+
+    const bigBase64Key = `data:image/png;base64,${'A'.repeat(513_000)}`;
+    const rawBase64Key = 'B'.repeat(512);
+    const htmlKey = '<script>alert(1)</script>';
+    const prose468Kb = 'ICF regional corridor note. '.repeat(17_150); // ~480 KB plain prose
+
+    // 1. Exact F-1 repro: 513 KB data-URI key in mediaMeta and suggestions must FAIL with truncated errors
+    for (const targetMap of [MEDIA_YJS_MAP_NAMES.MediaMeta, MEDIA_YJS_MAP_NAMES.Suggestions] as const) {
+      const doc = makeBaseDoc();
+      try {
+        doc.getMap<string>(targetMap).set(bigBase64Key, '{}');
+        const check = ValidateMediaYDocState(doc);
+        expect(check.Valid, `513 KB base64 key in ${targetMap} must fail`).toBe(false);
+        expect(check.StateByteLength).toBeLessThanOrEqual(MEDIA_YJS_MAX_BYTES);
+        expect(check.Errors.some((e) => /base64/i.test(e))).toBe(true);
+        // Error messages must truncate huge keys so smuggled blobs never echo into logs or WS control frames
+        for (const err of check.Errors) {
+          expect(err.length).toBeLessThan(300);
+          expect(err).not.toContain('A'.repeat(200));
+        }
+      } finally {
+        doc.destroy();
+      }
+    }
+
+    // 2. Data-URI, raw-base64, and HTML keys rejected across ALL Media root maps (including beatsById, narrationLinesById, sourcesById, meta)
+    const rootMapsToProbe: ReadonlyArray<string> = [
+      MEDIA_YJS_MAP_NAMES.MediaMeta,
+      MEDIA_YJS_MAP_NAMES.Suggestions,
+      MEDIA_YJS_MAP_NAMES.BeatsById,
+      MEDIA_YJS_MAP_NAMES.SourcesById,
+      'meta',
+    ];
+    for (const mapName of rootMapsToProbe) {
+      for (const badKey of ['data:image/png;base64,iVBORw0KGgo=', rawBase64Key, htmlKey]) {
+        const doc = makeBaseDoc();
+        try {
+          doc.getMap<string>(mapName).set(badKey, '{}');
+          const check = ValidateMediaYDocState(doc);
+          expect(check.Valid, `bad key "${badKey.slice(0, 24)}" in ${mapName} must fail`).toBe(false);
+        } finally {
+          doc.destroy();
+        }
+      }
+    }
+
+    // NarrationLinesById also scans keys directly
+    const badLineKeyDoc = makeBaseDoc();
+    try {
+      const yText = new Y.Text();
+      yText.insert(0, 'Plain ICF text');
+      badLineKeyDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).set(htmlKey, yText);
+      const check = ValidateMediaYDocState(badLineKeyDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => /HTML\/SVG/i.test(e))).toBe(true);
+    } finally {
+      badLineKeyDoc.destroy();
+    }
+
+    // 3. Unknown mediaMeta keys (including 468 KB plain prose), wrong-kind mediaMeta keys, and wrong-kind root maps fail
+    const unknownProseDoc = makeBaseDoc();
+    try {
+      unknownProseDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('arbitraryHiddenNote', prose468Kb);
+      const check = ValidateMediaYDocState(unknownProseDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => e.includes('disallowed key "arbitraryHiddenNote"'))).toBe(true);
+    } finally {
+      unknownProseDoc.destroy();
+    }
+
+    const crossKindMetaDoc = makeBaseDoc();
+    try {
+      crossKindMetaDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('VideoStyle', '{"prose":"hidden"}');
+      const check = ValidateMediaYDocState(crossKindMetaDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => e.includes('disallowed key "VideoStyle"'))).toBe(true);
+    } finally {
+      crossKindMetaDoc.destroy();
+    }
+
+    const crossKindMapDoc = makeBaseDoc();
+    try {
+      crossKindMapDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.IterationsById).set('iter-1', '{"prose":"hidden"}');
+      const check = ValidateMediaYDocState(crossKindMapDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => e.includes("Y.Map('iterationsById')"))).toBe(true);
+    } finally {
+      crossKindMapDoc.destroy();
+    }
+
+    // 4. Suggestions key must match SuggestionID in JSON value and obey MAX_MEDIA_SUGGESTION_ID_LENGTH
+    expect(ValidateMediaSuggestionEntry('sug-empty-obj', '{}').length).toBeGreaterThan(0);
+    expect(
+      ValidateMediaSuggestionEntry('sug-a', JSON.stringify({ SuggestionID: 'sug-b', ProposedValue: 'hi' })).length,
+    ).toBeGreaterThan(0);
+    const overLongId = 's'.repeat(MAX_MEDIA_SUGGESTION_ID_LENGTH + 1);
+    const overLongErrors = ValidateMediaSuggestionEntry(
+      overLongId,
+      JSON.stringify({ SuggestionID: overLongId, ProposedValue: 'hi' }),
+    );
+    expect(overLongErrors.length).toBeGreaterThan(0);
+    expect(overLongErrors.some((e) => e.includes(`${MAX_MEDIA_SUGGESTION_ID_LENGTH}-character`))).toBe(true);
+    expect(overLongErrors.every((e) => e.length < 300)).toBe(true);
+    const maxLenId = 's'.repeat(MAX_MEDIA_SUGGESTION_ID_LENGTH);
+    expect(
+      ValidateMediaSuggestionEntry(maxLenId, JSON.stringify({ SuggestionID: maxLenId, ProposedValue: 'hi' })),
+    ).toEqual([]);
+
+    // 5. Recovery by deletion (staged across mediaMeta and suggestions; swapping poisoned keys is rejected)
+    const stagedDoc = makeBaseDoc();
+    try {
+      const b64Key10k = `data:image/png;base64,${'C'.repeat(10_000)}`;
+      stagedDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('unknownProse', prose468Kb);
+      stagedDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set(b64Key10k, '{}');
+      expect(ValidateMediaYDocState(stagedDoc).Valid).toBe(false);
+
+      const step1 = new Y.Doc();
+      Y.applyUpdate(step1, Y.encodeStateAsUpdate(stagedDoc));
+      step1.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).delete('unknownProse');
+      expect(EvaluateMediaYDocRecovery(stagedDoc, step1).IsRecovery).toBe(true);
+      expect(ValidateMediaYDocState(step1).Valid).toBe(false);
+
+      const step2 = new Y.Doc();
+      Y.applyUpdate(step2, Y.encodeStateAsUpdate(step1));
+      step2.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).delete(b64Key10k);
+      expect(EvaluateMediaYDocRecovery(step1, step2).IsRecovery).toBe(true);
+      expect(ValidateMediaYDocState(step2).Valid).toBe(true);
+
+      // Replacing one bad key with another bad key of identical prefix & length is NOT a recovery
+      const swapDoc = new Y.Doc();
+      Y.applyUpdate(swapDoc, Y.encodeStateAsUpdate(step1));
+      swapDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).delete(b64Key10k);
+      swapDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set(`data:image/png;base64,${'C'.repeat(9_999)}D`, '{}');
+      expect(EvaluateMediaYDocRecovery(step1, swapDoc).IsRecovery).toBe(false);
+
+      step1.destroy();
+      step2.destroy();
+      swapDoc.destroy();
+    } finally {
+      stagedDoc.destroy();
+    }
+
+    // 6. Recovery by rewrite / restore (ReplaceNarrationTextObjects: true AND false) deletes unknown mediaMeta keys and invalid suggestions
+    const restoreDoc = makeBaseDoc();
+    try {
+      const validSugJson = JSON.stringify({
+        SuggestionID: 'sug-keep-valid',
+        ProposedValue: 'Keep this valid ICF suggestion.',
+      });
+      restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('unknownProse', prose468Kb);
+      restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set(`data:image/png;base64,${'E'.repeat(1_000)}`, '{}');
+      restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('sug-keep-valid', validSugJson);
+      restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('bad-no-id', '{}');
+      expect(ValidateMediaYDocState(restoreDoc).Valid).toBe(false);
+      expect(Y.encodeStateAsUpdate(restoreDoc).byteLength).toBeGreaterThan(460_000);
+
+      const writeRes = WriteMediaProjectToYDocDetailed(restoreDoc, base, {
+        ReplaceNarrationTextObjects: true,
+        Origin: 'server-restore',
+      });
+      expect(writeRes.Written).toBe(true);
+      expect(ValidateMediaYDocState(restoreDoc).Valid).toBe(true);
+      expect(restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).has('unknownProse')).toBe(false);
+      expect(restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).has('bad-no-id')).toBe(false);
+      expect(restoreDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).get('sug-keep-valid')).toBe(validSugJson);
+      // 468 KB prose value was GC'd so a subsequent 20 KB narration edit succeeds cleanly
+      expect(Y.encodeStateAsUpdate(restoreDoc).byteLength).toBeLessThan(10_000);
+      UpdateMediaNarrationLineTextInYDoc(restoreDoc, 'line-1', 'ICF transit update. '.repeat(1_050));
+      expect(ValidateMediaYDocState(restoreDoc).Valid).toBe(true);
+    } finally {
+      restoreDoc.destroy();
+    }
+  });
+
+  it('rejects unclosed trailing Y.Text ContentFormat markers and nested ContentType items, and repairs poisoned lines on rewrite (Cycle 4 F-2)', () => {
+    const base = makeAudioFixture();
+    base.Audio.NarrationLinesById['line-1'] = 'Hello from Claire Dubois.';
+
+    const makeBaseDoc = (): Y.Doc => {
+      const doc = new Y.Doc();
+      expect(WriteMediaProjectToYDoc(doc, base)).toBe(true);
+      return doc;
+    };
+
+    const poisonWithUnclosedFormat = (yText: Y.Text, attrs: Record<string, unknown>): void => {
+      const doc = yText.doc!;
+      doc.transact((tr) => {
+        yText.insert(yText.length, 'x', attrs);
+        for (let item = yText._start; item !== null; item = item.right) {
+          if (item.deleted) {
+            continue;
+          }
+          if (item.content instanceof Y.ContentString && item.content.str === 'x') {
+            item.delete(tr);
+          } else if (item.content instanceof Y.ContentFormat && item.content.value === null) {
+            item.delete(tr);
+          }
+        }
+      });
+    };
+
+    // 1. Exact F-2 repro: 513 KB base64 hidden inside an unclosed trailing ContentFormat marker
+    const clientDoc = makeBaseDoc();
+    const serverDoc = new Y.Doc();
+    try {
+      const clientLine = clientDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      poisonWithUnclosedFormat(clientLine, { src: `data:image/png;base64,${'A'.repeat(513_000)}` });
+      Y.applyUpdate(serverDoc, Y.encodeStateAsUpdate(clientDoc));
+
+      const serverLine = serverDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      expect(serverLine.toString()).toBe('Hello from Claire Dubois.');
+      expect(serverLine.getAttributes()).toEqual({});
+      expect(serverLine.toDelta()).toEqual([{ insert: 'Hello from Claire Dubois.' }]);
+
+      const check = ValidateMediaYDocState(serverDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.StateByteLength).toBeLessThanOrEqual(MEDIA_YJS_MAX_BYTES);
+      expect(check.Errors.some((e) => e.includes('formatting attributes'))).toBe(true);
+
+      // Rewrite WITHOUT ReplaceNarrationTextObjects repairs the line by replacing the poisoned Y.Text and GC'ing the 513 KB marker
+      const repairRes = WriteMediaProjectToYDocDetailed(serverDoc, base);
+      expect(repairRes.Written).toBe(true);
+      expect(ValidateMediaYDocState(serverDoc).Valid).toBe(true);
+      expect(Y.encodeStateAsUpdate(serverDoc).byteLength).toBeLessThan(10_000);
+      expect(ReadMediaProjectFromYDoc(serverDoc)).toEqual(base);
+    } finally {
+      clientDoc.destroy();
+      serverDoc.destroy();
+    }
+
+    // 2. Non-base64 unclosed ContentFormat ({ bold: true }) and nested Y.Map (ContentType) embed are also rejected
+    const boldDoc = makeBaseDoc();
+    try {
+      const yLine = boldDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      poisonWithUnclosedFormat(yLine, { bold: true });
+      const check = ValidateMediaYDocState(boldDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => e.includes('formatting attributes'))).toBe(true);
+
+      // UpdateMediaNarrationLineTextInYDoc replaces the poisoned Y.Text and restores validity
+      UpdateMediaNarrationLineTextInYDoc(boldDoc, 'line-1', 'Hello from Claire Dubois, updated.');
+      expect(ValidateMediaYDocState(boldDoc).Valid).toBe(true);
+    } finally {
+      boldDoc.destroy();
+    }
+
+    const nestedTypeDoc = makeBaseDoc();
+    try {
+      const yLine = nestedTypeDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      const hiddenMap = new Y.Map<unknown>();
+      hiddenMap.set('blob', new Uint8Array(1024));
+      yLine.insertEmbed(0, hiddenMap);
+      const check = ValidateMediaYDocState(nestedTypeDoc);
+      expect(check.Valid).toBe(false);
+      expect(check.Errors.some((e) => e.includes('non-string Y.Text items'))).toBe(true);
+    } finally {
+      nestedTypeDoc.destroy();
+    }
+
+    // 3. Unclosed ContentFormat marker on root Y.Text('content') is rejected on both structured and AllowEmptySpec docs
+    const contentMarkerDoc = makeBaseDoc();
+    const emptyContentMarkerDoc = new Y.Doc();
+    try {
+      poisonWithUnclosedFormat(contentMarkerDoc.getText('content'), { src: `data:image/png;base64,${'F'.repeat(5_000)}` });
+      expect(contentMarkerDoc.getText('content').length).toBe(0);
+      expect(ValidateMediaYDocState(contentMarkerDoc).Valid).toBe(false);
+      // Rewrite clears unclosed ContentFormat from legacy root 'content' too
+      expect(WriteMediaProjectToYDoc(contentMarkerDoc, base)).toBe(true);
+      expect(ValidateMediaYDocState(contentMarkerDoc).Valid).toBe(true);
+
+      poisonWithUnclosedFormat(emptyContentMarkerDoc.getText('content'), { src: 'data:image/png;base64,AAAA' });
+      expect(ValidateMediaYDocState(emptyContentMarkerDoc, { AllowEmptySpec: true }).Valid).toBe(false);
+    } finally {
+      contentMarkerDoc.destroy();
+      emptyContentMarkerDoc.destroy();
     }
   });
 });

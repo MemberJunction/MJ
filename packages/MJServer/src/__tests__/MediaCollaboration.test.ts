@@ -23,6 +23,7 @@ import {
   GenerateOrderKeyBetween,
   GenerateOrderKeySequence,
   HasStructuredMediaProject,
+  MAX_MEDIA_SUGGESTION_ID_LENGTH,
   MEDIA_YJS_MAP_NAMES,
   MEDIA_YJS_MAX_BYTES,
   ParseMediaProjectContent,
@@ -662,7 +663,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
 
   it('handles Media checkpoint + newer legacy version, reverse Media->legacy restore/save, and Media-typed legacy artifacts cleanly (F-2)', async () => {
     const legacyV1 = buildLegacyVideoJson('ICF legacy v1 brief');
-    const legacyV2 = buildLegacyVideoJson('ICF restored legacy v2 brief');
+    const restoredLegacyContent = buildLegacyVideoJson('ICF restored legacy revision brief');
     const mediaSpec = buildVideoBase();
 
     // 1. Working state holds Media maps, while newer latest DB version holds legacy VideoGenerationSpec 1.0
@@ -671,7 +672,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     const staleMediaB64 = BytesToBase64(Y.encodeStateAsUpdate(staleMediaDoc));
     staleMediaDoc.destroy();
 
-    const env1 = await openRoom('Video Production', legacyV2, staleMediaB64, {
+    const env1 = await openRoom('Video Production', restoredLegacyContent, staleMediaB64, {
       VersionID: 'v2',
       VersionNumber: 2,
       WorkingUpdatedAt: '2026-10-10T09:00:00.000Z',
@@ -679,7 +680,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     });
     expect(env1.room.IsMedia).toBe(false);
     expect(HasStructuredMediaProject(env1.room.Doc)).toBe(false);
-    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(restoredLegacyContent);
     // Plain-text edit in the legacy room is accepted (never blocked by leftover Media maps)
     const plainEdit = buildClientDelta(env1.room, (doc) => {
       const yText = doc.getText('content');
@@ -708,12 +709,12 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(backToMedia.Success).toBe(true);
     expect(env2.room.IsMedia).toBe(true);
 
-    const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV2, CLAIRE, true);
+    const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, restoredLegacyContent, CLAIRE, true);
     expect(agentSaveLegacy.Success).toBe(true);
     expect(agentSaveLegacy.HadConflict).toBe(false);
     expect(env2.room.IsMedia).toBe(false);
     expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
-    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(restoredLegacyContent);
 
     // 3. Artifact typed 'Media' with saved legacy VideoGenerationSpec 1.0 hydrates without throwing
     await server.Shutdown();
@@ -2285,6 +2286,307 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
       expect(liveResult.AcceptedSuggestions).toHaveLength(1);
       expect((liveResult.AcceptedSuggestions[0] as { SuggestionID?: string }).SuggestionID).toBe('sug-legacy-live');
       expect(liveResult.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-legacy-live-svg']);
+    });
+  });
+
+  describe('Y.Text attribute smuggling guard and recovery (F-1)', () => {
+    it('rejects binary, base64, and HTML Y.Text attributes on narrationLinesById and root content via CheckIncomingUpdate while permitting attribute-removal recovery', async () => {
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+      expect(room.IsMedia).toBe(true);
+
+      // 1. Binary 500 KB, base64 data URI, and HTML/SVG attributes on narrationLinesById.get('line-1') are ALL rejected
+      const narrationCases: Array<{ label: string; key: string; val: unknown }> = [
+        { label: '500 KB binary Uint8Array', key: 'x', val: new Uint8Array(500_000) },
+        { label: 'base64 data URI', key: 'img', val: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==' },
+        { label: 'HTML/SVG script', key: 'svg', val: '<svg><script>alert(1)</script></svg>' },
+      ];
+      for (const c of narrationCases) {
+        const badDelta = buildClientDelta(room, (doc) => {
+          doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.setAttribute(c.key, c.val);
+        });
+        const check = server.CheckIncomingUpdate(room, CLAIRE, badDelta);
+        expect(check.Allowed, `narration attribute (${c.label}) must be rejected`).toBe(false);
+      }
+
+      // 2. Binary, base64, and HTML attributes on root Y.Text('content') are ALL rejected
+      const contentCases: Array<{ label: string; key: string; val: unknown }> = [
+        { label: '200 KB binary Uint8Array', key: 'bin', val: new Uint8Array(200_000) },
+        { label: 'base64 data URI', key: 'uri', val: 'data:audio/mp3;base64,SUQzAwAAAAAA' },
+        { label: 'HTML/SVG script', key: 'html', val: '<svg><script>evil()</script></svg>' },
+      ];
+      for (const c of contentCases) {
+        const badContentDelta = buildClientDelta(room, (doc) => {
+          doc.getText('content').setAttribute(c.key, c.val);
+        });
+        const check = server.CheckIncomingUpdate(room, CLAIRE, badContentDelta);
+        expect(check.Allowed, `content attribute (${c.label}) must be rejected`).toBe(false);
+      }
+
+      // 3. Valid 30 KB narration edit still succeeds cleanly after rejecting those updates
+      const valid30KbText = 'ICF regional transit update. '.repeat(1_050); // ~30 KB
+      const valid30KbDelta = buildClientDelta(room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, valid30KbDelta).Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, valid30KbDelta, 'human');
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+
+      // 4. Empty-Content Media room also rejects root Y.Text('content') attributes via CheckIncomingUpdate
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const emptyEnv = await openRoom('Audio Production', '');
+      expect(emptyEnv.room.IsMedia).toBe(true);
+      const emptyContentAttrDelta = buildClientDelta(emptyEnv.room, (doc) => {
+        doc.getText('content').setAttribute('x', new Uint8Array(100_000));
+      });
+      expect(server.CheckIncomingUpdate(emptyEnv.room, CLAIRE, emptyContentAttrDelta).Allowed).toBe(false);
+
+      // 5. Already-affected room with hidden 500 KB narration attribute AND content HTML attribute can be repaired via CheckIncomingUpdate
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const repairEnv = await openRoom('Audio Production', baseJson);
+      repairEnv.room.Doc.transact(() => {
+        repairEnv.room.Doc
+          .getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById)
+          .get('line-1')!
+          .setAttribute('x', new Uint8Array(500_000));
+        repairEnv.room.Doc.getText('content').setAttribute('bad', '<svg><script>x</script></svg>');
+      }, 'legacy-poisoned-state');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(false);
+
+      // While poisoned, an unrelated 30 KB edit that leaves the attributes intact is rejected
+      const blocked30KbDelta = buildClientDelta(repairEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, blocked30KbDelta).Allowed).toBe(false);
+
+      // Step 1 recovery: removing the 500 KB narration attribute is accepted by CheckIncomingUpdate
+      const removeNarrationAttrDelta = buildClientDelta(repairEnv.room, (doc) => {
+        doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('x');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, removeNarrationAttrDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, removeNarrationAttrDelta, 'human');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(false);
+
+      // Step 2 recovery: removing the content HTML attribute restores full room validity
+      const removeContentAttrDelta = buildClientDelta(repairEnv.room, (doc) => {
+        doc.getText('content').removeAttribute('bad');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, removeContentAttrDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, removeContentAttrDelta, 'human');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(true);
+
+      // After recovery, the 30 KB narration edit and working-state flush succeed cleanly
+      const postRepair30KbDelta = buildClientDelta(repairEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, postRepair30KbDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, postRepair30KbDelta, 'human');
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+
+      // 6. Persisted working-state checkpoint with hidden content attribute is rejected during hydrate (never treated as empty)
+      const poisonedCheckpointDoc = new Y.Doc();
+      poisonedCheckpointDoc.getText('content').setAttribute('bin', new Uint8Array(50_000));
+      const poisonedCheckpointB64 = BytesToBase64(Y.encodeStateAsUpdate(poisonedCheckpointDoc));
+      poisonedCheckpointDoc.destroy();
+
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const hydratedEnv = await openRoom('Audio Production', baseJson, poisonedCheckpointB64);
+      expect(ValidateMediaYDocState(hydratedEnv.room.Doc).Valid).toBe(true);
+      expect(Object.keys(hydratedEnv.room.Doc.getText('content').getAttributes())).toEqual([]);
+      expect(ReadMediaProjectFromYDoc(hydratedEnv.room.Doc)).toEqual(base);
+    });
+  });
+
+  describe('Map-key smuggling, unclosed Y.Text format markers, and live-room recovery (Cycle 4 F-1 & F-2)', () => {
+    it('rejects mediaMeta/suggestions key smuggling with truncated reasons and permits recovery by deletion and by restore (F-1)', async () => {
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+      expect(room.IsMedia).toBe(true);
+
+      const bigBase64Key = `data:image/png;base64,${'A'.repeat(513_000)}`;
+      const prose468Kb = 'ICF regional transit memo. '.repeat(17_700); // ~478 KB
+      const overLongSugId = 's'.repeat(MAX_MEDIA_SUGGESTION_ID_LENGTH + 1);
+
+      // 1. Live-room rejection of key smuggling in mediaMeta and suggestions (with truncated Reason)
+      const attackCases: Array<{ label: string; mutate: (doc: Y.Doc) => void }> = [
+        {
+          label: '513 KB base64 key in mediaMeta',
+          mutate: (doc) => doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set(bigBase64Key, '{}'),
+        },
+        {
+          label: '513 KB base64 key in suggestions',
+          mutate: (doc) => doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set(bigBase64Key, '{}'),
+        },
+        {
+          label: '468 KB plain prose under unknown mediaMeta key',
+          mutate: (doc) => doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('hiddenProse', prose468Kb),
+        },
+        {
+          label: 'mismatched SuggestionID in suggestions',
+          mutate: (doc) =>
+            doc
+              .getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions)
+              .set('sug-a', JSON.stringify({ SuggestionID: 'sug-b', ProposedValue: 'mismatch' })),
+        },
+        {
+          label: 'over-length SuggestionID in suggestions',
+          mutate: (doc) =>
+            doc
+              .getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions)
+              .set(overLongSugId, JSON.stringify({ SuggestionID: overLongSugId, ProposedValue: 'too long' })),
+        },
+      ];
+
+      for (const attack of attackCases) {
+        const badDelta = buildClientDelta(room, attack.mutate);
+        const check = server.CheckIncomingUpdate(room, CLAIRE, badDelta);
+        expect(check.Allowed, `${attack.label} must be rejected`).toBe(false);
+        expect((check.Reason ?? '').length).toBeLessThan(320);
+        expect(check.Reason ?? '').not.toContain('A'.repeat(200));
+      }
+
+      // Subsequent 20 KB narration edit still succeeds cleanly on the unpoisoned room
+      const edit20Kb = 'ICF corridor milestone summary. '.repeat(650); // ~20.8 KB
+      const cleanDelta = buildClientDelta(room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', edit20Kb, 'local');
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, cleanDelta).Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, cleanDelta, 'human');
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+
+      // 2. Recovery by deletion on an already-affected room (staged across mediaMeta + suggestions)
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const delEnv = await openRoom('Audio Production', baseJson);
+      const b64Key20k = `data:image/png;base64,${'D'.repeat(20_000)}`;
+      delEnv.room.Doc.transact(() => {
+        delEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('hiddenProse', prose468Kb);
+        delEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set(b64Key20k, '{}');
+      }, 'legacy-poisoned-state');
+      expect(ValidateMediaYDocState(delEnv.room.Doc).Valid).toBe(false);
+
+      // Unrelated edit while poisoned is rejected
+      const blockedDelta = buildClientDelta(delEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', edit20Kb, 'local');
+      });
+      expect(server.CheckIncomingUpdate(delEnv.room, CLAIRE, blockedDelta).Allowed).toBe(false);
+
+      // Step 1: deleting unknown mediaMeta key is accepted as recovery
+      const deleteMetaDelta = buildClientDelta(delEnv.room, (doc) => {
+        doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).delete('hiddenProse');
+      });
+      expect(server.CheckIncomingUpdate(delEnv.room, CLAIRE, deleteMetaDelta).Allowed).toBe(true);
+      Y.applyUpdate(delEnv.room.Doc, deleteMetaDelta, 'human');
+      expect(ValidateMediaYDocState(delEnv.room.Doc).Valid).toBe(false);
+
+      // Step 2: deleting smuggled suggestions key restores full validity
+      const deleteSugDelta = buildClientDelta(delEnv.room, (doc) => {
+        doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).delete(b64Key20k);
+      });
+      expect(server.CheckIncomingUpdate(delEnv.room, CLAIRE, deleteSugDelta).Allowed).toBe(true);
+      Y.applyUpdate(delEnv.room.Doc, deleteSugDelta, 'human');
+      expect(ValidateMediaYDocState(delEnv.room.Doc).Valid).toBe(true);
+
+      const postDeleteEdit = buildClientDelta(delEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', edit20Kb, 'local');
+      });
+      expect(server.CheckIncomingUpdate(delEnv.room, CLAIRE, postDeleteEdit).Allowed).toBe(true);
+      Y.applyUpdate(delEnv.room.Doc, postDeleteEdit, 'human');
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+
+      // 3. Recovery by authoritative restore removes unknown mediaMeta keys + invalid suggestions while preserving valid ones
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const restoreEnv = await openRoom('Audio Production', baseJson);
+      const validSugJson = JSON.stringify({
+        SuggestionID: 'sug-valid-keep',
+        ProposedValue: 'Preserve this valid ICF suggestion on restore.',
+      });
+      restoreEnv.room.Doc.transact(() => {
+        restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('hiddenProse', prose468Kb);
+        restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('sug-valid-keep', validSugJson);
+        restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('poison-empty', '{}');
+      }, 'legacy-poisoned-state');
+      expect(ValidateMediaYDocState(restoreEnv.room.Doc).Valid).toBe(false);
+
+      const restoreRes = await server.ApplyServerContentMutation(
+        ARTIFACT_ID,
+        baseJson,
+        CLAIRE,
+        false,
+        undefined,
+        { isRestore: true },
+      );
+      expect(restoreRes.Success).toBe(true);
+      expect(ValidateMediaYDocState(restoreEnv.room.Doc).Valid).toBe(true);
+      expect(restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).has('hiddenProse')).toBe(false);
+      expect(restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).has('poison-empty')).toBe(false);
+      expect(restoreEnv.room.Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).get('sug-valid-keep')).toBe(validSugJson);
+      expect(Y.encodeStateAsUpdate(restoreEnv.room.Doc).byteLength).toBeLessThan(15_000);
+
+      const postRestoreEdit = buildClientDelta(restoreEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', edit20Kb, 'local');
+      });
+      expect(server.CheckIncomingUpdate(restoreEnv.room, CLAIRE, postRestoreEdit).Allowed).toBe(true);
+      Y.applyUpdate(restoreEnv.room.Doc, postRestoreEdit, 'human');
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+    });
+
+    it('rejects unclosed trailing Y.Text ContentFormat markers on live rooms and allows Y.Text replacement recovery (F-2)', async () => {
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+
+      const injectUnclosedFormat = (yText: Y.Text, payload: string): void => {
+        yText.doc!.transact((tr) => {
+          yText.insert(yText.length, 'x', { src: payload });
+          for (let item = yText._start; item !== null; item = item.right) {
+            if (item.deleted) continue;
+            if (item.content instanceof Y.ContentString && item.content.str === 'x') {
+              item.delete(tr);
+            } else if (item.content instanceof Y.ContentFormat && item.content.value === null) {
+              item.delete(tr);
+            }
+          }
+        });
+      };
+
+      // 1. Crafted client update with 513 KB base64 inside an unclosed ContentFormat marker is REJECTED
+      const unclosedDelta = buildClientDelta(room, (doc) => {
+        const yLine = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+        injectUnclosedFormat(yLine, `data:image/png;base64,${'A'.repeat(513_000)}`);
+      });
+      const check = server.CheckIncomingUpdate(room, CLAIRE, unclosedDelta);
+      expect(check.Allowed).toBe(false);
+      expect(check.Reason).toMatch(/formatting attributes/i);
+
+      // Same crafted attack against root Y.Text('content') is also REJECTED
+      const unclosedContentDelta = buildClientDelta(room, (doc) => {
+        injectUnclosedFormat(doc.getText('content'), `data:image/png;base64,${'B'.repeat(20_000)}`);
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, unclosedContentDelta).Allowed).toBe(false);
+
+      // 2. Already-affected room with an unclosed 513 KB ContentFormat marker can recover via Y.Text replacement
+      const poisonLine = room.Doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      injectUnclosedFormat(poisonLine, `data:image/png;base64,${'A'.repeat(513_000)}`);
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(false);
+      expect(Y.encodeStateAsUpdate(room.Doc).byteLength).toBeGreaterThan(510_000);
+
+      const replaceLineDelta = buildClientDelta(room, (doc) => {
+        const fresh = new Y.Text();
+        fresh.insert(0, base.Audio.NarrationLinesById['line-1']);
+        doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).set('line-1', fresh);
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, replaceLineDelta).Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, replaceLineDelta, 'human');
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+      expect(Y.encodeStateAsUpdate(room.Doc).byteLength).toBeLessThan(15_000);
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
     });
   });
 });

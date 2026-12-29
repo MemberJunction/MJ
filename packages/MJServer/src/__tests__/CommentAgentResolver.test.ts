@@ -1375,4 +1375,612 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
             IsAgent: true
         });
     });
+
+    it('refuses to save beat-only Media suggestions whose target cannot be resolved (two lines with non-matching/ambiguous quote, or beat with no active lines) while still persisting the agent reply (F-2)', async () => {
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+        const [beat1Key, beat2Key] = GenerateOrderKeySequence(2);
+        const [line1Key, line2Key, deletedLineKey] = GenerateOrderKeySequence(3);
+
+        const audioSpec = CreateAudioMediaProjectSpec(
+            'icf-audio-f2-unresolvable',
+            'ICF Regional Rail Briefing',
+            {
+                Objective: 'Quarterly rail reliability summary',
+                Audience: 'ICF Leadership',
+                FormatStyle: 'briefing',
+                Language: 'en-US'
+            },
+            { CreatedAt: '2026-10-12T09:00:00.000Z' }
+        );
+        audioSpec.Audio.BeatsById['beat-multi'] = {
+            BeatID: 'beat-multi',
+            OrderKey: beat1Key,
+            Label: 'Corridor Metrics',
+            DurationTicks: 15_000
+        };
+        audioSpec.Audio.BeatsById['beat-empty'] = {
+            BeatID: 'beat-empty',
+            OrderKey: beat2Key,
+            Label: 'Musical Interlude',
+            DurationTicks: 5_000
+        };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'ICF northern rail reliability rose to 94 percent.';
+        audioSpec.Audio.NarrationLinesById['line-2'] = 'ICF southern commuter rail added four express trains.';
+        audioSpec.Audio.NarrationLinesById['line-tombstone'] = 'Deprecated draft line.';
+        audioSpec.Audio.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-multi',
+            OrderKey: line1Key,
+            DurationTicks: 7_000
+        };
+        audioSpec.Audio.LineMetaById['line-2'] = {
+            LineID: 'line-2',
+            BeatID: 'beat-multi',
+            OrderKey: line2Key,
+            DurationTicks: 7_000
+        };
+        audioSpec.Audio.LineMetaById['line-tombstone'] = {
+            LineID: 'line-tombstone',
+            BeatID: 'beat-empty',
+            OrderKey: deletedLineKey,
+            DurationTicks: 3_000,
+            DeletedAt: '2026-10-12T09:05:00.000Z'
+        };
+        const audioJson = JSON.stringify(audioSpec);
+
+        SetArtifactLiveContentReaderHook(async () => ({ Content: audioJson, VersionNumber: 1, VersionID: VERSION_ID }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(audioJson);
+
+        // Case 1: Beat with two active lines and a non-matching quote -> refused, nothing saved to Version.Configuration, reply still persisted
+        const multiDetails: SavedDetailRecord[] = [];
+        const multiVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const multiMutations: ArtifactLiveMutationEvent[] = [];
+        SetArtifactLiveMutationHook((evt) => {
+            multiMutations.push(evt);
+        });
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Clarify corridor ridership percentage in beat-multi.',
+                replacement: 'ICF corridor on-time performance reached 95 percent.'
+            },
+            agentRun: { ID: 'run-f2-multi-nomatch', Status: 'Completed' }
+        } as never);
+
+        const multiProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Regional Rail Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-multi',
+                        StartOffsetTicks: 0,
+                        EndOffsetTicks: 5_000,
+                        QuotedText: 'Quote that does not appear in either narration line'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: multiDetails,
+            savedVersions: multiVersions
+        });
+
+        const multiRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent tighten corridor metric',
+            'Quote that does not appear in either narration line',
+            makeContext(user, multiProvider),
+            CONVERSATION_ID
+        );
+        expect(multiRes.Success).toBe(false);
+        expect(multiRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(multiRes.ErrorMessage).toMatch(/beat-multi/);
+        expect(multiRes.ErrorMessage).toMatch(/LineID or SlotKey/i);
+        expect(multiRes.ReplyBody).toBe('Clarify corridor ridership percentage in beat-multi.');
+        expect(multiVersions).toHaveLength(0);
+        expect(multiMutations).toHaveLength(0);
+        expect(multiDetails).toHaveLength(1);
+        expect(multiDetails[0]).toMatchObject({
+            ConversationID: CONVERSATION_ID,
+            Role: 'AI',
+            Message: 'Clarify corridor ridership percentage in beat-multi.',
+            MarkedServerAuthored: true
+        });
+
+        // Case 2: Beat with two active lines and an ambiguous substring quote matching BOTH lines -> refused
+        const ambiguousVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const ambiguousDetails: SavedDetailRecord[] = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Use full ICF name.',
+                replacement: 'International Civic Forum'
+            },
+            agentRun: { ID: 'run-f2-multi-ambig', Status: 'Completed' }
+        } as never);
+        const ambiguousProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Regional Rail Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-multi',
+                        QuotedText: 'ICF'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: ambiguousDetails,
+            savedVersions: ambiguousVersions
+        });
+        const ambiguousRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent spell out ICF',
+            'ICF',
+            makeContext(user, ambiguousProvider),
+            CONVERSATION_ID
+        );
+        expect(ambiguousRes.Success).toBe(false);
+        expect(ambiguousRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(ambiguousRes.ErrorMessage).toMatch(/beat-multi/);
+        expect(ambiguousVersions).toHaveLength(0);
+        expect(ambiguousDetails).toHaveLength(1);
+
+        // Case 3: Beat with no active lines (only a DeletedAt tombstoned line) -> refused, reply still persisted
+        const emptyDetails: SavedDetailRecord[] = [];
+        const emptyVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const emptyMutations: ArtifactLiveMutationEvent[] = [];
+        SetArtifactLiveMutationHook((evt) => {
+            emptyMutations.push(evt);
+        });
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Add a short transition line for the musical interlude.',
+                replacement: 'Next, let us review Q4 capital investments.'
+            },
+            agentRun: { ID: 'run-f2-empty-beat', Status: 'Completed' }
+        } as never);
+
+        const emptyProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Regional Rail Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-empty',
+                        StartOffsetTicks: 0,
+                        EndOffsetTicks: 5_000,
+                        QuotedText: 'Musical Interlude'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: emptyDetails,
+            savedVersions: emptyVersions
+        });
+
+        const emptyRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent draft transition line',
+            'Musical Interlude',
+            makeContext(user, emptyProvider),
+            CONVERSATION_ID
+        );
+        expect(emptyRes.Success).toBe(false);
+        expect(emptyRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(emptyRes.ErrorMessage).toMatch(/beat-empty/);
+        expect(emptyRes.ErrorMessage).toMatch(/no active narration lines/i);
+        expect(emptyRes.ReplyBody).toBe('Add a short transition line for the musical interlude.');
+        expect(emptyVersions).toHaveLength(0);
+        expect(emptyMutations).toHaveLength(0);
+        expect(emptyDetails).toHaveLength(1);
+        expect(emptyDetails[0]).toMatchObject({
+            ConversationID: CONVERSATION_ID,
+            Role: 'AI',
+            Message: 'Add a short transition line for the musical interlude.',
+            MarkedServerAuthored: true
+        });
+
+        // Positive control: beat-multi WITH a quote uniquely matching line-2 resolves and normalizes cleanly
+        const matchedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Mention peak-hour frequency.',
+                replacement: 'ICF southern commuter rail added four peak-hour express trains.'
+            },
+            agentRun: { ID: 'run-f2-multi-match', Status: 'Completed' }
+        } as never);
+        const matchedProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Regional Rail Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-multi',
+                        QuotedText: 'southern commuter rail'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: matchedVersions
+        });
+        const matchedRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent clarify express schedule',
+            'southern commuter rail',
+            makeContext(user, matchedProvider),
+            CONVERSATION_ID
+        );
+        expect(matchedRes.Success).toBe(true);
+        expect(matchedVersions).toHaveLength(1);
+        const persistedMatched = (JSON.parse(matchedVersions[0].Configuration ?? '{}') as { suggestions: ArtifactSuggestionRecord[] })
+            .suggestions[0];
+        const normalizedMatched = NormalizeMediaSuggestion(persistedMatched);
+        expect(normalizedMatched).not.toBeNull();
+        expect(normalizedMatched).toMatchObject({
+            TargetKind: 'narration-line',
+            MediaKind: 'audio',
+            BeatID: 'beat-multi',
+            LineID: 'line-2',
+            ProposedValue: 'ICF southern commuter rail added four peak-hour express trains.',
+            IsAgent: true
+        });
+    });
+
+    it('refuses explicit Media suggestions targeting a soft-deleted line, a deleted/unknown beat, or an unknown/deleted variant or iteration while persisting the agent reply (Cycle 4 F-3)', async () => {
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+        const [beat1Key, beatDeletedKey] = GenerateOrderKeySequence(2);
+        const [line1Key, lineDeletedKey, lineInDeletedBeatKey] = GenerateOrderKeySequence(3);
+
+        const videoSpec = CreateVideoMediaProjectSpec(
+            'icf-video-f3-targets',
+            'ICF Corridor Upgrade Briefing',
+            {
+                OneSentence: 'Regional transit corridor summary.',
+                Audience: 'ICF Executive Committee',
+                Purpose: 'Board update',
+                TargetDurationTicks: 30_000,
+                Formats: ['16:9'],
+                Language: 'en-US'
+            },
+            { CreatedAt: '2026-10-12T09:00:00.000Z' }
+        );
+        videoSpec.Video.BeatsById['beat-active'] = {
+            BeatID: 'beat-active',
+            OrderKey: beat1Key,
+            Label: 'Active Opening',
+            DurationTicks: 10_000
+        };
+        videoSpec.Video.BeatsById['beat-deleted'] = {
+            BeatID: 'beat-deleted',
+            OrderKey: beatDeletedKey,
+            Label: 'Removed Section',
+            DurationTicks: 8_000,
+            DeletedAt: '2026-10-12T10:00:00.000Z'
+        };
+        videoSpec.Video.NarrationLinesById['line-active'] = 'ICF regional transit ridership rose 18 percent.';
+        videoSpec.Video.NarrationLinesById['line-deleted'] = 'Draft line removed during review.';
+        videoSpec.Video.NarrationLinesById['line-in-deleted-beat'] = 'Line whose owning beat was deleted.';
+        videoSpec.Video.LineMetaById['line-active'] = {
+            LineID: 'line-active',
+            BeatID: 'beat-active',
+            OrderKey: line1Key,
+            DurationTicks: 5_000
+        };
+        videoSpec.Video.LineMetaById['line-deleted'] = {
+            LineID: 'line-deleted',
+            BeatID: 'beat-active',
+            OrderKey: lineDeletedKey,
+            DurationTicks: 4_000,
+            DeletedAt: '2026-10-12T10:05:00.000Z'
+        };
+        videoSpec.Video.LineMetaById['line-in-deleted-beat'] = {
+            LineID: 'line-in-deleted-beat',
+            BeatID: 'beat-deleted',
+            OrderKey: lineInDeletedBeatKey,
+            DurationTicks: 4_000
+        };
+        const videoJson = JSON.stringify(videoSpec);
+
+        const imageSpec = CreateImageMediaProjectSpec(
+            'icf-image-f3-targets',
+            'ICF Transit Hub Concept',
+            {
+                Objective: 'Cover visual for ICF Q4 board deck',
+                Audience: 'ICF Board',
+                Subject: 'Electric tram station plaza',
+                StylePreset: 'editorial',
+                AspectRatio: '16:9',
+                OutputFormat: 'webp'
+            },
+            { CreatedAt: '2026-10-12T09:00:00.000Z' }
+        );
+        const [iter1Key, iterDeletedKey] = GenerateOrderKeySequence(2);
+        imageSpec.Image.IterationsById['iter-active'] = {
+            IterationID: 'iter-active',
+            OrderKey: iter1Key,
+            Prompt: 'Sunlit electric tram station plaza',
+            EditMode: 'generate',
+            CreatedAt: '2026-10-12T09:00:00.000Z'
+        };
+        imageSpec.Image.IterationsById['iter-deleted'] = {
+            IterationID: 'iter-deleted',
+            OrderKey: iterDeletedKey,
+            Prompt: 'Superseded night concept',
+            EditMode: 'restyle',
+            CreatedAt: '2026-10-12T09:15:00.000Z',
+            DeletedAt: '2026-10-12T10:00:00.000Z'
+        };
+        imageSpec.Image.VariantsById['var-active'] = {
+            VariantID: 'var-active',
+            IterationID: 'iter-active',
+            FileID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: true,
+            IsPublished: false
+        };
+        imageSpec.Image.VariantsById['var-deleted'] = {
+            VariantID: 'var-deleted',
+            IterationID: 'iter-active',
+            FileID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: false,
+            IsPublished: false,
+            DeletedAt: '2026-10-12T10:10:00.000Z'
+        };
+        imageSpec.Image.VariantsById['var-in-deleted-iter'] = {
+            VariantID: 'var-in-deleted-iter',
+            IterationID: 'iter-deleted',
+            FileID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: false,
+            IsPublished: false
+        };
+        const imageJson = JSON.stringify(imageSpec);
+
+        const rejectionCases: Array<{
+            Name: string;
+            ArtifactType: string;
+            Content: string;
+            AnchorType: string;
+            AnchorMetadata: Record<string, unknown>;
+            Quote: string;
+            ExpectedPattern: RegExp;
+        }> = [
+            {
+                Name: 'explicit soft-deleted LineID',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-active', LineID: 'line-deleted' },
+                Quote: 'Draft line removed during review.',
+                ExpectedPattern: /narration line "line-deleted" has been deleted/i
+            },
+            {
+                Name: 'explicit unknown LineID',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-active', LineID: 'line-unknown' },
+                Quote: 'Non-existent line.',
+                ExpectedPattern: /narration line "line-unknown" does not exist/i
+            },
+            {
+                Name: 'active LineID whose owning beat is soft-deleted',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted', LineID: 'line-in-deleted-beat' },
+                Quote: 'Line whose owning beat was deleted.',
+                ExpectedPattern: /owning beat "beat-deleted" for narration line "line-in-deleted-beat" has been deleted/i
+            },
+            {
+                Name: 'beat-only anchor targeting soft-deleted beat (even with non-deleted child line)',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted' },
+                Quote: 'Line whose owning beat was deleted.',
+                ExpectedPattern: /beat "beat-deleted" has been deleted/i
+            },
+            {
+                Name: 'beat-slot anchor targeting soft-deleted beat',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted', SlotKey: 'headline' },
+                Quote: 'Old headline',
+                ExpectedPattern: /beat "beat-deleted" has been deleted/i
+            },
+            {
+                Name: 'beat-slot anchor targeting unknown beat',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-missing', SlotKey: 'headline' },
+                Quote: 'Missing beat headline',
+                ExpectedPattern: /beat "beat-missing" does not exist/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting unknown VariantID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-unknown', X: 0.2, Y: 0.2 },
+                Quote: 'Sky reflection',
+                ExpectedPattern: /image variant "var-unknown" does not exist/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting soft-deleted VariantID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-deleted', X: 0.2, Y: 0.2 },
+                Quote: 'Deleted variant region',
+                ExpectedPattern: /image variant "var-deleted" has been deleted/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting variant whose owning iteration is soft-deleted',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-in-deleted-iter', X: 0.2, Y: 0.2 },
+                Quote: 'Night sky',
+                ExpectedPattern: /owning iteration "iter-deleted" for image variant "var-in-deleted-iter" has been deleted/i
+            },
+            {
+                Name: 'Image anchor targeting soft-deleted IterationID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', IterationID: 'iter-deleted' },
+                Quote: 'Superseded night concept',
+                ExpectedPattern: /image iteration "iter-deleted" has been deleted/i
+            }
+        ];
+
+        for (const testCase of rejectionCases) {
+            const savedDetails: SavedDetailRecord[] = [];
+            const savedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+            const mutations: ArtifactLiveMutationEvent[] = [];
+
+            SetArtifactLiveMutationHook((evt) => {
+                mutations.push(evt);
+            });
+            SetArtifactLiveContentReaderHook(async () => ({
+                Content: testCase.Content,
+                VersionNumber: 1,
+                VersionID: VERSION_ID
+            }));
+            vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(testCase.Content);
+            vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+                success: true,
+                payload: {
+                    reply: `Reviewed ${testCase.Name}.`,
+                    replacement: 'Proposed refined ICF copy.'
+                },
+                agentRun: { ID: `run-f3-${testCase.Name.slice(0, 16)}`, Status: 'Completed' }
+            } as never);
+
+            const provider = createMockProvider({
+                entities: [makeArtifactEntityInfo()],
+                artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF F-3 Target Validation Artifact', Type: testCase.ArtifactType }],
+                conversations: [
+                    {
+                        ID: CONVERSATION_ID,
+                        LinkedEntityID: ARTIFACT_ENTITY_ID,
+                        LinkedRecordID: ARTIFACT_ID,
+                        AnchorType: testCase.AnchorType,
+                        AnchorMetadata: JSON.stringify(testCase.AnchorMetadata)
+                    }
+                ],
+                versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: testCase.Content, Configuration: null }],
+                savedDetails,
+                savedVersions
+            });
+
+            const res = await resolver.ExecuteAnchoredCommentAgentMention(
+                ARTIFACT_ID,
+                'EditorAgent',
+                'suggest',
+                '@EditorAgent suggest refinement',
+                testCase.Quote,
+                makeContext(user, provider),
+                CONVERSATION_ID
+            );
+
+            expect(res.Success, `${testCase.Name} must be rejected`).toBe(false);
+            expect(res.ErrorMessage, `${testCase.Name} error message`).toMatch(/Media suggestion rejected/i);
+            expect(res.ErrorMessage, `${testCase.Name} specific reason`).toMatch(testCase.ExpectedPattern);
+            expect(res.ReplyBody).toBe(`Reviewed ${testCase.Name}.`);
+            expect(savedVersions, `${testCase.Name} must not save a suggestion version`).toHaveLength(0);
+            expect(mutations, `${testCase.Name} must not emit live mutation`).toHaveLength(0);
+            expect(savedDetails, `${testCase.Name} must still persist AI reply`).toHaveLength(1);
+            expect(savedDetails[0]).toMatchObject({
+                ConversationID: CONVERSATION_ID,
+                Role: 'AI',
+                Message: `Reviewed ${testCase.Name}.`,
+                MarkedServerAuthored: true
+            });
+        }
+
+        // Positive control: active variant with active iteration succeeds cleanly
+        const okVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        SetArtifactLiveContentReaderHook(async () => ({ Content: imageJson, VersionNumber: 1, VersionID: VERSION_ID }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(imageJson);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Brighten sunlit plaza foreground.',
+                replacement: 'Add warmer morning sunlight across the ICF tram platform.'
+            },
+            agentRun: { ID: 'run-f3-ok', Status: 'Completed' }
+        } as never);
+        const okProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Transit Hub Concept', Type: 'Image Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'ImageRegion',
+                    AnchorMetadata: JSON.stringify({ AnchorType: 'ImageRegion', VariantID: 'var-active', X: 0.4, Y: 0.5 })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: imageJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: okVersions
+        });
+        const okRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent brighten foreground',
+            'Tram platform',
+            makeContext(user, okProvider),
+            CONVERSATION_ID
+        );
+        expect(okRes.Success).toBe(true);
+        expect(okVersions).toHaveLength(1);
+    });
 });

@@ -567,9 +567,18 @@ export function ReassignNarrationLineBeat(
   afterOrderKey?: string | null,
   options?: OrderKeyGenerationOptions,
 ): MediaNarrationLineMeta {
+  const orderKey = GenerateOrderKeyBetween(beforeOrderKey, afterOrderKey, options);
+  if (targetBeatId !== lineMeta.BeatID) {
+    const { OffsetInBeatTicks: _clearedOffset, StartTicks: _clearedStart, ...rest } = lineMeta;
+    return {
+      ...rest,
+      BeatID: targetBeatId,
+      OrderKey: orderKey,
+    };
+  }
   return {
     ...lineMeta,
     BeatID: targetBeatId,
-    OrderKey: GenerateOrderKeyBetween(beforeOrderKey, afterOrderKey, options),
+    OrderKey: orderKey,
   };
 }

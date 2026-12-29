@@ -4,6 +4,7 @@ import {
   ComputeMediaMasterTimeline,
   GenerateOrderKeyBetween,
   ParseMediaProjectContent,
+  ReassignNarrationLineBeat,
   RecomputeTimelineAnchorSeconds,
   ReorderMediaBeat,
   ValidateMediaProjectSpec,
@@ -1601,5 +1602,61 @@ describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () 
     const exportedBeatEdit = MediaProjectSpecToVideoGenerationSpec(editedBeat);
     expect(exportedBeatEdit.Beats[0].EndSeconds).toBe(4);
     expect(exportedBeatEdit.Audio.Narration?.Script[0].DurationSeconds).toBe(2.988);
+  });
+
+  it('clears stale OffsetInBeatTicks and StartTicks when ReassignNarrationLineBeat moves a line across beats on beat split (F-1)', () => {
+    const base = createIcfVideoGenerationSpec();
+    const spec20s: VideoGenerationSpec = {
+      ...base,
+      Status: 'Storyboarded',
+      Output: undefined,
+      Film: { ...base.Film, DurationSeconds: 20 },
+      Beats: [
+        { ...base.Beats[0], Key: 'a', Label: 'Beat A', StartSeconds: 0, EndSeconds: 10, NarrationKey: 'l1' },
+        { ...base.Beats[1], Key: 'b', Label: 'Beat B', StartSeconds: 10, EndSeconds: 20, NarrationKey: 'l3' },
+      ],
+      Audio: {
+        ...base.Audio,
+        Narration: {
+          Enabled: true,
+          VoiceID: 'claire-dubois-en',
+          Provider: 'ElevenLabs',
+          Script: [
+            { Key: 'l1', BeatKey: 'a', Text: 'Line one.', StartSeconds: 0, DurationSeconds: 4 },
+            { Key: 'l2', BeatKey: 'a', Text: 'Line two.', StartSeconds: 5, DurationSeconds: 4 },
+            { Key: 'l3', BeatKey: 'b', Text: 'Line three.', StartSeconds: 16, DurationSeconds: 3 },
+          ],
+        },
+        Cues: [],
+      },
+      Review: { Gates: [], Rounds: [] },
+    };
+    expect(ValidateVideoGenerationSpec(spec20s).Errors).toEqual([]);
+
+    const media = VideoGenerationSpecToMediaProjectSpec(spec20s);
+    media.Video.BeatsById['a'].DurationTicks = 5000;
+    media.Video.BeatsById['a2'] = {
+      ...structuredClone(media.Video.BeatsById['a']),
+      BeatID: 'a2',
+      BeatKey: 'a2',
+      Label: 'Beat A2',
+      OrderKey: GenerateOrderKeyBetween(media.Video.BeatsById['a'].OrderKey, media.Video.BeatsById['b'].OrderKey),
+      DurationTicks: 5000,
+    };
+    media.Video.LineMetaById['l2'] = ReassignNarrationLineBeat(media.Video.LineMetaById['l2'], 'a2');
+    expect(media.Video.LineMetaById['l2'].OffsetInBeatTicks).toBeUndefined();
+    expect(media.Video.LineMetaById['l2'].StartTicks).toBeUndefined();
+
+    const sameBeat = ReassignNarrationLineBeat(media.Video.LineMetaById['l3'], 'b');
+    expect(sameBeat.OffsetInBeatTicks).toBe(media.Video.LineMetaById['l3'].OffsetInBeatTicks);
+
+    const timeline = ComputeMediaMasterTimeline(media);
+    expect(timeline.LinesById['l2'].StartSeconds).toBe(5);
+    expect(timeline.LinesById['l2'].EndSeconds).toBe(9);
+    expect(timeline.TotalDurationSeconds).toBe(20);
+
+    const exported = MediaProjectSpecToVideoGenerationSpec(media);
+    expect(exported.Film.DurationSeconds).toBe(20);
+    expect(ValidateVideoGenerationSpec(exported).Errors).toEqual([]);
   });
 });
