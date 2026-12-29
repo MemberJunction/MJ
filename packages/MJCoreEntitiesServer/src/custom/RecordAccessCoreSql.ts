@@ -367,16 +367,46 @@ export function ResolveCoreHierarchyClosureSpecs(entities?: readonly EntityInfo[
     });
 }
 
-/** Collects dialect-compatible {@link NamedQueryParameter} entries alongside placeholders (`@p0` / `$1`). */
+/** Core grant source -> required `__mj` base tables referenced by its expected-grant SQL. */
+export const CORE_GRANT_SOURCE_REQUIRED_TABLES: Readonly<Record<CoreGrantSourceId, readonly string[]>> = Object.freeze({
+    AccessControlRule: Object.freeze(['AccessControlRule']),
+    ResourcePermission: Object.freeze(['ResourcePermission', 'ResourceType', 'Conversation', 'Transcript', 'NotetakerSession']),
+    ArtifactPermission: Object.freeze(['ArtifactPermission', 'Artifact', 'NotetakerSession']),
+    CollectionPermission: Object.freeze(['CollectionPermission']),
+    CollectionOwner: Object.freeze(['Collection']),
+    ProjectOwner: Object.freeze(['Project']),
+    ConversationOwner: Object.freeze(['Conversation']),
+    AgentChannelParticipant: Object.freeze(['AgentChannelParticipant', 'Conversation']),
+    ArtifactOwner: Object.freeze(['Artifact', 'NotetakerSession']),
+    TranscriptOwner: Object.freeze(['Transcript']),
+    TranscriptParticipant: Object.freeze(['NotetakerSessionParticipant', 'NotetakerSession', 'Transcript']),
+    NotetakerSessionOwner: Object.freeze(['NotetakerSession']),
+    NotetakerSessionParticipant: Object.freeze(['NotetakerSessionParticipant', 'NotetakerSession']),
+});
+
+/** PostgreSQL count-only `SECURITY DEFINER` function name installed by `mj rls reconcile`. */
+export const PG_RECORD_ACCESS_DRIFT_HELPER_NAME = 'fn_mj_rls_check_record_access_drift';
+
+/** SQL Server count-only `WITH EXECUTE AS N'mj_rls_trigger_exec'` procedure name installed by `mj rls reconcile`. */
+export const SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME = 'sp_mj_rls_check_record_access_drift';
+
+/** Collects dialect-compatible {@link NamedQueryParameter} entries alongside placeholders (`@p0` / `$1`), or emits safe inline SQL literals when compiling parameterless DB helpers. */
 export class SqlParameterCollector {
     public readonly Parameters: NamedQueryParameter[] = [];
     private readonly dialect: SQLDialect;
+    private readonly platform: DatabasePlatform;
+    private readonly inlineLiterals: boolean;
 
-    constructor(platform: DatabasePlatform) {
+    constructor(platform: DatabasePlatform, inlineLiterals = false) {
+        this.platform = platform;
         this.dialect = GetDialect(platform);
+        this.inlineLiterals = inlineLiterals;
     }
 
     public Bind(value: string | number | boolean | Date): string {
+        if (this.inlineLiterals) {
+            return this.formatInlineLiteral(value);
+        }
         const placeholder = this.dialect.Binding.ParameterPlaceholder(this.Parameters.length);
         const name = placeholder.startsWith('@') ? placeholder.slice(1) : placeholder;
         const coerced = typeof value === 'boolean' ? this.dialect.Binding.BooleanParameterValue(value) : value;
@@ -390,11 +420,103 @@ export class SqlParameterCollector {
         }
         return this.Bind(value);
     }
+
+    private formatInlineLiteral(value: string | number | boolean | Date): string {
+        if (typeof value === 'boolean') {
+            return this.platform === 'postgresql' ? (value ? 'TRUE' : 'FALSE') : value ? '1' : '0';
+        }
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+                throw new Error(`SqlParameterCollector: non-finite number cannot be inlined as SQL literal.`);
+            }
+            return String(value);
+        }
+        if (value instanceof Date) {
+            if (Number.isNaN(value.getTime())) {
+                throw new Error(`SqlParameterCollector: invalid Date cannot be inlined as SQL literal.`);
+            }
+            const iso = value.toISOString();
+            return this.platform === 'postgresql' ? `'${iso}'::timestamptz` : `CAST('${iso}' AS DATETIMEOFFSET(7))`;
+        }
+        const escaped = String(value).replace(/'/g, "''");
+        if (this.platform === 'postgresql') {
+            return `'${escaped}'`;
+        }
+        return IsValidUUID(value) ? `'${escaped}'` : `N'${escaped}'`;
+    }
 }
 
 export interface GrantDriftSqlStatement {
     readonly Sql: string;
     readonly Parameters: NamedQueryParameter[];
+}
+
+export interface DriftCheckQueryOptions {
+    /** Emits safe inline SQL literals with zero bound parameters (used when compiling DB drift-check helpers). */
+    readonly InlineLiterals?: boolean;
+}
+
+export interface DriftCheckQueryParts extends GrantDriftSqlStatement {
+    /** Leading `WITH ...` CTE clause (without trailing `SELECT`). */
+    readonly CteSql: string;
+    /** Metric columns in canonical helper order: ExpectedCount, ActualCount, MissingCount, OrphanedCount, StaleCount, ExpectedChecksum, ActualChecksum, ViolationCount. */
+    readonly MetricsSelectExprsSql: string;
+    /** `FROM ...` clause paired with `CteSql`. */
+    readonly FromSql: string;
+}
+
+/**
+ * Builds a single non-throwing catalog pre-flight query checking whether the count-only
+ * drift helper exists/is executable AND whether the current login can read `RecordAccessGrant`
+ * and `RecordHierarchyClosure` directly.
+ */
+export function BuildDriftHelperPreflightQuery(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string
+): string {
+    const safeSchema = ValidateSqlIdentifierOrThrow(coreSchema, 'CoreSchema');
+    if (isPg(platform)) {
+        const schemaEsc = safeSchema.replace(/"/g, '""').replace(/'/g, "''");
+        const fnReg = `"${schemaEsc}"."${PG_RECORD_ACCESS_DRIFT_HELPER_NAME}"()`;
+        const ragReg = `"${schemaEsc}"."RecordAccessGrant"`;
+        const rhcReg = `"${schemaEsc}"."RecordHierarchyClosure"`;
+        return (
+            `SELECT ` +
+            `(p.fn_oid IS NOT NULL) AS "HasHelper", ` +
+            `CASE WHEN p.fn_oid IS NOT NULL THEN pg_catalog.has_function_privilege(current_user, p.fn_oid, 'EXECUTE') ELSE FALSE END AS "CanExecuteHelper", ` +
+            `CASE WHEN g.tbl_oid IS NOT NULL THEN pg_catalog.has_table_privilege(current_user, g.tbl_oid, 'SELECT') ELSE FALSE END AS "CanReadGrants", ` +
+            `CASE WHEN c.tbl_oid IS NOT NULL THEN pg_catalog.has_table_privilege(current_user, c.tbl_oid, 'SELECT') ELSE FALSE END AS "CanReadClosures" ` +
+            `FROM (SELECT pg_catalog.to_regprocedure('${fnReg}') AS fn_oid) AS p ` +
+            `CROSS JOIN (SELECT pg_catalog.to_regclass('${ragReg}') AS tbl_oid) AS g ` +
+            `CROSS JOIN (SELECT pg_catalog.to_regclass('${rhcReg}') AS tbl_oid) AS c`
+        );
+    }
+    const schemaEsc = safeSchema.replace(/\]/g, ']]').replace(/'/g, "''");
+    const procName = `[${schemaEsc}].[${SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME}]`;
+    const ragName = `[${schemaEsc}].[RecordAccessGrant]`;
+    const rhcName = `[${schemaEsc}].[RecordHierarchyClosure]`;
+    return (
+        `SELECT ` +
+        `CASE WHEN OBJECT_ID(N'${procName}', N'P') IS NOT NULL THEN 1 ELSE 0 END AS [HasHelper], ` +
+        `CASE WHEN OBJECT_ID(N'${procName}', N'P') IS NOT NULL AND HAS_PERMS_BY_NAME(N'${procName}', N'OBJECT', N'EXECUTE') = 1 THEN 1 ELSE 0 END AS [CanExecuteHelper], ` +
+        `CASE WHEN OBJECT_ID(N'${ragName}', N'U') IS NOT NULL AND HAS_PERMS_BY_NAME(N'${ragName}', N'OBJECT', N'SELECT') = 1 THEN 1 ELSE 0 END AS [CanReadGrants], ` +
+        `CASE WHEN OBJECT_ID(N'${rhcName}', N'U') IS NOT NULL AND HAS_PERMS_BY_NAME(N'${rhcName}', N'OBJECT', N'SELECT') = 1 THEN 1 ELSE 0 END AS [CanReadClosures]`
+    );
+}
+
+/** Builds the read-only SQL invocation for the count-only drift-check DB helper. */
+export function BuildDriftHelperCallQuery(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string
+): string {
+    const dialect = GetDialect(platform);
+    const safeSchema = ValidateSqlIdentifierOrThrow(coreSchema, 'CoreSchema');
+    if (isPg(platform)) {
+        const fnQ = qSchema(dialect, safeSchema, PG_RECORD_ACCESS_DRIFT_HELPER_NAME);
+        return `SELECT * FROM ${fnQ}()`;
+    }
+    const procQ = qSchema(dialect, safeSchema, SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME);
+    return `EXEC ${procQ}`;
 }
 
 function isPg(platform: 'sqlserver' | 'postgresql'): boolean {
@@ -1310,9 +1432,30 @@ export function BuildCoreGrantDriftCheckQuery(
     coreSchema: string,
     spec: CoreGrantSourceSpec,
     targetEntityIdFilter: string | null,
-    entityIdsByName?: ReadonlyMap<string, string>
+    entityIdsByName?: ReadonlyMap<string, string>,
+    options?: DriftCheckQueryOptions
 ): GrantDriftSqlStatement {
-    const collector = new SqlParameterCollector(platform);
+    const parts = BuildCoreGrantDriftCheckQueryParts(
+        platform,
+        coreSchema,
+        spec,
+        targetEntityIdFilter,
+        entityIdsByName,
+        options
+    );
+    return { Sql: parts.Sql, Parameters: parts.Parameters };
+}
+
+/** Builds structured CTE + metric projection parts for a Core grant drift check (used by both direct queries and DB drift helpers). */
+export function BuildCoreGrantDriftCheckQueryParts(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    spec: CoreGrantSourceSpec,
+    targetEntityIdFilter: string | null,
+    entityIdsByName?: ReadonlyMap<string, string>,
+    options?: DriftCheckQueryOptions
+): DriftCheckQueryParts {
+    const collector = new SqlParameterCollector(platform, Boolean(options?.InlineLiterals));
     const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
     const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
     const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw, entityIdsByName);
@@ -1337,9 +1480,22 @@ export function BuildDeclarativeGrantDriftCheckQuery(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
     spec: DeclarativeGrantSourceSpec,
-    targetEntityIdFilter: string | null
+    targetEntityIdFilter: string | null,
+    options?: DriftCheckQueryOptions
 ): GrantDriftSqlStatement {
-    const collector = new SqlParameterCollector(platform);
+    const parts = BuildDeclarativeGrantDriftCheckQueryParts(platform, coreSchema, spec, targetEntityIdFilter, options);
+    return { Sql: parts.Sql, Parameters: parts.Parameters };
+}
+
+/** Builds structured CTE + metric projection parts for a declarative grant drift check. */
+export function BuildDeclarativeGrantDriftCheckQueryParts(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    spec: DeclarativeGrantSourceSpec,
+    targetEntityIdFilter: string | null,
+    options?: DriftCheckQueryOptions
+): DriftCheckQueryParts {
+    const collector = new SqlParameterCollector(platform, Boolean(options?.InlineLiterals));
     const effectiveTargetFilter = targetEntityIdFilter ?? spec.FixedTargetEntityID;
     const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
     const wrappedExpected = targetParamRaw
@@ -1366,7 +1522,7 @@ function buildGrantDriftQueryWithCollector(
     effectiveTargetFilter: string | null,
     targetParamRaw: string | null,
     collector: SqlParameterCollector
-): GrantDriftSqlStatement {
+): DriftCheckQueryParts {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
     const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
@@ -1384,22 +1540,39 @@ function buildGrantDriftQueryWithCollector(
 
     const eNonNull = `e.${q('EntityID')} IS NOT NULL`;
     const aNonNull = `a.${q('EntityID')} IS NOT NULL`;
+    const countCast = (expr: string): string => (isPg(platform) ? `(${expr})::bigint` : `CAST(${expr} AS BIGINT)`);
+    const zeroBigInt = isPg(platform) ? '0::bigint' : 'CAST(0 AS BIGINT)';
 
-    // Single FULL OUTER JOIN scan avoids expanding complex inline RLS TVFs (e.g. Artifact / ArtifactPermission)
-    // multiple times per drift query, staying well below SQL Server's Error 8623 query-plan budget.
-    const sql =
-        `WITH expected AS (${expectedSql}), actual AS (${actualSql}) ` +
-        `SELECT ` +
+    const cteSql = `WITH expected AS (${expectedSql}), actual AS (${actualSql})`;
+    const selectCols =
         `COALESCE(SUM(CASE WHEN ${eNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ExpectedCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ActualCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${eNonNull} AND a.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('MissingCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('OrphanedCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${aNonNull} AND ${eNonNull} AND ${diffPred} THEN 1 ELSE 0 END), 0) AS ${q('StaleCount')}, ` +
         `${buildGrantChecksumAggregateExpr(dialect, platform, 'e', eNonNull)} AS ${q('ExpectedChecksum')}, ` +
-        `${buildGrantChecksumAggregateExpr(dialect, platform, 'a', aNonNull)} AS ${q('ActualChecksum')} ` +
-        `FROM expected AS e ` +
-        `FULL OUTER JOIN actual AS a ON ${joinCond}`;
-    return { Sql: sql, Parameters: collector.Parameters };
+        `${buildGrantChecksumAggregateExpr(dialect, platform, 'a', aNonNull)} AS ${q('ActualChecksum')}`;
+    const metricsSelectExprsSql =
+        `${countCast(`COALESCE(SUM(CASE WHEN ${eNonNull} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${eNonNull} AND a.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} AND ${eNonNull} AND ${diffPred} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${buildGrantChecksumAggregateExpr(dialect, platform, 'e', eNonNull)}, ` +
+        `${buildGrantChecksumAggregateExpr(dialect, platform, 'a', aNonNull)}, ` +
+        `${zeroBigInt}`;
+    const fromSql = `FROM expected AS e FULL OUTER JOIN actual AS a ON ${joinCond}`;
+
+    // Single FULL OUTER JOIN scan avoids expanding complex inline RLS TVFs (e.g. Artifact / ArtifactPermission)
+    // multiple times per drift query, staying well below SQL Server's Error 8623 query-plan budget.
+    const sql = `${cteSql} SELECT ${selectCols} ${fromSql}`;
+    return {
+        Sql: sql,
+        Parameters: collector.Parameters,
+        CteSql: cteSql,
+        MetricsSelectExprsSql: metricsSelectExprsSql,
+        FromSql: fromSql,
+    };
 }
 
 /** Builds the three transactional reconciliation statements (`DELETE` orphans, `UPDATE` stale, `INSERT` missing) for a Core grant source. */
@@ -1630,15 +1803,27 @@ function buildHierarchyChecksumAggregateExpr(
 export function BuildCoreHierarchyDriftCheckQuery(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
-    spec: DeclarativeHierarchyClosureSpec
+    spec: DeclarativeHierarchyClosureSpec,
+    options?: DriftCheckQueryOptions
 ): GrantDriftSqlStatement {
+    const parts = BuildCoreHierarchyDriftCheckQueryParts(platform, coreSchema, spec, options);
+    return { Sql: parts.Sql, Parameters: parts.Parameters };
+}
+
+/** Builds structured CTE + metric projection parts for a Core or declarative hierarchy drift check. */
+export function BuildCoreHierarchyDriftCheckQueryParts(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    spec: DeclarativeHierarchyClosureSpec,
+    options?: DriftCheckQueryOptions
+): DriftCheckQueryParts {
     if (!IsValidUUID(spec.EntityID)) {
         throw new Error(`Invalid EntityID '${String(spec.EntityID)}' in BuildCoreHierarchyDriftCheckQuery.`);
     }
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
     const rhcTbl = qSchema(dialect, coreSchema, 'RecordHierarchyClosure');
-    const collector = new SqlParameterCollector(platform);
+    const collector = new SqlParameterCollector(platform, Boolean(options?.InlineLiterals));
     const entityParam = pgUuidExpr(platform, collector.Bind(spec.EntityID));
     const scopeParam = pgVarcharExpr(platform, collector.Bind(spec.InheritanceScope), 30);
     const hasCondition = Boolean(spec.EffectiveParentConditionSql || spec.EffectiveParentConditionSqlByPlatform?.[platform]);
@@ -1674,14 +1859,10 @@ export function BuildCoreHierarchyDriftCheckQuery(
 
     const expectedChecksum = buildHierarchyChecksumAggregateExpr(dialect, platform, 'e', eJoinValid);
     const actualChecksum = buildHierarchyChecksumAggregateExpr(dialect, platform, 'a', aNonNull);
+    const countCast = (expr: string): string => (isPg(platform) ? `(${expr})::bigint` : `CAST(${expr} AS BIGINT)`);
 
-    // Single FULL OUTER JOIN scan (and inline ViolationCount when unfiltered) keeps recursive CTEs
-    // under SQL Server Error 8623 resource limits even on tables with deep RLS predicates like Artifact.
-    const sql =
-        `${cteClause}, ` +
-        `${expectedFromPrefix}` +
-        `actual AS (${actualSql}) ` +
-        `SELECT ` +
+    const cteSql = `${cteClause}, ${expectedFromPrefix}actual AS (${actualSql})`;
+    const selectCols =
         `${violationSelect} AS ${q('ViolationCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${eJoinValid} THEN 1 ELSE 0 END), 0) AS ${q('ExpectedCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ActualCount')}, ` +
@@ -1689,10 +1870,28 @@ export function BuildCoreHierarchyDriftCheckQuery(
         `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('OrphanedCount')}, ` +
         `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NOT NULL AND ${diffPred} THEN 1 ELSE 0 END), 0) AS ${q('StaleCount')}, ` +
         `${expectedChecksum} AS ${q('ExpectedChecksum')}, ` +
-        `${actualChecksum} AS ${q('ActualChecksum')} ` +
-        `FROM ${expectedSource} AS e ` +
-        `FULL OUTER JOIN actual AS a ON ${joinClause}`;
-    return { Sql: sql, Parameters: collector.Parameters };
+        `${actualChecksum} AS ${q('ActualChecksum')}`;
+    const metricsSelectExprsSql =
+        `${countCast(`COALESCE(SUM(CASE WHEN ${eJoinValid} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${eJoinValid} AND a.${q('AncestorKey')} IS NULL THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NULL THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${countCast(`COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NOT NULL AND ${diffPred} THEN 1 ELSE 0 END), 0)`)}, ` +
+        `${expectedChecksum}, ` +
+        `${actualChecksum}, ` +
+        `${countCast(violationSelect)}`;
+    const fromSql = `FROM ${expectedSource} AS e FULL OUTER JOIN actual AS a ON ${joinClause}`;
+
+    // Single FULL OUTER JOIN scan (and inline ViolationCount when unfiltered) keeps recursive CTEs
+    // under SQL Server Error 8623 resource limits even on tables with deep RLS predicates like Artifact.
+    const sql = `${cteSql} SELECT ${selectCols} ${fromSql}`;
+    return {
+        Sql: sql,
+        Parameters: collector.Parameters,
+        CteSql: cteSql,
+        MetricsSelectExprsSql: metricsSelectExprsSql,
+        FromSql: fromSql,
+    };
 }
 
 /** Builds transactional statements validating and repairing Core or declarative hierarchy closure rows under an advisory lock. */

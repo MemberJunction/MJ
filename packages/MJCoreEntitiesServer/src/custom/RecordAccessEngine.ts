@@ -30,13 +30,17 @@ import {
     BuildDeclarativeGrantReconcileStatements,
     BuildDeclarativeHierarchySpec,
     BuildDeclarativePoliciesExpectedGrantSelectSql,
+    BuildDriftHelperCallQuery,
+    BuildDriftHelperPreflightQuery,
     CORE_GRANT_SOURCE_SPECS,
     CORE_HIERARCHY_CLOSURE_SPECS,
     CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES,
+    PG_RECORD_ACCESS_DRIFT_HELPER_NAME,
     RECORD_ACCESS_KEY_MAX_LENGTH,
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
     ResolveCoreGrantSourceSpecs,
     ResolveCoreHierarchyClosureSpecs,
+    SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME,
     SqlParameterCollector,
     type CoreGrantSourceSpec,
     type DeclarativeGrantSourceSpec,
@@ -158,6 +162,9 @@ export interface RecordAccessSourceDriftDetail {
     readonly HasDrift: boolean;
 }
 
+/** Indicates whether a drift probe executed cleanly or could not inspect one or more sources. */
+export type RecordAccessDriftProbeStatus = 'checked' | 'not_checked';
+
 /** Aggregate read-only drift report emitted by `RecordAccessEngine.CheckGrants`. */
 export interface RecordAccessDriftReport {
     readonly Healthy: boolean;
@@ -168,12 +175,20 @@ export interface RecordAccessDriftReport {
     readonly TotalOrphaned: number;
     readonly TotalStale: number;
     readonly Errors: readonly string[];
+    readonly ProbeStatus?: RecordAccessDriftProbeStatus;
 }
 
 export interface RecordAccessCheckGrantsOptions {
     readonly EntityName?: string;
     /** Optional explicit declarative policies (skips DB EntityAccessPolicy load in pure unit tests). */
     readonly AccessPolicies?: readonly EntityAccessPolicyInput[];
+    /**
+     * When `true` (used by MJAPI's non-exempt startup probe), prefers the count-only DB drift
+     * helper (`fn_mj_rls_check_record_access_drift` / `sp_mj_rls_check_record_access_drift`)
+     * and checks table privileges before issuing direct queries so non-bypass runtime logins
+     * never emit repeated permission-denied query errors.
+     */
+    readonly PreferPrivilegedDriftHelper?: boolean;
 }
 
 export interface RecordAccessRebuildGrantsOptions {
@@ -239,6 +254,8 @@ interface NormalizedGrantRow {
 }
 
 interface DriftQueryRow {
+    SourceName?: string | null;
+    TargetEntityName?: string | null;
     ExpectedCount?: number | string;
     ActualCount?: number | string;
     MissingCount?: number | string;
@@ -247,6 +264,13 @@ interface DriftQueryRow {
     ExpectedChecksum?: string | null;
     ActualChecksum?: string | null;
     ViolationCount?: number | string;
+}
+
+interface DriftHelperPreflightRow {
+    HasHelper?: boolean | number;
+    CanExecuteHelper?: boolean | number;
+    CanReadGrants?: boolean | number;
+    CanReadClosures?: boolean | number;
 }
 
 /**
@@ -677,6 +701,25 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
 
         const sources: RecordAccessSourceDriftDetail[] = [];
         const errors: string[] = [];
+        let queryErrorCount = 0;
+
+        if (options?.PreferPrivilegedDriftHelper && !targetEntity && options?.AccessPolicies === undefined) {
+            const helperOutcome = await this.tryCheckGrantsViaPrivilegedHelper(
+                sqlExec,
+                platform,
+                coreSchema,
+                sources,
+                errors,
+                contextUser
+            );
+            if (helperOutcome.Handled) {
+                queryErrorCount += helperOutcome.QueryErrorCount;
+                if (helperOutcome.RunProjectors) {
+                    queryErrorCount += await this.runProjectorDriftChecks(targetEntity, sources, errors, contextUser);
+                }
+                return this.finalizeDriftReport(targetEntity, sources, errors, queryErrorCount);
+            }
+        }
 
         const entityIdsByName = BuildCoreEntityIdLookupByName(sqlExec.Entities);
         const resolvedGrantSpecs = ResolveCoreGrantSourceSpecs(sqlExec.Entities);
@@ -684,7 +727,18 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         for (const spec of matchingGrantSpecs) {
             const targetIdFilter = spec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
             const stmt = BuildCoreGrantDriftCheckQuery(platform, coreSchema, spec, targetIdFilter, entityIdsByName);
-            await this.executeGrantDriftQuery(sqlExec, spec.DisplayName, targetEntity?.Name ?? spec.FixedTargetEntityName, stmt, sources, errors, contextUser);
+            const ok = await this.executeGrantDriftQuery(
+                sqlExec,
+                spec.DisplayName,
+                targetEntity?.Name ?? spec.FixedTargetEntityName,
+                stmt,
+                sources,
+                errors,
+                contextUser
+            );
+            if (!ok) {
+                queryErrorCount++;
+            }
         }
 
         const { Policies: declarativePolicies, Errors: policyErrors } = await this.loadValidatedActivePolicies(
@@ -695,7 +749,10 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             options?.AccessPolicies,
             contextUser
         );
-        errors.push(...policyErrors);
+        if (policyErrors.length > 0) {
+            errors.push(...policyErrors);
+            queryErrorCount += policyErrors.length;
+        }
 
         const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(
             platform,
@@ -706,7 +763,18 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         for (const dSpec of declarativeGrantSpecs) {
             const targetIdFilter = dSpec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
             const stmt = BuildDeclarativeGrantDriftCheckQuery(platform, coreSchema, dSpec, targetIdFilter);
-            await this.executeGrantDriftQuery(sqlExec, dSpec.DisplayName, targetEntity?.Name ?? dSpec.FixedTargetEntityName, stmt, sources, errors, contextUser);
+            const ok = await this.executeGrantDriftQuery(
+                sqlExec,
+                dSpec.DisplayName,
+                targetEntity?.Name ?? dSpec.FixedTargetEntityName,
+                stmt,
+                sources,
+                errors,
+                contextUser
+            );
+            if (!ok) {
+                queryErrorCount++;
+            }
         }
 
         const { Specs: closureSpecs, Errors: closureConfigErrors } = this.collectAllHierarchyClosureSpecs(
@@ -714,7 +782,10 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             platform,
             targetEntity
         );
-        errors.push(...closureConfigErrors);
+        if (closureConfigErrors.length > 0) {
+            errors.push(...closureConfigErrors);
+            queryErrorCount += closureConfigErrors.length;
+        }
 
         for (const hSpec of closureSpecs) {
             const stmt = BuildCoreHierarchyDriftCheckQuery(platform, coreSchema, hSpec);
@@ -760,29 +831,24 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                     HasDrift: hasDrift,
                 });
             } catch (err) {
+                queryErrorCount++;
                 errors.push(
                     `Failed checking closure drift for '${hSpec.EntityName}': ${err instanceof Error ? err.message : String(err)}`
                 );
             }
         }
 
-        for (const projector of this.GetRegisteredProjectors()) {
-            if (typeof projector.CheckDrift !== 'function') {
-                continue;
-            }
-            if (targetEntity && !projector.SupportedEntities.some((n) => n.toLowerCase() === targetEntity.Name.toLowerCase())) {
-                continue;
-            }
-            try {
-                const projDetails = await projector.CheckDrift(contextUser, targetEntity?.Name);
-                sources.push(...projDetails);
-            } catch (err) {
-                errors.push(
-                    `Tier-2 projector CheckDrift failed: ${err instanceof Error ? err.message : String(err)}`
-                );
-            }
-        }
+        queryErrorCount += await this.runProjectorDriftChecks(targetEntity, sources, errors, contextUser);
 
+        return this.finalizeDriftReport(targetEntity, sources, errors, queryErrorCount);
+    }
+
+    private finalizeDriftReport(
+        targetEntity: EntityInfo | null,
+        sources: RecordAccessSourceDriftDetail[],
+        errors: string[],
+        queryErrorCount: number
+    ): RecordAccessDriftReport {
         let totalMissing = 0;
         let totalOrphaned = 0;
         let totalStale = 0;
@@ -805,11 +871,147 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             TotalOrphaned: totalOrphaned,
             TotalStale: totalStale,
             Errors: errors,
+            ProbeStatus: queryErrorCount === 0 ? 'checked' : 'not_checked',
         };
         if (!targetEntity) {
             this._lastDriftReport = report;
         }
         return report;
+    }
+
+    private async runProjectorDriftChecks(
+        targetEntity: EntityInfo | null,
+        sources: RecordAccessSourceDriftDetail[],
+        errors: string[],
+        contextUser: UserInfo
+    ): Promise<number> {
+        let queryErrorCount = 0;
+        for (const projector of this.GetRegisteredProjectors()) {
+            if (typeof projector.CheckDrift !== 'function') {
+                continue;
+            }
+            if (targetEntity && !projector.SupportedEntities.some((n) => n.toLowerCase() === targetEntity.Name.toLowerCase())) {
+                continue;
+            }
+            try {
+                const projDetails = await projector.CheckDrift(contextUser, targetEntity?.Name);
+                sources.push(...projDetails);
+            } catch (err) {
+                queryErrorCount++;
+                errors.push(
+                    `Tier-2 projector CheckDrift failed: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
+        }
+        return queryErrorCount;
+    }
+
+    private async tryCheckGrantsViaPrivilegedHelper(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        sources: RecordAccessSourceDriftDetail[],
+        errors: string[],
+        contextUser: UserInfo
+    ): Promise<{ Handled: boolean; QueryErrorCount: number; RunProjectors: boolean }> {
+        const helperDisplayName =
+            platform === 'postgresql'
+                ? `${coreSchema}.${PG_RECORD_ACCESS_DRIFT_HELPER_NAME}()`
+                : `${coreSchema}.${SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME}`;
+        let preflightRow: DriftHelperPreflightRow | undefined;
+        try {
+            const preflightSql = BuildDriftHelperPreflightQuery(platform, coreSchema);
+            const preflightRows = await sqlExec.ExecuteSQL<DriftHelperPreflightRow>(
+                preflightSql,
+                [],
+                { description: 'RecordAccess drift probe privilege preflight', ignoreLogging: true },
+                contextUser
+            );
+            preflightRow = preflightRows[0];
+        } catch (err) {
+            errors.push(
+                `RecordAccess grant drift probe preflight failed: ${err instanceof Error ? err.message : String(err)}. ` +
+                    `Run \`mj rls reconcile --check-grants\` with an exempt login to inspect grant parity.`
+            );
+            return { Handled: true, QueryErrorCount: 1, RunProjectors: false };
+        }
+
+        if (!preflightRow) {
+            return { Handled: false, QueryErrorCount: 0, RunProjectors: false };
+        }
+
+        const hasHelper = toBooleanFlag(preflightRow.HasHelper);
+        const canExecuteHelper = toBooleanFlag(preflightRow.CanExecuteHelper);
+        const canReadGrants = toBooleanFlag(preflightRow.CanReadGrants);
+        const canReadClosures = toBooleanFlag(preflightRow.CanReadClosures);
+
+        if (hasHelper && canExecuteHelper) {
+            try {
+                const callSql = BuildDriftHelperCallQuery(platform, coreSchema);
+                const rows = await sqlExec.ExecuteSQL<DriftQueryRow>(
+                    callSql,
+                    [],
+                    { description: 'RecordAccess drift check via count-only helper', ignoreLogging: true },
+                    contextUser
+                );
+                for (const row of rows) {
+                    const sourceName = String(row.SourceName ?? 'UnknownSource');
+                    const targetEntityName = row.TargetEntityName ? String(row.TargetEntityName) : null;
+                    const violations = toCountNumber(row.ViolationCount);
+                    if (violations > 0) {
+                        errors.push(
+                            `Hierarchy integrity violation in '${targetEntityName ?? sourceName}': ${violations} cycle or depth violation(s) detected.`
+                        );
+                    }
+                    const expectedCount = toCountNumber(row.ExpectedCount);
+                    const actualCount = toCountNumber(row.ActualCount);
+                    const missingCount = toCountNumber(row.MissingCount);
+                    const orphanedCount = toCountNumber(row.OrphanedCount);
+                    const staleCount = toCountNumber(row.StaleCount);
+                    const expectedChecksum = String(row.ExpectedChecksum ?? '0');
+                    const actualChecksum = String(row.ActualChecksum ?? '0');
+                    const hasDrift =
+                        violations > 0 ||
+                        missingCount > 0 ||
+                        orphanedCount > 0 ||
+                        staleCount > 0 ||
+                        expectedCount !== actualCount ||
+                        expectedChecksum !== actualChecksum;
+                    sources.push({
+                        SourceName: sourceName,
+                        TargetEntityName: targetEntityName,
+                        ExpectedCount: expectedCount,
+                        ActualCount: actualCount,
+                        MissingCount: missingCount,
+                        OrphanedCount: orphanedCount,
+                        StaleCount: staleCount,
+                        ExpectedChecksum: expectedChecksum,
+                        ActualChecksum: actualChecksum,
+                        HasDrift: hasDrift,
+                    });
+                }
+                return { Handled: true, QueryErrorCount: 0, RunProjectors: true };
+            } catch (err) {
+                errors.push(
+                    `Failed executing RecordAccess drift-check helper '${helperDisplayName}': ${err instanceof Error ? err.message : String(err)}. ` +
+                        `Re-run \`mj rls reconcile\` to refresh the count-only drift-check helper, or run \`mj rls reconcile --check-grants\` with an exempt login.`
+                );
+                return { Handled: true, QueryErrorCount: 1, RunProjectors: false };
+            }
+        }
+
+        if (!canReadGrants || !canReadClosures) {
+            const detail = hasHelper
+                ? `runtime login lacks EXECUTE on '${helperDisplayName}' and cannot read RecordAccessGrant/RecordHierarchyClosure directly`
+                : `count-only drift-check helper '${helperDisplayName}' is not installed and runtime login cannot read RecordAccessGrant/RecordHierarchyClosure directly`;
+            errors.push(
+                `RecordAccess grant drift probe not checked: ${detail}. ` +
+                    `Run \`mj rls reconcile\` to install/grant the count-only drift-check helper, or run \`mj rls reconcile --check-grants\` with an exempt login.`
+            );
+            return { Handled: true, QueryErrorCount: 1, RunProjectors: false };
+        }
+
+        return { Handled: false, QueryErrorCount: 0, RunProjectors: false };
     }
 
     /**
@@ -1122,7 +1324,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         sources: RecordAccessSourceDriftDetail[],
         errors: string[],
         contextUser: UserInfo
-    ): Promise<void> {
+    ): Promise<boolean> {
         try {
             const rows = await sqlExec.ExecuteSQL<DriftQueryRow>(
                 stmt.Sql,
@@ -1156,10 +1358,12 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 ActualChecksum: actualChecksum,
                 HasDrift: hasDrift,
             });
+            return true;
         } catch (err) {
             errors.push(
                 `Failed checking grant drift for '${sourceName}': ${err instanceof Error ? err.message : String(err)}`
             );
+            return false;
         }
     }
 

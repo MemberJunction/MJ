@@ -639,4 +639,142 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
             expect(closureDrift.Sql).not.toContain('NOT EXISTS (SELECT 1 FROM actual');
         }
     });
+
+    it('supports InlineLiterals mode on grant and hierarchy drift queries with zero bound parameters', () => {
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const collPermSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'CollectionPermission')!;
+            const grantDrift = BuildCoreGrantDriftCheckQuery(platform, '__mj', collPermSpec, null, undefined, {
+                InlineLiterals: true,
+            });
+            expect(grantDrift.Parameters).toEqual([]);
+            expect(grantDrift.Sql).not.toMatch(/\$1\b|@p0\b/);
+            expect(grantDrift.Sql).toContain('CollectionPermission');
+
+            const empClosure = CORE_HIERARCHY_CLOSURE_SPECS.find((h) => h.EntityID === CORE_ENTITY_ID_EMPLOYEES)!;
+            const hierDrift = BuildCoreHierarchyDriftCheckQuery(platform, '__mj', empClosure, {
+                InlineLiterals: true,
+            });
+            expect(hierDrift.Parameters).toEqual([]);
+            expect(hierDrift.Sql).not.toMatch(/\$1\b|@p0\b/);
+            expect(hierDrift.Sql).toContain('Reporting');
+        }
+    });
+
+    it('CheckGrants with PreferPrivilegedDriftHelper uses the count-only DB helper in 1 query on both PG and SQL Server', async () => {
+        for (const platform of ['postgresql', 'sqlserver'] as const) {
+            const helperToken =
+                platform === 'postgresql'
+                    ? 'fn_mj_rls_check_record_access_drift'
+                    : 'sp_mj_rls_check_record_access_drift';
+            const { exec, calls } = makeMockExecutor(platform, (sql) => {
+                if (sql.includes('HasHelper') && sql.includes('CanExecuteHelper')) {
+                    return [{ HasHelper: true, CanExecuteHelper: true, CanReadGrants: false, CanReadClosures: false }];
+                }
+                if (sql.includes(helperToken)) {
+                    return [
+                        {
+                            SourceName: 'MJ: Access Control Rules -> RecordAccessGrant',
+                            TargetEntityName: null,
+                            ExpectedCount: 4,
+                            ActualCount: 4,
+                            MissingCount: 0,
+                            OrphanedCount: 0,
+                            StaleCount: 0,
+                            ExpectedChecksum: '101',
+                            ActualChecksum: '101',
+                            ViolationCount: 0,
+                        },
+                        {
+                            SourceName: 'Policy[MJ: User Connected Accounts -> MJ: User Connected Accounts:Owner]',
+                            TargetEntityName: 'MJ: User Connected Accounts',
+                            ExpectedCount: 2,
+                            ActualCount: 1,
+                            MissingCount: 1,
+                            OrphanedCount: 0,
+                            StaleCount: 0,
+                            ExpectedChecksum: '202',
+                            ActualChecksum: '201',
+                            ViolationCount: 0,
+                        },
+                        {
+                            SourceName: 'MJ: Employees (SupervisorID) -> RecordHierarchyClosure [Reporting]',
+                            TargetEntityName: 'MJ: Employees',
+                            ExpectedCount: 3,
+                            ActualCount: 3,
+                            MissingCount: 0,
+                            OrphanedCount: 0,
+                            StaleCount: 0,
+                            ExpectedChecksum: '303',
+                            ActualChecksum: '303',
+                            ViolationCount: 0,
+                        },
+                    ];
+                }
+                throw new Error(`Unexpected direct table query when helper is available: ${sql}`);
+            });
+
+            const report = await RecordAccessEngine.Instance.CheckGrants(
+                ADMIN_USER,
+                { PreferPrivilegedDriftHelper: true },
+                exec
+            );
+            expect(calls).toHaveLength(2); // 1 preflight check + 1 helper call
+            expect(report.ProbeStatus).toBe('checked');
+            expect(report.Sources).toHaveLength(3);
+            expect(report.Healthy).toBe(false);
+            expect(report.TotalMissing).toBe(1);
+            expect(report.Errors).toEqual([]);
+        }
+    });
+
+    it('CheckGrants with PreferPrivilegedDriftHelper reports not_checked in 1 preflight query without spamming direct table queries when helper is absent and login cannot read RLS tables', async () => {
+        for (const platform of ['postgresql', 'sqlserver'] as const) {
+            const { exec, calls } = makeMockExecutor(platform, (sql) => {
+                if (sql.includes('HasHelper') && sql.includes('CanReadGrants')) {
+                    return [{ HasHelper: false, CanExecuteHelper: false, CanReadGrants: false, CanReadClosures: false }];
+                }
+                throw new Error(`Must not run direct queries when login lacks table privileges: ${sql}`);
+            });
+
+            const report = await RecordAccessEngine.Instance.CheckGrants(
+                ADMIN_USER,
+                { PreferPrivilegedDriftHelper: true },
+                exec
+            );
+            expect(calls).toHaveLength(1); // Only the non-throwing preflight check
+            expect(report.Healthy).toBe(false);
+            expect(report.ProbeStatus).toBe('not_checked');
+            expect(report.Sources).toEqual([]);
+            expect(report.TotalMissing).toBe(0);
+            expect(report.TotalOrphaned).toBe(0);
+            expect(report.TotalStale).toBe(0);
+            expect(report.Errors).toHaveLength(1);
+            expect(report.Errors[0]).toContain('mj rls reconcile');
+            expect(RecordAccessEngine.Instance.LastDriftReport).toEqual(report);
+        }
+    });
+
+    it('CheckGrants with PreferPrivilegedDriftHelper reports not_checked without falling back to 31 direct queries when the helper call throws', async () => {
+        const { exec, calls } = makeMockExecutor('postgresql', (sql) => {
+            if (sql.includes('HasHelper') && sql.includes('CanExecuteHelper')) {
+                return [{ HasHelper: true, CanExecuteHelper: true, CanReadGrants: false, CanReadClosures: false }];
+            }
+            if (sql.includes('fn_mj_rls_check_record_access_drift')) {
+                throw new Error('permission denied for table UserConnectedAccount');
+            }
+            throw new Error(`Must not fall back to direct queries after helper failure: ${sql}`);
+        });
+
+        const report = await RecordAccessEngine.Instance.CheckGrants(
+            ADMIN_USER,
+            { PreferPrivilegedDriftHelper: true },
+            exec
+        );
+        expect(calls).toHaveLength(2);
+        expect(report.Healthy).toBe(false);
+        expect(report.ProbeStatus).toBe('not_checked');
+        expect(report.Sources).toEqual([]);
+        expect(report.Errors).toHaveLength(1);
+        expect(report.Errors[0]).toContain('fn_mj_rls_check_record_access_drift');
+    });
 });
