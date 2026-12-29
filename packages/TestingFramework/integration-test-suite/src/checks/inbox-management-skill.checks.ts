@@ -46,7 +46,7 @@
  *     an `MJ: User Connected Account Bindings` row is granted for `Chief of Staff`.
  */
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, RLSSessionContext, RunView, type UserInfo } from '@memberjunction/core';
 import {
     type MJAIAgentEntity,
     type MJAIAgentRequestEntity,
@@ -1439,6 +1439,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
         fixture = null;
         if (!fx) return;
 
+        await RLSSessionContext.Instance.RunWithUser(ctx.User, async () => {
         const rv = RunView.FromMetadataProvider(ctx.Provider);
 
         // 1. Delete Inbox accounts & child threads/messages/links/approval requests
@@ -1534,8 +1535,9 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
 
         // 6. Delete disposable UserA & UserB + audit/record changes
         await CleanupWave5Fixtures(INBOX_MANAGEMENT_SKILL_BUNDLE, ctx, fx.Tracker, false);
+        });
 
-        // 6. Restore INBOX_HMAC_SECRET
+        // 7. Restore INBOX_HMAC_SECRET
         if (fx.PreviousHmacSecret === undefined) {
             delete process.env[INBOX_HMAC_SECRET_ENV];
         } else {

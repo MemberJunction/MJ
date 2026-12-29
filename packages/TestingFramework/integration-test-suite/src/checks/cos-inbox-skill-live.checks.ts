@@ -22,7 +22,7 @@
  * `INBOX_HMAC_SECRET` in `Teardown`.
  */
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView } from '@memberjunction/core';
+import { CompositeKey, RLSSessionContext, RunView } from '@memberjunction/core';
 import {
     type MJAIAgentEntity,
     type MJAIAgentRequestEntity,
@@ -692,6 +692,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(COS_INBOX_SKILL_LIVE_BUNDLE,
         liveFixture = null;
         if (!fx) return;
 
+        await RLSSessionContext.Instance.RunWithUser(ctx.User, async () => {
         // 0. Capture provenance of any tags attached to our two fixture threads before deleting them
         //    so step 4 only deletes newly created tags owned by this run (never concurrent global tags).
         const candidateTagIds = new UUIDSet();
@@ -779,6 +780,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(COS_INBOX_SKILL_LIVE_BUNDLE,
                 }
             }
         } catch { /* best-effort teardown */ }
+        });
 
         // 5. Restore INBOX_HMAC_SECRET
         if (fx.PreviousHmacSecret === undefined) {
