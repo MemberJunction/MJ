@@ -6,6 +6,7 @@ import * as path from 'path';
 import { minimatch } from 'minimatch';
 import fastGlob from 'fast-glob';
 import { IsEntityFieldCreateAllowedField, IsEntityFieldEntityName, RecordFieldNames } from '../lib/entity-field-names';
+import { RecordClaimKey } from '../lib/record-claim-key';
 import { RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import {
   ValidationResult,
@@ -806,7 +807,7 @@ export class ValidationService {
       Line: this.recordStartLines.get(entityData),
       Fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {},
     };
-    const claimKey = `${entityName}:${JSON.stringify(entityData.primaryKey)}`;
+    const claimKey = RecordClaimKey(entityName, entityData.primaryKey);
     const claims = this.claimedPrimaryKeys.get(claimKey) ?? [];
     for (const earlier of claims) {
       const conflictingFields = Object.keys(claim.Fields).filter(

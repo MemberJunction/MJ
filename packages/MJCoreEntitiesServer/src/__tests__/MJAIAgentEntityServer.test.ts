@@ -16,6 +16,7 @@ import {
     type AgentSandboxValidationContext,
     type AgentSandboxValidationTarget,
 } from '../custom/MJAIAgentEntityServer.server';
+import { RunAsMetadataPush, SetMetadataPushStatedFields } from '../custom/seededMetadataPush';
 import {
     MJAIAgentPersonaEntityServer,
     ValidateAgentPersonaOwnership,
@@ -1003,6 +1004,57 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             baseSaveSpy.mockRestore();
             baseValidateSpy.mockRestore();
         }
+    });
+
+    describe('a metadata file that states a legacy column and a Configuration without its key (#8322)', () => {
+        const FILE_CONFIGURATION = JSON.stringify({ reasoning: { enabled: true } });
+
+        /** Saves a stored agent whose file sets `Configuration` again; `AllowMemoryWrite` is stated but not dirty. */
+        async function saveAgent(storedConfiguration: string, statedFields: string[] | null): Promise<{ AllowMemoryWrite: unknown; Configuration: string | null }> {
+            const configField = { Name: 'Configuration', Dirty: true, NeverSet: false, OldValue: storedConfiguration };
+            const fields = new Map<string, { Name: string; Dirty: boolean; NeverSet: boolean; OldValue?: unknown }>([
+                ['Configuration', configField],
+                ['AllowMemoryWrite', { Name: 'AllowMemoryWrite', Dirty: false, NeverSet: false, OldValue: false }],
+            ]);
+            const server = Object.create(MJAIAgentEntityServer.prototype) as MJAIAgentEntityServer & Record<string, unknown>;
+            server['GetFieldByName'] = (name: string) => fields.get(name);
+            Object.defineProperty(server, 'Fields', { get: () => Array.from(fields.values()), configurable: true });
+            Object.defineProperty(server, 'IsSaved', { get: () => true, configurable: true });
+            Object.defineProperty(server, 'ContextCurrentUser', { get: () => null, configurable: true });
+            Object.defineProperty(server, 'Configuration', { value: FILE_CONFIGURATION, writable: true, configurable: true });
+            Object.defineProperty(server, 'AllowMemoryWrite', { value: false, writable: true, configurable: true });
+            const baseSave = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+            try {
+                if (statedFields) {
+                    SetMetadataPushStatedFields(server, statedFields);
+                    await RunAsMetadataPush(() => server.Save());
+                } else {
+                    await server.Save();
+                }
+            } finally {
+                baseSave.mockRestore();
+            }
+            return { AllowMemoryWrite: server['AllowMemoryWrite'], Configuration: server.Configuration };
+        }
+
+        const STORED = JSON.stringify({ reasoning: { enabled: true }, memory: { allowMemoryWrite: false } });
+
+        it('keeps the stated column, so the saved row equals the stored one', async () => {
+            const saved = await saveAgent(STORED, ['Configuration', 'AllowMemoryWrite']);
+            expect(saved.AllowMemoryWrite).toBe(false);
+            expect(JSON.parse(saved.Configuration ?? '{}')).toEqual(JSON.parse(STORED));
+        });
+
+        it('does not add a stated column the stored Configuration never had', async () => {
+            const saved = await saveAgent(JSON.stringify({ reasoning: { enabled: false } }), ['Configuration', 'AllowMemoryWrite']);
+            expect(saved.AllowMemoryWrite).toBe(false);
+            expect(saved.Configuration).toBe(FILE_CONFIGURATION);
+        });
+
+        it('still resets the column when the file does not state it, or when a user removes the key', async () => {
+            expect((await saveAgent(STORED, ['Configuration'])).AllowMemoryWrite).toBe(true);
+            expect((await saveAgent(STORED, null)).AllowMemoryWrite).toBe(true);
+        });
     });
 
     it('C-R1-1 & R5-1: GraphQL NewRecord() + SetMany(defaults) does not freeze non-strict SQL defaults while preserving explicit strict-default narrow-only restrictions', async () => {
