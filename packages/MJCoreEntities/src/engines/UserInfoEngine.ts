@@ -5,6 +5,7 @@ import {
   BaseEntity,
   BaseEntityEvent,
   IMetadataProvider,
+  IsSharedAnonymousUserID,
   LogError,
   LogStatus,
   PermissionConstrainedError,
@@ -905,6 +906,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
 
     const isClientSide = md.ProviderType === 'Network';
+    if (isClientSide && IsSharedAnonymousUserID(userId)) {
+      return this.setSessionOnlySetting(md, userId, settingKey, value, contextUser);
+    }
 
     try {
       // Try to find existing setting (per-user RunView on server; local cache on client)
@@ -956,6 +960,31 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
   }
 
+  /**
+   * Sets a setting for the shared anonymous user in this browser session only. Every anonymous
+   * magic-link visitor signs in as that one user, so a saved row would be read back by every other
+   * visitor (row-level security gives that user no rows for this reason). The setting is held as an
+   * unsaved entity in the client cache, so {@link GetSetting} still returns it until the page closes.
+   */
+  private async setSessionOnlySetting(
+    md: IMetadataProvider,
+    userId: string,
+    settingKey: string,
+    value: string,
+    contextUser?: UserInfo,
+  ): Promise<boolean> {
+    let setting = this.GetSettingEntity(settingKey);
+    if (!setting) {
+      setting = await md.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser);
+      setting.NewRecord();
+      setting.UserID = userId;
+      setting.Setting = settingKey;
+      this._userSettings.push(setting);
+    }
+    setting.Value = value;
+    return true;
+  }
+
   private async findServerSettingEntity(
     md: IMetadataProvider,
     userId: string,
@@ -994,6 +1023,11 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
     if (!setting) {
       // Setting doesn't exist, consider it a success
+      return true;
+    }
+    if (isClientSide && IsSharedAnonymousUserID(userId)) {
+      // A session-only setting (see setSessionOnlySetting) has no row to delete.
+      this._userSettings = this._userSettings.filter((s) => s !== setting);
       return true;
     }
 

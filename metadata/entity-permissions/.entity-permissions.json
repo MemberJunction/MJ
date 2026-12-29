@@ -49,10 +49,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "E658EA96-64F8-473E-9EBC-0EE92672237A"
@@ -87,10 +87,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "B48D8799-C03E-43CA-ADD6-BB77C160B31A"
@@ -104,10 +104,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "F8388976-E46E-4710-95AA-28C63D66B16E"
@@ -139,7 +139,7 @@
       "CanCreate": false,
       "CanUpdate": false,
       "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "D9976037-BE90-4E42-969D-3F556C8E47D4"
@@ -320,7 +320,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Notifications",
       "RoleID": "@lookup:MJ: Roles.Name=Widget Guest",
       "CanRead": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "04D515BC-271A-4DE4-B975-7C96AA416DBC"
@@ -350,7 +350,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Settings",
       "RoleID": "@lookup:MJ: Roles.Name=Widget Guest",
       "CanRead": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "412384AA-5402-49EB-8856-7BB3BF0F6109"
@@ -365,7 +365,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Applications",
       "RoleID": "@lookup:MJ: Roles.Name=Widget Guest",
       "CanRead": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "F1AF803D-8121-4D76-96CF-1C751A4D6FD4"
@@ -395,7 +395,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Record Logs",
       "RoleID": "@lookup:MJ: Roles.Name=Widget Guest",
       "CanRead": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "002B1251-6C30-4B18-A53E-44395A856676"
@@ -410,7 +410,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Notification Preferences",
       "RoleID": "@lookup:MJ: Roles.Name=Widget Guest",
       "CanRead": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "AEF583A0-61B6-469E-9ABD-9F04E90957AA"

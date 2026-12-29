@@ -1,9 +1,8 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
-import { EntitySaveOptions, Metadata, IMetadataProvider, LogError, LogStatus, PermissionConstrainedError, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
+import { EntitySaveOptions, Metadata, IMetadataProvider, LogError, LogStatus, PermissionConstrainedError, IsSharedAnonymousUserID } from '@memberjunction/core';
 import { UserInfoEngine, MJWorkspaceEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
 import {
   WorkspaceConfiguration,
   WorkspaceTab,
@@ -263,7 +262,7 @@ export class WorkspaceStateManager {
 
     this.loading$.next(true);
     this.userId = userId;
-    this.sharedAnonymousSession = UUIDsEqual(userId, SHARED_ANONYMOUS_USER_ID);
+    this.sharedAnonymousSession = IsSharedAnonymousUserID(userId);
 
     try {
       await this.loadWorkspace(userId, options);

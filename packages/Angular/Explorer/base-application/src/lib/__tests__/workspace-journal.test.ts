@@ -22,7 +22,7 @@ vi.mock('@memberjunction/core', () => ({
   EntitySaveOptions: class { SkipOldValuesCheck = false; },
   LogError: vi.fn(),
   LogStatus: vi.fn(),
-  SHARED_ANONYMOUS_USER_ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+  IsSharedAnonymousUserID: (id: string | null | undefined) => (id ?? '').toLowerCase() === '273910df-28f1-45c1-a8f8-6e9ad8e5f008',
 }));
 
 /** A minimal stand-in for MJWorkspaceEntity: Save() stamps a new server __mj_UpdatedAt. */
