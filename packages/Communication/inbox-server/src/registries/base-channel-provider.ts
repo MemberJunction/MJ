@@ -659,6 +659,50 @@ const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
  * - When the connected personal account's `AddressOrHandle` matches `user.Email`, prefers `user.Name`
  *   so an arbitrary account nickname like `"Alice Work"` does not override the user's real full name.
  */
+const TRAILING_CHANNEL_LABEL_SUFFIXES: ReadonlyArray<string> = [
+  'teams',
+  'outlook',
+  'gmail',
+  'slack',
+  'mail',
+  'email',
+  'calendar',
+  'chat',
+  'inbox',
+  'shared mailbox',
+  'collaboration',
+];
+
+function stripTrailingAccountDecorations(rawLabel: string): string {
+  let cleaned = rawLabel.trim();
+  // Strip trailing parenthetical email annotation, e.g. "Marco Bellini (marco@example.com)" in O(n).
+  if (cleaned.endsWith(')')) {
+    const openIdx = cleaned.lastIndexOf('(');
+    if (openIdx > 0) {
+      const inner = cleaned.slice(openIdx + 1, -1);
+      if (inner.includes('@') && !inner.includes('(') && !inner.includes(')')) {
+        cleaned = cleaned.slice(0, openIdx).trimEnd();
+      }
+    }
+  }
+  // Strip trailing channel suffix separated by dash/em-dash/en-dash, e.g. "Elena Rossi — Teams" in O(n).
+  const lower = cleaned.toLowerCase();
+  for (const suffix of TRAILING_CHANNEL_LABEL_SUFFIXES) {
+    if (lower.endsWith(suffix)) {
+      const beforeSuffix = cleaned.slice(0, cleaned.length - suffix.length).trimEnd();
+      const lastChar = beforeSuffix.slice(-1);
+      if (lastChar === '—' || lastChar === '–' || lastChar === '-') {
+        const candidate = beforeSuffix.slice(0, -1).trimEnd();
+        if (candidate.length > 0) {
+          cleaned = candidate;
+          break;
+        }
+      }
+    }
+  }
+  return cleaned.trim();
+}
+
 export function ResolveOutboundSenderDisplayName(
   account: Pick<MJInboxAccountEntity, 'DisplayLabel' | 'AddressOrHandle' | 'AccountScope'> | null | undefined,
   user: Pick<UserInfo, 'Name' | 'Email'> | null | undefined,
@@ -679,10 +723,7 @@ export function ResolveOutboundSenderDisplayName(
 
   const rawLabel = (account?.DisplayLabel ?? '').trim();
   if (rawLabel) {
-    const cleaned = rawLabel
-      .replace(/\s*\([^)]*@[^)]*\)\s*$/u, '')
-      .replace(/\s*[—–-]\s*(?:Teams|Outlook|Gmail|Slack|Mail|Email|Calendar|Chat|Inbox|Shared Mailbox|Collaboration)\s*$/iu, '')
-      .trim();
+    const cleaned = stripTrailingAccountDecorations(rawLabel);
     if (cleaned && !GENERIC_ACCOUNT_LABELS.has(cleaned.toLowerCase())) {
       return cleaned;
     }

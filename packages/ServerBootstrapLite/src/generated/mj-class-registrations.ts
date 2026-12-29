@@ -2069,7 +2069,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (85 classes)
+// @memberjunction/inbox-server (86 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -4125,11 +4125,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
-    QueryScheduledJobsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
