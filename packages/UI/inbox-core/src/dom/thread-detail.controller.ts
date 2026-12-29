@@ -146,6 +146,8 @@ import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from '.
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
 export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
+  /** True while the selected thread's messages are loading over the network (never set for cached threads). */
+  LoadingThread?: boolean;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
   /** Connected channel type metadata for provider-capability-driven rendering. */
@@ -553,6 +555,7 @@ export class MJInboxThreadDetailController {
     const localDayKey = new Date().toDateString();
     return JSON.stringify([
       ComputeInboxThreadDetailFingerprint(this.projectedThread()),
+      Boolean(this.options.LoadingThread),
       localDayKey,
       this.options.CurrentUserAddress ?? '',
       this.options.AccountAddress ?? '',
@@ -3148,6 +3151,10 @@ export class MJInboxThreadDetailController {
         return list;
       }
     }
+    if (this.shouldShowThreadLoadingSkeleton(thread, visibleMessages)) {
+      list.appendChild(this.buildThreadLoadingSkeleton(doc, thread, false));
+      return list;
+    }
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const surface = DecideSurface(thread, threshold);
     const isExpanded = this.expandedCollapsedThreads.has(thread.ID);
@@ -3203,6 +3210,130 @@ export class MJInboxThreadDetailController {
     return list;
   }
 
+  private shouldShowThreadLoadingSkeleton(
+    thread: InboxThreadModel,
+    visibleMessages: ReadonlyArray<InboxMessageModel>,
+  ): boolean {
+    if (thread.HydrationError || visibleMessages.length > 0 || thread.IsHydrated === true) {
+      return false;
+    }
+    return Boolean(this.options.LoadingThread) || thread.IsHydrated === false;
+  }
+
+  private buildThreadLoadingSkeleton(
+    doc: Document,
+    thread: InboxThreadModel,
+    isChat: boolean,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-thread-skeleton');
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-busy', 'true');
+    wrap.setAttribute('aria-live', 'polite');
+    wrap.dataset['testid'] = 'inbox-thread-loading-skeleton';
+    wrap.dataset['mode'] = isChat ? 'chat' : 'email';
+
+    const statusBar = CreateEl(doc, 'div', 'mj-inbox-thread-skeleton-status');
+    const spinner = CreateEl(doc, 'i', 'fa-solid fa-circle-notch fa-spin mj-inbox-thread-skeleton-spinner');
+    spinner.setAttribute('aria-hidden', 'true');
+    const expectedCount = thread.MessageCount > 1 ? thread.MessageCount : 0;
+    const statusLabel = expectedCount > 1 ? `Loading ${expectedCount} messages...` : 'Loading conversation...';
+    statusBar.append(spinner, CreateEl(doc, 'span', 'mj-inbox-thread-skeleton-label', statusLabel));
+
+    const participantNames = this.collectOptimisticParticipantNames(thread);
+    if (participantNames.length > 0) {
+      const pWrap = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-thread-skeleton-participants',
+        participantNames.join(', '),
+      );
+      pWrap.dataset['testid'] = 'inbox-thread-skeleton-participants';
+      statusBar.appendChild(pWrap);
+    }
+    wrap.appendChild(statusBar);
+
+    const cardCount = isChat
+      ? 3
+      : Math.min(3, Math.max(2, thread.MessageCount > 0 ? thread.MessageCount : 2));
+
+    if (isChat) {
+      for (let i = 0; i < cardCount; i++) {
+        const isSelf = i === 1;
+        const row = CreateEl(
+          doc,
+          'div',
+          isSelf
+            ? 'mj-inbox-chat-skeleton-row mj-inbox-chat-skeleton-row--self'
+            : 'mj-inbox-chat-skeleton-row',
+        );
+        row.setAttribute('aria-hidden', 'true');
+        if (!isSelf) {
+          row.appendChild(CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-avatar'));
+        }
+        const bubble = CreateEl(doc, 'div', 'mj-inbox-chat-skeleton-bubble');
+        bubble.append(
+          CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--meta'),
+          CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--long'),
+          CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--med'),
+        );
+        row.appendChild(bubble);
+        wrap.appendChild(row);
+      }
+      return wrap;
+    }
+
+    for (let i = 0; i < cardCount; i++) {
+      const card = CreateEl(doc, 'div', 'mj-inbox-msg-skeleton-card');
+      card.setAttribute('aria-hidden', 'true');
+      const head = CreateEl(doc, 'div', 'mj-inbox-msg-skeleton-head');
+      head.appendChild(CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-avatar'));
+      const headText = CreateEl(doc, 'div', 'mj-inbox-msg-skeleton-head-text');
+      headText.append(
+        CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--sender'),
+        CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--meta'),
+      );
+      head.appendChild(headText);
+      head.appendChild(CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--time'));
+
+      const body = CreateEl(doc, 'div', 'mj-inbox-msg-skeleton-body');
+      body.append(
+        CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--full'),
+        CreateEl(doc, 'span', 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--long'),
+        CreateEl(
+          doc,
+          'span',
+          i === cardCount - 1
+            ? 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--med'
+            : 'mj-inbox-skeleton-shimmer mj-inbox-skeleton-bar mj-inbox-skeleton-bar--short',
+        ),
+      );
+      card.append(head, body);
+      wrap.appendChild(card);
+    }
+
+    return wrap;
+  }
+
+  private collectOptimisticParticipantNames(thread: InboxThreadModel): string[] {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    const maxNames = 4; // cap optimistic participant preview list cleanly in the skeleton status row
+    const add = (raw: string | null | undefined): void => {
+      const clean = (raw ?? '').trim();
+      if (!clean || names.length >= maxNames) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(clean);
+      }
+    };
+    add(thread.SenderName || thread.SenderAddress);
+    for (const p of thread.Participants ?? []) {
+      add(p.Name || p.Address);
+    }
+    return names;
+  }
+
   private buildHydrationErrorBanner(doc: Document, thread: InboxThreadModel): HTMLElement {
     const errBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
     errBox.dataset['testid'] = 'inbox-hydration-error';
@@ -3231,6 +3362,10 @@ export class MJInboxThreadDetailController {
       if (!thread.IsHydrated || thread.Messages.length === 0) {
         return container;
       }
+    }
+    if (this.shouldShowThreadLoadingSkeleton(thread, visibleMessages)) {
+      container.appendChild(this.buildThreadLoadingSkeleton(doc, thread, true));
+      return container;
     }
 
     const threadKey = thread.ID.toLowerCase();
@@ -4822,7 +4957,9 @@ export class MJInboxThreadDetailController {
     body.append(CreateEl(doc, 'strong', undefined, title), CreateEl(doc, 'span', undefined, detail));
     banner.appendChild(body);
 
-    if (message.OutboxState === 'Queued' && this.options.OnCancelQueuedMessage) {
+    const sendsAtMs = message.OutboxSendsAt ? Date.parse(message.OutboxSendsAt) : Number.NaN;
+    const isWindowElapsed = Number.isFinite(sendsAtMs) && sendsAtMs <= Date.now();
+    if (message.OutboxState === 'Queued' && !isWindowElapsed && this.options.OnCancelQueuedMessage) {
       const isCancelling = (this.options.CancellingOutboxMessageIDs ?? []).some((id) =>
         InboxIdsEqual(id, message.ID),
       );

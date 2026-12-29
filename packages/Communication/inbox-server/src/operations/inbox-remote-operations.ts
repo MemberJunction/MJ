@@ -2091,3 +2091,40 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
     });
   }
 }
+
+export interface InboxSearchRecipientsInput {
+  AccountID: string;
+  Query: string;
+  Limit?: number;
+}
+
+export interface InboxSearchRecipientsOutput {
+  Success: boolean;
+  CandidatesJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SearchRecipients')
+export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation<
+  InboxSearchRecipientsInput,
+  InboxSearchRecipientsOutput
+> {
+  public readonly OperationKey = 'Inbox.SearchRecipients';
+
+  protected override async InternalExecute(
+    input: InboxSearchRecipientsInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSearchRecipientsOutput> {
+    const res = await getSharedInboxService().SearchRecipients(provider, user, {
+      AccountID: input.AccountID,
+      Query: input.Query,
+      Limit: input.Limit,
+    });
+    return {
+      Success: res.Success,
+      CandidatesJSON: JSON.stringify(res.Candidates),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+}

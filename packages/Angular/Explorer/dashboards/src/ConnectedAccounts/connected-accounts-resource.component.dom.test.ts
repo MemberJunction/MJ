@@ -19,6 +19,7 @@ import {
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { MJConnectAccountDialogComponent } from '@memberjunction/ng-connected-accounts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
@@ -126,6 +127,7 @@ function makeFakeTypes() {
 const DASHBOARD_IMPORTS = [
     CommonModule,
     FormsModule,
+    MJConnectAccountDialogComponent,
     MJButtonDirective,
     MJDialogComponent,
     MJDialogActionsComponent,

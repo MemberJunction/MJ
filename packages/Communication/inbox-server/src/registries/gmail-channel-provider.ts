@@ -3,6 +3,8 @@ import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/glob
 import { LogError, RunView } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   HasInboxRichFormattingOrLineBreaks,
   NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
@@ -1002,6 +1004,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     ReadState: { Granularity: 'Message', Bidirectional: true },
     SupportsDraftSync: false,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: true,
+    MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: false,

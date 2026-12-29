@@ -171,6 +171,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
+  @Output() public readonly ConnectAccountRequested = new EventEmitter<void>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
 
   public ngAfterViewInit(): void {
@@ -335,6 +336,13 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
         cb.OnOpenConnectedAccountsRequested?.(e);
         this.OpenConnectedAccountsRequested.emit(e);
       },
+      OnConnectAccountRequested:
+        cb.OnConnectAccountRequested || this.ConnectAccountRequested.observed
+          ? () => {
+              cb.OnConnectAccountRequested?.();
+              this.ConnectAccountRequested.emit();
+            }
+          : undefined,
       OnViewStateChanged: (e) => {
         cb.OnViewStateChanged?.(e);
         this.ViewStateChanged.emit(e);
