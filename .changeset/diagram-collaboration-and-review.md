@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/diagram-core": minor
 "@memberjunction/artifacts-core": minor
 "@memberjunction/core-entities-server": minor
 "@memberjunction/server": minor

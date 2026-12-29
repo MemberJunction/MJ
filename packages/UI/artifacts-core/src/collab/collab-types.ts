@@ -253,4 +253,6 @@ export interface CollaborationResetConflictDraft {
   LocalDraft: string;
   ResetBaseline: string;
   CapturedAt: string;
+  /** Set when live CRDT reconstruction failed before reset and `LocalDraft` fell back to a prior valid local draft or raw CRDT rows. */
+  RecoveryFallbackReason?: string;
 }

@@ -15,6 +15,7 @@ import {
     DiagramIdSet,
     DiagramIdsEqual,
     ExportDiagramToJson,
+    FilterDiagramSemanticModel,
     GetEffectiveNodePorts,
     ImportDiagramFromJson,
     ValidateDiagramDocument,
@@ -96,7 +97,8 @@ export interface DiagramRepairDiagnostic {
         | 'placement-repaired'
         | 'default-page-synthesized'
         | 'default-layer-synthesized'
-        | 'incomplete-row-repaired';
+        | 'incomplete-row-repaired'
+        | 'semantic-model-pruned';
     ElementID: string;
     Message: string;
 }
@@ -605,6 +607,71 @@ function repairIncompleteNodeRow(node: DiagramNode, diagnostics: DiagramRepairDi
     return node;
 }
 
+function repairNodePageReference(
+    node: DiagramNode,
+    pageSet: DiagramIdSet,
+    diagnostics: DiagramRepairDiagnostic[]
+): void {
+    const rawTarget = node.TargetPageID;
+    if (rawTarget !== undefined) {
+        if (typeof rawTarget !== 'string') return;
+        const trimmed = rawTarget.trim();
+        if (!trimmed || UNSAFE_KEYS.has(trimmed)) return;
+    }
+    if (node.Kind === 'page-reference') {
+        if (!rawTarget || !pageSet.Has(rawTarget) || DiagramIdsEqual(rawTarget, node.PageID)) {
+            const reason = !rawTarget
+                ? `Downgraded page-reference '${node.ID}' to 'process' because TargetPageID was missing.`
+                : !pageSet.Has(rawTarget)
+                    ? `Downgraded page-reference '${node.ID}' to 'process' because target page '${rawTarget}' was deleted.`
+                    : `Downgraded page-reference '${node.ID}' to 'process' because TargetPageID '${rawTarget}' matches its own page.`;
+            node.Kind = 'process';
+            delete node.TargetPageID;
+            diagnostics.push({ Code: 'placement-repaired', ElementID: node.ID, Message: reason });
+        }
+        return;
+    }
+    if (rawTarget !== undefined) {
+        delete node.TargetPageID;
+        diagnostics.push({
+            Code: 'placement-repaired',
+            ElementID: node.ID,
+            Message: `Removed stray TargetPageID '${rawTarget}' from non-page-reference node '${node.ID}'.`,
+        });
+    }
+}
+
+function repairSemanticModelForMaterialized(
+    rawSemantic: unknown,
+    docId: string,
+    nodeById: DiagramIdMap<DiagramNode>,
+    edgeById: DiagramIdMap<DiagramEdge>,
+    groupById: DiagramIdMap<DiagramGroup>,
+    annById: DiagramIdMap<DiagramAnnotation>,
+    diagnostics: DiagramRepairDiagnostic[]
+): DiagramSemanticModel | undefined {
+    if (!isPlainRecord(rawSemantic)) return undefined;
+    const rawClone = CloneDiagramValue(rawSemantic) as unknown as DiagramSemanticModel;
+    const pruned = FilterDiagramSemanticModel(
+        rawClone,
+        {
+            Nodes: (id) => nodeById.Has(id),
+            Edges: (id) => edgeById.Has(id),
+            Groups: (id) => groupById.Has(id),
+            Annotations: (id) => annById.Has(id),
+        },
+        'delete'
+    );
+    if (pruned && CanonicalDiagramJsonStringify(pruned) !== CanonicalDiagramJsonStringify(rawClone)) {
+        diagnostics.push({
+            Code: 'semantic-model-pruned',
+            ElementID: docId,
+            Message: `Pruned dangling, non-composite, or cyclic semantic model references for '${docId}'.`,
+        });
+    }
+    return pruned;
+}
+
 function repairIncompleteAnnotationRow(ann: DiagramAnnotation, diagnostics: DiagramRepairDiagnostic[]): DiagramAnnotation {
     const rec = ann as unknown as Record<string, unknown>;
     if (rec['Kind'] === undefined) { rec['Kind'] = 'sticky'; recordIncompleteRepair(diagnostics, ann.ID, 'Kind'); }
@@ -690,10 +757,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
                 n.GroupID = null;
             }
         }
-        if (n.TargetPageID && !pageSet.Has(n.TargetPageID)) {
-            diagnostics.push({ Code: 'placement-repaired', ElementID: n.ID, Message: `Cleared missing TargetPageID on '${n.ID}'.` });
-            delete n.TargetPageID;
-        }
+        repairNodePageReference(n, pageSet, diagnostics);
         nodeById.Set(n.ID, n);
     }
     const nodeEffectivePorts = buildEffectiveNodePortIndex(nodes);
@@ -728,6 +792,16 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         }
     }
 
+    const semanticModel = repairSemanticModelForMaterialized(
+        raw.Meta['SemanticModel'],
+        docId,
+        nodeById,
+        edgeById,
+        groupById,
+        annById,
+        diagnostics
+    );
+
     const doc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION,
         ID: docId,
@@ -742,7 +816,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         ...(raw.Meta['Preset'] === 'workflow' || raw.Meta['Preset'] === 'lifecycle' || raw.Meta['Preset'] === 'sequence' || raw.Meta['Preset'] === 'dataflow'
             ? { Preset: raw.Meta['Preset'] }
             : {}),
-        ...(isPlainRecord(raw.Meta['SemanticModel']) ? { SemanticModel: CloneDiagramValue(raw.Meta['SemanticModel']) as unknown as DiagramSemanticModel } : {}),
+        ...(semanticModel ? { SemanticModel: semanticModel } : {}),
         ...(isPlainRecord(raw.Meta['Metadata']) ? { Metadata: CloneDiagramValue(raw.Meta['Metadata']) } : {}),
         Pages: pages,
         Layers: sortByOrder(layers),
@@ -763,7 +837,12 @@ export function ReadDiagramFromCrdt(doc: Y.Doc): MaterializedDiagramResult | nul
 /** Reconstructs canonical Diagram JSON string from `doc` using pure read-time repair, or `null`. */
 export function ReconstructDiagramJsonFromCrdt(doc: Y.Doc): string | null {
     const materialized = ReadDiagramFromCrdt(doc);
-    return materialized ? ExportDiagramToJson(materialized.Document, false) : null;
+    if (!materialized) return null;
+    try {
+        return ExportDiagramToJson(materialized.Document, false);
+    } catch {
+        return null;
+    }
 }
 
 function validateCardRef(card: DiagramCard, path: string): string | null {
@@ -970,6 +1049,24 @@ function detachMatchingAnnotationAnchors(
     }
 }
 
+function pruneSemanticModelForDocument(doc: DiagramDocument): void {
+    if (!doc.SemanticModel) return;
+    const nodeSet = new DiagramIdSet(doc.Nodes.map((n) => n.ID));
+    const edgeSet = new DiagramIdSet(doc.Edges.map((e) => e.ID));
+    const groupSet = new DiagramIdSet(doc.Groups.map((g) => g.ID));
+    const annSet = new DiagramIdSet((doc.Annotations ?? []).map((a) => a.ID));
+    doc.SemanticModel = FilterDiagramSemanticModel(
+        doc.SemanticModel,
+        {
+            Nodes: (id) => nodeSet.Has(id),
+            Edges: (id) => edgeSet.Has(id),
+            Groups: (id) => groupSet.Has(id),
+            Annotations: (id) => annSet.Has(id),
+        },
+        'delete'
+    );
+}
+
 function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
     const shapeCheck = ValidateDiagramCrdtOperationShape(op);
     if (!shapeCheck.Valid) throw new Error(shapeCheck.Error ?? 'Invalid diagram operation.');
@@ -1000,12 +1097,14 @@ function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
                     (a.Kind === 'node' && DiagramIdsEqual(a.ElementID, op.NodeID)) ||
                     (a.Kind === 'edge' && removedEdgeIds.Has(a.ElementID))
             );
+            pruneSemanticModelForDocument(doc);
             return;
         }
         case 'upsert-edge': upsertById(doc.Edges, CloneDiagramValue(op.Edge)); return;
         case 'delete-edge':
             doc.Edges = doc.Edges.filter((e) => !DiagramIdsEqual(e.ID, op.EdgeID));
             detachMatchingAnnotationAnchors(doc, (a) => a.Kind === 'edge' && DiagramIdsEqual(a.ElementID, op.EdgeID));
+            pruneSemanticModelForDocument(doc);
             return;
         case 'upsert-group': upsertById(doc.Groups, CloneDiagramValue(op.Group)); return;
         case 'delete-group': {
@@ -1037,12 +1136,14 @@ function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
                     (a.Kind === 'node' && removedNodeIds.Has(a.ElementID)) ||
                     (a.Kind === 'edge' && removedEdgeIds.Has(a.ElementID))
             );
+            pruneSemanticModelForDocument(doc);
             return;
         }
         case 'upsert-annotation': doc.Annotations ??= []; upsertById(doc.Annotations, CloneDiagramValue(op.Annotation)); return;
         case 'delete-annotation':
             doc.Annotations = (doc.Annotations ?? []).filter((a) => !DiagramIdsEqual(a.ID, op.AnnotationID));
             detachMatchingAnnotationAnchors(doc, (a) => a.Kind === 'annotation' && DiagramIdsEqual(a.ElementID, op.AnnotationID));
+            pruneSemanticModelForDocument(doc);
             return;
     }
 }

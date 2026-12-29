@@ -28,7 +28,10 @@ import {
     DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
     DIAGRAM_GROUPS_MAP,
+    DIAGRAM_LAYERS_MAP,
+    DIAGRAM_META_MAP,
     DIAGRAM_NODES_MAP,
+    DIAGRAM_PAGES_MAP,
     HasDiagramCrdtContent,
     MaterializeDiagram,
     PopulateDiagramCrdt,
@@ -1280,6 +1283,250 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
                     ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
                 });
                 expect(check3.Allowed, `${sc.Name} (${order}) follow-up rename rejected: ${check3.Reason}`).toBe(true);
+
+                roomDoc.destroy();
+                clientA.destroy();
+                clientB.destroy();
+            }
+            expect(outputs[0]).toBe(outputs[1]);
+        }
+    });
+
+    it('accepts concurrent page-reference TargetPageID edits/page-deletes and all five SemanticModel concurrent merges + delete ops through ValidateIncomingRoomUpdate without rejection (Cycle 4 Repair F-1, F-2)', () => {
+        const makeMultiPageDoc = (semanticModel?: DiagramDocument['SemanticModel']): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-server-f1-f2',
+            Title: 'ICF Multi-Page Semantic Board',
+            Direction: 'horizontal',
+            Pages: [
+                { ID: 'p1', Name: 'Judging Floor', Order: 0 },
+                { ID: 'p2', Name: 'Empty Annex', Order: 1 },
+                { ID: 'p3', Name: 'Finals Hall', Order: 2 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+                { ID: 'l3', PageID: 'p3', Name: 'L3', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'Intake', Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1', GroupID: 'g1' },
+                { ID: 'n2', Kind: 'process', Label: 'Review', Position: { X: 280, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1', GroupID: 'g2' },
+                { ID: 'n-ref', Kind: 'page-reference', Label: 'To Finals', Position: { X: 520, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1', TargetPageID: 'p3' },
+            ],
+            Edges: [
+                { ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Evaluate', PageID: 'p1', LayerID: 'l1' },
+            ],
+            Groups: [
+                { ID: 'g1', Kind: 'group', Label: 'Intake Group', Position: { X: 20, Y: 20 }, Size: { Width: 220, Height: 100 }, PageID: 'p1', LayerID: 'l1' },
+                { ID: 'g2', Kind: 'group', Label: 'Review Group', Position: { X: 260, Y: 20 }, Size: { Width: 220, Height: 100 }, PageID: 'p1', LayerID: 'l1' },
+            ],
+            Annotations: [
+                { ID: 'a1', Kind: 'sticky', Text: 'Claire Dubois check', Position: { X: 160, Y: 140 }, Size: { Width: 180, Height: 70 }, PageID: 'p1', LayerID: 'l1' },
+            ],
+            ...(semanticModel ? { SemanticModel: semanticModel } : {}),
+        });
+
+        const scenarios: Array<{
+            name: string;
+            base: DiagramDocument;
+            mutateA: (d: Y.Doc) => void;
+            mutateB: (d: Y.Doc) => void;
+            verify: (d: Y.Doc) => void;
+        }> = [
+            {
+                name: 'F-1: add page-reference to p2 vs delete empty p2',
+                base: makeMultiPageDoc(),
+                mutateA: (c) => {
+                    const ref = new Y.Map<unknown>();
+                    ref.set('ID', 'n-ref-p2');
+                    ref.set('Kind', 'page-reference');
+                    ref.set('Label', 'To Annex');
+                    ref.set('Position', { X: 520, Y: 140 });
+                    ref.set('Size', { Width: 180, Height: 60 });
+                    ref.set('Ports', []);
+                    ref.set('PageID', 'p1');
+                    ref.set('LayerID', 'l1');
+                    ref.set('TargetPageID', 'p2');
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-ref-p2', ref);
+                },
+                mutateB: (c) => {
+                    c.getMap(DIAGRAM_LAYERS_MAP).delete('l2');
+                    c.getMap(DIAGRAM_PAGES_MAP).delete('p2');
+                },
+                verify: (d) => {
+                    const mat = ReadDiagramFromCrdt(d)!;
+                    const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-ref-p2')!;
+                    expect(repaired.Kind).toBe('process');
+                    expect(repaired.TargetPageID).toBeUndefined();
+                    expect(d.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref-p2')!.get('TargetPageID')).toBe('p2');
+                },
+            },
+            {
+                name: 'F-1: move page-reference onto p2 vs retarget to p2',
+                base: makeMultiPageDoc(),
+                mutateA: (c) => {
+                    const row = c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref')!;
+                    row.set('PageID', 'p2');
+                    row.set('LayerID', 'l2');
+                },
+                mutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref')!.set('TargetPageID', 'p2');
+                },
+                verify: (d) => {
+                    const mat = ReadDiagramFromCrdt(d)!;
+                    const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-ref')!;
+                    expect(repaired.Kind).toBe('process');
+                    expect(repaired.TargetPageID).toBeUndefined();
+                },
+            },
+            {
+                name: 'F-1: convert page-reference to decision vs retarget TargetPageID',
+                base: makeMultiPageDoc(),
+                mutateA: (c) => {
+                    const row = c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref')!;
+                    row.set('Kind', 'decision');
+                    row.delete('TargetPageID');
+                },
+                mutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref')!.set('TargetPageID', 'p2');
+                },
+                verify: (d) => {
+                    const mat = ReadDiagramFromCrdt(d)!;
+                    const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-ref')!;
+                    expect(repaired.Kind).toBe('decision');
+                    expect(repaired.TargetPageID).toBeUndefined();
+                },
+            },
+            {
+                name: 'F-2: sequence call event added vs edge e1 deleted',
+                base: makeMultiPageDoc({ Kind: 'sequence', Participants: ['n1', 'n2'], Events: [{ Kind: 'phase', Label: 'Round 1' }] }),
+                mutateA: (c) => {
+                    c.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'sequence',
+                        Participants: ['n1', 'n2'],
+                        Events: [{ Kind: 'phase', Label: 'Round 1' }, { Kind: 'call', EdgeID: 'e1' }],
+                    });
+                },
+                mutateB: (c) => { c.getMap(DIAGRAM_EDGES_MAP).delete('e1'); },
+                verify: (d) => {
+                    expect(ReadDiagramFromCrdt(d)!.Document.SemanticModel).toEqual({
+                        Kind: 'sequence',
+                        Participants: ['n1', 'n2'],
+                        Events: [{ Kind: 'phase', Label: 'Round 1' }],
+                    });
+                },
+            },
+            {
+                name: 'F-2: ER field added on n1 vs n2 deleted',
+                base: makeMultiPageDoc({
+                    Kind: 'er',
+                    Entities: { n1: [{ Name: 'ID', Type: 'uuid', PK: true }], n2: [{ Name: 'Score', Type: 'int' }] },
+                }),
+                mutateA: (c) => {
+                    c.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'er',
+                        Entities: {
+                            n1: [{ Name: 'ID', Type: 'uuid', PK: true }, { Name: 'Region', Type: 'text' }],
+                            n2: [{ Name: 'Score', Type: 'int' }],
+                        },
+                    });
+                },
+                mutateB: (c) => {
+                    c.getMap(DIAGRAM_NODES_MAP).delete('n2');
+                },
+                verify: (d) => {
+                    const sm = ReadDiagramFromCrdt(d)!.Document.SemanticModel as { Kind: 'er'; Entities: Record<string, unknown> };
+                    expect(sm.Entities['n2']).toBeUndefined();
+                    expect(sm.Entities['n1']).toBeDefined();
+                },
+            },
+            {
+                name: 'F-2: state parent cycle + deleted transition edge',
+                base: makeMultiPageDoc({
+                    Kind: 'state',
+                    States: { n1: { Kind: 'composite' }, n2: { Kind: 'composite', ParentID: 'n1' } },
+                    Transitions: ['e1'],
+                }),
+                mutateA: (c) => {
+                    c.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'state',
+                        States: { n1: { Kind: 'composite', ParentID: 'n2' }, n2: { Kind: 'composite', ParentID: 'n1' } },
+                        Transitions: ['e1'],
+                    });
+                },
+                mutateB: (c) => { c.getMap(DIAGRAM_EDGES_MAP).delete('e1'); },
+                verify: (d) => {
+                    expect(ReadDiagramFromCrdt(d)!.Document.SemanticModel).toEqual({
+                        Kind: 'state',
+                        States: { n1: { Kind: 'composite', ParentID: 'n2' }, n2: { Kind: 'composite' } },
+                        Transitions: [],
+                    });
+                },
+            },
+        ];
+
+        for (const sc of scenarios) {
+            const outputs: string[] = [];
+            for (const order of ['A->B', 'B->A'] as const) {
+                const roomDoc = new Y.Doc();
+                PopulateDiagramCrdt(roomDoc, sc.base, { Origin: 'seed' });
+                const clientA = new Y.Doc();
+                const clientB = new Y.Doc();
+                const seedBytes = Y.encodeStateAsUpdate(roomDoc);
+                Y.applyUpdate(clientA, seedBytes);
+                Y.applyUpdate(clientB, seedBytes);
+
+                clientA.transact(() => sc.mutateA(clientA), 'local');
+                clientB.transact(() => sc.mutateB(clientB), 'local');
+                const deltaA = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(roomDoc));
+                const deltaB = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(roomDoc));
+                const [first, second] = order === 'A->B' ? [deltaA, deltaB] : [deltaB, deltaA];
+
+                const r1 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                    IncomingUpdateBytes: first,
+                    ActorUserID: 'claire-1',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(r1.Allowed, `${sc.name} (${order}) update 1 rejected: ${r1.Reason}`).toBe(true);
+                Y.applyUpdate(roomDoc, first, 'remote');
+
+                const r2 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                    IncomingUpdateBytes: second,
+                    ActorUserID: 'claire-2',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(r2.Allowed, `${sc.name} (${order}) update 2 rejected: ${r2.Reason}`).toBe(true);
+                Y.applyUpdate(roomDoc, second, 'remote');
+
+                sc.verify(roomDoc);
+                const mergedJson = ReconstructDiagramJsonFromCrdt(roomDoc)!;
+                outputs.push(mergedJson);
+
+                // Subsequent unrelated edit on n1 must also be accepted cleanly
+                const followUp = makeDeltaFromBase(roomDoc, (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n1')!.set('Label', 'Intake — Follow-Up');
+                });
+                const r3 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: mergedJson,
+                    IncomingUpdateBytes: followUp,
+                    ActorUserID: 'claire-1',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(r3.Allowed, `${sc.name} (${order}) follow-up rejected: ${r3.Reason}`).toBe(true);
 
                 roomDoc.destroy();
                 clientA.destroy();

@@ -1,12 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import * as encoding from 'lib0/encoding';
+import * as syncProtocol from 'y-protocols/sync';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { CloneDiagramValue, ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import {
+    COLLAB_MSG_CONTROL,
+    COLLAB_MSG_SYNC,
     DIAGRAM_CONTENT_ROOT_NAMES,
+    EncodeYjsUpdateFrame,
     PopulateDiagramCrdt,
     ReadDiagramFromCrdt,
+    ReconstructDiagramJsonFromCrdt,
+    type CollaborationResetConflictDraft,
 } from '@memberjunction/artifacts-core';
 import { COLLAB_BROWSER_PROTOCOL_VERSION, DocumentCollaborationService, REVIEW_ARTIFACT_SUGGESTION_MUTATION } from './document-collaboration.service';
 import {
@@ -624,5 +631,173 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
 
         negotiatedSession.Destroy();
         seededTextSession.Destroy();
+    });
+
+    it('recovers cleanly from ApplyRoomReset and binary sync frames when the local Diagram CRDT cannot be reconstructed, preserving offline edits as a conflict draft (Cycle 4 Repair F-3)', () => {
+        const toBase64 = (bytes: Uint8Array): string =>
+            btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
+        const encodeControlFrame = (payload: Record<string, unknown>): Uint8Array => {
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, COLLAB_MSG_CONTROL);
+            encoding.writeVarString(enc, JSON.stringify(payload));
+            return encoding.toUint8Array(enc);
+        };
+        const encodeSyncStep2Frame = (doc: Y.Doc, targetStateVector?: Uint8Array): Uint8Array => {
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, COLLAB_MSG_SYNC);
+            syncProtocol.writeSyncStep2(enc, doc, targetStateVector);
+            return encoding.toUint8Array(enc);
+        };
+
+        // 1. Offline valid local edit -> corrupt/conflicting peer update via ApplyBinaryFrame -> room-reset -> readable recovered doc + preserved conflict draft
+        const initialDiagram = createIcfDiagram('ICF Initial Baseline');
+        const session = service.CreateSession(
+            'art-icf-f3-recovery',
+            ExportDiagramToJson(initialDiagram, false),
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+            'diagram',
+        );
+        const conflicts: Array<CollaborationResetConflictDraft | null> = [];
+        const sub = session.RoomResetConflict$.subscribe((c) => conflicts.push(c));
+
+        // Commit a valid offline local edit (hasUnsentLocalEdits=true, lastValidLocalContent recorded)
+        const offlineDoc = CloneDiagramValue(initialDiagram);
+        offlineDoc.Nodes.push({
+            ID: 'n-offline-step',
+            Kind: 'process',
+            Label: 'Claire Offline Step',
+            Position: { X: 320, Y: 40 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        expect(session.CommitDiagramDocument(offlineDoc, initialDiagram)).toBe(true);
+
+        // Peer sends an unrepairable corrupt update (Kind='card' with no Card payload -> ExportDiagramToJson fails)
+        const corruptPeer = new Y.Doc();
+        Y.applyUpdate(corruptPeer, Y.encodeStateAsUpdate(session.YDoc));
+        corruptPeer.transact(() => {
+            const target = corruptPeer.getMap<Y.Map<unknown>>('nodes').get('n-jury')!;
+            target.set('Kind', 'card');
+            target.delete('Card');
+        }, 'local');
+        const corruptDelta = Y.encodeStateAsUpdate(corruptPeer, Y.encodeStateVector(session.YDoc));
+
+        // Neither doc 'update' handler nor ApplyBinaryFrame (update or syncStep2) may throw
+        const sessionSvBeforeCorrupt = Y.encodeStateVector(session.YDoc);
+        expect(() => session.ApplyBinaryFrame(EncodeYjsUpdateFrame(corruptDelta))).not.toThrow();
+        expect(() => session.ApplyBinaryFrame(encodeSyncStep2Frame(corruptPeer, sessionSvBeforeCorrupt))).not.toThrow();
+        expect(ReconstructDiagramJsonFromCrdt(session.YDoc)).toBeNull();
+
+        // Server sends room-reset carrying a clean recovery snapshot
+        const serverRecovery = createIcfDiagram('ICF Server Recovery Snapshot');
+        const serverDoc = new Y.Doc();
+        PopulateDiagramCrdt(serverDoc, serverRecovery, { Origin: 'seed' });
+        const resetB64 = toBase64(Y.encodeStateAsUpdate(serverDoc));
+
+        const corruptDocRef = session.YDoc;
+        const destroySpy = vi.spyOn(corruptDocRef, 'destroy');
+        expect(() => session.ApplyRoomReset(resetB64)).not.toThrow();
+        expect(destroySpy).toHaveBeenCalledTimes(1);
+        expect(session.YDoc).not.toBe(corruptDocRef);
+
+        // Recovered document is readable and matches the server baseline
+        const recovered = ImportDiagramFromJson(session.GetContent());
+        expect(recovered.Title).toBe('ICF Server Recovery Snapshot');
+        expect(ReconstructDiagramJsonFromCrdt(session.YDoc)).not.toBeNull();
+
+        // Offline local draft was preserved with a surfaced conflict rather than silently discarded
+        expect(session.PendingResetConflictDraft).not.toBeNull();
+        expect(session.PendingResetConflictDraft?.RecoveryFallbackReason).toBeTruthy();
+        expect(ImportDiagramFromJson(session.PendingResetConflictDraft!.LocalDraft).Nodes.some((n) => n.ID === 'n-offline-step')).toBe(true);
+        expect(conflicts.some((c) => c !== null && c.LocalDraft.includes('n-offline-step'))).toBe(true);
+
+        // Applying the recovered conflict draft restores the user's offline edit cleanly
+        expect(session.ApplyResetConflictDraft()).toBe(true);
+        expect(ImportDiagramFromJson(session.GetContent()).Nodes.some((n) => n.ID === 'n-offline-step')).toBe(true);
+        expect(session.PendingResetConflictDraft).toBeNull();
+
+        // A second room-reset also works cleanly
+        const secondRecovery = createIcfDiagram('ICF Second Reset Baseline');
+        const secondServerDoc = new Y.Doc();
+        PopulateDiagramCrdt(secondServerDoc, secondRecovery, { Origin: 'seed' });
+        expect(() => session.ApplyRoomReset(toBase64(Y.encodeStateAsUpdate(secondServerDoc)))).not.toThrow();
+        expect(ImportDiagramFromJson(session.GetContent()).Title).toBe('ICF Second Reset Baseline');
+
+        sub.unsubscribe();
+        corruptPeer.destroy();
+        serverDoc.destroy();
+        secondServerDoc.destroy();
+        session.Destroy();
+
+        // 2. Direct corrupt local mutation (no prior valid local snapshot) + readonly-rejected + room-reset preserves raw CRDT rows
+        const rawSession = service.CreateSession(
+            'art-icf-f3-raw-fallback',
+            ExportDiagramToJson(initialDiagram, false),
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+            'diagram',
+        );
+        const rawConflicts: Array<CollaborationResetConflictDraft | null> = [];
+        const rawSub = rawSession.RoomResetConflict$.subscribe((c) => rawConflicts.push(c));
+
+        expect(() => {
+            rawSession.YDoc.transact(() => {
+                const row = rawSession.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')!;
+                row.set('Label', 'Unsent Raw Draft Label');
+                row.set('Kind', 'card');
+                row.delete('Card');
+            }, 'local');
+        }).not.toThrow();
+        expect(ReconstructDiagramJsonFromCrdt(rawSession.YDoc)).toBeNull();
+
+        const cleanResetDoc = new Y.Doc();
+        PopulateDiagramCrdt(cleanResetDoc, createIcfDiagram('ICF Clean Post-Rejection Baseline'), { Origin: 'seed' });
+        const cleanResetB64 = toBase64(Y.encodeStateAsUpdate(cleanResetDoc));
+
+        // Deliver readonly-rejected immediately followed by room-reset control frame
+        expect(() => rawSession.ApplyBinaryFrame(encodeControlFrame({ action: 'readonly-rejected' }))).not.toThrow();
+        expect(() => rawSession.ApplyBinaryFrame(encodeControlFrame({ action: 'room-reset', payload: cleanResetB64 }))).not.toThrow();
+
+        expect(ImportDiagramFromJson(rawSession.GetContent()).Title).toBe('ICF Clean Post-Rejection Baseline');
+        expect(rawSession.PendingResetConflictDraft).not.toBeNull();
+        expect(rawSession.PendingResetConflictDraft?.LocalDraft).toContain('Unsent Raw Draft Label');
+        expect(rawSession.PendingResetConflictDraft?.RecoveryFallbackReason).toBeTruthy();
+        expect(rawConflicts.some((c) => c?.LocalDraft.includes('Unsent Raw Draft Label'))).toBe(true);
+
+        // 3. Even if GetContent() itself throws unexpectedly, update / ApplyBinaryFrame / ApplyRoomReset stay non-throwing
+        const throwingSession = service.CreateSession(
+            'art-icf-f3-throw-guard',
+            ExportDiagramToJson(initialDiagram, false),
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+            'diagram',
+        );
+        const edited = CloneDiagramValue(initialDiagram);
+        edited.Nodes[0].Label = 'Pre-Throw Offline Edit';
+        throwingSession.CommitDiagramDocument(edited, initialDiagram);
+
+        const getContentSpy = vi.spyOn(throwingSession, 'GetContent').mockImplementation(() => {
+            throw new Error('Simulated GetContent failure');
+        });
+        const peerOk = new Y.Doc();
+        PopulateDiagramCrdt(peerOk, createIcfDiagram('ICF Peer Sync'), { Origin: 'seed' });
+        expect(() => throwingSession.ApplyBinaryFrame(EncodeYjsUpdateFrame(Y.encodeStateAsUpdate(peerOk)))).not.toThrow();
+        expect(() => throwingSession.ApplyRoomReset(cleanResetB64)).not.toThrow();
+        expect(throwingSession.PendingResetConflictDraft?.LocalDraft).toContain('Pre-Throw Offline Edit');
+
+        getContentSpy.mockRestore();
+        expect(ImportDiagramFromJson(throwingSession.GetContent()).Title).toBe('ICF Clean Post-Rejection Baseline');
+
+        rawSub.unsubscribe();
+        cleanResetDoc.destroy();
+        peerOk.destroy();
+        rawSession.Destroy();
+        throwingSession.Destroy();
     });
 });

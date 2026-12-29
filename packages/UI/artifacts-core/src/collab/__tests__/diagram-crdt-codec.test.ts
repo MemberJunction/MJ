@@ -16,8 +16,11 @@ import {
     DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
     DIAGRAM_GROUPS_MAP,
+    DIAGRAM_LAYERS_MAP,
+    DIAGRAM_META_MAP,
     DIAGRAM_META_MUTABLE_KEYS,
     DIAGRAM_NODES_MAP,
+    DIAGRAM_PAGES_MAP,
     DiagramHasActiveLocks,
     ExtractDiagramMetaRecord,
     HasDiagramCrdtContent,
@@ -905,6 +908,576 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
                 .set('Anchor', { Kind: 'bogus', PageID: 'page-1', ElementID: 'n-target' });
         }, 'local');
         expect(ValidateDiagramCrdt(badDoc).Valid).toBe(false);
+        expect(ReconstructDiagramJsonFromCrdt(badDoc)).toBeNull();
         badDoc.destroy();
+    });
+
+    it('repairs concurrent page-reference TargetPageID conflicts (missing page, self-target, and stray TargetPageID on other kinds) in both orders while retaining raw rows (Cycle 4 Repair F-1)', () => {
+        const makePageRefBase = (): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-page-ref-repair',
+            Title: 'ICF Multi-Page Judging Flow',
+            Direction: 'horizontal',
+            Pages: [
+                { ID: 'p1', Name: 'Intake Hall', Order: 0 },
+                { ID: 'p2', Name: 'Empty Annex', Order: 1 },
+                { ID: 'p3', Name: 'Medal Stage', Order: 2 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+                { ID: 'l3', PageID: 'p3', Name: 'L3', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-start',
+                    Kind: 'process',
+                    Label: 'ICF Registration',
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 180, Height: 60 },
+                    Ports: [],
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                },
+                {
+                    ID: 'n-existing-ref',
+                    Kind: 'page-reference',
+                    Label: 'Jump to Annex',
+                    Position: { X: 280, Y: 40 },
+                    Size: { Width: 180, Height: 60 },
+                    Ports: [],
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    TargetPageID: 'p3',
+                },
+            ],
+            Edges: [],
+            Groups: [],
+        });
+
+        const runBothOrders = (
+            mutateA: (d: Y.Doc) => void,
+            mutateB: (d: Y.Doc) => void,
+            verify: (merged: Y.Doc, mat: NonNullable<ReturnType<typeof ReadDiagramFromCrdt>>) => void
+        ): void => {
+            const outputs: string[] = [];
+            for (const order of ['A->B', 'B->A'] as const) {
+                const seed = new Y.Doc();
+                PopulateDiagramCrdt(seed, makePageRefBase(), { Origin: 'seed' });
+                const peerA = new Y.Doc();
+                const peerB = new Y.Doc();
+                const merged = new Y.Doc();
+                const init = Y.encodeStateAsUpdate(seed);
+                Y.applyUpdate(peerA, init);
+                Y.applyUpdate(peerB, init);
+                Y.applyUpdate(merged, init);
+
+                peerA.transact(() => mutateA(peerA), 'local');
+                peerB.transact(() => mutateB(peerB), 'local');
+                const deltaA = Y.encodeStateAsUpdate(peerA, Y.encodeStateVector(seed));
+                const deltaB = Y.encodeStateAsUpdate(peerB, Y.encodeStateVector(seed));
+
+                if (order === 'A->B') {
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                } else {
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                }
+
+                const svBefore = Y.encodeStateVector(merged);
+                const valid = ValidateDiagramCrdt(merged);
+                expect(valid.Valid, `Order ${order} failed: ${valid.Errors.join('; ')}`).toBe(true);
+                expect(Y.encodeStateVector(merged)).toEqual(svBefore);
+
+                const mat = ReadDiagramFromCrdt(merged)!;
+                expect(mat.NeedsCompactionCleanup).toBe(true);
+                verify(merged, mat);
+
+                const json = ReconstructDiagramJsonFromCrdt(merged)!;
+                expect(json).not.toBeNull();
+                outputs.push(json);
+
+                // Idempotence check
+                const clean = new Y.Doc();
+                PopulateDiagramCrdt(clean, mat.Document, { Origin: 'seed' });
+                const second = ReadDiagramFromCrdt(clean)!;
+                expect(second.Diagnostics).toEqual([]);
+                expect(second.NeedsCompactionCleanup).toBe(false);
+                expect(ExportDiagramToJson(second.Document, false)).toBe(json);
+
+                clean.destroy();
+                seed.destroy();
+                peerA.destroy();
+                peerB.destroy();
+                merged.destroy();
+            }
+            expect(outputs[0]).toBe(outputs[1]);
+        };
+
+        // 1. Peer A adds a page-reference node targeting p2 while Peer B deletes empty page p2 + its layer l2
+        runBothOrders(
+            (a) => {
+                const ref = new Y.Map<unknown>();
+                ref.set('ID', 'n-ref-p2');
+                ref.set('Kind', 'page-reference');
+                ref.set('Label', 'To Annex');
+                ref.set('Position', { X: 520, Y: 40 });
+                ref.set('Size', { Width: 180, Height: 60 });
+                ref.set('Ports', []);
+                ref.set('PageID', 'p1');
+                ref.set('LayerID', 'l1');
+                ref.set('TargetPageID', 'p2');
+                a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-ref-p2', ref);
+            },
+            (b) => {
+                b.getMap(DIAGRAM_LAYERS_MAP).delete('l2');
+                b.getMap(DIAGRAM_PAGES_MAP).delete('p2');
+            },
+            (merged, mat) => {
+                const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-ref-p2')!;
+                expect(repaired.Kind).toBe('process');
+                expect(repaired.TargetPageID).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'placement-repaired' && d.ElementID === 'n-ref-p2')).toBe(true);
+                // Raw Y.Doc row keeps Kind & TargetPageID intact through the undo window
+                const rawRow = merged.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-ref-p2')!;
+                expect(rawRow.get('Kind')).toBe('page-reference');
+                expect(rawRow.get('TargetPageID')).toBe('p2');
+            }
+        );
+
+        // 2. Peer A moves n-existing-ref onto p2 while Peer B retargets n-existing-ref to p2 (self-target)
+        runBothOrders(
+            (a) => {
+                const row = a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!;
+                row.set('PageID', 'p2');
+                row.set('LayerID', 'l2');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.set('TargetPageID', 'p2');
+            },
+            (merged, mat) => {
+                const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-existing-ref')!;
+                expect(repaired.PageID).toBe('p2');
+                expect(repaired.Kind).toBe('process');
+                expect(repaired.TargetPageID).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'placement-repaired' && d.ElementID === 'n-existing-ref')).toBe(true);
+                expect(merged.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.get('Kind')).toBe('page-reference');
+                expect(merged.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.get('TargetPageID')).toBe('p2');
+            }
+        );
+
+        // 3. Peer A converts n-existing-ref to Kind='decision' (deleting TargetPageID) while Peer B retargets TargetPageID='p2'
+        runBothOrders(
+            (a) => {
+                const row = a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!;
+                row.set('Kind', 'decision');
+                row.delete('TargetPageID');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.set('TargetPageID', 'p2');
+            },
+            (merged, mat) => {
+                const repaired = mat.Document.Nodes.find((n) => n.ID === 'n-existing-ref')!;
+                expect(repaired.Kind).toBe('decision');
+                expect(repaired.TargetPageID).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'placement-repaired' && d.ElementID === 'n-existing-ref')).toBe(true);
+                expect(merged.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.get('TargetPageID')).toBe('p2');
+            }
+        );
+
+        // 4. Negative guard: empty/unsafe TargetPageID is rejected, not silently stripped
+        const badTargetDoc = new Y.Doc();
+        PopulateDiagramCrdt(badTargetDoc, makePageRefBase(), { Origin: 'seed' });
+        badTargetDoc.transact(() => {
+            badTargetDoc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-existing-ref')!.set('TargetPageID', '');
+        }, 'local');
+        expect(ValidateDiagramCrdt(badTargetDoc).Valid).toBe(false);
+        expect(ReconstructDiagramJsonFromCrdt(badTargetDoc)).toBeNull();
+        badTargetDoc.destroy();
+    });
+
+    it('prunes SemanticModel references in MaterializeDiagram and delete operations across all five dialects (er, class, flowchart, sequence, state) including non-composite and cyclic state parents (Cycle 4 Repair F-2)', () => {
+        const makeBase = (semanticModel: DiagramDocument['SemanticModel']): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-semantic-repair',
+            Title: 'ICF Semantic Model Suite',
+            Direction: 'horizontal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'Fromage', Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1', GroupID: 'g1' },
+                { ID: 'n2', Kind: 'process', Label: 'Jury', Position: { X: 300, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1', GroupID: 'g2' },
+                { ID: 'n3', Kind: 'process', Label: 'Medal', Position: { X: 560, Y: 40 }, Size: { Width: 180, Height: 60 }, Ports: [], PageID: 'p1', LayerID: 'l1' },
+            ],
+            Edges: [
+                { ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Submit', PageID: 'p1', LayerID: 'l1' },
+                { ID: 'e2', SourceNodeID: 'n2', TargetNodeID: 'n3', Label: 'Award', PageID: 'p1', LayerID: 'l1' },
+            ],
+            Groups: [
+                { ID: 'g1', Kind: 'group', Label: 'Intake Group', Position: { X: 20, Y: 20 }, Size: { Width: 220, Height: 100 }, PageID: 'p1', LayerID: 'l1' },
+                { ID: 'g2', Kind: 'group', Label: 'Scoring Group', Position: { X: 280, Y: 20 }, Size: { Width: 220, Height: 100 }, PageID: 'p1', LayerID: 'l1' },
+            ],
+            Annotations: [
+                { ID: 'a1', Kind: 'sticky', Text: 'Claire Dubois note', Position: { X: 160, Y: 140 }, Size: { Width: 180, Height: 70 }, PageID: 'p1', LayerID: 'l1' },
+            ],
+            SemanticModel: semanticModel,
+        });
+
+        // A. Concurrent merges across ALL FIVE SemanticModel kinds (both arrival orders, raw meta untouched)
+        const mergeCases: Array<{
+            name: string;
+            initial: DiagramDocument['SemanticModel'];
+            mutateA: (d: Y.Doc) => void;
+            mutateB: (d: Y.Doc) => void;
+            verify: (mat: NonNullable<ReturnType<typeof ReadDiagramFromCrdt>>, rawDoc: Y.Doc) => void;
+        }> = [
+            {
+                name: 'sequence: A adds call event for e1 while B deletes e1',
+                initial: {
+                    Kind: 'sequence',
+                    Participants: ['n1', 'n2', 'n3'],
+                    Events: [{ Kind: 'phase', Label: 'ICF Finals' }, { Kind: 'note', AnnotationID: 'a1' }],
+                },
+                mutateA: (a) => {
+                    a.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'sequence',
+                        Participants: ['n1', 'n2', 'n3'],
+                        Events: [{ Kind: 'phase', Label: 'ICF Finals' }, { Kind: 'call', EdgeID: 'e1' }, { Kind: 'note', AnnotationID: 'a1' }],
+                    });
+                },
+                mutateB: (b) => {
+                    b.getMap(DIAGRAM_EDGES_MAP).delete('e1');
+                    b.getMap(DIAGRAM_ANNOTATIONS_MAP).delete('a1');
+                },
+                verify: (mat, rawDoc) => {
+                    expect(mat.Document.SemanticModel).toEqual({
+                        Kind: 'sequence',
+                        Participants: ['n1', 'n2', 'n3'],
+                        Events: [{ Kind: 'phase', Label: 'ICF Finals' }],
+                    });
+                    expect(mat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+                    const rawSm = rawDoc.getMap(DIAGRAM_META_MAP).get('SemanticModel') as { Events: unknown[] };
+                    expect(rawSm.Events).toHaveLength(3);
+                },
+            },
+            {
+                name: 'er: A adds field on n1 while B deletes n2 (deterministic regardless of atomic LWW winner)',
+                initial: {
+                    Kind: 'er',
+                    Entities: {
+                        n1: [{ Name: 'FlightID', Type: 'uuid', PK: true }],
+                        n2: [{ Name: 'JudgeID', Type: 'uuid', PK: true }],
+                    },
+                },
+                mutateA: (a) => {
+                    a.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'er',
+                        Entities: {
+                            n1: [{ Name: 'FlightID', Type: 'uuid', PK: true }, { Name: 'Region', Type: 'text' }],
+                            n2: [{ Name: 'JudgeID', Type: 'uuid', PK: true }],
+                        },
+                    });
+                },
+                mutateB: (b) => {
+                    b.getMap(DIAGRAM_NODES_MAP).delete('n2');
+                },
+                verify: (mat, rawDoc) => {
+                    expect(mat.Document.SemanticModel).toEqual({
+                        Kind: 'er',
+                        Entities: {
+                            n1: [{ Name: 'FlightID', Type: 'uuid', PK: true }, { Name: 'Region', Type: 'text' }],
+                        },
+                    });
+                    expect(mat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+                    const rawSm = rawDoc.getMap(DIAGRAM_META_MAP).get('SemanticModel') as { Entities: Record<string, unknown> };
+                    expect(rawSm.Entities['n2']).toBeDefined();
+                },
+            },
+            {
+                name: 'class: A edits class members on n1 while B deletes n2 (also cascading orphan e1/e2)',
+                initial: {
+                    Kind: 'class',
+                    Classes: { n1: [{ Name: 'Cheese', Type: 'string' }], n2: [{ Name: 'Score', Type: 'number' }] },
+                    Relationships: { e1: 'association', e2: 'composition' },
+                },
+                mutateA: (a) => {
+                    a.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'class',
+                        Classes: {
+                            n1: [{ Name: 'Cheese', Type: 'string' }, { Name: 'Origin', Type: 'string' }],
+                            n2: [{ Name: 'Score', Type: 'number' }],
+                        },
+                        Relationships: { e1: 'association', e2: 'composition' },
+                    });
+                },
+                mutateB: (b) => {
+                    b.getMap(DIAGRAM_NODES_MAP).delete('n2');
+                },
+                verify: (mat) => {
+                    expect(mat.Document.SemanticModel).toEqual({
+                        Kind: 'class',
+                        Classes: { n1: [{ Name: 'Cheese', Type: 'string' }, { Name: 'Origin', Type: 'string' }] },
+                        Relationships: {},
+                    });
+                    expect(mat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+                },
+            },
+            {
+                name: 'flowchart: A updates Directions while B deletes group g2',
+                initial: { Kind: 'flowchart', Directions: { g1: 'LR', g2: 'TB' } },
+                mutateA: (a) => {
+                    a.getMap(DIAGRAM_META_MAP).set('SemanticModel', { Kind: 'flowchart', Directions: { g1: 'TD', g2: 'TB' } });
+                },
+                mutateB: (b) => {
+                    b.getMap(DIAGRAM_GROUPS_MAP).delete('g2');
+                },
+                verify: (mat) => {
+                    expect(mat.Document.SemanticModel).toEqual({ Kind: 'flowchart', Directions: { g1: 'TD' } });
+                    expect(mat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+                },
+            },
+            {
+                name: 'state: prunes deleted node/transition, clears non-composite ParentID, and breaks parent cycle deterministically',
+                initial: {
+                    Kind: 'state',
+                    States: {
+                        n1: { Kind: 'composite' },
+                        n2: { Kind: 'composite', ParentID: 'n1' },
+                        n3: { Kind: 'state', ParentID: 'n2' },
+                    },
+                    Transitions: ['e1', 'e2'],
+                },
+                mutateA: (a) => {
+                    a.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                        Kind: 'state',
+                        States: {
+                            n1: { Kind: 'composite', ParentID: 'n2' },
+                            n2: { Kind: 'composite', ParentID: 'n1' },
+                            n3: { Kind: 'state', ParentID: 'n1' },
+                        },
+                        Transitions: ['e1', 'e2'],
+                    });
+                },
+                mutateB: (b) => {
+                    b.getMap(DIAGRAM_EDGES_MAP).delete('e2');
+                },
+                verify: (mat) => {
+                    // Cycle n1 <-> n2 broken at greatest canonical key 'n2'
+                    expect(mat.Document.SemanticModel).toEqual({
+                        Kind: 'state',
+                        States: {
+                            n1: { Kind: 'composite', ParentID: 'n2' },
+                            n2: { Kind: 'composite' },
+                            n3: { Kind: 'state', ParentID: 'n1' },
+                        },
+                        Transitions: ['e1'],
+                    });
+                    expect(mat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+                },
+            },
+        ];
+
+        for (const tc of mergeCases) {
+            const outputs: string[] = [];
+            for (const order of ['A->B', 'B->A'] as const) {
+                const seed = new Y.Doc();
+                PopulateDiagramCrdt(seed, makeBase(tc.initial), { Origin: 'seed' });
+                const peerA = new Y.Doc();
+                const peerB = new Y.Doc();
+                const merged = new Y.Doc();
+                const init = Y.encodeStateAsUpdate(seed);
+                Y.applyUpdate(peerA, init);
+                Y.applyUpdate(peerB, init);
+                Y.applyUpdate(merged, init);
+
+                peerA.transact(() => tc.mutateA(peerA), 'local');
+                peerB.transact(() => tc.mutateB(peerB), 'local');
+                const deltaA = Y.encodeStateAsUpdate(peerA, Y.encodeStateVector(seed));
+                const deltaB = Y.encodeStateAsUpdate(peerB, Y.encodeStateVector(seed));
+
+                if (order === 'A->B') {
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                } else {
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                }
+
+                const svBefore = Y.encodeStateVector(merged);
+                const valid = ValidateDiagramCrdt(merged);
+                expect(valid.Valid, `${tc.name} (${order}): ${valid.Errors.join('; ')}`).toBe(true);
+                expect(Y.encodeStateVector(merged)).toEqual(svBefore);
+
+                const mat = ReadDiagramFromCrdt(merged)!;
+                tc.verify(mat, merged);
+                const json = ReconstructDiagramJsonFromCrdt(merged)!;
+                outputs.push(json);
+
+                // Idempotence check
+                const clean = new Y.Doc();
+                PopulateDiagramCrdt(clean, mat.Document, { Origin: 'seed' });
+                expect(ReadDiagramFromCrdt(clean)!.Diagnostics).toEqual([]);
+                clean.destroy();
+
+                seed.destroy();
+                peerA.destroy();
+                peerB.destroy();
+                merged.destroy();
+            }
+            expect(outputs[0]).toBe(outputs[1]);
+        }
+
+        // State parent no longer composite -> ParentID cleared with diagnostic
+        const nonCompDoc = new Y.Doc();
+        PopulateDiagramCrdt(
+            nonCompDoc,
+            makeBase({
+                Kind: 'state',
+                States: { n1: { Kind: 'composite' }, n2: { Kind: 'state', ParentID: 'n1' } },
+                Transitions: ['e1'],
+            }),
+            { Origin: 'seed' }
+        );
+        nonCompDoc.transact(() => {
+            nonCompDoc.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                Kind: 'state',
+                States: { n1: { Kind: 'state' }, n2: { Kind: 'state', ParentID: 'n1' } },
+                Transitions: ['e1'],
+            });
+        }, 'remote');
+        expect(ValidateDiagramCrdt(nonCompDoc).Valid).toBe(true);
+        const nonCompMat = ReadDiagramFromCrdt(nonCompDoc)!;
+        expect(nonCompMat.Document.SemanticModel).toEqual({
+            Kind: 'state',
+            States: { n1: { Kind: 'state' }, n2: { Kind: 'state' } },
+            Transitions: ['e1'],
+        });
+        expect(nonCompMat.Diagnostics.some((d) => d.Code === 'semantic-model-pruned')).toBe(true);
+        nonCompDoc.destroy();
+
+        // B. ApplyDiagramOperationsToCrdt delete ops across ALL FIVE SemanticModel kinds and all 4 delete op kinds
+        // 1. ER: delete-node
+        const erDoc = new Y.Doc();
+        PopulateDiagramCrdt(
+            erDoc,
+            makeBase({ Kind: 'er', Entities: { n1: [{ Name: 'ID', Type: 'uuid', PK: true }], n2: [{ Name: 'Score', Type: 'int' }] } }),
+            { Origin: 'seed' }
+        );
+        expect(ApplyDiagramOperationsToCrdt(erDoc, [{ Kind: 'delete-node', NodeID: 'n2' }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(erDoc)!.Document.SemanticModel).toEqual({
+            Kind: 'er',
+            Entities: { n1: [{ Name: 'ID', Type: 'uuid', PK: true }] },
+        });
+        expect(ValidateDiagramCrdt(erDoc).Valid).toBe(true);
+        erDoc.destroy();
+
+        // 2. Sequence: delete-node, delete-edge, delete-annotation
+        const seqDoc = new Y.Doc();
+        PopulateDiagramCrdt(
+            seqDoc,
+            makeBase({
+                Kind: 'sequence',
+                Participants: ['n1', 'n2', 'n3'],
+                Events: [
+                    { Kind: 'phase', Label: 'Scoring' },
+                    { Kind: 'call', EdgeID: 'e1' },
+                    { Kind: 'return', EdgeID: 'e2' },
+                    { Kind: 'note', AnnotationID: 'a1' },
+                ],
+            }),
+            { Origin: 'seed' }
+        );
+        expect(ApplyDiagramOperationsToCrdt(seqDoc, [{ Kind: 'delete-annotation', AnnotationID: 'a1' }]).Applied).toBe(true);
+        expect(ApplyDiagramOperationsToCrdt(seqDoc, [{ Kind: 'delete-edge', EdgeID: 'e1' }]).Applied).toBe(true);
+        expect(ApplyDiagramOperationsToCrdt(seqDoc, [{ Kind: 'delete-node', NodeID: 'n2' }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(seqDoc)!.Document.SemanticModel).toEqual({
+            Kind: 'sequence',
+            Participants: ['n1', 'n3'],
+            Events: [{ Kind: 'phase', Label: 'Scoring' }],
+        });
+        expect(ValidateDiagramCrdt(seqDoc).Valid).toBe(true);
+        seqDoc.destroy();
+
+        // 3. Class: delete-edge & delete-node
+        const classDoc = new Y.Doc();
+        PopulateDiagramCrdt(
+            classDoc,
+            makeBase({
+                Kind: 'class',
+                Classes: { n1: [{ Name: 'Entry' }], n2: [{ Name: 'Judge' }], n3: [{ Name: 'Award' }] },
+                Relationships: { e1: 'association', e2: 'inheritance' },
+            }),
+            { Origin: 'seed' }
+        );
+        expect(ApplyDiagramOperationsToCrdt(classDoc, [{ Kind: 'delete-edge', EdgeID: 'e1' }]).Applied).toBe(true);
+        expect(ApplyDiagramOperationsToCrdt(classDoc, [{ Kind: 'delete-node', NodeID: 'n2' }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(classDoc)!.Document.SemanticModel).toEqual({
+            Kind: 'class',
+            Classes: { n1: [{ Name: 'Entry' }], n3: [{ Name: 'Award' }] },
+            Relationships: {},
+        });
+        classDoc.destroy();
+
+        // 4. Flowchart: delete-group (both DeleteMembers=false and DeleteMembers=true)
+        const flowDoc = new Y.Doc();
+        PopulateDiagramCrdt(flowDoc, makeBase({ Kind: 'flowchart', Directions: { g1: 'LR', g2: 'TB' } }), { Origin: 'seed' });
+        expect(ApplyDiagramOperationsToCrdt(flowDoc, [{ Kind: 'delete-group', GroupID: 'g2', DeleteMembers: true }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(flowDoc)!.Document.SemanticModel).toEqual({ Kind: 'flowchart', Directions: { g1: 'LR' } });
+        expect(ApplyDiagramOperationsToCrdt(flowDoc, [{ Kind: 'delete-group', GroupID: 'g1', DeleteMembers: false }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(flowDoc)!.Document.SemanticModel).toEqual({ Kind: 'flowchart', Directions: {} });
+        flowDoc.destroy();
+
+        // 5. State: delete-node on composite parent + delete-edge on transition
+        const stateDoc = new Y.Doc();
+        PopulateDiagramCrdt(
+            stateDoc,
+            makeBase({
+                Kind: 'state',
+                States: {
+                    n1: { Kind: 'composite' },
+                    n2: { Kind: 'state', ParentID: 'n1' },
+                    n3: { Kind: 'end' },
+                },
+                Transitions: ['e1', 'e2'],
+            }),
+            { Origin: 'seed' }
+        );
+        expect(ApplyDiagramOperationsToCrdt(stateDoc, [{ Kind: 'delete-node', NodeID: 'n1' }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(stateDoc)!.Document.SemanticModel).toEqual({
+            Kind: 'state',
+            States: { n2: { Kind: 'state' }, n3: { Kind: 'end' } },
+            Transitions: ['e2'],
+        });
+        expect(ApplyDiagramOperationsToCrdt(stateDoc, [{ Kind: 'delete-edge', EdgeID: 'e2' }]).Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(stateDoc)!.Document.SemanticModel).toEqual({
+            Kind: 'state',
+            States: { n2: { Kind: 'state' }, n3: { Kind: 'end' } },
+            Transitions: [],
+        });
+        stateDoc.destroy();
+
+        // C. Negative guard: bogus SemanticModel Kind or non-canonical uppercase UUID key for existing node is rejected
+        const badSemanticDoc = new Y.Doc();
+        const uuidNode = 'aaaa1111-bbbb-4111-8111-cccc11111111';
+        const uuidBase = makeBase({ Kind: 'er', Entities: {} });
+        uuidBase.Nodes[0].ID = uuidNode;
+        uuidBase.Edges[0].SourceNodeID = uuidNode;
+        PopulateDiagramCrdt(badSemanticDoc, uuidBase, { Origin: 'seed' });
+        badSemanticDoc.transact(() => {
+            badSemanticDoc.getMap(DIAGRAM_META_MAP).set('SemanticModel', {
+                Kind: 'er',
+                Entities: { [uuidNode.toUpperCase()]: [{ Name: 'ID', Type: 'uuid' }] },
+            });
+        }, 'local');
+        expect(ValidateDiagramCrdt(badSemanticDoc).Valid).toBe(false);
+        expect(ReconstructDiagramJsonFromCrdt(badSemanticDoc)).toBeNull();
+
+        badSemanticDoc.transact(() => {
+            badSemanticDoc.getMap(DIAGRAM_META_MAP).set('SemanticModel', { Kind: 'bogus', Entities: {} });
+        }, 'local');
+        expect(ValidateDiagramCrdt(badSemanticDoc).Valid).toBe(false);
+        expect(ReconstructDiagramJsonFromCrdt(badSemanticDoc)).toBeNull();
+        badSemanticDoc.destroy();
     });
 });

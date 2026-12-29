@@ -684,7 +684,7 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
 
   it('R5-6: DispatchAnchoredCommentAgentMention forwards optional conversationId to ExecuteAnchoredCommentAgentMention', async () => {
     const executeSpy = vi.fn(
-      async (_doc: string, _vars?: Record<string, string | number | boolean | null>) => ({
+      async (_doc: string, _vars?: Record<string, string | number | boolean | null>): Promise<Record<string, object> | null> => ({
         ExecuteAnchoredCommentAgentMention: {
           Success: true,
           AgentHandle: 'Sage',

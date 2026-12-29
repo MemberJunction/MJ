@@ -49,6 +49,7 @@ import {
   PopulateSpreadsheetCrdt,
   ReadDiagramFromCrdt,
   ReadEffectiveContentFromYDoc,
+  ReadRawDiagramFromCrdt,
   ReadSharedSuggestionsFromYDoc,
   ReconstructDiagramJsonFromCrdt,
   ReorderSlidesInYDoc,
@@ -1066,6 +1067,7 @@ export class DocumentCollaborationSession {
   private liveSyncUnavailable = false;
   private liveSyncErrorReason = '';
   private lastSyncedRemoteContent = '';
+  private lastValidLocalContent: string | null = null;
   private hasUnsentLocalEdits = false;
   private hasRetried4401Ticket = false;
   private retrying4401 = false;
@@ -1211,7 +1213,12 @@ export class DocumentCollaborationSession {
     if (!draft || !this.CanMutateDocument) {
       return false;
     }
-    this.SetContent(draft.LocalDraft);
+    try {
+      this.SetContent(draft.LocalDraft);
+    } catch (err) {
+      LogError(err);
+      return false;
+    }
     this.pendingResetConflictDraft = null;
     this.roomResetConflict$.next(null);
     return true;
@@ -1421,6 +1428,12 @@ export class DocumentCollaborationSession {
       if (reconstructedDiagram !== null) {
         return reconstructedDiagram;
       }
+      if (this.lastValidLocalContent !== null) {
+        return this.lastValidLocalContent;
+      }
+      if (this.lastSyncedRemoteContent.length > 0) {
+        return this.lastSyncedRemoteContent;
+      }
     }
     const workflow = ReadWorkflowDraftMap(this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP));
     if (workflow !== null) return workflow;
@@ -1582,7 +1595,13 @@ export class DocumentCollaborationSession {
           this.hasUnsentLocalEdits = true;
         }
       }
-      this.contentChanged$.next(this.GetContent());
+      const contentRead = this.tryReadContentSafe();
+      if (contentRead.Ok) {
+        if (origin !== 'remote' && origin !== 'init') {
+          this.lastValidLocalContent = contentRead.Content;
+        }
+        this.contentChanged$.next(contentRead.Content);
+      }
     };
     this.docUpdateHandler = handler;
     doc.on('update', handler);
@@ -1731,6 +1750,82 @@ export class DocumentCollaborationSession {
     }
   }
 
+  private tryReadContentSafe(): { Ok: boolean; Content: string; ErrorMessage?: string } {
+    try {
+      if ((this.roomKind === 'diagram' || HasDiagramCrdtContent(this.Doc)) && HasDiagramCrdtContent(this.Doc)) {
+        const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(this.Doc);
+        if (reconstructedDiagram === null) {
+          return {
+            Ok: false,
+            Content: '',
+            ErrorMessage: 'Diagram CRDT state could not be reconstructed into a valid document.',
+          };
+        }
+      }
+      return { Ok: true, Content: this.GetContent() };
+    } catch (err) {
+      return {
+        Ok: false,
+        Content: '',
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private serializeRawDocFallbackForConflict(): string | null {
+    try {
+      if (this.roomKind === 'diagram' || HasDiagramCrdtContent(this.Doc)) {
+        const raw = ReadRawDiagramFromCrdt(this.Doc);
+        if (raw.Found && raw.Raw) {
+          return JSON.stringify(raw.Raw);
+        }
+      }
+      const fallbackRoots: Record<string, unknown> = {};
+      for (const [rootName, shared] of this.Doc.share.entries()) {
+        if (shared instanceof Y.Map || shared instanceof Y.Array || shared instanceof Y.Text) {
+          fallbackRoots[rootName] = shared.toJSON();
+        }
+      }
+      return Object.keys(fallbackRoots).length > 0 ? JSON.stringify(fallbackRoots) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private captureUnsentLocalDraftForReset(
+    baseBeforeReset: string,
+  ): { Draft: string; FallbackReason?: string } | null {
+    if (!this.hasUnsentLocalEdits) {
+      return null;
+    }
+    const liveRead = this.tryReadContentSafe();
+    if (liveRead.Ok) {
+      return { Draft: liveRead.Content };
+    }
+    const reason =
+      liveRead.ErrorMessage || 'Local document state could not be reconstructed before room reset.';
+    if (this.lastValidLocalContent !== null && this.lastValidLocalContent !== baseBeforeReset) {
+      return {
+        Draft: this.lastValidLocalContent,
+        FallbackReason: `Recovered last valid local draft after reconstruction failed: ${reason}`,
+      };
+    }
+    const rawSnapshot = this.serializeRawDocFallbackForConflict();
+    if (rawSnapshot !== null) {
+      return {
+        Draft: rawSnapshot,
+        FallbackReason: `Recovered raw CRDT state after reconstruction failed: ${reason}`,
+      };
+    }
+    if (this.lastValidLocalContent !== null) {
+      return {
+        Draft: this.lastValidLocalContent,
+        FallbackReason: `Recovered last valid local draft after reconstruction failed: ${reason}`,
+      };
+    }
+    return null;
+  }
+
   /**
    * Replaces `YDoc` with a fresh `new Y.Doc()`, applies a server `'room-reset'` payload without
    * destroying `this.Awareness`, preserves any unsent local line edits on top of the reset baseline,
@@ -1740,8 +1835,8 @@ export class DocumentCollaborationSession {
     if (this.destroyed) {
       return;
     }
-    const unsentLocalSnapshot = this.hasUnsentLocalEdits ? this.GetContent() : null;
     const baseBeforeReset = this.lastSyncedRemoteContent;
+    const unsentLocalDraft = this.captureUnsentLocalDraftForReset(baseBeforeReset);
 
     // Stage resets before tearing down the active editor. A malformed snapshot must never
     // replace a valid Diagram or Workflow room or silently switch the session back to Y.Text.
@@ -1806,7 +1901,9 @@ export class DocumentCollaborationSession {
       this.status = 'local';
     }
     this.hasUnsentLocalEdits = false;
-    const resetBaseline = this.GetContent();
+    this.lastValidLocalContent = null;
+    const resetRead = this.tryReadContentSafe();
+    const resetBaseline = resetRead.Ok ? resetRead.Content : '';
     this.lastSyncedRemoteContent = resetBaseline;
 
     this.bindDocObservers(nextDoc);
@@ -1817,23 +1914,26 @@ export class DocumentCollaborationSession {
     // Preserve diverged unsent local edits in pendingResetConflictDraft for explicit recovery
     // instead of blindly appending lines at EOF or silently discarding structured JSON drafts.
     if (
-      unsentLocalSnapshot !== null &&
-      unsentLocalSnapshot !== baseBeforeReset &&
-      unsentLocalSnapshot !== resetBaseline &&
-      this.canEdit
+      unsentLocalDraft !== null &&
+      unsentLocalDraft.Draft !== baseBeforeReset &&
+      unsentLocalDraft.Draft !== resetBaseline &&
+      (this.canEdit || unsentLocalDraft.FallbackReason !== undefined)
     ) {
       this.pendingResetConflictDraft = {
         ArtifactID: this.ArtifactID,
         BaseBeforeReset: baseBeforeReset,
-        LocalDraft: unsentLocalSnapshot,
+        LocalDraft: unsentLocalDraft.Draft,
         ResetBaseline: resetBaseline,
         CapturedAt: new Date().toISOString(),
+        ...(unsentLocalDraft.FallbackReason ? { RecoveryFallbackReason: unsentLocalDraft.FallbackReason } : {}),
       };
       this.roomResetConflict$.next(this.pendingResetConflictDraft);
     }
 
     this.statusChanged$.next(this.status);
-    this.contentChanged$.next(this.GetContent());
+    if (resetRead.Ok) {
+      this.contentChanged$.next(resetBaseline);
+    }
     this.suggestionsChanged$.next();
   }
 
@@ -1863,6 +1963,7 @@ export class DocumentCollaborationSession {
     this.seededInDoc = false;
     this.overrideSeedContent = committedContent;
     this.lastSyncedRemoteContent = committedContent;
+    this.lastValidLocalContent = null;
     this.hasUnsentLocalEdits = false;
     this.hasCompletedInitialSync = false;
     this.bindDocObservers(nextDoc);
@@ -2512,7 +2613,10 @@ export class DocumentCollaborationSession {
         } else if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
-        this.lastSyncedRemoteContent = this.GetContent();
+        const syncedRead = this.tryReadContentSafe();
+        if (syncedRead.Ok) {
+          this.lastSyncedRemoteContent = syncedRead.Content;
+        }
         this.statusChanged$.next(this.status);
       } else if (decoded.SyncMessageType === syncProtocol.messageYjsUpdate) {
         if (this.hasCompletedInitialSync) {
@@ -2521,7 +2625,10 @@ export class DocumentCollaborationSession {
         if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
-        this.lastSyncedRemoteContent = this.GetContent();
+        const updatedRead = this.tryReadContentSafe();
+        if (updatedRead.Ok) {
+          this.lastSyncedRemoteContent = updatedRead.Content;
+        }
       } else {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
@@ -2649,6 +2756,7 @@ export class DocumentCollaborationSession {
     }
     this.socket.send(EncodeYjsUpdateFrame(update));
     this.hasUnsentLocalEdits = false;
+    this.lastValidLocalContent = null;
     return true;
   }
 
