@@ -4,6 +4,7 @@ import { LogError, RunView } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   HasInboxRichFormattingOrLineBreaks,
+  NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
   UNSUPPORTED_REACTION_CAPABILITIES,
@@ -21,6 +22,7 @@ import {
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
   ReconcileExistingMessagesReadState,
+  ResolveEffectiveSyncReceivedAfter,
   StripHtmlToPlainText,
   type InboxAccountFolderInfo,
   type InboxAttachmentContentResult,
@@ -1124,9 +1126,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   private async listMessageIdsFull(
     accessToken: string,
     includedLabelIds: ReadonlyArray<string>,
+    receivedAfter?: Date,
   ): Promise<string[]> {
     const collected: string[] = [];
     const seen = new Set<string>();
+    const afterUnixSec =
+      receivedAfter && Number.isFinite(receivedAfter.getTime()) && receivedAfter.getTime() > 0
+        ? Math.floor(receivedAfter.getTime() / 1000)
+        : null;
     for (const labelId of includedLabelIds) {
       let pageToken: string | undefined;
       for (let page = 0; page < GMAIL_MAX_SYNC_PAGES; page++) {
@@ -1134,6 +1141,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           labelIds: labelId,
           maxResults: String(GMAIL_SYNC_PAGE_SIZE),
         });
+        if (afterUnixSec !== null) {
+          query.set('q', `after:${afterUnixSec}`);
+        }
         if (pageToken) {
           query.set('pageToken', pageToken);
         }
@@ -1335,6 +1345,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const includedLabelIds = this.resolveIncludedLabelIds(includedFolders, catalog);
     const includedLabelSet = new Set<string>(includedLabelIds);
     const parsedCursor = parseGmailCursor(ctx.Account.SyncCursorJSON, forceFullSync);
+    const lookbackCutoff = ResolveEffectiveSyncReceivedAfter(
+      null,
+      ctx.Account.SyncPolicyJSON,
+      true,
+      ctx.MaxSyncLookbackDays,
+    );
 
     let messageIds: string[] = [];
     let readStateChangedIds: string[] = [];
@@ -1352,7 +1368,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         }
       }
       if (!usedIncremental) {
-        messageIds = await this.listMessageIdsFull(AccessToken, includedLabelIds);
+        messageIds = await this.listMessageIdsFull(AccessToken, includedLabelIds, lookbackCutoff);
       }
     } catch (err) {
       throw toInboxChannelError(err, 'Failed to list Gmail messages.');
@@ -1383,6 +1399,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
       if (msgLabels.length > 0 && !msgLabels.some((id) => includedLabelSet.has(id))) {
         continue;
+      }
+      if (!usedIncremental && fullMsg.internalDate) {
+        const internalMs = Number.parseInt(fullMsg.internalDate, 10);
+        if (Number.isFinite(internalMs) && internalMs < lookbackCutoff.getTime()) {
+          continue;
+        }
       }
 
       items.push(this.mapGmailMessageToSyncItem(fullMsg, Mailbox, catalog, internalDomains));
@@ -1534,7 +1556,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const normalizedPlain = NormalizePlainTextBody(input.BodyPlainText ?? '');
     const resolvedBodyHtml = input.BodyHTML?.trim()
-      ? input.BodyHTML
+      ? NormalizeOutboundInboxHtml(input.BodyHTML)
       : HasInboxRichFormattingOrLineBreaks(normalizedPlain)
         ? RenderInboxMarkdownToSafeHtml(normalizedPlain) || null
         : null;

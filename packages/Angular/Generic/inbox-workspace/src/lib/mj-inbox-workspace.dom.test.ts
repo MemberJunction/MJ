@@ -6388,20 +6388,21 @@ describe('Connected Inbox layout preferences', () => {
       fixture.detectChanges();
 
       const el = fixture.nativeElement as HTMLElement;
-      // 1. Clicking attachment chip fetches via Inbox.GetAttachmentContent & opens inline Attachment Preview Modal
+      // 1. Clicking attachment chip fetches via Inbox.GetAttachmentContent & opens slide-in side-by-side Attachment Preview Pane
       const chip = el.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-attachment-att-json-1"]')!;
       expect(chip).not.toBeNull();
       chip.click();
       await flushMicrotasks();
       fixture.detectChanges();
 
-      const modal = el.querySelector<HTMLDialogElement>('[data-testid="inbox-attachment-preview-modal"]')!;
-      expect(modal.dataset['open']).toBe('true');
-      expect(modal.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toContain('"quarter": "Q1"');
+      const previewPane = el.querySelector<HTMLElement>('[data-testid="inbox-attachment-preview-pane"]')!;
+      expect(previewPane).not.toBeNull();
+      expect(previewPane.dataset['open']).toBe('true');
+      expect(previewPane.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toContain('"quarter": "Q1"');
 
-      // Escape closes modal cleanly
+      // Escape closes preview pane cleanly
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      expect(modal.dataset['open']).toBe('false');
+      expect(previewPane.dataset['open']).toBe('false');
 
       // 2. Filtering to ICF Demo then hiding acct-icf clears activeChannelID BEFORE calling Inbox.ListThreads
       fixture.componentInstance.ApplyNavigationState({ ChannelTypeID: 'ch-icf' });
@@ -7145,23 +7146,167 @@ describe('Connected Inbox layout preferences', () => {
       expect(row.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('You: ');
       expect(row.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe("You: Let's run both in parallel");
 
-      // 2. Thread-header attachment card (message 1 is collapsed as older message in 2-msg thread)
-      //    renders the SharePoint PDF as a safe target="_blank" rel="noopener noreferrer" link with PDF badge!
-      const pdfLink = el.querySelector<HTMLAnchorElement>('[data-testid="inbox-thread-attachment-att-sp-pdf"]')!;
-      expect(pdfLink).not.toBeNull();
-      expect(pdfLink.tagName).toBe('A');
-      expect(pdfLink.href).toBe('https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf');
-      expect(pdfLink.target).toBe('_blank');
-      expect(pdfLink.rel).toBe('noopener noreferrer');
-      expect(pdfLink.querySelector('[data-testid="inbox-attachment-badge-att-sp-pdf"]')?.textContent).toBe('PDF');
-      expect(pdfLink.textContent).toContain('icf-pavilion-floorplan.pdf');
-      expect(pdfLink.textContent).toContain('SharePoint');
+      // 2. Thread-header attachment card renders the SharePoint PDF as a rich Teams-style doc card button
+      //    that opens the slide-in side-by-side preview pane with a safe target="_blank" rel="noopener noreferrer" link!
+      const pdfCard = el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-sp-pdf"]')!;
+      expect(pdfCard).not.toBeNull();
+      expect(pdfCard.tagName).toBe('BUTTON');
+      expect(pdfCard.classList.contains('mj-inbox-att-doc-card')).toBe(true);
+      expect(pdfCard.querySelector('[data-testid="inbox-attachment-badge-att-sp-pdf"]')?.textContent).toBe('PDF');
+      expect(pdfCard.textContent).toContain('icf-pavilion-floorplan.pdf');
+      expect(pdfCard.textContent).toContain('SharePoint');
+      pdfCard.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      const previewOpenLink = el.querySelector<HTMLAnchorElement>('[data-testid="inbox-att-preview-open-external"]')!;
+      expect(previewOpenLink).not.toBeNull();
+      expect(previewOpenLink.href).toBe('https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf');
+      expect(previewOpenLink.target).toBe('_blank');
+      expect(previewOpenLink.rel).toBe('noopener noreferrer');
 
       // 3. Malicious javascript: attachment is stripped by InboxRemoteDataAdapter (NEVER an <a> with javascript: href!)
       const badAtt = el.querySelector<HTMLElement>('[data-testid="inbox-thread-attachment-att-js-bad"]')!;
       expect(badAtt).not.toBeNull();
       expect(badAtt.tagName).toBe('BUTTON');
       expect(badAtt.getAttribute('href')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Wave 2 L2 wiring: forwards Variant=thumbnail, SyncLookbackDays, and ForceFullSync=true LoadOlderHistory over RemoteOperations', async () => {
+    const ops: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    const provider = createMockProvider(async (key, input) => {
+      ops.push({ Key: key, Input: input });
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-outlook',
+                  Name: 'OutlookGraph',
+                  DisplayName: 'Outlook',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  IsActive: true,
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsRichHtml: true, SupportsAttachments: true }),
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-icf-mail',
+                  ChannelTypeID: 'ch-outlook',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Claire Outlook',
+                  AddressOrHandle: 'claire@cheese-federation.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  SyncPolicyJSON: JSON.stringify({ includedFolders: ['Inbox'], syncLookbackDays: 30 }),
+                  MaxSyncLookbackDays: 90,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { ThreadsJSON: '[]', ThreadSummariesJSON: '[]', TotalCount: 0 },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        case 'Inbox.GetAttachmentContent':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Name: 'ICF-Deck.pptx',
+              ContentType: 'image/png',
+              Base64Content: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              SizeBytes: 68,
+            },
+          };
+        case 'Inbox.UpdateAccountSyncPolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              AccountID: 'acct-icf-mail',
+              SyncLookbackDays: 90,
+              MaxSyncLookbackDays: 90,
+            },
+          };
+        case 'Inbox.SyncAccount':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              AccountID: 'acct-icf-mail',
+              SyncedThreads: 4,
+              SyncedMessages: 9,
+            },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const acct = fixture.componentInstance.WorkspaceData.Accounts[0]!;
+      expect(acct.SyncLookbackDays).toBe(30);
+      expect(acct.MaxSyncLookbackDays).toBe(90);
+
+      // 1. Thumbnail fetch sends Variant: 'thumbnail'
+      const thumbRes = await fixture.componentInstance.WorkspaceCallbacks.OnGetAttachmentThumbnail!(
+        'msg-1',
+        'att-1',
+      );
+      expect(thumbRes.Success).toBe(true);
+      expect(ops.find((o) => o.Key === 'Inbox.GetAttachmentContent')?.Input).toMatchObject({
+        MessageID: 'msg-1',
+        AttachmentID: 'att-1',
+        Variant: 'thumbnail',
+      });
+
+      // 2. SyncLookbackDays update updates local WorkspaceData.Accounts with clamped server values
+      const policyRes = await fixture.componentInstance.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+        AccountID: 'acct-icf-mail',
+        SyncLookbackDays: 365,
+      });
+      expect(policyRes.Success).toBe(true);
+      expect(fixture.componentInstance.WorkspaceData.Accounts[0]?.SyncLookbackDays).toBe(90);
+      expect(fixture.componentInstance.WorkspaceData.Accounts[0]?.MaxSyncLookbackDays).toBe(90);
+
+      // 3. Load older history triggers Inbox.SyncAccount with ForceFullSync: true
+      const olderRes = await fixture.componentInstance.WorkspaceCallbacks.OnLoadOlderHistory!('acct-icf-mail');
+      expect(olderRes.Success).toBe(true);
+      expect(ops.find((o) => o.Key === 'Inbox.SyncAccount')?.Input).toEqual({
+        AccountID: 'acct-icf-mail',
+        ForceFullSync: true,
+      });
     } finally {
       fixture.destroy();
     }

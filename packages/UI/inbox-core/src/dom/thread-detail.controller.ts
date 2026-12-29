@@ -164,7 +164,14 @@ export interface InboxThreadDetailControllerOptions {
     messageID: string,
     attachmentID: string,
   ) => Promise<InboxAttachmentContentResult>;
-  /** Optional host callback opening the shared L1 Attachment Preview Modal when an attachment chip is clicked. */
+  /** Optional callback fetching a lightweight attachment page-1 thumbnail image (`Inbox.GetAttachmentContent` with `Variant: 'thumbnail'`). */
+  OnGetAttachmentThumbnail?: (
+    messageID: string,
+    attachmentID: string,
+  ) => Promise<InboxAttachmentContentResult>;
+  /** Lowercase `messageID:attachmentID` key currently open in the side-by-side Document Preview Pane. */
+  ActivePreviewAttachmentKey?: string | null;
+  /** Optional host callback opening the shared L1 Attachment Preview Pane/Modal when an attachment card is clicked. */
   OnPreviewAttachment?: (message: InboxMessageModel, attachment: InboxAttachmentModel) => void;
   /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
   HiddenUndoneMessageIDs?: ReadonlyArray<string>;
@@ -264,6 +271,16 @@ export class MJInboxThreadDetailController {
   private cidFetchGeneration = 0;
   /** Coalesces multiple inline `cid:` image arrivals into a single detail re-render. */
   private cidRenderScheduled = false;
+  /** Cached resolved attachment thumbnail `data:image/...` URLs keyed by `accountId::msgId::attId`. */
+  private readonly resolvedThumbByKey = new Map<string, string>();
+  /** In-flight attachment thumbnail fetch keys preventing duplicate requests. */
+  private readonly inFlightThumbKeys = new Set<string>();
+  /** Failed/unavailable attachment thumbnail keys preventing repeated Graph calls on re-render. */
+  private readonly failedThumbKeys = new Set<string>();
+  /** Monotonic generation counter invalidated on destroy/cache clear so stale thumbnail fetches are dropped. */
+  private thumbFetchGeneration = 0;
+  /** Coalesces multiple attachment thumbnail arrivals into a single detail re-render. */
+  private thumbRenderScheduled = false;
   /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
   private downloadingAttachmentKeys = new Set<string>();
   private confirmingSenderCandidateKey: string | null = null;
@@ -473,6 +490,10 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.OnQuoteMessage),
       Boolean(this.options.OnSetThreadTags),
       Boolean(this.options.OnGetAttachmentContent),
+      Boolean(this.options.OnGetAttachmentThumbnail),
+      this.options.ActivePreviewAttachmentKey ?? '',
+      this.resolvedThumbByKey.size,
+      this.inFlightThumbKeys.size,
       Boolean(this.options.OnRetryHydrateThread),
       Boolean(this.options.OnOpenTriageSettings),
       Boolean(this.options.OnExecuteProviderAction),
@@ -513,6 +534,12 @@ export class MJInboxThreadDetailController {
   public InvalidatePreviewCache(recordKey?: string): void {
     // R2-H10: Increment revocation epoch and clear cached triage explanation so withdrawn reasoning NEVER survives!
     this.explainRevocationEpoch++;
+    if (!recordKey) {
+      this.thumbFetchGeneration++;
+      this.resolvedThumbByKey.clear();
+      this.inFlightThumbKeys.clear();
+      this.failedThumbKeys.clear();
+    }
     const hadExplainCache = this.explainedThreadResult !== null || this.provenancePopoverOpen;
     this.explainedThreadResult = null;
     this.provenanceLoading = false;
@@ -851,6 +878,10 @@ export class MJInboxThreadDetailController {
     this.resolvedCidByMessageId.clear();
     this.inFlightCidKeys.clear();
     this.failedCidKeys.clear();
+    this.thumbFetchGeneration++;
+    this.resolvedThumbByKey.clear();
+    this.inFlightThumbKeys.clear();
+    this.failedThumbKeys.clear();
     this.contentHostEl = null;
     this.lastDetailRenderFingerprint = null;
     this.lastInspectorHost = null;
@@ -3679,6 +3710,111 @@ export class MJInboxThreadDetailController {
     return attRow;
   }
 
+  private buildAttachmentThumbKey(message: InboxMessageModel, att: InboxAttachmentModel): string {
+    const accountId = (this.options.Thread?.AccountID ?? '').trim().toLowerCase();
+    return `${accountId}::${message.ID.toLowerCase()}::${att.ID.toLowerCase()}`;
+  }
+
+  private resolveInlineAttachmentThumbDataUrl(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+  ): string | null {
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    const cached = this.resolvedThumbByKey.get(thumbKey);
+    if (cached) {
+      return cached;
+    }
+    if (att.ContentBase64) {
+      const safeInline = BuildSafeInlineImageDataUrl(att.ContentBase64, att.ContentType);
+      if (safeInline) {
+        return safeInline;
+      }
+    }
+    return null;
+  }
+
+  private isAttachmentThumbnailEligible(att: InboxAttachmentModel): boolean {
+    if (att.ContentBase64) {
+      return false;
+    }
+    if (att.AttachmentKind === 'Reference' && Boolean(ValidateSafeHttpsUrl(att.ExternalUrl))) {
+      return true;
+    }
+    if (att.AttachmentKind === 'HostedImage') {
+      return true;
+    }
+    const ct = (att.ContentType ?? '').toLowerCase();
+    return (
+      ct === 'image/png' ||
+      ct === 'image/jpeg' ||
+      ct === 'image/jpg' ||
+      ct === 'image/webp' ||
+      ct === 'image/gif'
+    );
+  }
+
+  private scheduleCoalescedThumbRender(expectedGeneration: number, threadID: string): void {
+    if (this.thumbRenderScheduled || this.isDestroyed) return;
+    this.thumbRenderScheduled = true;
+    queueMicrotask(() => {
+      this.thumbRenderScheduled = false;
+      if (
+        this.isDestroyed ||
+        this.thumbFetchGeneration !== expectedGeneration ||
+        !InboxIdsEqual(this.options.Thread?.ID, threadID)
+      ) {
+        return;
+      }
+      this.Render();
+    });
+  }
+
+  private ensureAttachmentThumbnailLoaded(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+  ): void {
+    const fetcher = this.options.OnGetAttachmentThumbnail;
+    const threadID = this.options.Thread?.ID;
+    if (!fetcher || !threadID || !this.isAttachmentThumbnailEligible(att)) {
+      return;
+    }
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    if (
+      this.resolvedThumbByKey.has(thumbKey) ||
+      this.inFlightThumbKeys.has(thumbKey) ||
+      this.failedThumbKeys.has(thumbKey)
+    ) {
+      return;
+    }
+    const generation = this.thumbFetchGeneration;
+    this.inFlightThumbKeys.add(thumbKey);
+    void Promise.resolve()
+      .then(() => fetcher(message.ID, att.ID))
+      .then((res) => {
+        if (this.isDestroyed || this.thumbFetchGeneration !== generation) return;
+        const safeUrl = res.Success
+          ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? 'image/jpeg')
+          : null;
+        if (safeUrl) {
+          this.resolvedThumbByKey.set(thumbKey, safeUrl);
+        } else {
+          this.failedThumbKeys.add(thumbKey);
+        }
+        this.scheduleCoalescedThumbRender(generation, threadID);
+      })
+      .catch(() => {
+        if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
+          this.failedThumbKeys.add(thumbKey);
+          this.scheduleCoalescedThumbRender(generation, threadID);
+        }
+      })
+      .finally(() => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
+      });
+  }
+
   private buildAttachmentChip(
     doc: Document,
     message: InboxMessageModel,
@@ -3686,10 +3822,14 @@ export class MJInboxThreadDetailController {
     testId: string,
   ): HTMLElement {
     const safeExternalUrl = ValidateSafeHttpsUrl(att.ExternalUrl);
-    const isExternalReference =
+    const hasInteractivePreview = Boolean(
+      this.options.OnPreviewAttachment || this.options.OnGetAttachmentContent,
+    );
+    const isExternalLinkOnly =
       Boolean(safeExternalUrl) &&
       !att.ContentBase64 &&
-      (att.AttachmentKind === 'Reference' || !this.options.OnGetAttachmentContent);
+      att.AttachmentKind === 'Reference' &&
+      !hasInteractivePreview;
 
     const badge = ResolveAttachmentFileTypeBadge(att.FileName, att.ContentType);
     const sourceLabel =
@@ -3699,28 +3839,67 @@ export class MJInboxThreadDetailController {
     const sizeText = att.SizeBytes > 0 ? FormatAttachmentSize(att.SizeBytes) : null;
     const metaText = [sourceLabel, sizeText, att.ScanStatus ?? null].filter(Boolean).join(' · ');
 
-    if (isExternalReference && safeExternalUrl) {
-      return this.buildExternalReferenceAttachmentCard(doc, att, safeExternalUrl, badge, sourceLabel, metaText, testId);
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    const thumbDataUrl = this.resolveInlineAttachmentThumbDataUrl(message, att);
+    if (!thumbDataUrl) {
+      this.ensureAttachmentThumbnailLoaded(message, att);
+    }
+    const isThumbLoading = !thumbDataUrl && this.inFlightThumbKeys.has(thumbKey);
+
+    if (isExternalLinkOnly && safeExternalUrl) {
+      return this.buildExternalReferenceAttachmentCard(
+        doc,
+        att,
+        safeExternalUrl,
+        badge,
+        sourceLabel,
+        metaText,
+        thumbDataUrl,
+        isThumbLoading,
+        testId,
+      );
     }
 
     const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
     const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
-    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent || safeExternalUrl);
+    const isActivePreview =
+      Boolean(this.options.ActivePreviewAttachmentKey) &&
+      this.options.ActivePreviewAttachmentKey === dlKey;
+    const canPreview = Boolean(att.ContentBase64 || hasInteractivePreview || safeExternalUrl);
 
-    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip mj-inbox-attachment-card', '', testId);
-    chip.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
-    chip.disabled = !canDownload || isDownloading;
+    const card = CreateBtn(
+      doc,
+      'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card',
+      '',
+      testId,
+    );
+    card.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
+    card.dataset['active'] = String(isActivePreview);
+    card.disabled = !canPreview || isDownloading;
     const detailHint = metaText ? ` (${metaText})` : '';
-    chip.title = canDownload ? `Preview ${att.FileName}${detailHint}` : `${att.FileName}${detailHint}`;
+    card.title = canPreview
+      ? `Preview ${att.FileName}${detailHint} side by side`
+      : `${att.FileName}${detailHint}`;
 
-    this.populateAttachmentCardContent(doc, chip, att, badge, metaText, isDownloading, false);
+    this.populateAttachmentCardContent(
+      doc,
+      card,
+      att,
+      badge,
+      sourceLabel,
+      metaText,
+      thumbDataUrl,
+      isThumbLoading,
+      isDownloading,
+      false,
+    );
 
-    if (canDownload) {
-      this.listeners.Add(chip, 'click', () => {
+    if (canPreview) {
+      this.listeners.Add(card, 'click', () => {
         this.handleOpenAttachment(doc, message, att);
       });
     }
-    return chip;
+    return card;
   }
 
   private buildExternalReferenceAttachmentCard(
@@ -3730,10 +3909,12 @@ export class MJInboxThreadDetailController {
     badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
     sourceLabel: string | null,
     metaText: string,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
     testId: string,
   ): HTMLAnchorElement {
     const link = doc.createElement('a');
-    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card';
+    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card';
     link.href = safeExternalUrl;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -3742,8 +3923,68 @@ export class MJInboxThreadDetailController {
     const openTarget = sourceLabel ? ` in ${sourceLabel}` : '';
     link.title = `Open ${att.FileName}${openTarget} (opens in new tab)`;
     link.setAttribute('aria-label', `Open ${att.FileName}${openTarget} (opens in new tab)`);
-    this.populateAttachmentCardContent(doc, link, att, badge, metaText || 'External file', false, true);
+    this.populateAttachmentCardContent(
+      doc,
+      link,
+      att,
+      badge,
+      sourceLabel,
+      metaText || 'External file',
+      thumbDataUrl,
+      isThumbLoading,
+      false,
+      true,
+    );
     return link;
+  }
+
+  private buildAttachmentPreviewStage(
+    doc: Document,
+    att: InboxAttachmentModel,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
+  ): HTMLElement {
+    const stage = CreateEl(doc, 'span', 'mj-inbox-att-card-stage');
+    stage.dataset['fileTone'] = badge.Tone;
+    if (thumbDataUrl) {
+      stage.dataset['hasThumb'] = 'true';
+      const img = doc.createElement('img');
+      img.className = 'mj-inbox-att-card-thumb';
+      img.dataset['testid'] = `inbox-attachment-thumb-${att.ID}`;
+      img.src = thumbDataUrl;
+      img.alt = '';
+      img.decoding = 'async';
+      img.loading = 'lazy';
+      stage.appendChild(img);
+    } else if (isThumbLoading) {
+      stage.dataset['loading'] = 'true';
+      stage.appendChild(CreateEl(doc, 'span', 'mj-inbox-att-card-skeleton'));
+    } else {
+      const sheet = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet');
+      sheet.setAttribute('aria-hidden', 'true');
+      const iconWrap = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-icon');
+      iconWrap.dataset['fileTone'] = badge.Tone;
+      iconWrap.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+      const lines = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-lines');
+      lines.append(
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line mj-inbox-att-card-sheet-line--title'),
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line'),
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line mj-inbox-att-card-sheet-line--short'),
+      );
+      sheet.append(iconWrap, lines);
+      stage.appendChild(sheet);
+    }
+
+    const cornerLabel = sourceLabel || badge.Label;
+    if (cornerLabel) {
+      const cornerBadge = CreateEl(doc, 'span', 'mj-inbox-att-card-corner-badge', cornerLabel);
+      cornerBadge.dataset['fileTone'] = badge.Tone;
+      cornerBadge.setAttribute('aria-hidden', 'true');
+      stage.appendChild(cornerBadge);
+    }
+    return stage;
   }
 
   private populateAttachmentCardContent(
@@ -3751,10 +3992,23 @@ export class MJInboxThreadDetailController {
     host: HTMLElement,
     att: InboxAttachmentModel,
     badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
     metaText: string,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
     isDownloading: boolean,
     isExternalOpen: boolean,
   ): void {
+    const stage = this.buildAttachmentPreviewStage(
+      doc,
+      att,
+      badge,
+      sourceLabel,
+      thumbDataUrl,
+      isThumbLoading,
+    );
+
+    const footer = CreateEl(doc, 'span', 'mj-inbox-att-card-footer');
     const badgeEl = CreateEl(doc, 'span', 'mj-inbox-attachment-badge');
     badgeEl.dataset['fileTone'] = badge.Tone;
     badgeEl.dataset['testid'] = `inbox-attachment-badge-${att.ID}`;
@@ -3780,10 +4034,11 @@ export class MJInboxThreadDetailController {
         CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square'),
       );
     } else {
-      actionEl.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+      actionEl.appendChild(CreateEl(doc, 'i', 'fa-solid fa-table-columns'));
     }
 
-    host.append(badgeEl, infoEl, actionEl);
+    footer.append(badgeEl, infoEl, actionEl);
+    host.append(stage, footer);
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {

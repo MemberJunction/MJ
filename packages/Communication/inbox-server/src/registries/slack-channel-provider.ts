@@ -12,6 +12,7 @@ import {
   AudienceAwareChannelProviderBase,
   BaseInboxChannelProvider,
   InboxChannelError,
+  ResolveEffectiveSyncReceivedAfter,
   type InboxChannelCapabilities,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
@@ -22,6 +23,25 @@ import {
   type InboxToggleReactionResult,
 } from './base-channel-provider.js';
 import { ParseSlackThreadProviderId } from './local-json-multisource-helpers.js';
+
+/**
+ * Compute the Slack `conversations.history` `oldest` Unix-seconds string clamped to the
+ * account's `SyncLookbackDays` and the server-authoritative `Inbox.MaxSyncLookbackDays` cap.
+ */
+export function ResolveSlackSyncOldestUnixSeconds(
+  ctx: Pick<InboxChannelProviderContext, 'Account' | 'MaxSyncLookbackDays'>,
+  forceFullSync: boolean,
+  nowMs: number = Date.now(),
+): string {
+  const cutoff = ResolveEffectiveSyncReceivedAfter(
+    ctx.Account.SyncCursorJSON,
+    ctx.Account.SyncPolicyJSON,
+    forceFullSync,
+    ctx.MaxSyncLookbackDays,
+    nowMs,
+  );
+  return String(Math.floor(cutoff.getTime() / 1000));
+}
 
 /** Base URL for Slack Web API RPC endpoints (`reactions.add`, `reactions.remove`, etc.). */
 export const SLACK_WEB_API_BASE_URL = 'https://slack.com/api';

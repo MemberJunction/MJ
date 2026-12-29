@@ -774,4 +774,73 @@ describe('MSGraphProvider Per-User Delegated Access Token (/me)', () => {
             if (origImpl) mockGraphApi.mockImplementation(origImpl);
         }
     });
+
+    it('ListAttachments and DownloadAttachment pass Prefer: IdType="ImmutableId" when UseImmutableId is enabled', async () => {
+        const provider = new MSGraphProvider();
+        const creds = {
+            accessToken: 'delegated-token-att-1',
+            useDelegatedMeEndpoint: true,
+            disableEnvironmentFallback: true,
+            accountEmail: 'claire@cheese-federation.org',
+        };
+        const recordedHeaders: Array<{ path: string; headers: Record<string, string> }> = [];
+        const origImpl = mockGraphApi.getMockImplementation();
+        try {
+            mockGraphApi.mockImplementation((path: string) => {
+                const headers: Record<string, string> = {};
+                const chain = {
+                    header: vi.fn((k: string, v: string) => {
+                        headers[k] = v;
+                        return chain;
+                    }),
+                    get: vi.fn(async () => {
+                        recordedHeaders.push({ path, headers });
+                        if (path.endsWith('/attachments')) {
+                            return {
+                                value: [
+                                    {
+                                        id: 'att-pdf-1',
+                                        name: 'Q3-Cheese-Audit.pdf',
+                                        contentType: 'application/pdf',
+                                        size: 902144,
+                                        isInline: false,
+                                    },
+                                ],
+                            };
+                        }
+                        return {
+                            id: 'att-pdf-1',
+                            name: 'Q3-Cheese-Audit.pdf',
+                            contentType: 'application/pdf',
+                            contentBytes: Buffer.from('%PDF-1.4').toString('base64'),
+                        };
+                    }),
+                };
+                return chain as unknown as ReturnType<typeof mockGraphApi>;
+            });
+
+            const listRes = await provider.ListAttachments(
+                { MessageID: 'AAkImmMsg1=', ContextData: { Email: 'claire@cheese-federation.org', UseImmutableId: true } },
+                creds,
+            );
+            expect(listRes.Success).toBe(true);
+            expect(listRes.Attachments).toHaveLength(1);
+            expect(listRes.Attachments![0]!.Filename).toBe('Q3-Cheese-Audit.pdf');
+            expect(recordedHeaders[0]!.headers['Prefer']).toBe('IdType="ImmutableId"');
+
+            const dlRes = await provider.DownloadAttachment(
+                {
+                    MessageID: 'AAkImmMsg1=',
+                    AttachmentID: 'att-pdf-1',
+                    ContextData: { Email: 'claire@cheese-federation.org', UseImmutableId: true },
+                },
+                creds,
+            );
+            expect(dlRes.Success).toBe(true);
+            expect(dlRes.Filename).toBe('Q3-Cheese-Audit.pdf');
+            expect(recordedHeaders[1]!.headers['Prefer']).toBe('IdType="ImmutableId"');
+        } finally {
+            if (origImpl) mockGraphApi.mockImplementation(origImpl);
+        }
+    });
 });

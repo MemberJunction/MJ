@@ -30,6 +30,8 @@ import {
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
 import {
+  DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
+  INBOX_AUTO_MARK_READ_DELAY_PRESETS,
   NormalizeInboxLayoutPrefs,
   type InboxAccountModel,
   type InboxApplyTriagePlanRequest,
@@ -500,6 +502,24 @@ export class MJInboxRulesController {
         ],
       ),
     );
+
+    if (autoMarkReadMode === 'on-open') {
+      const currentDelaySec =
+        prefs.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
+      list.appendChild(
+        this.buildSegmentedPrefRow(
+          doc,
+          'Wait before marking read',
+          'Wait this many seconds after opening an unread conversation before marking it read. Switching away earlier keeps it unread.',
+          INBOX_AUTO_MARK_READ_DELAY_PRESETS.map((sec) => ({
+            Label: sec === 0 ? 'Instant' : `${sec}s`,
+            Active: currentDelaySec === sec,
+            TestId: `inbox-pref-auto-mark-read-delay-${sec}`,
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadDelaySeconds: sec }),
+          })),
+        ),
+      );
+    }
 
     list.appendChild(this.buildTrustedImageSendersRow(doc, prefs.TrustedImageSenders ?? []));
 

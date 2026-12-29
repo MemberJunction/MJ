@@ -11,13 +11,16 @@
 const UNORDERED_LIST_ITEM_RE = /^[ \t]*[-*][ \t]+(.*)$/;
 const ORDERED_LIST_ITEM_RE = /^[ \t]*\d+[.)][ \t]+(.*)$/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]*>[ \t]?(.*)$/;
+const FENCE_OPEN_LINE_RE = /^[ \t]*```([a-zA-Z0-9_+-]*)[ \t]*$/;
+const FENCE_CLOSE_LINE_RE = /^[ \t]*```[ \t]*$/;
+const INLINE_FENCED_CODE_RE = /```([^`\n][^`]*?)```/g;
 const SAFE_HREF_RE = /^(?:https?:\/\/[^\s"'<>]+|mailto:[^\s"'<>]+)$/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const INLINE_CODE_RE = /`([^`\n]+)`/g;
 const BARE_URL_RE = /(^|[\s([{])(https?:\/\/[^\s<>'"]+)/gi;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
 const RICH_FORMATTING_SIGNAL_RE =
-  /[\r\n]|^[ \t]*(?:[-*]|\d+[.)]|>)[ \t]+|\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>'"]+|(^|[^\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?!\w)|(^|[^\w])_[^\s_](?:[^_\n]*?[^\s_])?_(?=$|[^\w])/m;
+  /[\r\n]|^[ \t]*(?:[-*]|\d+[.)]|>|```)[ \t]*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|```[^`]+```|`[^`\n]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>'"]+|(^|[^\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?!\w)|(^|[^\w])_[^\s_](?:[^_\n]*?[^\s_])?_(?=$|[^\w])/m;
 
 /** Escape all HTML-significant characters so untrusted text can never inject markup. */
 export function EscapeInboxHtml(raw: string): string {
@@ -476,6 +479,15 @@ function renderBlocks(lines: ReadonlyArray<string>): string {
       continue;
     }
 
+    if (FENCE_OPEN_LINE_RE.test(line)) {
+      const consumed = consumeFencedCodeBlock(lines, index);
+      if (consumed) {
+        htmlParts.push(consumed.Html);
+        index = consumed.NextIndex;
+        continue;
+      }
+    }
+
     if (UNORDERED_LIST_ITEM_RE.test(line)) {
       const consumed = consumeListBlock(lines, index, UNORDERED_LIST_ITEM_RE, 'ul');
       htmlParts.push(consumed.Html);
@@ -553,6 +565,27 @@ function consumeBlockquoteBlock(
   };
 }
 
+function consumeFencedCodeBlock(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+): { Html: string; NextIndex: number } | null {
+  let closeIndex = -1;
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    if (FENCE_CLOSE_LINE_RE.test(lines[i] ?? '')) {
+      closeIndex = i;
+      break;
+    }
+  }
+  if (closeIndex === -1) {
+    return null;
+  }
+  const codeLines = lines.slice(startIndex + 1, closeIndex);
+  return {
+    Html: `<pre><code>${EscapeInboxHtml(codeLines.join('\n'))}</code></pre>`,
+    NextIndex: closeIndex + 1,
+  };
+}
+
 function consumeParagraphBlock(
   lines: ReadonlyArray<string>,
   startIndex: number,
@@ -564,6 +597,7 @@ function consumeParagraphBlock(
     const line = lines[index] ?? '';
     if (
       !line.trim() ||
+      FENCE_OPEN_LINE_RE.test(line) ||
       UNORDERED_LIST_ITEM_RE.test(line) ||
       ORDERED_LIST_ITEM_RE.test(line) ||
       BLOCKQUOTE_LINE_RE.test(line)
@@ -588,7 +622,10 @@ function renderInline(rawLine: string, allowLinks: boolean): string {
     return `\u0000T${idx}\u0000`;
   };
 
-  let working = rawLine.replace(INLINE_CODE_RE, (_m, code: string) =>
+  let working = rawLine.replace(INLINE_FENCED_CODE_RE, (_m, code: string) =>
+    stash(`<pre><code>${EscapeInboxHtml(code.trim())}</code></pre>`),
+  );
+  working = working.replace(INLINE_CODE_RE, (_m, code: string) =>
     stash(`<code>${EscapeInboxHtml(code)}</code>`),
   );
 
@@ -850,6 +887,12 @@ export function RenderInboxHtmlToSlackMrkdwn(rawHtml: string): string {
   out = out.replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '*$1*');
   out = out.replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '_$1_');
   out = out.replace(/<(?:s|del|strike)\b[^>]*>([\s\S]*?)<\/(?:s|del|strike)>/gi, '~$1~');
+  out = out.replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, inner: string) =>
+    stash(`\`\`\`\n${decodeBasicEntities(stripHtmlTags(inner))}\n\`\`\``),
+  );
+  out = out.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) =>
+    stash(`\`\`\`\n${decodeBasicEntities(stripHtmlTags(inner))}\n\`\`\``),
+  );
   out = out.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
   out = out.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) => {
     const stripped = stripHtmlTags(inner.replace(/<br\s*\/?>/gi, '\n')).trim();
@@ -879,4 +922,202 @@ function decodeBasicEntities(input: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'");
+}
+
+const PROTECTED_MARKDOWN_HTML_TAGS: ReadonlySet<string> = new Set([
+  'code',
+  'pre',
+  'a',
+  'style',
+  'script',
+]);
+
+/**
+ * Convert literal inline backtick code (`` `code` ``) and fenced code blocks (```` ```...``` ````)
+ * remaining inside WYSIWYG HTML text nodes into semantic `<code>` / `<pre><code>` elements so
+ * both Inbox bubbles and Microsoft Teams/Outlook recipients render crisp code pills rather than
+ * raw backticks.
+ *
+ * Strictly linear O(n) HTML scanner: never alters tag attributes, URLs, or text already nested
+ * inside `<code>`, `<pre>`, `<a>`, `<style>`, or `<script>`.
+ */
+export function NormalizeOutboundInboxHtml(rawHtml: string): string {
+  if (!rawHtml || !rawHtml.includes('`')) {
+    return rawHtml;
+  }
+
+  // Step 1: Collapse multi-block fenced code paragraphs produced by WYSIWYG editors:
+  // e.g. `<p>```ts</p><p>const x = 1;</p><p>```</p>` -> `<pre><code>const x = 1;</code></pre>`
+  const normalizedFences = collapseParagraphFencedCodeBlocks(rawHtml);
+
+  // Step 2: Walk HTML linearly, transforming only unprotected text nodes outside <code>/<pre>/<a>.
+  const out: string[] = [];
+  const depthByTag = new Map<string, number>();
+  let protectedDepth = 0;
+  let i = 0;
+
+  while (i < normalizedFences.length) {
+    const ch = normalizedFences[i];
+    if (ch === '<') {
+      const gt = normalizedFences.indexOf('>', i + 1);
+      if (gt === -1) {
+        out.push(
+          protectedDepth === 0
+            ? convertTextNodeCodeMarkdown(normalizedFences.slice(i))
+            : normalizedFences.slice(i),
+        );
+        break;
+      }
+      const rawTag = normalizedFences.slice(i + 1, gt);
+      const parsed = parseHtmlTagName(rawTag);
+      if (PROTECTED_MARKDOWN_HTML_TAGS.has(parsed.TagName) && !parsed.IsSelfClosing) {
+        const current = depthByTag.get(parsed.TagName) ?? 0;
+        if (parsed.IsClosing) {
+          if (current > 0) {
+            depthByTag.set(parsed.TagName, current - 1);
+            protectedDepth = Math.max(0, protectedDepth - 1);
+          }
+        } else {
+          depthByTag.set(parsed.TagName, current + 1);
+          protectedDepth++;
+        }
+      }
+      out.push(normalizedFences.slice(i, gt + 1));
+      i = gt + 1;
+      continue;
+    }
+
+    const nextLt = normalizedFences.indexOf('<', i);
+    const end = nextLt === -1 ? normalizedFences.length : nextLt;
+    const textSlice = normalizedFences.slice(i, end);
+    out.push(protectedDepth === 0 ? convertTextNodeCodeMarkdown(textSlice) : textSlice);
+    i = end;
+  }
+
+  return out.join('');
+}
+
+function collapseParagraphFencedCodeBlocks(html: string): string {
+  if (!html.includes('```')) {
+    return html;
+  }
+  const blockRe = /<(p|div)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  const blocks: Array<{ Start: number; End: number; Inner: string; Plain: string }> = [];
+  let match: RegExpExecArray | null = blockRe.exec(html);
+  while (match !== null) {
+    const inner = match[2] ?? '';
+    const plain = inner
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .trim();
+    blocks.push({ Start: match.index, End: match.index + match[0].length, Inner: inner, Plain: plain });
+    match = blockRe.exec(html);
+  }
+  if (blocks.length === 0) {
+    return html;
+  }
+
+  const out: string[] = [];
+  let cursor = 0;
+  let bIdx = 0;
+  while (bIdx < blocks.length) {
+    const blk = blocks[bIdx]!;
+    if (blk.Start < cursor) {
+      bIdx++;
+      continue;
+    }
+    if (!FENCE_OPEN_LINE_RE.test(blk.Plain)) {
+      bIdx++;
+      continue;
+    }
+    let closeIdx = -1;
+    for (let j = bIdx + 1; j < blocks.length; j++) {
+      if (FENCE_CLOSE_LINE_RE.test(blocks[j]!.Plain)) {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx === -1) {
+      bIdx++;
+      continue;
+    }
+    // Only collapse contiguous sibling blocks (whitespace only between them) so we never swallow nested markup.
+    let contiguous = true;
+    for (let j = bIdx; j < closeIdx; j++) {
+      if (html.slice(blocks[j]!.End, blocks[j + 1]!.Start).trim().length > 0) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (!contiguous) {
+      bIdx++;
+      continue;
+    }
+    out.push(html.slice(cursor, blk.Start));
+    const codeLines = blocks
+      .slice(bIdx + 1, closeIdx)
+      .map((item) => item.Inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''));
+    out.push(`<pre><code>${codeLines.join('\n')}</code></pre>`);
+    cursor = blocks[closeIdx]!.End;
+    bIdx = closeIdx + 1;
+  }
+
+  if (cursor === 0) {
+    return html;
+  }
+  out.push(html.slice(cursor));
+  return out.join('');
+}
+
+function convertTextNodeCodeMarkdown(textNodeHtml: string): string {
+  if (!textNodeHtml.includes('`')) {
+    return textNodeHtml;
+  }
+  let out = '';
+  let i = 0;
+  const len = textNodeHtml.length;
+
+  while (i < len) {
+    const tick = textNodeHtml.indexOf('`', i);
+    if (tick === -1) {
+      out += textNodeHtml.slice(i);
+      break;
+    }
+    if (tick > i) {
+      out += textNodeHtml.slice(i, tick);
+    }
+
+    // Check fenced triple-backtick ```code``` first.
+    if (textNodeHtml.startsWith('```', tick)) {
+      const closeFence = textNodeHtml.indexOf('```', tick + 3);
+      if (closeFence > tick + 3) {
+        const inner = textNodeHtml.slice(tick + 3, closeFence).replace(/^\n+|\n+$/g, '');
+        if (inner.length > 0) {
+          out += `<pre><code>${inner}</code></pre>`;
+          i = closeFence + 3;
+          continue;
+        }
+      }
+      out += '```';
+      i = tick + 3;
+      continue;
+    }
+
+    // Inline single-backtick `code` (no embedded newline, non-empty).
+    const closeTick = textNodeHtml.indexOf('`', tick + 1);
+    if (closeTick > tick + 1) {
+      const inner = textNodeHtml.slice(tick + 1, closeTick);
+      if (inner.length > 0 && !inner.includes('\n') && !inner.includes('\r')) {
+        out += `<code>${inner}</code>`;
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    out += '`';
+    i = tick + 1;
+  }
+
+  return out;
 }

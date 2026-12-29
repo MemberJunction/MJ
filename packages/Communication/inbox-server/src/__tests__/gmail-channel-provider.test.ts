@@ -505,16 +505,18 @@ describe('GmailOAuthInboxProvider — SyncAccount (INBOX Default, MIME, Labels, 
       }
       if (url.startsWith(`${GMAIL_API_BASE_URL}/messages?`)) {
         expect(url).toContain('labelIds=INBOX');
+        expect(url).toContain('q=after%3A');
         return jsonResponse({
           messages: [{ id: 'gmail-msg-1', threadId: 'gmail-thread-1' }],
         });
       }
       if (url === `${GMAIL_API_BASE_URL}/messages/gmail-msg-1?format=full`) {
+        const recentInternalMs = Date.now() - 2 * 86_400_000;
         return jsonResponse({
           id: 'gmail-msg-1',
           threadId: 'gmail-thread-1',
           historyId: '900150',
-          internalDate: '1766750400000',
+          internalDate: String(recentInternalMs),
           labelIds: ['INBOX', 'UNREAD', 'Label_Board'],
           payload: {
             mimeType: 'multipart/mixed',

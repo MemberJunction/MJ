@@ -9,6 +9,7 @@ import {
   AddNoReferrerToEmailImages,
   BlockExternalEmailImages,
   ReplaceCidImagesWithDataUrls,
+  TrimTrailingEmptyHtmlSpacers,
 } from '../engines/email-html.engine.js';
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
 import {
@@ -129,16 +130,19 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor so 1-line HTML emails render without dead empty box space
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor for a 1-line 14px HTML email with 1.55 line-height + vertical padding so descenders never trigger scrollbars
 const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 28; // matches 10px top/bottom body padding + 8px vertical breathing room inside iframe
-const SANDBOX_CHARS_PER_LINE = 64; // conservative readable line width inside split-pane reader so wrapped text never clips
-const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
-const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
-const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between adjacent HTML paragraphs/blocks
-const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 16; // accounts for larger heading font-size and margins on h1-h6
-const SANDBOX_HR_HEIGHT_PX = 26; // accounts for horizontal rule border + top/bottom margin
+const SANDBOX_LINE_HEIGHT_PX = 21.7; // matches 14px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 20; // matches 8px top/bottom body padding + 4px subpixel safety inside iframe
+const SANDBOX_CHARS_PER_LINE = 84; // matches readable 730px email column width at 14px sans-serif without bloating height
+const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 120; // approximate vertical space contributed by unsized visible embedded images
+const SANDBOX_MAX_ESTIMATED_IMAGE_HEIGHT_PX = 360; // caps a single explicit image attribute height estimate
+const SANDBOX_PARAGRAPH_MARGIN_PX = 8; // matches 8px bottom margin between adjacent HTML paragraphs/blocks
+const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 14; // accounts for larger heading font-size and margins on h1-h6
+const SANDBOX_HR_HEIGHT_PX = 24; // accounts for horizontal rule border + top/bottom margin
+const SANDBOX_MAX_VISIBLE_IMAGES = 5; // bounds aggregate vertical image height estimate
+const SANDBOX_TRACKING_PIXEL_MAX_PX = 2; // 1x1 or 2x2 tracking pixels contribute zero visible vertical height
+const SANDBOX_TABLE_DATA_ROW_HEIGHT_PX = 28; // height per visible multi-column data table row
 
 /** Strip HTML comments in linear `O(n)` time so unclosed `<!--` sequences can never backtrack quadratically. */
 function stripHtmlCommentsLinear(html: string): string {
@@ -230,26 +234,84 @@ function collapseSourceWhitespaceOutsidePre(html: string): string {
   return out;
 }
 
+function estimateVisibleEmailImagesHeightPx(htmlWithoutMetadata: string): number {
+  const imgTagRe = /<\s*img\b([^<>]*)>/gi;
+  let totalHeight = 0;
+  let visibleCount = 0;
+  let match: RegExpExecArray | null = imgTagRe.exec(htmlWithoutMetadata);
+
+  while (match !== null && visibleCount < SANDBOX_MAX_VISIBLE_IMAGES) {
+    const attrs = match[1] ?? '';
+    // Blocked external images and pending inline CIDs render with `display: none !important;` -> 0px height.
+    if (/\bdata-mj-(?:blocked-img|pending-cid)\b/i.test(attrs)) {
+      match = imgTagRe.exec(htmlWithoutMetadata);
+      continue;
+    }
+    const heightAttr = /\bheight\s*=\s*(?:"(\d+)(?:px)?"|'(\d+)(?:px)?'|(\d+))/i.exec(attrs);
+    const widthAttr = /\bwidth\s*=\s*(?:"(\d+)(?:px)?"|'(\d+)(?:px)?'|(\d+))/i.exec(attrs);
+    const explicitH = heightAttr ? Number(heightAttr[1] ?? heightAttr[2] ?? heightAttr[3]) : null;
+    const explicitW = widthAttr ? Number(widthAttr[1] ?? widthAttr[2] ?? widthAttr[3]) : null;
+
+    if (
+      (explicitH !== null && explicitH <= SANDBOX_TRACKING_PIXEL_MAX_PX) ||
+      (explicitW !== null && explicitW <= SANDBOX_TRACKING_PIXEL_MAX_PX)
+    ) {
+      match = imgTagRe.exec(htmlWithoutMetadata);
+      continue;
+    }
+
+    visibleCount++;
+    if (explicitH !== null && Number.isFinite(explicitH) && explicitH > 0) {
+      totalHeight += Math.min(explicitH, SANDBOX_MAX_ESTIMATED_IMAGE_HEIGHT_PX);
+    } else {
+      totalHeight += SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
+    }
+    match = imgTagRe.exec(htmlWithoutMetadata);
+  }
+  return totalHeight;
+}
+
+function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
+  const rowRe = /<\s*tr\b[^>]*>([\s\S]*?)<\/\s*tr\s*>/gi;
+  let dataRows = 0;
+  let match: RegExpExecArray | null = rowRe.exec(htmlWithoutMetadata);
+  while (match !== null && dataRows < 24) {
+    const inner = match[1] ?? '';
+    const cellCount = (inner.match(/<\s*t[dh]\b/gi) ?? []).length;
+    if (cellCount >= 2) {
+      const visibleText = inner
+        .replace(/<[^<>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .trim();
+      if (visibleText.length > 0) {
+        dataRows++;
+      }
+    }
+    match = rowRe.exec(htmlWithoutMetadata);
+  }
+  return dataRows;
+}
+
 /**
  * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
- * Strips `<head>`, `<style>`, `<script>`, and HTML comments in linear `O(n)` time, collapses
- * raw HTML source indentation before converting HTML line breaks (`<br>`, `</p>`, `</tr>`, `<hr>`, etc.),
+ * Strips `<head>`, `<style>`, `<script>`, HTML comments, and trailing empty Outlook spacers
+ * in linear `O(n)` time, ignores blocked/pending/1x1-tracking images and empty wrapper tables,
  * and preserves intentional internal blank lines, headings (`h1`-`h6`), and `<hr>` dividers.
  */
-export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  let withoutMetadata = stripHtmlCommentsLinear(rawHtml);
+export function EstimateSandboxedHtmlHeightPx(rawHtml: string, containerWidthPx?: number): number {
+  let withoutMetadata = stripHtmlCommentsLinear(TrimTrailingEmptyHtmlSpacers(rawHtml));
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'head');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'style');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'script');
 
-  const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
-  const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
+  const visibleImagesHeight = estimateVisibleEmailImagesHeightPx(withoutMetadata);
+  const dataTableRowCount = countNonEmptyDataTableRows(withoutMetadata);
   const headingCount = (withoutMetadata.match(/<\s*h[1-6]\b/gi) ?? []).length;
   const hrCount = (withoutMetadata.match(/<\s*hr\b/gi) ?? []).length;
   const normalizedSource = collapseSourceWhitespaceOutsidePre(withoutMetadata);
   const withBreaks = normalizedSource
     .replace(/<\s*br\b[^<>]*\/?>/gi, '\n')
-    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
+    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article|pre)\s*>/gi, '\n')
     .replace(/<\s*hr\b[^<>]*\/?>/gi, '\n')
     .replace(/<[^<>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ');
@@ -265,28 +327,32 @@ export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
     lastNonEmpty--;
   }
 
+  const charsPerLine =
+    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx >= 240
+      ? Math.max(36, Math.floor((containerWidthPx - 28) / 7.8))
+      : SANDBOX_CHARS_PER_LINE;
+
   let visualLines = 0;
   let nonEmptyBlocks = 0;
   for (let i = firstNonEmpty; i <= lastNonEmpty; i++) {
     const trimmed = (rawLines[i] ?? '').replace(/\s+/g, ' ').trim();
     if (trimmed.length > 0) {
       nonEmptyBlocks++;
-      visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+      visualLines += Math.ceil(trimmed.length / charsPerLine);
     } else {
       // Preserve intentional internal blank line height (e.g. `<br><br>` or `<p>&nbsp;</p>`).
       visualLines += 1;
     }
   }
-  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 40));
+  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 32));
   const textHeight =
-    visualLines * SANDBOX_LINE_HEIGHT_PX +
+    Math.ceil(visualLines * SANDBOX_LINE_HEIGHT_PX) +
     blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX +
     Math.min(headingCount, 12) * SANDBOX_HEADING_EXTRA_HEIGHT_PX +
-    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX;
-  const layoutHeight =
-    Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
-    Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
-  const estimated = Math.max(textHeight, layoutHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
+    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX +
+    visibleImagesHeight;
+  const tableHeight = dataTableRowCount * SANDBOX_TABLE_DATA_ROW_HEIGHT_PX + visibleImagesHeight;
+  const estimated = Math.max(textHeight, tableHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
   return Math.max(MIN_SANDBOX_FRAME_HEIGHT_PX, Math.min(MAX_SANDBOX_FRAME_HEIGHT_PX, estimated));
 }
 
@@ -433,7 +499,7 @@ export function PrepareSandboxedEmailHtml(
   rawHtml: string,
   options?: Pick<SandboxedHtmlFrameOptions, 'AllowExternalImages' | 'CidDataUrlMap'>,
 ): PreparedSandboxedEmailHtml {
-  const sanitized = SanitizeEmailHtml(rawHtml);
+  const sanitized = TrimTrailingEmptyHtmlSpacers(SanitizeEmailHtml(rawHtml));
   const cidResult = ReplaceCidImagesWithDataUrls(sanitized, options?.CidDataUrlMap ?? EMPTY_CID_MAP);
 
   if (options?.AllowExternalImages) {
@@ -488,6 +554,7 @@ export function CreateSandboxedHtmlFrame(
 
   if (useDarkSurface) {
     const bg = readHostThemeToken(doc, '--mj-bg-surface', '#111827');
+    const codeBg = readHostThemeToken(doc, '--mj-bg-surface-sunken', '#1e293b');
     const text = readHostThemeToken(doc, '--mj-text-primary', '#e5e7eb');
     const muted = readHostThemeToken(doc, '--mj-text-muted', '#9ca3af');
     const link = readHostThemeToken(doc, '--mj-text-link', '#7cb3ff');
@@ -495,7 +562,7 @@ export function CreateSandboxedHtmlFrame(
     const liftedHtml = LiftDarkModeHtmlColors(prepared.Html, text, bg);
     const darkStyle = `<style>
     html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
-    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body{padding:8px 12px;overflow-wrap:anywhere;word-break:break-word;}
     body>:first-child{margin-top:0;}
     body>:last-child{margin-bottom:0;}
     p{margin:0 0 8px;}
@@ -504,7 +571,9 @@ export function CreateSandboxedHtmlFrame(
     img{max-width:100%;height:auto;}
     ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
-    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${codeBg};border:1px solid ${border};border-radius:4px;padding:1px 5px;}
+    pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${codeBg};border:1px solid ${border};border-radius:6px;padding:8px 10px;margin:6px 0;overflow-x:auto;}
+    pre code{background:transparent;border:none;padding:0;border-radius:0;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
     hr{border:none;border-top:1px solid ${border};margin:12px 0;}
   </style>`;
@@ -512,9 +581,11 @@ export function CreateSandboxedHtmlFrame(
     return frame;
   }
 
+  const lightCodeBg = readHostThemeToken(doc, '--mj-bg-surface-sunken', '#f1f5f9');
+  const lightBorder = readHostThemeToken(doc, '--mj-border-default', '#e2e8f0');
   const resetStyle = `<style>
     html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
-    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body{padding:8px 12px;overflow-wrap:anywhere;word-break:break-word;}
     body>:first-child{margin-top:0;}
     body>:last-child{margin-bottom:0;}
     p{margin:0 0 8px;}
@@ -523,7 +594,9 @@ export function CreateSandboxedHtmlFrame(
     img{max-width:100%;height:auto;}
     ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
-    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${lightCodeBg};border:1px solid ${lightBorder};border-radius:4px;padding:1px 5px;}
+    pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${lightCodeBg};border:1px solid ${lightBorder};border-radius:6px;padding:8px 10px;margin:6px 0;overflow-x:auto;}
+    pre code{background:transparent;border:none;padding:0;border-radius:0;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
     hr{border:none;border-top:1px solid #e2e8f0;margin:12px 0;}
   </style>`;
