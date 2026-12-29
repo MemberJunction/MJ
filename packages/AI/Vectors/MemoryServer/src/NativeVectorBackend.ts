@@ -36,7 +36,7 @@ import {
   VectorStoreChangeSource,
   VectorStoreSnapshot,
 } from '@memberjunction/ai-vectors-memory';
-import type { Index as UsearchIndex, MetricKind as UsearchMetricKind } from 'usearch';
+import type { BatchMatches, Index as UsearchIndex, MetricKind as UsearchMetricKind } from 'usearch';
 import { VectorAccelerationSettings } from './VectorAccelerationSettings';
 
 type UsearchModule = typeof import('usearch');
@@ -55,6 +55,9 @@ const MAX_INCREMENTAL_ANN_CHANGES = 2048;
 const MAX_ANN_INDEXES = 8;
 /** Rows added to an ANN index per native call while building. */
 const ANN_BUILD_CHUNK_ROWS = 256;
+
+/** The two passes of an ANN build: add every row, then relink the rows a search can't reach. */
+type AnnBuildPass = 'add' | 'relink';
 
 interface AnnIndexState {
   Index: UsearchIndex;
@@ -299,7 +302,10 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
       if (state.Index.contains(key) === true) state.Index.remove(key);
     }
     const liveRows = unique.filter(row => snapshot.Live[row] === 1);
-    if (liveRows.length > 0) this.addRows(state.Index, snapshot, liveRows);
+    if (liveRows.length > 0) {
+      this.addRows(state.Index, snapshot, liveRows);
+      this.relinkUnreachable(state.Index, snapshot, liveRows);
+    }
     state.Version = snapshot.Version;
     return true;
   }
@@ -332,10 +338,10 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
     this.annIndexes.set(snapshot.StoreID, state);
     this.annBuilds.add(snapshot.StoreID);
     LogStatus(`Vector acceleration: building HNSW index for ${snapshot.LiveCount} vectors in the background`);
-    this.buildSlice(state, snapshot, 0);
+    this.buildSlice(state, snapshot, 0, 'add');
   }
 
-  private buildSlice(state: AnnIndexState, snapshot: VectorStoreSnapshot, startRow: number): void {
+  private buildSlice(state: AnnIndexState, snapshot: VectorStoreSnapshot, startRow: number, pass: AnnBuildPass): void {
     const sliceMs = VectorAccelerationSettings.Instance.Options.ANN.BuildSliceMs;
     const sliceStart = Date.now();
     let row = startRow;
@@ -345,7 +351,10 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
         const end = Math.min(snapshot.RowCount, row + ANN_BUILD_CHUNK_ROWS);
         const liveRows: number[] = [];
         for (let r = row; r < end; r++) if (snapshot.Live[r] === 1) liveRows.push(r);
-        if (liveRows.length > 0) this.addRows(state.Index, snapshot, liveRows);
+        if (liveRows.length > 0) {
+          if (pass === 'add') this.addRows(state.Index, snapshot, liveRows);
+          else this.relinkUnreachable(state.Index, snapshot, liveRows);
+        }
         row = end;
       } while (row < snapshot.RowCount && Date.now() - sliceStart < sliceMs);
     } catch (e) {
@@ -355,7 +364,11 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
       return;
     }
     if (row < snapshot.RowCount) {
-      setImmediate(() => this.buildSlice(state, snapshot, row));
+      setImmediate(() => this.buildSlice(state, snapshot, row, pass));
+      return;
+    }
+    if (pass === 'add') {
+      setImmediate(() => this.buildSlice(state, snapshot, 0, 'relink'));
       return;
     }
     state.Ready = true;
@@ -363,15 +376,36 @@ export class NativeVectorBackend extends BaseSingleton<NativeVectorBackend> {
     LogStatus(`Vector acceleration: HNSW index ready (${state.Index.size()} vectors)`);
   }
 
-  private addRows(index: UsearchIndex, view: VectorRowsView, rows: number[]): void {
+  private addRows(index: UsearchIndex, view: VectorRowsView, rows: number[], threads = 0): void {
+    const keys = BigUint64Array.from(rows, row => BigInt(row));
+    index.add(keys, this.copyRows(view, rows), threads);
+  }
+
+  /**
+   * Adds again, on one thread, the rows that a search for their own vector does not return.
+   *
+   * usearch adds a batch on several threads, and rows added at the same moment can end up in the
+   * graph with no path leading to them (0.2-0.7% of rows, measured with usearch 2.26.2). No search
+   * would ever return them. A row added on its own is linked to the finished graph.
+   */
+  private relinkUnreachable(index: UsearchIndex, view: VectorRowsView, rows: number[]): void {
+    if (rows.length < 2) return; // added alone, so nothing raced it (and usearch returns another shape)
+    // Several vectors in one array return a BatchMatches; usearch's types only say so for nested arrays.
+    const matches = index.search(this.copyRows(view, rows), MIN_OVERSAMPLE, 0) as BatchMatches;
+    const unreachable = rows.filter((row, i) => !matches.get(i).keys.includes(BigInt(row)));
+    for (const row of unreachable) {
+      const key = BigInt(row);
+      if (index.contains(key) === true) index.remove(key);
+      this.addRows(index, view, [row], 1);
+    }
+  }
+
+  /** The vectors of `rows`, one after the other. */
+  private copyRows(view: VectorRowsView, rows: number[]): Float32Array {
     const dims = view.Dims;
-    const keys = new BigUint64Array(rows.length);
     const vectors = new Float32Array(rows.length * dims);
-    rows.forEach((row, i) => {
-      keys[i] = BigInt(row);
-      vectors.set(view.Data.subarray(row * dims, (row + 1) * dims), i * dims);
-    });
-    index.add(keys, vectors, 0);
+    rows.forEach((row, i) => vectors.set(view.Data.subarray(row * dims, (row + 1) * dims), i * dims));
+    return vectors;
   }
 
   private evictAnnIndexes(): void {
