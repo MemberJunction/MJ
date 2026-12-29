@@ -133,12 +133,47 @@ export class BaseUserMenu {
                 tooltip: 'View and edit your profile'
             },
             {
+                id: 'tours-and-help',
+                label: 'Tours',
+                icon: 'fa-solid fa-route',
+                group: 'primary',
+                order: 15,
+                developerOnly: false,
+                adminOnly: false,
+                visible: true,
+                enabled: true,
+                tooltip: 'Browse guided tours, learning paths, and interactive help'
+            },
+            {
+                id: 'view-as-user',
+                label: this._context?.isImpersonating ? 'Switch Impersonated User...' : 'View As User...',
+                icon: 'fa-solid fa-masks-theater',
+                group: 'primary',
+                order: 16,
+                developerOnly: false,
+                visible: this._context?.canImpersonate === true,
+                enabled: true,
+                tooltip: 'Temporarily view the application as another user'
+            },
+            {
+                id: 'exit-impersonation',
+                label: 'Exit Impersonation',
+                icon: 'fa-solid fa-arrow-right-from-bracket',
+                group: 'primary',
+                order: 17,
+                developerOnly: false,
+                visible: this._context?.canImpersonate === true && this._context?.isImpersonating === true,
+                enabled: true,
+                tooltip: 'Return to your own authenticated session'
+            },
+            {
                 id: 'pin-to-home',
                 label: 'Pin to Home',
                 icon: 'fa-solid fa-house-chimney',
                 group: 'primary',
                 order: 20,
                 developerOnly: false,
+                adminOnly: true,
                 visible: true,
                 enabled: true,
                 tooltip: 'Pin the current resource to your Home dashboard'
@@ -150,6 +185,7 @@ export class BaseUserMenu {
                 group: 'primary',
                 order: 25,
                 developerOnly: false,
+                adminOnly: true,
                 visible: true,
                 enabled: true,
                 tooltip: "See what you've shared and what's been shared with you"
@@ -179,9 +215,22 @@ export class BaseUserMenu {
                 group: 'system',
                 order: 10,
                 developerOnly: false,
+                adminOnly: true,
                 visible: true,
                 enabled: true,
                 tooltip: 'Reset workspace to default layout'
+            },
+            {
+                id: 'diagnostic-bundle',
+                label: 'Diagnostic Bundle',
+                icon: 'fa-solid fa-stethoscope',
+                group: 'system',
+                order: 15,
+                developerOnly: false,
+                adminOnly: true,
+                visible: true,
+                enabled: true,
+                tooltip: 'Capture, download, or submit a diagnostic bundle (.mjdiag)'
             },
             {
                 id: 'about',
@@ -190,9 +239,43 @@ export class BaseUserMenu {
                 group: 'system',
                 order: 20,
                 developerOnly: false,
+                adminOnly: true,
                 visible: true,
                 enabled: true,
                 tooltip: 'Version, diagnostics, and links'
+            },
+            {
+                id: 'switch-workspace',
+                label: 'Switch Workspace...',
+                icon: 'fa-solid fa-repeat',
+                group: 'system',
+                order: 25,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Switch to another MemberJunction workspace'
+            },
+            {
+                id: 'manage-workspaces',
+                label: 'Manage Workspaces',
+                icon: 'fa-solid fa-layer-group',
+                group: 'system',
+                order: 26,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Add or remove saved workspaces'
+            },
+            {
+                id: 'check-for-updates',
+                label: 'Check for Updates...',
+                icon: 'fa-solid fa-arrows-rotate',
+                group: 'system',
+                order: 27,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Check for a newer version of MemberJunction Desktop'
             },
 
             // === DANGER GROUP ===
@@ -254,6 +337,11 @@ export class BaseUserMenu {
             return false;
         }
 
+        // Check restricted-participant admin/workspace-management visibility
+        if (this._context?.showAdminMenuItems === false && (item.developerOnly || item.adminOnly)) {
+            return false;
+        }
+
         // Check item's own visible flag
         return item.visible;
     }
@@ -292,8 +380,8 @@ export class BaseUserMenu {
         const items = this.GetMenuItems();
         const item = items.find(i => i.id === itemId);
 
-        if (!item || !item.enabled) {
-            return { success: false, closeMenu: false, message: 'Item not found or disabled' };
+        if (!item || !item.enabled || !this.IsItemVisible(item)) {
+            return { success: false, closeMenu: false, message: 'Item not found, hidden, or disabled' };
         }
 
         // Route theme selection items to the theme handler
@@ -335,6 +423,18 @@ export class BaseUserMenu {
             success: true,
             closeMenu: true,
             message: 'profile'
+        };
+    }
+
+    /**
+     * Handle "Tours & Learning Paths" click — signals the shell to open the
+     * Guided Tours & Learning Paths launcher drawer.
+     */
+    protected async Handle_tours_and_help(): Promise<UserMenuActionResult> {
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'tours-and-help'
         };
     }
 
@@ -425,6 +525,81 @@ export class BaseUserMenu {
             success: true,
             closeMenu: true,
             message: 'about'
+        };
+    }
+
+    /** Signal the shell to open the Diagnostic Bundle dialog */
+    protected async Handle_diagnostic_bundle(): Promise<UserMenuActionResult> {
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'diagnostic-bundle'
+        };
+    }
+
+    /** Signal the shell to open the View As User impersonation dialog */
+    protected async Handle_view_as_user(): Promise<UserMenuActionResult> {
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'view-as-user'
+        };
+    }
+
+    /** Signal the shell to end the active user impersonation session */
+    protected async Handle_exit_impersonation(): Promise<UserMenuActionResult> {
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'exit-impersonation'
+        };
+    }
+
+    /** Handle "Switch Workspace..." click in MemberJunction Desktop */
+    protected async Handle_switch_workspace(): Promise<UserMenuActionResult> {
+        if (this._context?.switchWorkspace) {
+            const switched = await this._context.switchWorkspace();
+            return {
+                success: switched !== false,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'switch-workspace'
+        };
+    }
+
+    /** Handle "Manage Workspaces" click in MemberJunction Desktop */
+    protected async Handle_manage_workspaces(): Promise<UserMenuActionResult> {
+        if (this._context?.manageWorkspaces) {
+            const opened = await this._context.manageWorkspaces();
+            return {
+                success: opened !== false,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'manage-workspaces'
+        };
+    }
+
+    /** Handle "Check for Updates..." click in MemberJunction Desktop */
+    protected async Handle_check_for_updates(): Promise<UserMenuActionResult> {
+        if (this._context?.checkForUpdates) {
+            await this._context.checkForUpdates();
+            return {
+                success: true,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'check-for-updates'
         };
     }
 

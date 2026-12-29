@@ -118,9 +118,14 @@ function createMockRedisInstance() {
             const s = sets.get(setKey);
             return Promise.resolve(s ? Array.from(s) : []);
         }),
+        multi() { return this.pipeline(); },
         pipeline: vi.fn(() => {
             const ops: Array<() => unknown> = [];
             const pipe = {
+                pttl: vi.fn((key: string) => {
+                    ops.push(() => !store.has(key) ? -2 : ttls.has(key) ? ttls.get(key)! * 1000 : -1);
+                    return pipe;
+                }),
                 set: vi.fn((key: string, value: string) => {
                     ops.push(() => { store.set(key, value); });
                     return pipe;
@@ -1312,6 +1317,68 @@ describe('RedisLocalStorageProvider', () => {
                 expect(clients[1].subscribe).toHaveBeenCalledWith('mj:__pubsub__');
                 await p.Disconnect();
             });
+
+            it('keeps a concurrent subscriber routable when an existing subscriber unsubscribes at any point of its subscribe', async () => {
+                const delivered: boolean[] = [];
+                // One microtask later each round, so every await inside the second subscribe is hit.
+                for (let microtasks = 0; microtasks < 7; microtasks++) {
+                    const p = new RedisLocalStorageProvider({ enablePubSub: true, enableLogging: false, keyPrefix: 'mj' });
+                    const handlerA = vi.fn();
+                    const handlerB = vi.fn();
+                    const unsubA = await p.SubscribeToChannel('race-chan', handlerA);
+
+                    const subB = p.SubscribeToChannel('race-chan', handlerB);
+                    for (let i = 0; i < microtasks; i++) await Promise.resolve();
+                    unsubA();
+                    await subB;
+
+                    subscriberOf(p)._simulateMessage('mj:race-chan', 'message');
+                    expect(handlerA).not.toHaveBeenCalled();
+                    delivered.push(handlerB.mock.calls.length === 1);
+                    await p.Disconnect();
+                }
+                expect(delivered).toEqual(Array(7).fill(true));
+            });
+
+            it('re-subscribes when a shared pending handler set is detached before a concurrent subscriber resumes', async () => {
+                const p = new RedisLocalStorageProvider({
+                    enablePubSub: true,
+                    enableLogging: false,
+                    keyPrefix: 'mj',
+                });
+                await p.SubscribeToChannel('warm-up', vi.fn());
+                const subscriber = subscriberOf(p);
+
+                const handlerA = vi.fn();
+                const handlerB = vi.fn();
+                const unsubA = await p.SubscribeToChannel('pending-race', handlerA);
+                const detachedSet = (p as unknown as { _channelHandlers: Map<string, Set<unknown>> })
+                    ._channelHandlers.get('mj:pending-race')!;
+
+                // Simulate Caller B waking from an in-flight channelHandlersFor() after Caller A unsubscribed and detached the set.
+                const internals = p as unknown as { channelHandlersFor: (ch: string) => Promise<Set<unknown>> };
+                const origChannelHandlersFor = internals.channelHandlersFor.bind(p);
+                let firstCall = true;
+                internals.channelHandlersFor = (ch: string) => {
+                    if (firstCall && ch === 'mj:pending-race') {
+                        firstCall = false;
+                        return Promise.resolve(detachedSet);
+                    }
+                    return origChannelHandlersFor(ch);
+                };
+
+                unsubA();
+                const unsubB = await p.SubscribeToChannel('pending-race', handlerB);
+
+                subscriber._simulateMessage('mj:pending-race', 'after-pending-race');
+
+                expect(handlerA).not.toHaveBeenCalled();
+                expect(handlerB).toHaveBeenCalledWith('after-pending-race');
+                const subscribes = subscriber.subscribe.mock.calls.filter((c: unknown[]) => c[0] === 'mj:pending-race');
+                expect(subscribes).toHaveLength(2);
+                unsubB();
+                await p.Disconnect();
+            });
         });
 
         it('contains a rejected promise from an async handler and logs it', async () => {
@@ -1656,6 +1723,59 @@ describe('RedisLocalStorageProvider', () => {
 
             await expect(held).resolves.toBe('wrote');
         });
+
+        it('rejects with KeyLockLostError and stops renewing when RENEW_LOCK_SCRIPT returns 0', async () => {
+            const client = provider.Client as unknown as {
+                get: ReturnType<typeof vi.fn>;
+                eval: ReturnType<typeof vi.fn>;
+            };
+            // Renewal returns 0 (lock expired or owned by another process), then post-work GET fails.
+            client.eval.mockResolvedValue(0);
+
+            let finishWork!: () => void;
+            const working = new Promise<void>(resolve => { finishWork = resolve; });
+            const held = provider.WithKeyLock('slot', 'RunViewCache', async () => { await working; return 'wrote'; });
+
+            await vi.advanceTimersByTimeAsync(0);     // lock acquired at t=0
+            await vi.advanceTimersByTimeAsync(3_000); // first renewal fires, Redis returns 0
+            const evalCallsAfterLoss = client.eval.mock.calls.length;
+            await vi.advanceTimersByTimeAsync(6_000); // renewal interval must have been cleared
+            expect(client.eval.mock.calls.length).toBe(evalCallsAfterLoss);
+
+            client.get.mockRejectedValue(new Error('Connection is closed'));
+            finishWork();
+
+            await expect(held).rejects.toBeInstanceOf(KeyLockLostError);
+        });
+
+        it('stamps confirmedAt with pre-RTT send time rather than reply arrival time', async () => {
+            const client = provider.Client as unknown as {
+                get: ReturnType<typeof vi.fn>;
+                eval: ReturnType<typeof vi.fn>;
+            };
+            let resolveRenew!: (val: number) => void;
+            client.eval.mockImplementationOnce(() => new Promise<number>(resolve => { resolveRenew = resolve; }));
+
+            let finishWork!: () => void;
+            const working = new Promise<void>(resolve => { finishWork = resolve; });
+            const held = provider.WithKeyLock('slot', 'RunViewCache', async () => { await working; return 'wrote'; });
+
+            await vi.advanceTimersByTimeAsync(0);     // acquired at t=0
+            await vi.advanceTimersByTimeAsync(3_000); // renewal sent at sentAt=3_000
+
+            // Renewal stalls for 9s and only resolves at t=12_000; subsequent renewals fail
+            client.eval.mockRejectedValue(new Error('Connection is closed'));
+            await vi.advanceTimersByTimeAsync(9_000); // now t=12_000
+            resolveRenew(1);
+            await Promise.resolve();
+
+            // Advance 2s more to t=14_000: >10s since sentAt (3_000), but only 2s since arrival (12_000)
+            await vi.advanceTimersByTimeAsync(2_000);
+            client.get.mockRejectedValue(new Error('Connection is closed'));
+            finishWork();
+
+            await expect(held).rejects.toBeInstanceOf(KeyLockLostError);
+        });
     });
 
     describe('per-category expiry', () => {
@@ -1725,6 +1845,83 @@ describe('RedisLocalStorageProvider', () => {
                 expect(await ttlProvider.GetTTL('explicit', 'default')).toBe(5);
             } finally {
                 await ttlProvider.Disconnect();
+            }
+        });
+    });
+
+    describe('row_delta pub/sub payload support', () => {
+        it('publishes compact row_delta payload in full mode while storing the full entry in Redis, and normalizes to set notice in notice mode', async () => {
+            const pubProvider = new RedisLocalStorageProvider({
+                enablePubSub: true,
+                enableLogging: false,
+                publishModes: { RunViewCache: 'full', DatasetCache: 'notice' },
+            });
+            try {
+                const publishSpy = pubProvider.Client.publish as ReturnType<typeof vi.fn>;
+                publishSpy.mockClear();
+
+                const fullValue = JSON.stringify({ results: [{ ID: '1', Name: 'Alice' }, { ID: '2', Name: 'Bob' }] });
+                const compactDelta = JSON.stringify({
+                    primaryKeyFields: ['ID'],
+                    upsertedRows: [{ ID: '2', Name: 'Bob' }],
+                    deletedPrimaryKeys: [],
+                    rowCount: 2,
+                    maxUpdatedAt: '2026-10-29T00:00:00.000Z',
+                });
+
+                // Compact updates require a known prior lease. An absent or evicted
+                // key requires full invalidation because a peer may still have it.
+                await pubProvider.SetItem('Users|_|_|-1|0|_|_', JSON.stringify({ results: [{ ID: '1', Name: 'Alice' }] }), 'RunViewCache');
+                publishSpy.mockClear();
+                await pubProvider.SetItem('Users|_|_|-1|0|_|_', fullValue, 'RunViewCache', {
+                    pubSubAction: 'row_delta',
+                    pubSubData: compactDelta,
+                });
+
+                // Backing Redis key stores the full dataset
+                expect(await pubProvider.GetItem('Users|_|_|-1|0|_|_', 'RunViewCache')).toBe(fullValue);
+
+                // Pub/Sub message broadcasts Action='row_delta' with compact pubSubData
+                expect(publishSpy).toHaveBeenCalledTimes(1);
+                const fullPublished = JSON.parse(publishSpy.mock.calls[0][1] as string) as { Action: string; Data?: string };
+                expect(fullPublished.Action).toBe('row_delta');
+                expect(fullPublished.Data).toBe(compactDelta);
+
+                // In 'notice' mode, row_delta normalizes to 'set' without Data
+                publishSpy.mockClear();
+                await pubProvider.SetItem('ds-key', fullValue, 'DatasetCache', {
+                    pubSubAction: 'row_delta',
+                    pubSubData: compactDelta,
+                });
+                expect(publishSpy).toHaveBeenCalledTimes(1);
+                const noticePublished = JSON.parse(publishSpy.mock.calls[0][1] as string) as { Action: string; Data?: string };
+                expect(noticePublished.Action).toBe('set');
+                expect(noticePublished.Data).toBeUndefined();
+            } finally {
+                await pubProvider.Disconnect();
+            }
+        });
+
+        it('publishes an ordinary full set when pubSubAction is row_delta but no compact pubSubData was supplied', async () => {
+            // A row_delta without its payload is unusable to receivers (they fail the shape check and
+            // reload), so the provider must not label the full snapshot as a delta.
+            const pubProvider = new RedisLocalStorageProvider({
+                enablePubSub: true,
+                enableLogging: false,
+                publishModes: { RunViewCache: 'full' },
+            });
+            try {
+                const publishSpy = pubProvider.Client.publish as ReturnType<typeof vi.fn>;
+                publishSpy.mockClear();
+                const fullValue = JSON.stringify({ results: [{ ID: '1', Name: 'Alice' }] });
+                await pubProvider.SetItem('Users|_|_|-1|0|_|_', fullValue, 'RunViewCache', { pubSubAction: 'row_delta' });
+                expect(publishSpy).toHaveBeenCalledTimes(1);
+                const published = JSON.parse(publishSpy.mock.calls[0][1] as string) as { Action: string; Data?: string };
+                expect(published.Action).toBe('set');
+                // an ordinary 'set' carries the stored (serialized) value, exactly as a plain SetItem does
+                expect(JSON.parse(published.Data as string)).toBe(fullValue);
+            } finally {
+                await pubProvider.Disconnect();
             }
         });
     });

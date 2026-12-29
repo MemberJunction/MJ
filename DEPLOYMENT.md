@@ -12,8 +12,13 @@ This document is the **build-engineering guide**: the deep checklist that prepar
 > | Looking for policy — channels, certification gates, support windows, backport rules | [`plans/lts-process.md`](plans/lts-process.md) (canon) |
 > | Decoding a version string or choosing a channel | [`VERSIONING.md`](VERSIONING.md); machine-readable release state in [`release-lines.json`](release-lines.json) |
 > | Preparing the release content itself — metadata sync, integration gate, PG migrations, new packages | **This document** (Steps 0–8) |
+> | Configuring a deployed MJAPI so an idle server stops querying its database (serverless SQL auto-pause) — every background poller and its switch | [`guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md`](guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) |
 >
 > **When do Steps 0–8 run?** They are content-prep, not button-prep: run them whenever their inputs have changed — pending `metadata/` changes need a Metadata_Sync migration (Step 3), new SS migrations need PG counterparts (Step 8), new packages need npm placeholders (Step 5) — *before the release that ships that content, whichever channel it ships on*. The LTS candidate cut assumes all of this is already done. **Nothing downstream re-checks this list** — CI going green says nothing about whether Steps 0–8 were run, and Step 3 in particular has no automated detection at all.
+
+> ### Deploying on a serverless database (Azure SQL serverless, Aurora Serverless, Neon)?
+>
+> By default MJAPI queries its database on several timers and keeps 5 pooled connections open, so a serverless database never pauses. The **[Serverless Database Auto-Pause Guide](guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md)** has the copy-paste settings that make an idle MJAPI send no periodic queries, and what each one costs.
 
 > ### 🤖 If you are an AI coding agent running this release
 >
@@ -207,28 +212,44 @@ Check if there are any pending metadata changes (new/updated records in `metadat
 #### If metadata has changed since the last release:
 
 1. **Verify MJ CLI is up to date — against the channel of the content you're preparing.** `npm view @memberjunction/cli dist-tags` shows all channels; `latest` is the newest *certified* build, not the newest build. Prefer the repo-local CLI (`pnpm mj`, the root script that runs `node packages/MJCLI/bin/run.js`), which rides the workspace version. Do NOT use `npx mj` in this repo: the root `@memberjunction/cli` devDependency was removed to keep turbo's `hashOfInternalDependencies` empty, so there is no workspace-root `node_modules/.bin/mj` and `npx` falls through to an **unrelated** registry package of that name. If you use a global `mj`, install it from the matching tag (`npm install -g @memberjunction/cli@edge` for Edge-era content) — a stale CLI produces stale sync/codegen output
-2. **Start a fresh database** — a new empty database on your existing dev SQL Server works fine (no separate instance needed). Example, with the standard MJ logins mapped in:
+2. **Start a fresh database** — a new empty database on your existing dev SQL Server works fine (no separate instance needed). Example, with the standard MJ logins mapped in (`MJ_CodeGen` gets `db_owner` + `mj_rls_bypass`; `MJ_Connect` NEVER gets `db_owner` or `mj_rls_bypass`, receiving least-privilege read/write/execute + `cdp_UI` + `VIEW DEFINITION ON SCHEMA::__mj` so native DB RLS remains active and startup health inspection succeeds):
    ```bash
    docker exec <your-sql-container> bash -c '
      /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C \
        -Q "CREATE DATABASE MJ_Release_vXXX; ALTER DATABASE MJ_Release_vXXX SET RECOVERY SIMPLE;" &&
      /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -d MJ_Release_vXXX \
-       -Q "CREATE USER MJ_CodeGen FOR LOGIN MJ_CodeGen; ALTER ROLE db_owner ADD MEMBER MJ_CodeGen;
-           CREATE USER MJ_Connect FOR LOGIN MJ_Connect; ALTER ROLE db_owner ADD MEMBER MJ_Connect;"'
+       -Q "IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'\''__mj'\'') EXEC(N'\''CREATE SCHEMA [__mj]'\'');
+           IF DATABASE_PRINCIPAL_ID(N'\''mj_rls_bypass'\'') IS NULL CREATE ROLE [mj_rls_bypass];
+           IF DATABASE_PRINCIPAL_ID(N'\''cdp_UI'\'') IS NULL CREATE ROLE [cdp_UI];
+           CREATE USER [MJ_CodeGen] FOR LOGIN [MJ_CodeGen];
+           ALTER ROLE [db_owner] ADD MEMBER [MJ_CodeGen];
+           ALTER ROLE [mj_rls_bypass] ADD MEMBER [MJ_CodeGen];
+           CREATE USER [MJ_Connect] FOR LOGIN [MJ_Connect];
+           ALTER ROLE [db_datareader] ADD MEMBER [MJ_Connect];
+           ALTER ROLE [db_datawriter] ADD MEMBER [MJ_Connect];
+           ALTER ROLE [cdp_UI] ADD MEMBER [MJ_Connect];
+           GRANT EXECUTE TO [MJ_Connect];
+           GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];"'
    ```
+   > **BREAKING UPGRADE NOTICE & RLS login hygiene:**
+   > - **Existing installs using `MJ_Connect` in `db_owner` will now refuse MJAPI startup under strict RLS checks (`strictStartupCheck`, enabled by default when RLS session stamping is active):** SQL Server `db_owner` / `sysadmin` can alter or disable native Row-Level Security policies (`sp_rls_*`) and PostgreSQL `SUPERUSER` or ownership of a row-security-protected table implicitly bypasses or can disable them, so connecting MJAPI with any of those roles triggers `MJAPI startup refused` (`HasElevatedDDLPrivilege`) when `strictStartupCheck` is true (downgraded to a critical warning only if `strictStartupCheck: false`). Remove `MJ_Connect` from `db_owner` and `mj_rls_bypass` and grant only `db_datareader`, `db_datawriter`, `cdp_UI`, and `EXECUTE`, plus the **required upgrade grant** `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];` (and `GRANT VIEW DEFINITION ON SCHEMA::[<custom_schema>] TO [MJ_Connect];` for any non-`__mj` schema hosting RLS-enforced entities). Under `strictStartupCheck: true` (the default when RLS stamping is active), MJAPI refuses to boot if any target schema lacks `VIEW DEFINITION` (`CatalogWarning`). Under `mode: 'off'` it also refuses when `VIEW DEFINITION` is missing on any schema that holds entities (not only `__mj`), because it cannot confirm that no policies remain; MJAPI logs a warning instead only when `strictStartupCheck: false` is set explicitly. On strict least-privilege deployments that replace `db_datareader`/`db_datawriter` with `cdp_UI` only, re-apply `VIEW DEFINITION` plus explicit `SELECT`/`EXECUTE` grants for `[__mj].[UserEffectivePrincipal]`, `[__mj].[spRefreshUserEffectivePrincipals]`, `[__mj].[fn_mj_rls_user_effective_principals]`, and system-only entities (`NotetakerRecordingShard`, `UserConnectedAccountToken`, `CommunicationSubscription`, `RecordAccessGrant` views & CRUD procedures) after `mj migrate`.
+   > - **`sa` / `dbo` limitation:** SQL Server does not permit adding the built-in `dbo` database user (`sa`) to user-defined roles (`ALTER ROLE [mj_rls_bypass] ADD MEMBER [dbo]` fails). Use dedicated logins (`MJ_CodeGen` for migrations/codegen/sync, `MJ_Connect` for runtime MJAPI).
+   > - **Opting out of native RLS cleanly:** To disable native DB RLS on a database that already has `sp_rls_*` / `pol_rls_*` policies, set `rlsEnforcement: { mode: 'off' }` in `mj.config.cjs` AND run `mj rls reconcile --mode off` with a bypass login before starting MJAPI (startup refuses regardless of `strictStartupCheck` whenever active policies are visible while session stamping is disabled — make sure `MJ_Connect` holds `VIEW DEFINITION` so those policies are visible).
 3. **Update local `.env`** to point to this fresh database (back up your `.env` first — `cp .env .env.release-backup` — and restore it when done)
 4. **Run migrations** to bring it to the latest version:
    ```bash
    export MJ_MIGRATION_REQUEST_TIMEOUT=1800000   # REQUIRED — see below
    mj migrate
    ```
+   `mj migrate` also compiles the native RLS policies. On a new SQL Server database it prints a warning that the login is not exempt: add the login to `mj_rls_bypass`, then run `mj migrate` again. `mj rls check`, run with the MJAPI login, shows whether MJAPI would start.
+
    Three field-tested gotchas here:
    - **Set `MJ_MIGRATION_REQUEST_TIMEOUT` (30 min shown) in the same shell.** The default request timeout is 300s and at least one baseline batch exceeds it on a busy machine — the failure mode is `Timeout: Request failed to complete in 300000ms`, or the uglier `Failed to cancel request in 5000ms` → `Requests can only be made in the LoggedIn state` cascade, which leaves the DB half-applied (drop + recreate before retrying).
    - **Don't run probe/status queries against the DB while migrate is executing.** They queue behind DDL locks, get chosen as deadlock victims, and add contention. Wait for the CLI to report.
    - **Check for CPU-hungry Docker containers competing with your SQL Server.** An unrelated hot container on the same Docker VM starved the server badly enough to masquerade as migration timeouts (a clean run takes ~1 min; the starved runs died for over an hour). `docker stats --no-stream` before you start.
-5. **Push metadata** to the fresh database:
+5. **Push metadata** to the fresh database using your bypass login (`MJ_CodeGen`). Because `mj sync push` reads `DB_USERNAME` / `DB_PASSWORD` (MetadataSync config, not `CODEGEN_DB_USERNAME`), in a two-login `.env` where `DB_USERNAME=MJ_Connect`, pass your CodeGen credentials inline (NEVER add `MJ_Connect` to `mj_rls_bypass`):
    ```bash
-   mj sync push --dir ./metadata
+   DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push --dir ./metadata
    ```
    > This push includes the inert **"Integration Test" TestType** (it lives in the normal
    > `metadata/test-types/` tree) — that's fine, it's just a type definition. But **do NOT push
@@ -374,6 +395,8 @@ There are **two runnable suites**, and one `mj test suite` invocation runs exact
 ```bash
 # AFTER Step 3's `mj migrate` + `mj sync push --dir ./metadata` — order matters, the IT
 # records @lookup the "Integration Test" TestType and AI models from the base metadata.
+# If .env sets DB_USERNAME to the runtime login (MJ_Connect), prefix with
+# DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD".
 pnpm mj sync push --dir ./metadata-optional/integration-test --ci
 ```
 
@@ -658,8 +681,10 @@ The first four were hit producing v6.1.0-edge.2's counterparts; 5 and 6 producin
    sharing one test — *is the SQL Server mechanism even expressible on PostgreSQL, and if the change
    still matters there, what delivers it?*
    - `spRecompileAllViews_Dependency_Order` — built on `sp_refreshview` and
-     `sys.sql_expression_dependencies`, neither of which exists on PostgreSQL. `migrations-pg/v5/R__RefreshMetadata.pg-only.sql`
-     already lists the procedure among those it deliberately does not call, so nothing invokes it.
+     `sys.sql_expression_dependencies`, neither of which exists on PostgreSQL. The PostgreSQL
+     `spRecompileAllViews` is CodeGen output (`providers/postgresql/metadataSupportObjects.ts`),
+     installed and called by `migrations-pg/v5/R__RefreshMetadata.pg-only.sql`; it cannot rebuild a
+     view on PostgreSQL, so it warns about base views that miss columns instead.
    - `Heal_SPs_IncludedSchemaNames` — the five metadata-support procedures it heals are **CodeGen
      output** on PostgreSQL (`providers/postgresql/metadataSupportObjects.ts`), not migration
      content, and the same PR that added the migration added the new parameter to that generator.
@@ -811,6 +836,19 @@ On the release PR:
    - `changes.yml` — validates migration filenames, version patterns, schema placeholder usage. **This is the only workflow that triggers on the release PR itself** (it's the one workflow listening on PRs into `main`).
 
      > **Because it listens on PRs into `main` only, it has never seen any migration that merged to `next`** — and it diffs the release PR against `main`, so it inspects *every* migration in the release at once, not just the ones prep added. A migration authored weeks ago can therefore fail here for the first time. v6.1.0-edge.2 hit exactly this: `Retire_Workflows_Application` had hard-coded `[__mj]` in all eight statements since it merged to `next`. **Do not assume a failure here is yours.** A file not yet on `main` has not shipped, so its Flyway checksum is not load-bearing and correcting it in the release branch is safe; a file already on `main` is immutable and needs a forward fix instead.
+     >
+     > **Pre-clear the `changes.yml` migration gates before cutting the release branch** (also swept in report-only mode by `.github/workflows/migration-gates-audit.yml`):
+     >
+     > ```bash
+     > BASE=$(git rev-parse origin/main); HEAD=$(git rev-parse origin/next)
+     > node .github/scripts/check-migration-entityfield-sequence.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-migration-no-prune.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-codegen-tail.mjs
+     > .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD"
+     > ./.github/scripts/validate-migration-filenames.sh
+     > ```
+     >
+     > Check each command's real exit code directly — piping these to `tail` masks failures because `EXIT=$?` after a pipe is `tail`'s status, not the script's.
    - Everything else you see on the PR is **surfaced from the run on the same head SHA** — `test.yml` (unit tests), `integration.yml` ("Integration Tier", deterministic suite), `build.yml`, and `migrations.yml` / `pg-migrations.yml` when migrations changed. If any of those are missing rather than green, that commit never got a clean run — go back to Step 1.
 
    > Two traps in this list: the hardcoded-UUID scan for migrations is now an **advisory, non-blocking** step *inside* `changes.yml` (the old `claude.yml` workflow was deleted) — it posts a sticky PR comment plus a `::warning` and **never fails the job**, so you must read it, not just wait for green. And `dependency-check.yml` only triggers on PRs into `next`, so it will not appear on this PR at all.
@@ -1026,7 +1064,7 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `changes.yml` | PR to `next` or `main` | Validate migration naming & changesets |
 | `publish.yml` (Edge path) | Push to `main`, or dispatch from `main` with `confirm_branch: main` | Version (pre-mode aware), grammar guard, build, publish to npm on the channel dist-tag, GitHub Release, merge-back |
 | `publish.yml` (LTS path) | Manual dispatch **from `next`** with `line_branch: lts/N` + `confirm_branch: lts/N` | Line patch release: the job checks out the line itself, then version → build → publish `--tag lts-<line>` → tag + GitHub Release (never latest). Auto-detects npm (`lts/5`) vs pnpm (6.x-era lines) |
-| `backport.yml` | `backport lts/*` label on a merged `next` PR | Opens the cherry-pick PR against the line branch (conflicts → draft PR) |
+| `backport.yml` | `backport lts/*` label on a merged `next` PR, or manual dispatch with the PR number | Opens the cherry-pick PR against the line branch (conflicts → draft PR). The label trigger needs a repository setting, see [Backport workflow setting](#backport-workflow-setting) |
 | `release-lines-guard.yml` | PRs touching, and pushes changing, `release-lines.json` | Status-transition legality; direct pushes may change mechanical fields only |
 | `release-test.yml` | Manual dispatch | Release validation suite against a chosen branch |
 | `docker.yml` | After `publish.yml` | Build & push Docker images |
@@ -1034,6 +1072,28 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `docs-site-ci.yml` | PR touching a docs source | Fast (~2 min) "does the docs site still build" check |
 | `generate-release-notes.yml` | PR to `main` | Auto-generate PR description |
 | `integration.yml` | PR to `next` + push to `next` | Deterministic integration tier against a fresh SQL Server |
+
+### Backport workflow setting
+
+GitHub blocks the `pull_request_target` event on public repositories by default. `backport.yml` needs it, because backports are often labeled after the merge. A repository admin allows it for that one workflow with an Actions policy (**Settings → Actions → Policies**, or the command below). Keep the policy limited to that file, so no other workflow is allowed to use the event.
+
+```bash
+gh api -X POST repos/MemberJunction/MJ/actions/policies --input - <<'JSON'
+{
+  "name": "Allow label-driven backports",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/backport.yml"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": { "allowed_events": ["pull_request_target", "workflow_dispatch"] }
+    }
+  ]
+}
+JSON
+```
+
+If the policy is missing, every label-driven run ends in `startup_failure` and no backport PR is opened. To backport a PR in the meantime, run `backport.yml` from the Actions tab with its number.
 
 ### Where release information lives
 
@@ -1079,8 +1139,8 @@ mj version
 # Run database migrations
 mj migrate
 
-# Push metadata to database
-mj sync push --dir ./metadata
+# Push metadata to database (point DB_USERNAME/DB_PASSWORD at your CodeGen bypass login in two-login installs)
+DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push --dir ./metadata
 
 # Seed the integration metadata — REQUIRED before Step 4 (IT01-IT66 Tests, the two tier suites,
 # the RLS principals, and the IT agent/prompt/skill/search fixtures; the TestType itself lives in

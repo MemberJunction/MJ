@@ -3,10 +3,10 @@
  * provider's saved-view checks, and the per-caller statement-separator check. Payloads are
  * harmless (stacked `SELECT`s).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
-import { SQLParser } from '@memberjunction/sql-parser';
+import { SQLParser, StrictFragmentValidator, type StrictValidationResult } from '@memberjunction/sql-parser';
 import { ClientClauseScreen, IsClientClauseScreeningProvider, type ClientViewClauseSet, type StatementRelation } from '../clientClauseScreen';
 
 const MSSQL = new SQLServerDialect();
@@ -89,8 +89,8 @@ describe('ClientClauseScreen.AssertClauseUsesEntityBaseViews', () => {
         const leave = (clause: string) =>
             () => ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, 'Aggregate', ENTITIES, MSSQL, USER, { LeaveUnparseableToProvider: true });
 
-        expect(screen('COUNT_BIG(*)', 'Aggregate')).toThrow(/refusing under uncertainty/);
-        expect(leave('COUNT_BIG(*)')).not.toThrow();
+        expect(screen('SUM(Flags & 4)', 'Aggregate')).toThrow(/refusing under uncertainty/);
+        expect(leave('SUM(Flags & 4)')).not.toThrow();
         expect(leave('COUNT(*)')).not.toThrow();
         expect(leave("COUNT(*) AS [a'] ; SELECT 1 AS [b'], COUNT(*)")).toThrow(/multiple statements/);
         expect(leave('COUNT(*) + (SELECT COUNT(*) FROM __mj.[User])')).toThrow(/entity base view/);
@@ -287,6 +287,49 @@ describe('ClientClauseScreen — names reserved for the SQL parser', () => {
     });
 });
 
+describe('ClientClauseScreen.AssertFullStatementUsesReadableEntityViews — set operations and WITHIN GROUP', () => {
+    const ORDERS = {
+        Name: 'Orders',
+        SchemaName: '__mj',
+        BaseView: 'vwOrders',
+        GetUserPermisions: () => ({ CanRead: true }),
+        GetEffectiveRowFilterWhereClause: () => "(OwnerID = 'u1')",
+        GetDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+    const WITH_ORDERS = [...ENTITIES, ORDERS];
+    const screenStatement = (sql: string, dialect: SQLParserDialect = MSSQL) =>
+        () => ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(sql, WITH_ORDERS, dialect, USER, 'ad-hoc SQL');
+
+    it.each(['UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT'])('allows a %s of readable entity views on SQL Server', (op) => {
+        expect(screenStatement(`SELECT ID FROM __mj.vwAccounts ${op} SELECT ID FROM a.vwNotes`)).not.toThrow();
+    });
+
+    it.each(['UNION ALL', 'INTERSECT', 'EXCEPT'])('allows a %s of readable entity views on PostgreSQL', (op) => {
+        expect(screenStatement(`SELECT "ID" FROM __mj."vwAccounts" ${op} SELECT "ID" FROM a."vwNotes"`, PG)).not.toThrow();
+    });
+
+    it('screens every branch of a set operation', () => {
+        expect(screenStatement('SELECT ID FROM __mj.vwAccounts UNION ALL SELECT ID FROM __mj.[User]')).toThrow(/entity base view/);
+        expect(screenStatement('SELECT ID FROM __mj.vwAccounts EXCEPT SELECT ID FROM __mj.vwOrders')).toThrow(/'Orders' is row-level-security filtered/);
+        expect(screenStatement('SELECT ID FROM __mj.vwAccounts INTERSECT SELECT ID FROM fin.vwLedger')).toThrow();
+    });
+
+    it('refuses a set operation with a SELECT … INTO branch', () => {
+        expect(screenStatement('SELECT ID FROM __mj.vwAccounts UNION SELECT ID INTO #t FROM a.vwNotes')).toThrow(/not a safe read-only statement/);
+    });
+
+    it('allows TRY_CAST and screens a subquery in its argument', () => {
+        expect(screenStatement('SELECT TRY_CAST(Name AS INT) AS n FROM __mj.vwAccounts')).not.toThrow();
+        expect(screenStatement('SELECT TRY_CAST((SELECT MAX(ID) FROM __mj.[User]) AS INT) AS n FROM __mj.vwAccounts')).toThrow(/entity base view/);
+    });
+
+    it('allows STRING_AGG … WITHIN GROUP and screens a subquery in its ORDER BY', () => {
+        const agg = (orderBy: string) => `SELECT STRING_AGG(Name, ', ') WITHIN GROUP (ORDER BY ${orderBy}) AS Names FROM __mj.vwAccounts`;
+        expect(screenStatement(agg('Name'))).not.toThrow();
+        expect(screenStatement(agg('(SELECT MAX(ID) FROM __mj.[User])'))).toThrow(/entity base view/);
+    });
+});
+
 describe('ClientClauseScreen.AssertEverySelectAccountedFor', () => {
     const check = (sql: string, selectCount: number) =>
         () => ClientClauseScreen.AssertEverySelectAccountedFor(sql, MSSQL, { Relations: [], SelectCount: selectCount }, 'ExtraFilter');
@@ -413,5 +456,143 @@ describe('ClientClauseScreen.AssertTableRefReadable — a schema written is the 
         const withDbo = [...ENTITIES, entity('Things', 'dbo', 'vwThings')];
         expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(`ID IN (SELECT ID FROM dbo.vwThings)`, 'ExtraFilter', withDbo, MSSQL, USER)).not.toThrow();
         expect(screen(`ID IN (SELECT ID FROM vwAccounts)`)).not.toThrow();
+    });
+
+    it('accepts registered usable AlternateBaseViews and applies owning entity permissions, while refusing Disabled AlternateBaseViews', () => {
+        const accountsWithAbv = {
+            ...entity('Accounts', '__mj', 'vwAccounts', true),
+            AlternateBaseViews: [
+                {
+                    Name: 'Active',
+                    ViewName: 'vwActiveAccounts',
+                    EffectiveSchemaName: 'crm',
+                    IsUsable: true,
+                },
+                {
+                    Name: 'DisabledView',
+                    ViewName: 'vwDisabledAccounts',
+                    EffectiveSchemaName: '__mj',
+                    IsUsable: false,
+                },
+            ],
+        } as unknown as EntityInfo;
+
+        const ledgerWithAbv = {
+            ...entity('Ledger', 'fin', 'vwLedger', false),
+            AlternateBaseViews: [
+                {
+                    Name: 'OpenLedger',
+                    ViewName: 'vwOpenLedger',
+                    EffectiveSchemaName: 'fin',
+                    IsUsable: true,
+                },
+            ],
+        } as unknown as EntityInfo;
+
+        const entitiesWithAbv = [accountsWithAbv, ledgerWithAbv];
+
+        // Registered usable alternate view (even in cross-schema 'crm') is allowed when owning entity is readable unscoped
+        expect(() =>
+            ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                `ID IN (SELECT ID FROM crm.vwActiveAccounts)`,
+                'ExtraFilter',
+                entitiesWithAbv,
+                MSSQL,
+                USER
+            )
+        ).not.toThrow();
+
+        // Full-statement screen also accepts registered usable alternate view
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+                `SELECT ID FROM [crm].[vwActiveAccounts]`,
+                entitiesWithAbv,
+                MSSQL,
+                USER
+            )
+        ).not.toThrow();
+
+        // Disabled alternate view is refused
+        expect(() =>
+            ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                `ID IN (SELECT ID FROM __mj.vwDisabledAccounts)`,
+                'ExtraFilter',
+                entitiesWithAbv,
+                MSSQL,
+                USER
+            )
+        ).toThrow(/entity base view/);
+
+        // Usable alternate view on an entity the user cannot read is refused with permission error
+        expect(() =>
+            ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                `ID IN (SELECT ID FROM fin.vwOpenLedger)`,
+                'ExtraFilter',
+                entitiesWithAbv,
+                MSSQL,
+                USER
+            )
+        ).toThrow(/do not have read permission on entity 'Ledger'/);
+    });
+});
+
+describe('ClientClauseScreen — propagates StrictValidationResult.Reason', () => {
+    it('surfaces Unparseable line/column and unexpected token on full statements', () => {
+        const sql = 'SELECT a,\n  b\nFROM __mj.vwAccounts\nWHERE = 1';
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(sql, ENTITIES, PG, USER, 'TestSQL')
+        ).toThrow(/Invalid TestSQL: not a safe read-only statement — refusing under uncertainty \(Unparseable:.*line 4.*column 7.*"="\)/);
+    });
+
+    it('surfaces NotPlainSelect reason on SELECT … INTO statements', () => {
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+                'SELECT ID FROM __mj.vwAccounts UNION SELECT ID INTO #t FROM a.vwNotes',
+                ENTITIES,
+                MSSQL,
+                USER,
+                'TestSQL'
+            )
+        ).toThrow(/Invalid TestSQL: not a safe read-only statement — refusing under uncertainty \(NotPlainSelect:/);
+    });
+
+    it('preserves the dedicated NestedWrite refusal message', () => {
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+                'WITH x AS (INSERT INTO t (a) VALUES (1) RETURNING *) SELECT * FROM x',
+                ENTITIES,
+                PG,
+                USER,
+                'TestSQL'
+            )
+        ).toThrow('Invalid TestSQL: write/DDL nested in a subquery is not permitted');
+    });
+
+    it('falls back to the generic message when Reason is absent or whitespace-only', () => {
+        const spy = vi.spyOn(StrictFragmentValidator, 'ValidateReadOnlyStatement');
+        try {
+            const reasons: Array<string | null> = [null, '', '   '];
+            for (const reason of reasons) {
+                const mocked: StrictValidationResult = {
+                    IsValid: false,
+                    Refusal: 'Unparseable',
+                    Reason: reason,
+                    ParsedSQL: 'SELECT 1',
+                    Parsed: false,
+                    StatementKind: 'other',
+                    HasWriteStatement: false,
+                    ContainsNestedWrite: false,
+                    IsSingleTypedStatement: false,
+                    Reads: null,
+                    ColumnReferences: null,
+                };
+                spy.mockReturnValueOnce(mocked);
+                expect(() =>
+                    ClientClauseScreen.AssertFullStatementUsesReadableEntityViews('SELECT 1', ENTITIES, PG, USER, 'TestSQL')
+                ).toThrow('Invalid TestSQL: not a safe read-only statement — refusing under uncertainty');
+            }
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

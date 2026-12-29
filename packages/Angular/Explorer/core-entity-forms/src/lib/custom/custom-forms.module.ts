@@ -3,7 +3,25 @@ import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { DragDropModule } from '@angular/cdk/drag-drop';
 import { HIERARCHY_FORM_PANELS } from './HierarchyPanels/hierarchy-form-panels';
-import { MJButtonDirective, MJAccordionModule, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MJNumericInputComponent, MJWindowComponent, MJWindowTitlebarComponent, MJProgressBarComponent, MjSlidePanelComponent, MJEmptyStateComponent, MJAlertComponent, MJTabNavComponent } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJAccordionModule, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MJNumericInputComponent, MJWindowComponent, MJWindowTitlebarComponent, MJProgressBarComponent, MjSlidePanelComponent, MJEmptyStateComponent, MJAlertComponent, MJTabNavComponent, MJSectionPickerComponent, MJAccordionSectionsComponent } from '@memberjunction/ng-ui-components';
+import {
+    MJSurfaceComponent,
+    MJSurfaceHeaderDirective,
+    MJSurfaceBodyDirective,
+    MJSurfaceFooterDirective,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJCardBodyDirective,
+    MJCardFooterDirective,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    MJMetricComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { AngularSplitModule } from 'angular-split';
 import { AgGridModule } from 'ag-grid-angular';
 import { BaseFormsModule, MjFormDialogComponent } from '@memberjunction/ng-base-forms';
@@ -12,6 +30,8 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
+import { MJContentItemFormComponentExtended } from "./ContentItems/content-item-form.component";
+import { MJContentSourceFormComponentExtended } from "./ContentSources/content-source-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
 import { MJTemplateFormComponentExtended } from "./Templates/templates-form.component";
@@ -19,7 +39,8 @@ import { TemplateParamDialogComponent } from "./Templates/template-param-dialog.
 import { TemplateParamsGridComponent } from "./Templates/template-params-grid.component";
 import { TemplateEditorComponent } from "../shared/components/template-editor.component";
 import { MJAIPromptFormComponentExtended } from "./AIPrompts/ai-prompt-form.component";
-import { MJAIAgentFormComponentExtended } from "./AIAgents/ai-agent-form.component";
+import { AIPromptSamplingFieldsComponent } from "./AIPrompts/ai-prompt-sampling-fields.component";
+import { MJAIAgentFormComponentExtended, LoadMJAIAgentFormComponentExtended } from "./AIAgents/ai-agent-form.component";
 import { NewAgentDialogComponent } from "./AIAgents/new-agent-dialog.component";
 import { NewAgentDialogService } from "./AIAgents/new-agent-dialog.service";
 import { AddActionDialogComponent } from "./AIAgents/add-action-dialog.component";
@@ -57,8 +78,15 @@ import { FlameCascadeComponent } from "./ai-agent-run/flow/flame-cascade.compone
 import { SubwayLinesComponent } from "./ai-agent-run/flow/subway-lines.component";
 import { ConstellationComponent } from "./ai-agent-run/flow/constellation.component";
 import { FlowchartComponent } from "./ai-agent-run/flow/flowchart.component";
-import { MJQueryFormComponentExtended } from "./Queries/query-form.component";
+import { MJQueryFormComponentExtended, LoadMJQueryFormComponentExtended } from "./Queries/query-form.component";
+import { QueryHeroHeaderPanel, LoadQueryHeroHeaderPanel } from "../panels/queries/query-hero-header.panel";
+import { QueryPreviewStudioPanel, LoadQueryPreviewStudioPanel } from "../panels/queries/query-preview-studio.panel";
+import { QuerySqlStudioPanel, LoadQuerySqlStudioPanel } from "../panels/queries/query-sql-studio.panel";
 import { QueryRunDialogComponent } from "./Queries/query-run-dialog.component";
+import { QueryFieldsGridComponent } from "./Queries/query-fields-grid.component";
+import { QueryParametersGridComponent } from "./Queries/query-parameters-grid.component";
+import { QueryDiagnosticsComponent, QueryRefreshDialogComponent, QueryViewerModule } from "@memberjunction/ng-query-viewer";
+import { DisplayConfigPropSheetComponent, MasterDetailPropSheetComponent } from "@memberjunction/ng-data-viewer";
 import { FlowAgentFormSectionComponent } from "./AIAgents/FlowAgentType/flow-agent-form-section.component";
 import { FlowEditorModule } from "@memberjunction/ng-flow-editor";
 import { TaskGraphEditorModule } from "@memberjunction/ng-task-graph-editor";
@@ -71,7 +99,7 @@ import { MJTestSuiteFormComponentExtended } from "./Tests/test-suite-form.compon
 import { MJTestRunFeedbackFormComponentExtended } from "./Tests/test-run-feedback-form.component";
 import { MJTestRubricFormComponentExtended } from "./Tests/test-rubric-form.component";
 import { EntityLinkPillComponent } from "./Tests/entity-link-pill.component";
-import { MJListFormComponentExtended } from "./Lists/list-form.component";
+import { MJListFormComponentExtended, LoadMJListFormComponentExtended } from "./Lists/list-form.component";
 // ContentSources: the custom-form override was removed once dynamic
 // BaseFormPanel slots landed. Slot-registered panels live in
 // `../panels/content-sources/` and self-mount into the generated form via
@@ -79,6 +107,7 @@ import { MJListFormComponentExtended } from "./Lists/list-form.component";
 // run at module load (Angular tree-shaking guard).
 import { TagPipelineConfigurationPanel } from "../panels/content-sources/tag-pipeline-configuration.panel";
 import { WebsiteCrawlerSettingsPanel } from "../panels/content-sources/website-crawler-settings.panel";
+import { GraphOverlayConfigurationPanel, LoadGraphOverlayConfigurationPanel } from "../panels/content-sources/graph-overlay-configuration.panel";
 import { MJSearchScopeFormComponentExtended } from "./SearchScopes/searchscope-form.component";
 import { MJSearchScopeProviderFormComponentExtended } from "./SearchScopes/searchscopeprovider-form.component";
 import { SearchModule } from "@memberjunction/ng-search";
@@ -90,9 +119,18 @@ import { MJAIAgentSessionBridgeFormComponentExtended, LoadMJAIAgentSessionBridge
 import { RecordProcessFormComponentExtended, LoadRecordProcessFormComponentExtended } from "./RecordProcesses/record-process-form.component";
 import { RecordProcessEditorComponent, FeaturePipelineBuilderComponent, RecordProcessHistoryComponent } from "@memberjunction/ng-record-process-studio";
 import { MJAIBridgeAgentIdentityFormComponentExtended, LoadMJAIBridgeAgentIdentityFormComponentExtended } from "./BridgeAgentIdentities/bridge-agent-identity-form.component";
-// AI Agent "Realtime" panel (Pattern 1 — BaseFormPanel slot). Imported so the
-// @RegisterClassEx decorator runs at module load (Angular tree-shaking guard).
+// AI Agent modern form panels (Pattern 1 — BaseFormPanel slots) & toolbar actions.
+// Imported here so the @RegisterClassEx / @RegisterFormToolbarAction decorators run at module load.
+import { AgentOverviewPanel } from "../panels/ai-agents/agent-overview.panel";
+import { AgentTypeStudioPanel } from "../panels/ai-agents/agent-type-studio.panel";
+import { AgentPromptsPanel } from "../panels/ai-agents/agent-prompts.panel";
+import { AgentCapabilitiesPanel } from "../panels/ai-agents/agent-capabilities.panel";
+import { AgentKnowledgeMemoryPanel } from "../panels/ai-agents/agent-knowledge-memory.panel";
+import { AgentGuardrailsPayloadPanel } from "../panels/ai-agents/agent-guardrails-payload.panel";
+import { AgentRunsSessionsPanel } from "../panels/ai-agents/agent-runs-sessions.panel";
+import { AgentGovernancePanel } from "../panels/ai-agents/agent-governance.panel";
 import { AgentRealtimePanel, LoadAgentRealtimePanel } from "../panels/ai-agents/agent-realtime.panel";
+import { LoadAIAgentToolbarActions } from "../panels/ai-agents/agent-toolbar-actions";
 // Model Predictions — an ENTITY-AGNOSTIC BaseFormPanel (Pattern 1) registered
 // against the '*' wildcard entity, so it mounts on every entity form and
 // self-hides unless that entity has an active MJ: ML Model Scoring Binding.
@@ -103,9 +141,15 @@ import { FeatureValuesPanel } from "../panels/feature-values/feature-values.pane
 // dialog + SKILL.md export/import actions, mounted on the generated MJ: AI
 // Skills form. Imported so the @RegisterClassEx decorator runs at module load.
 import { AISkillSharingPanel } from "../panels/ai-skill-sharing/ai-skill-sharing-panel.component";
+import { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel } from "../panels/rls-enforcement/rls-enforcement-badge-panel.component";
+// Revoke / Reactivate toolbar actions for MJ: Diagnostic Sender Registrations. The loader call
+// below the imports keeps the file in the bundle so its @RegisterFormToolbarAction decorators run.
+import { LoadDiagnosticSenderRegistrationToolbarActions } from "./DiagnosticSenderRegistrations/sender-registration-toolbar-actions";
 import { EntityFormChromeEditorComponent } from "../panels/form-chrome/entity-form-chrome-editor.component";
 import { EntityRelationshipFormRolePanel } from "../panels/form-chrome/entity-relationship-form-role.panel";
 import { EntityCloneConfigEditorComponent } from "../panels/record-clone/entity-clone-config-editor.component";
+import { EntityFieldSecurityPanelComponent } from "../panels/field-security/entity-field-security-panel.component";
+import { EntityPermissionMatrixComponent } from "../panels/entity-permissions/entity-permission-matrix.component";
 import { ClonePlanTreeComponent } from "@memberjunction/ng-record-clone";
 import { ResourcePermissionsModule } from "@memberjunction/ng-resource-permissions";
 import { MLModelFormComponentExtended, LoadMLModelFormComponentExtended } from "./MLModels/ml-model-form.component";
@@ -116,6 +160,27 @@ import { MJRubricEvaluationFormComponentExtended, RubricEvaluationComparePanel, 
 import { MJRubricScaleFormComponentExtended, RubricScaleLevelsPanel } from "./Rubrics/scale-form.component";
 import { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionSummaryPanel } from "./Rubrics/record-forms.component";
 import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
+import { BrandKitsModule } from "@memberjunction/ng-brand-kits";
+import { PublishAgentAppButtonComponent } from "@memberjunction/ng-messaging-apps";
+import { BrandKitAssetsPanelComponent } from "../panels/brand-kits/brand-kit-assets.panel";
+import { BrandKitGenerationPolicyPanelComponent } from "../panels/brand-kits/brand-kit-generation-policy.panel";
+import { PagesModule } from "@memberjunction/ng-pages";
+import { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended } from "./BrandKits/brand-kit-form.component";
+import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended } from "./SplitTests/split-test-form.component";
+
+LoadDiagnosticSenderRegistrationToolbarActions();
+LoadMJAIAgentFormComponentExtended();
+    LoadMJQueryFormComponentExtended();
+    LoadQueryHeroHeaderPanel();
+    LoadQueryPreviewStudioPanel();
+    LoadQuerySqlStudioPanel();
+LoadAIAgentToolbarActions();
+LoadRLSEnforcementBadgePanel();
+LoadAgentRealtimePanel();
+LoadMJListFormComponentExtended();
+LoadGraphOverlayConfigurationPanel();
+LoadMJBrandKitFormComponentExtended();
+LoadMJSplitTestFormComponentExtended();
 
 @NgModule({
     declarations: [
@@ -126,6 +191,7 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         TemplateParamsGridComponent,
         TemplateEditorComponent,
         MJAIPromptFormComponentExtended,
+        AIPromptSamplingFieldsComponent,
         MJAIAgentFormComponentExtended,
         NewAgentDialogComponent,
         AddActionDialogComponent,
@@ -152,6 +218,9 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         ConstellationComponent,
         FlowchartComponent,
         MJQueryFormComponentExtended,
+        QueryHeroHeaderPanel,
+        QueryPreviewStudioPanel,
+        QuerySqlStudioPanel,
         QueryRunDialogComponent,
         FlowAgentFormSectionComponent,
         MJTestRunFormComponentExtended,
@@ -173,12 +242,14 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         MJRubricCategoryFormComponentExtended,
         MJAIAgentRubricFormComponentExtended,
         // ContentSource-specific BaseFormPanel slot components (no custom form override).
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         // Entity-agnostic ('*') Model Predictions panel — mounts on every form, self-hides when N/A.
         ModelPredictionPanel,
         FeatureValuesPanel,
         AISkillSharingPanel,
+        RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,
         MJSearchScopeProviderFormComponentExtended,
         MJAIAgentSessionFormComponentExtended,
@@ -186,17 +257,36 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         MJAIBridgeProviderFormComponentExtended,
         MJAIAgentSessionBridgeFormComponentExtended,
         MJAIBridgeAgentIdentityFormComponentExtended,
+        AgentOverviewPanel,
+        AgentTypeStudioPanel,
+        AgentPromptsPanel,
+        AgentCapabilitiesPanel,
+        AgentKnowledgeMemoryPanel,
+        AgentGuardrailsPayloadPanel,
+        AgentRunsSessionsPanel,
+        AgentGovernancePanel,
         AgentRealtimePanel,
         RecordProcessFormComponentExtended,
         EntityFormChromeEditorComponent,
         EntityRelationshipFormRolePanel,
         EntityCloneConfigEditorComponent,
+        EntityFieldSecurityPanelComponent,
+        EntityPermissionMatrixComponent,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MLModelFormComponentExtended,
+        BrandKitAssetsPanelComponent,
+        BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     imports: [
     ArtifactsModule,
+        BrandKitsModule,
+        PagesModule,
         CommonModule,
+        PublishAgentAppButtonComponent,
         RubricsModule,
         RubricAuthorPanel,
         RubricDiffPanel,
@@ -214,6 +304,8 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         MJEmptyStateComponent,
         MJAlertComponent,
         MJTabNavComponent,
+        MJSectionPickerComponent,
+        MJAccordionSectionsComponent,
         MJButtonDirective,
         MJAccordionModule,
         MJDropdownComponent,
@@ -232,6 +324,11 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         ClonePlanTreeComponent,
         MJTabStripModule,
         CodeEditorModule,
+        QueryFieldsGridComponent,
+        QueryParametersGridComponent,
+        QueryViewerModule,
+        DisplayConfigPropSheetComponent,
+        MasterDetailPropSheetComponent,
         DeepDiffModule,
         AITestHarnessModule,
         ActionGalleryModule,
@@ -254,12 +351,30 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         FeaturePipelineBuilderComponent,
         RecordProcessHistoryComponent,
         ResourcePermissionsModule,
-        ...HIERARCHY_FORM_PANELS
+        ...HIERARCHY_FORM_PANELS,
+        MJSurfaceComponent,
+        MJSurfaceHeaderDirective,
+        MJSurfaceBodyDirective,
+        MJSurfaceFooterDirective,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJCardFooterDirective,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+        MJIconComponent,
+        MJMetricComponent
     ],
     exports: [
         ...HIERARCHY_FORM_PANELS,
         MJEntityFormComponentExtended,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MJEntityActionFormComponentExtended,
         MJTemplateFormComponentExtended,
         TemplateEditorComponent,
@@ -275,6 +390,9 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         AIAgentRunStepNodeComponent,
         AIAgentRunAnalyticsComponent,
         MJQueryFormComponentExtended,
+        QueryHeroHeaderPanel,
+        QueryPreviewStudioPanel,
+        QuerySqlStudioPanel,
         FlowAgentFormSectionComponent,
         MJTestRunFormComponentExtended,
         MJTestFormComponentExtended,
@@ -284,11 +402,13 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         MJTestRubricFormComponentExtended,
         EntityLinkPillComponent,
         MJListFormComponentExtended,
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         ModelPredictionPanel,
         FeatureValuesPanel,
         AISkillSharingPanel,
+        RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,
         MJSearchScopeProviderFormComponentExtended,
         MJAIAgentSessionFormComponentExtended,
@@ -296,11 +416,23 @@ import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
         MJAIBridgeProviderFormComponentExtended,
         MJAIAgentSessionBridgeFormComponentExtended,
         MJAIBridgeAgentIdentityFormComponentExtended,
+        AgentOverviewPanel,
+        AgentTypeStudioPanel,
+        AgentPromptsPanel,
+        AgentCapabilitiesPanel,
+        AgentKnowledgeMemoryPanel,
+        AgentGuardrailsPayloadPanel,
+        AgentRunsSessionsPanel,
+        AgentGovernancePanel,
         AgentRealtimePanel,
         ActionsModule,
         RecordProcessFormComponentExtended,
         MLModelFormComponentExtended,
-        PSModelDetailComponent
+        PSModelDetailComponent,
+        BrandKitAssetsPanelComponent,
+        BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     providers: [
         NewAgentDialogService,

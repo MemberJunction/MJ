@@ -225,6 +225,25 @@ const results = await rv.RunView<TemplateContentEntity>({
 const entities = results.Results; // No casting needed!
 ```
 
+### Querying Governed Subsets — Alternate Base Views (`RunViewParams.AlternateBaseView`)
+
+When an entity defines **Alternate Base Views** (`MJ: Entity Alternate Base Views`), pass `AlternateBaseView` (by semantic `Name`, case-insensitive) in `RunViewParams` or `BaseEnginePropertyConfig` instead of repeating domain filter predicates in `ExtraFilter`:
+
+```typescript
+const rv = new RunView();
+const result = await rv.RunView<MJUserEntity>({
+    EntityName: 'MJ: Users',
+    AlternateBaseView: 'Active',   // queries vwUsersActive (100% column parity with vwUsers)
+    ExtraFilter: "Type = 'Owner'", // composes with the alternate base view
+    OrderBy: 'Name ASC',
+    ResultType: 'entity_object'
+}, contextUser);
+```
+
+- **100% column parity**: Every Alternate Base View exposes the exact same columns as the entity's canonical `BaseView`, so returned records hydrate the same `BaseEntity` subclass and enforce the same Entity Permissions, Row-Level Security (RLS), and Field-Level Security (FLS).
+- **Fail-closed**: Passing an unknown or `Disabled` `AlternateBaseView` name fails closed (never silently falls back to `BaseView`).
+- Full architecture, authoring rules (`metadata/entities/.alternate-base-views.json`), and out-of-the-box catalog: [`guides/ALTERNATE_BASE_VIEWS_GUIDE.md`](../../guides/ALTERNATE_BASE_VIEWS_GUIDE.md).
+
 ### 🚨 SQL Literal Escaping in `ExtraFilter` & SQL Clauses — use `EscapeSQLString`
 
 - **NEVER hand-roll `.replace(/'/g, "''")`** when interpolating a dynamic value into SQL text, `ExtraFilter`, or a query predicate. Import `EscapeSQLString` from `@memberjunction/global` instead.
@@ -317,6 +336,19 @@ LogError(`Error: ${entity.LatestResult?.Message}`); // Incomplete info
 - **Always** use `LatestResult?.CompleteMessage` (not `.Message`) for error details — `CompleteMessage` combines all error info
 - **Never** wrap `Save()`/`Delete()` in try/catch expecting them to throw on business logic failures
 - Save/Delete CAN still throw for infrastructure errors (network, connection), but logical failures (validation, permissions, FK violations) return `false`
+
+### The server's own bookkeeping is not the caller's edit — use `StampRecordAsSystem`
+
+`LastUsedAt`, a hit count, an access log: these record what the server did. Saved as `contextUser`,
+they are refused, on every use, for every caller who may not update the entity (#7920).
+
+- **A field on an existing record**: `StampRecordAsSystem()` (`@memberjunction/core`).
+- **A new log row**: create it as `WellKnownUserSource.Instance.GetSystemUserOr(provider, caller)`
+  and name the caller in `UserID`.
+
+Only for values the server itself produced and that nothing uses to make a decision. A `Status` that
+gates access or routing is not bookkeeping: written as the system user, it lets a caller change
+something their role does not allow.
 
 ### Saving a parent AND its children — use an entity graph, not a hand-rolled cascade
 
@@ -478,6 +510,13 @@ Key principles:
 - **Filtered/sorted caches are invalidated (not updated)** on entity changes — we can't evaluate SQL predicates in JS, so the safe approach is to blow away the cache entry and let it repopulate on next request
 - **ResultType is excluded from cache fingerprints** — cache stores plain JSON regardless; transformation to BaseEntity objects happens post-cache
 - **`BypassCache: true`** — per-query escape hatch that skips all server-side caching (both read and write). Use for maintenance actions, scheduled jobs, or any query that needs true DB state after direct SQL operations that bypassed `BaseEntity.Save()`
+
+### Lifecycle & Scoping Over Arbitrary Cache Caps
+
+Never put arbitrary static count caps (`MAX_CACHED_* = 50`, `maxSize: 2_000`) onto engines, entity caches, or session registries to mask a scoping or lifecycle bug:
+- **Per-request `IMetadataProvider` caches**: MJServer creates a fresh `IMetadataProvider` per GraphQL/HTTP request. Never stringify provider IDs into a singleton `Map` or `MJLruCache` (0% cross-request hit rate, pins dead providers). Key per-provider caches with `WeakMap<IMetadataProvider, ...>` so V8 collects them automatically when the request ends.
+- **Server-side agent/action reads vs. `BaseEngine` UI caches**: Shared engines like `ConversationEngine` hold rich per-session UI caches for `MJExplorer`. Server-side tools and resolvers must load lightweight projections (`ResultType: 'simple'`, `Fields: [...]`) scoped to the run/request rather than populating process-global UI caches on `MJAPI`.
+- **In-flight maps & active sessions**: Clean up in-flight operation maps deterministically in `.finally()` / `Settled().finally()`, and manage live client/cloud sessions with explicit `onclose`/cancel teardown plus configurable idle TTLs (`mj.config.cjs`) — never evict active sessions by count.
 
 ### Check the Registry Before You Query (MJ Convention)
 

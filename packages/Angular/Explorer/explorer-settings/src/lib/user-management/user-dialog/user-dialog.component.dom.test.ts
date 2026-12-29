@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { UserDialogComponent, UserDialogData } from './user-dialog.component';
-import type { MJRoleEntity } from '@memberjunction/core-entities';
+import type { UserAdminActor } from '../user-admin-permissions';
+import type { MJRoleEntity, MJUserEntity } from '@memberjunction/core-entities';
 
 /**
  * DOM coverage for <mj-user-dialog> — a standalone:false, default-CD reactive-form dialog
@@ -31,11 +33,12 @@ const ROLES = [
   { ID: 'r2', Name: 'User', Description: 'Standard access' },
 ] as unknown as MJRoleEntity[];
 
-const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES };
+const OWNER: UserAdminActor = { ID: 'owner-1', IsOwner: true, RoleIDs: [] };
+const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES, actor: OWNER };
 
 const render = (data: UserDialogData = CREATE, visible = true) =>
   renderComponentFixture(UserDialogComponent, {
-    imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+    imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
     declarations: [UserDialogComponent],
     inputs: { data, visible },
   });
@@ -68,9 +71,16 @@ describe('UserDialogComponent (DOM)', () => {
 
   it('keeps the submit button disabled when the email is invalid', () => {
     const fixture = render(CREATE);
-    fixture.componentInstance.userForm.patchValue({ name: 'not-an-email', email: 'not-an-email' });
+    fixture.componentInstance.userForm.patchValue({ name: 'jane@co.com', email: 'not-an-email' });
     fixture.detectChanges();
     expect(submitBtn(fixture).disabled).toBe(true);
+  });
+
+  it('accepts a username that is not an email address', () => {
+    const fixture = render(CREATE);
+    fixture.componentInstance.userForm.patchValue({ name: 'jsmith', email: 'jane@co.com' });
+    fixture.detectChanges();
+    expect(submitBtn(fixture).disabled).toBe(false);
   });
 
   it('toggles selectedRoleIds and the .selected class when a role card is clicked', () => {
@@ -88,5 +98,154 @@ describe('UserDialogComponent (DOM)', () => {
     const results = capture(fixture.componentInstance.result);
     cancelBtn(fixture).click();
     expect(results).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('scopes dialog styles with emulated encapsulation so .section-title does not leak globally', () => {
+    const fixture = render(CREATE);
+    const dialogTitle = query(fixture, '.section-title') as HTMLElement;
+    const hasNgContentAttr = dialogTitle.getAttributeNames().some(a => a.startsWith('_ngcontent-'));
+    expect(hasNgContentAttr).toBe(true);
+  });
+});
+
+/**
+ * Edit mode loads the user's current roles through `RunView` AFTER the dialog has rendered. Nothing
+ * in that load is a change Angular tracks (it adds to a Set), so the component must run change
+ * detection itself; before it did, every card stayed unchecked until the admin clicked one (#6590).
+ * These tests never call `fixture.detectChanges()` after the load, so they fail without that pass.
+ */
+describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
+  const user = (id: string) => ({ ID: id, Name: `${id}@co.com`, Email: `${id}@co.com`, Type: 'User', IsActive: true }) as unknown as MJUserEntity;
+  const flush = () => new Promise(resolve => setTimeout(resolve));
+
+  /** Provider stub whose RunView resolves only when the test releases it, keyed by the filtered user. */
+  function deferredProvider() {
+    const pending = new Map<string, (roleIds: string[]) => void>();
+    const provider = {
+      RunView: vi.fn().mockImplementation((params: { ExtraFilter: string }) => {
+        const userId = /UserID='([^']+)'/.exec(params.ExtraFilter)![1];
+        return new Promise(resolve => pending.set(userId, (roleIds: string[]) =>
+          resolve({ Success: true, Results: roleIds.map(RoleID => ({ RoleID })) })));
+      }),
+    };
+    return { provider, release: (userId: string, roleIds: string[]) => pending.get(userId)!(roleIds) };
+  }
+
+  const selectedCards = (f: ReturnType<typeof render>) =>
+    queryAll(f, '.role-card.selected').map(c => c.textContent ?? '');
+
+  it('checks the user\'s current roles as soon as they load, without a click', async () => {
+    const { provider, release } = deferredProvider();
+    const fixture = renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES, actor: OWNER }, visible: true },
+    });
+    expect(selectedCards(fixture)).toEqual([]);
+
+    release('u1', ['r2']);
+    await flush();
+
+    const selected = selectedCards(fixture);
+    expect(selected.length).toBe(1);
+    expect(selected[0]).toContain('User');
+    expect((query(fixture, '#role-r2') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('ignores a role load that finishes after the dialog moved to another user', async () => {
+    const { provider, release } = deferredProvider();
+    const fixture = renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES, actor: OWNER }, visible: true },
+    });
+    fixture.componentRef.setInput('data', { mode: 'edit', user: user('u2'), availableRoles: ROLES, actor: OWNER });
+    fixture.detectChanges();
+
+    release('u1', ['r1']);
+    await flush();
+    expect(fixture.componentInstance.SelectedRoleIds.has('r1')).toBe(false);
+
+    release('u2', ['r2']);
+    await flush();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r2']);
+    expect(selectedCards(fixture).length).toBe(1);
+  });
+
+  const renderEdit = (provider: object, target: MJUserEntity, actor: UserAdminActor) =>
+    renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Provider: provider, data: { mode: 'edit', user: target, availableRoles: ROLES, actor }, visible: true },
+    });
+  const input = (f: ReturnType<typeof render>, id: string) => query(f, '#' + id) as HTMLInputElement;
+
+  it("locks another user's account and the roles a non-Owner does not hold", async () => {
+    const { provider, release } = deferredProvider();
+    const admin: UserAdminActor = { ID: 'admin-1', IsOwner: false, RoleIDs: ['r2'] };
+    const fixture = renderEdit(provider, user('u1'), admin);
+    release('u1', ['r1']);
+    await flush();
+
+    expect(input(fixture, 'name').disabled).toBe(true);
+    expect(input(fixture, 'firstName').disabled).toBe(true);
+    expect(input(fixture, 'role-r1').disabled).toBe(true);
+    expect(input(fixture, 'role-r2').disabled).toBe(false);
+
+    // A click on the unheld role's card changes nothing; the held role still toggles.
+    (queryAll(fixture, '.role-card')[0] as HTMLElement).click();
+    (queryAll(fixture, '.role-card')[1] as HTMLElement).click();
+    expect([...fixture.componentInstance.SelectedRoleIds].sort()).toEqual(['r1', 'r2']);
+  });
+
+  it('lets a non-Owner edit their own names but not their username, email or type', async () => {
+    const { provider, release } = deferredProvider();
+    const self: UserAdminActor = { ID: 'u1', IsOwner: false, RoleIDs: [] };
+    const fixture = renderEdit(provider, user('u1'), self);
+    release('u1', []);
+    await flush();
+
+    expect(input(fixture, 'firstName').disabled).toBe(false);
+    expect(input(fixture, 'name').disabled).toBe(true);
+    expect(input(fixture, 'email').disabled).toBe(true);
+    expect((query(fixture, '#type') as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it('gives the slide-in drawer an accessible name, supports keyboard resize, and ignores backdrop click after resize drag', async () => {
+    const { provider, release } = deferredProvider();
+    const owner: UserAdminActor = { ID: 'owner-1', IsOwner: true, RoleIDs: ['r1', 'r2'] };
+    const fixture = renderEdit(provider, user('u1'), owner);
+    release('u1', ['r1']);
+    await flush();
+
+    const dialog = query(fixture, '[role="dialog"]') as HTMLElement;
+    const title = query(fixture, '#user-dialog-title') as HTMLElement;
+    expect(dialog.getAttribute('aria-labelledby')).toBe('user-dialog-title');
+    expect(title.textContent).toContain('Edit User');
+
+    const handle = query(fixture, '.slide-drawer__resize-handle') as HTMLElement;
+    expect(handle.getAttribute('tabindex')).toBe('0');
+
+    const startWidth = fixture.componentInstance.DrawerWidthPx;
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(fixture.componentInstance.DrawerWidthPx).toBeGreaterThan(startWidth);
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(fixture.componentInstance.DrawerWidthPx).toBe(startWidth);
+
+    const cancelSpy = vi.fn();
+    fixture.componentInstance.Result.subscribe(cancelSpy);
+
+    // Dragging past the drawer's max width releases the mouse over the backdrop and fires a synthetic click there.
+    handle.dispatchEvent(new MouseEvent('mousedown', { clientX: 600, bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 50 }));
+    const backdrop = query(fixture, '.slide-drawer-backdrop') as HTMLElement;
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(cancelSpy).not.toHaveBeenCalled();
+
+    // A subsequent genuine click on the backdrop still cancels the drawer.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(cancelSpy).toHaveBeenCalledWith({ action: 'cancel' });
   });
 });

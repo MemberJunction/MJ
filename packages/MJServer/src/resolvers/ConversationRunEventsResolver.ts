@@ -235,6 +235,7 @@ export class ConversationRunEventsResolver {
                 EntityName: 'MJ: Conversation Details',
                 ExtraFilter: `ID='${this.escape(conversationDetailID)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
@@ -256,9 +257,10 @@ export class ConversationRunEventsResolver {
         const result = await rv.RunView<TailRunRow>(
             {
                 EntityName: 'MJ: AI Agent Runs',
-                ExtraFilter: `ConversationDetailID='${this.escape(conversationDetailID)}'`,
+                ExtraFilter: `ConversationDetailID='${this.escape(conversationDetailID)}' AND ParentRunID IS NULL`,
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 Fields: RUN_FIELDS,
                 ResultType: 'simple',
                 BypassCache: true,

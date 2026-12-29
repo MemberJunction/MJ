@@ -588,7 +588,7 @@
   max-width: 100%;
   box-sizing: border-box;
   border: 2px solid var(--mj-status-warning);
-  box-shadow: 0 2px 8px rgba(255, 111, 0, 0.2);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-status-warning) 20%, transparent);
 }
 
 .beta-warning i {

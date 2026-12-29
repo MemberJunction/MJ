@@ -8,6 +8,7 @@ import { JsonWriteHelper } from './json-write-helper';
 import { EntityPropertyExtractor } from './EntityPropertyExtractor';
 import { FieldExternalizer } from './FieldExternalizer';
 import { RelatedEntityHandler } from './RelatedEntityHandler';
+import { CollectionPromotion, DeclaredCollectionsOf } from './collection-promotion';
 import {
   FindSubPropertyExternalizations,
   ExternalizeSubProperties,
@@ -28,6 +29,8 @@ import {
 import { EnvSourcedValue, EnvSourcedValuesOf, FindEnvSourcedValue } from './env-derived-fields';
 import { ExistingRecordIndex, KeepPrimaryKeyEnvReferences, UnsetPrimaryKeyVariableError } from './existing-record-index';
 import { LookupPair, ParseLookupCreateFields, ParseLookupPairs, SplitLookupReference } from './lookup-reference';
+import { MetadataOverridePullError } from './metadata-override-pull-error';
+import { MetadataOverridePullProtector } from './pull-metadata-overrides';
 
 /** A `@lookup:` value whose criteria or create fields use `@env:`. */
 interface ParsedEnvLookup {
@@ -55,6 +58,8 @@ export class RecordProcessor {
 
   /** Receives pull warnings. When not set, warnings go to the console. */
   public WarningSink: ((message: string) => void) | null = null;
+  /** Optional protector substituting root StoredCoreValue for fields managed by Metadata Overrides. */
+  public MetadataOverrideProtector: MetadataOverridePullProtector | null = null;
   /** For each record this processor returned, the read-only fields it left out because they hold an env value. */
   private readonly envOmittedFields = new WeakMap<RecordData, ReadonlySet<string>>();
 
@@ -104,8 +109,14 @@ export class RecordProcessor {
     fieldOverrides?: Record<string, any>,
     batchedRelatedData?: Map<string, Map<string, BaseEntity[]>>
   ): Promise<RecordData> {
-    // Extract all properties from the entity
-    const allProperties = this.propertyExtractor.extractAllProperties(record, fieldOverrides);
+    // Extract all properties from the entity, protecting overridden fields unless --include-overrides is set.
+    const recordEntityInfo = record.EntityInfo ?? this.syncEngine.getEntityInfo(entityConfig.entity);
+    const allProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+      record,
+      recordEntityInfo,
+      primaryKey,
+      fieldOverrides,
+    );
 
     // Process fields, collections, embeds, extension, and related entities (§6)
     const envOmitted = new Set<string>();
@@ -269,7 +280,8 @@ export class RecordProcessor {
       ancestryPath,
       relatedEntities,
       verbose,
-      batchedRelatedData
+      batchedRelatedData,
+      collections
     );
 
     return {
@@ -1063,15 +1075,20 @@ export class RecordProcessor {
     ancestryPath: Set<string>,
     relatedEntities: Record<string, RecordData[]>,
     verbose?: boolean,
-    batchedRelatedData?: Map<string, Map<string, BaseEntity[]>>
+    batchedRelatedData?: Map<string, Map<string, BaseEntity[]>>,
+    collections: Record<string, RecordData[]> = {}
   ): Promise<void> {
     if (!entityConfig.pull?.relatedEntities) {
       return;
     }
 
+    const declared = record.HasCompanions ? DeclaredCollectionsOf(record) : new Map<string, CollectionPromotion>();
     for (const [relationKey, relationConfig] of Object.entries(entityConfig.pull.relatedEntities)) {
       try {
-        const existingRelated = existingRecordData?.relatedEntities?.[relationKey] || [];
+        const promotion = this.collectionFormatFor(declared, relationConfig, relationKey, existingRecordData, collections);
+        const existingRelated = promotion
+          ? existingRecordData?.collections?.[promotion.CollectionName] ?? []
+          : existingRecordData?.relatedEntities?.[relationKey] || [];
 
         let relatedRecords: RecordData[];
 
@@ -1102,11 +1119,13 @@ export class RecordProcessor {
           );
         }
 
-        if (relatedRecords.length > 0) {
+        if (relatedRecords.length > 0 && promotion) {
+          collections[promotion.CollectionName] = relatedRecords.map((child) => WithoutJoinField(child, promotion.JoinField));
+        } else if (relatedRecords.length > 0) {
           relatedEntities[relationKey] = relatedRecords;
         }
       } catch (error) {
-        if (error instanceof UnsetPrimaryKeyVariableError) {
+        if (error instanceof UnsetPrimaryKeyVariableError || error instanceof MetadataOverridePullError) {
           throw error;
         }
         if (verbose) {
@@ -1117,7 +1136,8 @@ export class RecordProcessor {
   }
 
   /**
-   * Calculates sync metadata including checksum and last modified timestamp
+   * Calculates sync metadata including checksum and last modified timestamp.
+   * The checksum includes the content of every `@file` reference, at any depth, as push does.
    */
   private async calculateSyncMetadata(
     fields: Record<string, any>,
@@ -1129,18 +1149,8 @@ export class RecordProcessor {
     embeds?: Record<string, RecordData>,
     extension?: RecordData['extension']
   ): Promise<{ lastModified: string; checksum: string }> {
-    // Determine if we should include external file content in checksum
-    const hasExternalizedFields = this.hasExternalizedFields(fields, entityConfig);
-
     const checksumPayload = SyncEngine.BuildRecordChecksumPayload(fields, collections, embeds, extension);
-
-    const checksum = hasExternalizedFields
-      ? await this.syncEngine.calculateChecksumWithFileContent(checksumPayload, targetDir)
-      : this.syncEngine.calculateChecksum(checksumPayload);
-
-    if (verbose && hasExternalizedFields) {
-      console.log(`Calculated checksum including external file content for record`);
-    }
+    const checksum = await this.syncEngine.CalculateChecksumWithFileContent(checksumPayload, targetDir);
 
     // Compare with existing checksum to determine if data changed
     const existingChecksum = existingRecordData?.sync?.checksum;
@@ -1170,6 +1180,39 @@ export class RecordProcessor {
         checksum: checksum
       };
     }
+  }
+
+  /**
+   * The declared collection a configured related entity is written as on pull, or `undefined` to
+   * write it under `relatedEntities` as before.
+   *
+   * Pull keeps the format the author chose: a record whose file holds the group under
+   * `relatedEntities` keeps it there, and one that holds it under `collections` keeps that. A record
+   * new to the file is written in the `collections` format whenever the parent declares a collection
+   * for the related entity on the configured foreign key, since push saves it through that collection
+   * either way. A collection another step of the pull already wrote is left as it is.
+   */
+  private collectionFormatFor(
+    declared: ReadonlyMap<string, CollectionPromotion>,
+    relationConfig: RelatedEntityConfig,
+    relationKey: string,
+    existingRecordData: RecordData | undefined,
+    collections: Record<string, RecordData[]>
+  ): CollectionPromotion | undefined {
+    const promotion = declared.get(relationConfig.entity.trim().toLowerCase());
+    if (!promotion || promotion.JoinField.toLowerCase() !== relationConfig.foreignKey.toLowerCase()) {
+      return undefined;
+    }
+    if (collections[promotion.CollectionName] !== undefined) {
+      return undefined;
+    }
+    if (!existingRecordData) {
+      return promotion;
+    }
+    if (existingRecordData.relatedEntities?.[relationKey] !== undefined) {
+      return undefined;
+    }
+    return existingRecordData.collections?.[promotion.CollectionName] !== undefined ? promotion : undefined;
   }
 
   /**
@@ -1295,7 +1338,11 @@ export class RecordProcessor {
 
     // Leaf fields only: fields present on child but NOT on parent
     const parentFieldNames = new Set(record.EntityInfo.Fields.map((f) => f.Name.toLowerCase()));
-    const childProperties = this.propertyExtractor.extractAllProperties(child);
+    const childProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+      child,
+      child.EntityInfo,
+      primaryKey,
+    );
     const leafFields: Record<string, unknown> = {};
 
     const childConfig: EntityConfig = { entity: child.EntityInfo.Name };
@@ -1346,12 +1393,16 @@ export class RecordProcessor {
       const embedded = entityRecord[objectPropName] as BaseEntity | undefined;
 
       if (embedded && typeof embedded.Get === 'function') {
-        const embedProperties = this.propertyExtractor.extractAllProperties(embedded);
         const embedFields: Record<string, unknown> = {};
         const embedPK: Record<string, unknown> = {};
         for (const pk of embedded.EntityInfo.PrimaryKeys) {
           embedPK[pk.Name] = embedded.Get(pk.Name);
         }
+        const embedProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+          embedded,
+          embedded.EntityInfo,
+          embedPK,
+        );
         const existingEmbed = existingRecordData?.embeds?.[field.Name];
         const embedKey = this.keptEmbedPrimaryKey(embedPK, embedded.EntityInfo, existingEmbed);
         const embedConfig: EntityConfig = { entity: embedded.EntityInfo.Name };
@@ -1367,6 +1418,33 @@ export class RecordProcessor {
         };
       }
     }
+  }
+
+  /**
+   * Extracts all properties from `record`, substituting root `StoredCoreValue` for any actively
+   * materialized `MJ: Metadata Overrides` field (when `MetadataOverrideProtector` is attached).
+   * Shared by `ProcessRecord`, `processExtension` (IsA), and `processEmbeds` (1:1 embeds).
+   */
+  private async extractPropertiesWithMetadataOverrideProtection(
+    record: BaseEntity,
+    entityInfo: EntityInfo | null,
+    primaryKey: Record<string, unknown>,
+    fieldOverrides?: Record<string, unknown>,
+  ): Promise<Record<string, any>> {
+    let effectiveFieldOverrides = fieldOverrides;
+    if (this.MetadataOverrideProtector && entityInfo) {
+      const protectedValues = await this.MetadataOverrideProtector.ResolveSubstitutionsForRecord(
+        entityInfo,
+        primaryKey,
+        (fieldName) => (typeof record.Get === 'function' ? record.Get(fieldName) : undefined),
+      );
+      if (protectedValues) {
+        effectiveFieldOverrides = fieldOverrides
+          ? { ...protectedValues, ...fieldOverrides }
+          : protectedValues;
+      }
+    }
+    return this.propertyExtractor.extractAllProperties(record, effectiveFieldOverrides);
   }
 
   /**
@@ -1399,16 +1477,6 @@ export class RecordProcessor {
       return shorthandFields;
     }
     return (extension as Record<string, { fields?: Record<string, unknown> }>)[childEntityName]?.fields;
-  }
-
-  /**
-   * Checks if the record has externalized fields
-   */
-  private hasExternalizedFields(fields: Record<string, any>, entityConfig: EntityConfig): boolean {
-    return !!entityConfig.pull?.externalizeFields &&
-           Object.values(fields).some(value =>
-             typeof value === 'string' && value.startsWith(METADATA_KEYWORDS.FILE)
-           );
   }
 
   /**
@@ -1454,4 +1522,18 @@ export class RecordProcessor {
       return guidValue;
     }
   }
+}
+
+/**
+ * A pulled related record without its join field, for writing as a collection item: the collection
+ * sets the join field to the parent's key when it saves.
+ */
+export function WithoutJoinField(child: RecordData, joinField: string): RecordData {
+  const fields: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(child.fields ?? {})) {
+    if (name.toLowerCase() !== joinField.toLowerCase()) {
+      fields[name] = value;
+    }
+  }
+  return { ...child, fields };
 }

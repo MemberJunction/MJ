@@ -6,14 +6,14 @@ import {
     ChangeDetectorRef,
     ChangeDetectionStrategy,
     OnInit,
-    OnDestroy,
-    HostListener
+    OnDestroy
 } from '@angular/core';
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { MJQueryEntityExtended, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryDependencyEntity, QueryEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 
@@ -64,7 +64,7 @@ export interface OpenQueryRecordEvent {
         ])
     ]
 })
-export class QueryInfoPanelComponent implements OnInit, OnDestroy {
+export class QueryInfoPanelComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     // ========================================
     // Inputs
     // ========================================
@@ -89,10 +89,14 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
     public ExpandedSections: Set<string> = new Set(['overview', 'fields']);
 
     private isResizing: boolean = false;
+    private resizeListenersAttached: boolean = false;
+    private readonly boundMouseMove = (event: MouseEvent): void => this.OnMouseMove(event);
+    private readonly boundMouseUp = (): void => this.OnMouseUp();
     private destroy$ = new Subject<void>();
     private widthPersistSubject = new Subject<number>();
 
     constructor(private cdr: ChangeDetectorRef) {
+        super();
         // Debounce width persistence
         this.widthPersistSubject.pipe(
             debounceTime(500),
@@ -107,6 +111,7 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
     }
 
     ngOnDestroy(): void {
+        this.detachResizeListeners();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -140,14 +145,24 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
         this.CompositionTokenClick.emit(event);
     }
 
+    /**
+     * The QueryEngine for this panel's provider: the global instance without a Provider input, as
+     * before; otherwise the engine for that provider's connection, which the viewer has loaded.
+     */
+    private get queryEngine(): QueryEngine {
+        return this.Provider ? QueryEngine.GetProviderInstance<QueryEngine>(this.Provider, QueryEngine) as QueryEngine : QueryEngine.Instance;
+    }
+
     public OnDependentQueryClick(dep: MJQueryDependencyEntity): void {
         // Navigate to the dependent (referencing) query
-        const depQuery = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, dep.QueryID));
+        const depQuery = this.queryEngine.Queries.find(q => UUIDsEqual(q.ID, dep.QueryID));
+        const queryName = dep.Query ?? depQuery?.Name;
+        if (!queryName) return;
         const categoryPath = depQuery?.CategoryPath || '';
-        const fullPath = categoryPath ? `${categoryPath}/${dep.Query}` : dep.Query;
+        const fullPath = categoryPath ? `${categoryPath}/${queryName}` : queryName;
         this.CompositionTokenClick.emit({
             FullToken: `{{query:"${fullPath}"}}`,
-            QueryName: dep.Query,
+            QueryName: queryName,
             CategorySegments: categoryPath ? categoryPath.split('/') : [],
             FullPath: fullPath,
             MouseEvent: new MouseEvent('click')
@@ -170,9 +185,9 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
     public OnResizeStart(event: MouseEvent): void {
         event.preventDefault();
         this.isResizing = true;
+        this.attachResizeListeners();
     }
 
-    @HostListener('document:mousemove', ['$event'])
     OnMouseMove(event: MouseEvent): void {
         if (!this.isResizing) return;
 
@@ -182,9 +197,27 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
         this.cdr.markForCheck();
     }
 
-    @HostListener('document:mouseup')
     OnMouseUp(): void {
         this.isResizing = false;
+        this.detachResizeListeners();
+    }
+
+    private attachResizeListeners(): void {
+        if (this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.addEventListener('mousemove', this.boundMouseMove);
+        document.addEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = true;
+    }
+
+    private detachResizeListeners(): void {
+        if (!this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.removeEventListener('mousemove', this.boundMouseMove);
+        document.removeEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = false;
     }
 
     // ========================================
@@ -220,6 +253,16 @@ export class QueryInfoPanelComponent implements OnInit, OnDestroy {
 
     public GetParamTypeDisplay(param: MJQueryParameterEntity): string {
         return param.Type || 'string';
+    }
+
+    /**
+     * The query's fields the current user may see: a field whose source the user may not read is
+     * left out of the results the user gets, so it is not listed or counted here either.
+     */
+    public get VisibleFields(): MJQueryFieldEntity[] {
+        if (!this.QueryInfo) return [];
+        const provider = this.ProviderToUse;
+        return this.QueryInfo.QueryFieldsVisibleTo(provider?.CurrentUser, provider?.Entities ?? []);
     }
 
     public TrackByField(index: number, field: MJQueryFieldEntity): string {

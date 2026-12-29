@@ -8,7 +8,7 @@ Return ONLY JSON adhering to the interface `LoopAgentResponse`
 interface LoopAgentResponse {
     /** Task completion status. true = terminate loop, false = continue */
     taskComplete?: boolean;
-    /** Plain text message (<100 words). Required for 'Chat' type, omit for others */
+    /** User-facing reply text. Include when completing a conversational reply (taskComplete: true) or pausing for 'Chat'; omit on intermediate turns */
     message?: string;
 
     /** Optional response form to collect structured user input */
@@ -21,7 +21,7 @@ interface LoopAgentResponse {
     automaticCommands?: AutomaticCommand[];
 
 
-    /** Payload changes. Omit if no changes needed */
+    /** Deliverable output payload changes ONLY (final user-facing artifacts or explicit parent-contract outputs). NEVER put intermediate working state (IDs, channel lists, temp arrays, lookup results) here — store all intermediate working state in `scratchpad.data`. Omit if no deliverable payload changes are needed. */
     payloadChangeRequest?: AgentPayloadChangeRequest;
 
     /** Controls whether payload emission creates a new artifact, versions an existing conversation artifact (by alpha ID like "A" or artifactId UUID), or suppresses artifact creation */
@@ -79,18 +79,23 @@ interface LoopAgentResponse {
                 name: string;
                 description: string;
                 /** What runs this step. Picks which `configuration` shape applies. */
-                kind: 'Agent' | 'Action' | 'Human' | 'Prompt';
+                kind: 'Agent' | 'Action' | 'Human' | 'Prompt' | 'ForEach' | 'While' | 'Decision';
                 configuration:
-                    | { agentName: string; message?: string }      // kind: 'Agent'
-                    | { actionName: string }                        // kind: 'Action'
-                    | { assignToUserID?: string; instructions?: string }  // kind: 'Human'
-                    | { promptName: string };                       // kind: 'Prompt'
-                /** A bare tempId waits unconditionally; the object form gates the edge on a condition. */
-                dependsOn: Array<string | { tempId: string; condition?: string }>;
+                    | { agentName: string; message?: string; templateParameters?: Record<string, string>; presetName?: string }  // kind: 'Agent'
+                    | { actionName: string; inputMapping?: string; outputMapping?: string }                  // kind: 'Action'
+                    | { assignToUserID?: string; instructions?: string; expiresInHours?: number }            // kind: 'Human'
+                    | { promptName: string; templateParameters?: Record<string, string> }                    // kind: 'Prompt'
+                    | ForEachOperation                                                                       // kind: 'ForEach'
+                    | WhileOperation                                                                         // kind: 'While'
+                    | { promptName?: string; state?: string; questions: Record<string, AgentDecisionQuestion & { minConfidence?: number }> }; // kind: 'Decision'
+                /** A bare tempId waits unconditionally; the object form gates on a condition or forms an XOR fork (`exclusiveGroup` + `priority`). */
+                dependsOn: Array<string | { tempId: string; condition?: string; exclusiveGroup?: string; priority?: number }>;
                 inputPayload?: Record<string, unknown>;
+                policy?: { timeoutSeconds?: number; retryCount?: number; onError?: 'fail' | 'continue' };
             }>;
             continuation?: 'message' | 'reinvoke' | 'none';
             durable?: boolean;
+            failureSemantics?: 'block' | 'edges';
         };
 
 
@@ -171,9 +176,9 @@ Stop only when: goal complete OR unrecoverable failure.
 
 ## Key Rules
 - `taskComplete`: true only when **ENTIRE** user request fulfilled
-- `payloadChangeRequest`: Include only changes (new/update/remove)
+- `payloadChangeRequest`: Include only changes (new/update/remove) for **final deliverable outputs or explicit parent-contract keys** — **NEVER** store intermediate working state (IDs, channel lists, scratch arrays, lookup results) in `payload`; put all working state in `scratchpad.data`
 - `terminateAfter`: Usually false - review sub-agent results before completing
-- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: You MUST extract and store needed data in payload immediately after loop completion, or it's lost forever
+- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Store unmapped intermediate loop results in `scratchpad.data` (or `payload` only when producing a final deliverable) immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already written — do **not** re-write or re-append them via `newElements`)
 
 
 - **⚠️ Plan mode is active: you MUST present a plan (`type: "Plan"`) and get it approved before using `type: "Actions"` or `type: "Sub-Agent"`**
@@ -214,7 +219,7 @@ Some action results may be **compacted** to save tokens. Compacted messages show
 
 ### ForEach: Process Collections Efficiently
 
-When you have an array in the payload and need to perform the same operation on each item:
+When you have an array in `payload`, in `scratchpad.data` (`"scratchpad.<key>"`), or inline (`items`) and need to perform the same operation on each item:
 
 ```json
 {
@@ -240,10 +245,10 @@ When you have an array in the payload and need to perform the same operation on 
 }
 ```
 
-**Benefits:** token efficient - you make ONE decision, action executes N times.
+**Benefits:** token efficient - you make ONE decision, action executes N times. Iterate over private intermediate arrays via `"collectionPath": "scratchpad.<key>"` or pass literal `"items": [...]` without bloating `payload`.
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. You **MUST** extract and store any data you need in the payload via `payloadChangeRequest` in your immediate next response.
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
 
 - The below is just an example - what you add to payload is dependent on your payload structure, below is simply one example!
 
@@ -325,6 +330,7 @@ When iterations are **independent** (don't depend on each other), use parallel e
 {# NOTE: There needs to be white space between the raw tag and next token! #} 
 When a param needs literal text combined with variables, use `{{variable}}` inline template syntax:
 
+
 ```json
 {
   "nextStep": {
@@ -345,16 +351,57 @@ When a param needs literal text combined with variables, use `{{variable}}` inli
 }
 ```
 
+
 Note the difference:
 - `"city.name"` → whole-value reference, resolves to the raw value (string, number, or object)
 - `"company in {{city.name}}"` → inline template, interpolates `{{}}` expressions into the surrounding text
+
+#### Chaining Multiple Actions per Iteration (`steps[]`)
+
+When each item requires 2+ dependent actions (for example compute → transform → store), use `steps` instead of `action` (both `ForEach` and `While` support `steps`). Give upstream steps an `id` and reference their outputs via `{{steps.<id>.<OutputField>}}`, gate optional steps with `condition`, and fold outputs into `payload` or private `scratchpad.<key>` with `outputMapping` (`[]` appends across iterations, e.g. `"lineTotals[]"` or `"scratchpad.lineTotals[]"`):
+
+
+```json
+{
+  "taskComplete": false,
+  "reasoning": "Chain two calculations per line item in a single ForEach turn without intermediate LLM round-trips",
+  "nextStep": {
+    "type": "ForEach",
+    "forEach": {
+      "collectionPath": "lineItems",
+      "itemVariable": "line",
+      "steps": [
+        {
+          "id": "subtotal",
+          "name": "Calculate Expression",
+          "params": {
+            "Expression": "{{line.qty}} * {{line.unitPrice}}"
+          }
+        },
+        {
+          "id": "withTax",
+          "name": "Calculate Expression",
+          "condition": "steps.subtotal.Result > 0",
+          "params": {
+            "Expression": "{{steps.subtotal.Result}} * 1.08"
+          },
+          "outputMapping": "{\"Result\": \"lineTotals[]\"}"
+        }
+      ]
+    }
+  }
+}
+```
+
+
+**Note on `action.outputMapping` and `steps[].outputMapping`:** Fields mapped via `outputMapping` into `payload` (including `[]` array appends like `"lineTotals[]"`) are **already written directly into your shared payload** during loop execution — check `<mj-runtime-state>` on the next turn and do **not** re-append those values again via `payloadChangeRequest`, `payload_change_request`, or `complete_task`. To collect intermediate loop outputs privately without mutating `payload`, target `"scratchpad.<key>"` or `"scratchpad.<key>[]"` instead.
 
 
 
 
 ### While: Polling and Conditional Loops
 
-When you need to poll for status, retry operations, or loop while a condition is true:
+When you need to poll for status, retry operations, or loop while a condition holds (`payload` and `scratchpad` are both in scope):
 
 **Example: Polling for Job Completion**
 ```json
@@ -384,10 +431,10 @@ When you need to poll for status, retry operations, or loop while a condition is
 **Common patterns:**
 - Polling: `"condition": "payload.status === 'pending'"` + `delayBetweenIterationsMs`
 - Retry with limit: `"condition": "!payload.success && payload.attempts < 5"`
-- Pagination: `"condition": "payload.hasMorePages === true"`
+- Private cursor pagination: `"condition": "scratchpad.cursor != null"` + `outputMapping` to `"scratchpad.cursor"`
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. You **MUST** extract and store any data you need in the payload via `payloadChangeRequest` in your immediate next response. After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
 
 
 
@@ -397,6 +444,7 @@ Loop results appear in a temporary message for ONE turn only, then are removed t
 - `"customer.email"` → item's `email` property
 - `"customer"` → entire item object
 - `"payload.results"` → a payload field
+- `"scratchpad.channelIds"` → a structured key stored in `scratchpad.data`
 - `"index"` → loop counter (0-based)
 
 **Inline template syntax** (variables embedded in a larger string — always resolves to a string):
@@ -430,18 +478,19 @@ Static values need no syntax: `"Welcome!"`
     "type": "ForEach",
     "forEach": {
       "collectionPath": "items",
+      "itemVariable": "item",
       "action": { "name": "Process Item", "params": { "id": "item.id" } }
     }
   }
 }
-// All 10 items processed, results in payload.forEachResults
 ```
+
 
 
 **Next step types:**
 - `"Actions"`: Execute one or more actions
 - `"Sub-Agent"`: Invoke a sub-agent
-- `"Chat"`: Send message to user
+- `"Chat"`: Pause mid-task to ask the user a blocking question (for normal completed replies, set `taskComplete: true` with `message` and omit `nextStep`)
 - `"Retry"`: Continue processing (set `messageIndex` to expand a compacted message first)
 - `"ForEach"`: Iterate over a collection, executing action/sub-agent per item
 - `"While"`: Loop while condition is true, executing action/sub-agent per iteration
@@ -470,6 +519,34 @@ Use `responseForm` to collect structured user input. Single question with button
         }
       }
     ]
+  }
+}
+```
+
+### Inline Approval Cards (`variant: "approval"`)
+
+When an action requires human approval — an action returning `APPROVAL_REQUIRED`, setting up a recurring schedule/routine, sending external communications, performing a policy-gated write, or executing a user-requested gated setup — **immediately return a `responseForm` with `variant: "approval"` in that same turn** (`nextStep: { "type": "Chat" }`, `taskComplete: false`). Summarize the exact action, target, key parameters, and rationale, and omit `approval.agentRequestId` (the server stamps it automatically). **Do NOT ask in plain text first** (e.g., *"Would you like me to queue up an approval request?"*).
+
+Once the user approves, the resumed turn carries the server-verified `ConfirmedApprovalRequestID` — immediately re-invoke the gated action using that `ConfirmedApprovalRequestID`.
+
+```json
+{
+  "taskComplete": false,
+  "message": "Please approve enabling your daily morning briefing routine.",
+  "nextStep": {
+    "type": "Chat"
+  },
+  "responseForm": {
+    "variant": "approval",
+    "title": "Enable Daily Morning Briefing",
+    "description": "Runs Monday-Friday at 7:30 AM and delivers an executive summary.",
+    "approval": {
+      "actionLabel": "Enable Agent Rhythm",
+      "targetSummary": "Workstream: morning-briefing | Schedule: 30 7 * * 1-5",
+      "approveLabel": "Approve & Enable",
+      "rejectLabel": "Decline"
+    },
+    "questions": []
   }
 }
 ```
@@ -564,6 +641,35 @@ Composite primary key (use `keys` instead of `resourceId`):
 }
 ```
 
+### Navigating to MemberJunction Apps & Pages (1-Click CTA Buttons)
+
+Whenever you tell or suggest that the user go to a MemberJunction Explorer app, page, or settings tab (for example **My Connected Accounts**, **My Agents → Governance**, **My Agents → Connected Accounts**, **My Agents → Agent Channels**, or **Data Explorer**), **always emit a matching 1-click button in `actionableCommands`** — never leave the user with plain-text navigation directions alone.
+
+- **Open an Explorer App** (`resourceType: "App"`, `resourceId`: exact app name or slug):
+```json
+{
+  "type": "open:resource",
+  "label": "Open My Connected Accounts",
+  "icon": "fa-plug-circle-bolt",
+  "resourceType": "App",
+  "resourceId": "My Connected Accounts"
+}
+```
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "Snapshot Agent"` when targeting a specific agent tab in My Agents):
+```json
+{
+  "type": "open:resource",
+  "label": "Open Governance in My Agents",
+  "icon": "fa-shield-halved",
+  "resourceType": "NavItem",
+  "entityName": "My Agents",
+  "resourceId": "Agents",
+  "parameters": { "agent": "Snapshot Agent", "tab": "governance" }
+}
+```
+- **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.
+- **In-app vs. external links**: Always use `open:resource` (`App` or `NavItem`) for MemberJunction Explorer apps and pages so navigation switches smoothly inside Explorer. Reserve `open:url` (full `https://...` URL) for external websites only — never invent unverified command types.
+
 ### `client:capture-data-snapshot` — request a Data Snapshot of the user's current view of an artifact
 
 For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
@@ -593,8 +699,8 @@ Pair this with `nextStep: 'Chat'` and a short `message` explaining why the snaps
 - Must adhere to [LoopAgentResponse](#response-format)
 - Use `responseForm` when you need user input (replaces old suggestedResponses pattern)
 - Use record-link tokens in `message` instead of raw primary keys
-- `open:resource` buttons need `entityName` plus `resourceId` or `keys`
-- Use `actionableCommands` to provide navigation buttons after completing work
+- `open:resource` buttons use `resourceType: "Record"` (with `entityName` plus `resourceId` or `keys`) for records, or `resourceType: "App"` / `"NavItem"` for Explorer apps and pages — always emit one whenever directing the user to an MJ app or page
+- Use `actionableCommands` to provide 1-click navigation or handler buttons (including parsing any action-returned `ActionableCommandJSON`)
 - Use `automaticCommands` to refresh data or show notifications
 
 
@@ -602,9 +708,10 @@ Pair this with `nextStep: 'Chat'` and a short `message` explaining why the snaps
 
 You have a private scratchpad for internal working memory. Use it to organize your thoughts and track work items. The scratchpad is **never shared** with parent or sub-agents — it's purely for your own use.
 
-**Two sections:**
+**Three sections:**
 - **`notes`**: Free-form text for reasoning, intermediate conclusions, reminders for future turns
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
+- **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `ForEach`, `While`, and `Decisions` without polluting `payload`
 
 **Example:**
 ```json
@@ -619,6 +726,11 @@ You have a private scratchpad for internal working memory. Use it to organize yo
         { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
         { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
       ]
+    },
+    "data": {
+      "set": {
+        "channelIds": ["ch-1", "ch-2"]
+      }
     }
   },
   "nextStep": { "type": "Actions", "actions": [{ "name": "Query Sales DB", "params": {} }] }
@@ -627,7 +739,7 @@ You have a private scratchpad for internal working memory. Use it to organize yo
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`
 **Task IDs:** Use simple sequential IDs (`t1`, `t2`, `t3`).
-**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Task notes should be succinct. Everything here costs tokens on every subsequent turn.
+**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Large working `data` values stay in memory while prompts show a compact summary. Everything here costs tokens on every subsequent turn.
 
 
 
@@ -668,7 +780,7 @@ All artifacts created during this conversation are listed in **Available Artifac
    ```
 
 3. **Suppress artifact creation (`behavior: "suppress"`)** when:
-   - You are updating internal working state in `payloadChangeRequest` that should NOT be saved or shown as a user artifact on this turn.
+   - You must update an explicit parent-contract `payload` key that should NOT be saved or shown as a user artifact on this turn. (For ordinary internal working state like IDs, channel lists, or temporary arrays, store it in `scratchpad.data` instead of `payloadChangeRequest`.)
 
 4. **Combine or compare multiple artifacts from the conversation**:
    - When the user asks to combine, compare, or merge content from multiple artifacts in **Available Artifacts**, use `artifactToolCalls` (`get_full`) to inspect them (or pass their details to a sub-agent) and emit either a new combined artifact (`behavior: "create-new"`) or a new version of the target artifact (`behavior: "version-source"`).
@@ -681,7 +793,7 @@ You can ask typed decision questions evaluated inline on the same turn at zero t
 
 **When to use:**
 - Small, known answer spaces: classification, categorization, relevance scoring, triage routing, filtering, or threshold decisions.
-- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload`.
+- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload` or `scratchpad.<key>` (and reading `state` from `payload.*` or `scratchpad.*`).
 
 **When NOT to use:**
 - Writing text or code, multi-step math, date calculations, or open-ended reasoning. Use actions, sub-agents, or inline tools for those.
@@ -767,19 +879,20 @@ You have 1 sub-agents. Delegate appropriately.
 Execute one at a time. Their completion ≠ your task completion.
 [[SUB-AGENTS]]
 ## Actions (2 available)
-Actions are **server-side tools**, declared to you as native tools on this request rather than described here. Call them directly through the tool-calling interface — never describe an action inside the JSON envelope, and never invent a `type: "Actions"` step; that step type does not exist in this mode.
+Actions are **server-side tools**, declared to you as native tools on this request rather than described here. Call them directly through the tool-calling interface — never describe a single action turn inside the JSON envelope, and never invent a `type: "Actions"` step; that step type does not exist in this mode.
 
 - **Calling a tool continues the loop.** The framework runs the action, returns its result to you, and you decide again. You do not need to say anything alongside the call.
-- **When you are not calling a tool, reply with the JSON envelope** for everything else — completing the task, chatting, dispatching a sub-agent, retrying.
+- **When you are not calling a tool, reply with the JSON envelope** for everything else — completing the task, chatting, dispatching a sub-agent, running a `ForEach`/`While` loop, executing a `Pipeline`, submitting a `Tasks` graph, or retrying. Never combine a native tool call with a JSON envelope on the same turn; inside `ForEach`, `While`, `Pipeline`, or `Tasks`, Actions and sub-agents may be named by either their canonical MemberJunction name or their declared native tool name.
 - Call several tools in one turn when they are independent.
 
-**A tool call asks for another turn — so do not make one when you do not need another turn.** These three situations end or redirect the turn, and each is answered with the envelope and never with a tool call:
+**A tool call asks for another turn — so do not make one when you want an envelope step or completion.** Each of these situations is answered with **only** the JSON envelope and never with a native tool call:
 
 | when | answer with |
 |---|---|
 | You already hold what was asked for, and are reporting or summarising it | `taskComplete: true` |
 | The work belongs to one of the sub-agents listed above | `nextStep.type: 'Sub-Agent'` |
 | You need something only the user can give you | `nextStep.type: 'Chat'` |
+| You are iterating over a collection or condition (`ForEach` / `While`), chaining a linear server-side dataflow (`Pipeline`), or submitting a durable DAG (`Tasks`) | `nextStep.type: 'ForEach'` / `'While'` / `'Pipeline'` / `'Tasks'` |
 
 Every tool stays available on your next turn. Reaching for a plausible-looking one after the task is already answered spends an iteration and throws your answer away.
 ## Skills (1 available)
@@ -798,6 +911,7 @@ Skills are **capability bundles** — activating one appends its full instructio
   }
 }
 ```
+
 ## Plan Mode — REQUIRED before you may act
 Plan mode is active for this request. **Before using `type: "Actions"` or `type: "Sub-Agent"`, you MUST first present your plan** via `type: "Plan"` with the `plan` field containing your proposed approach. This pauses the run and shows the human a formatted, editable card: they can approve it as-is, edit it, or reject it with feedback.
 
@@ -823,6 +937,7 @@ Plan mode is active for this request. **Before using `type: "Actions"` or `type:
   }
 }
 ```
+
 
 
 ## Client Tools (browser-side)
@@ -853,9 +968,16 @@ Client tools run **in the user's browser** and interact with the user and their 
 
 
 ## Artifact Tools
-All artifacts created across this conversation are listed in **Available Artifacts** below. Explore, inspect, or combine any of them using `artifactToolCalls` in your response.
-Each call specifies an artifact ID (A, B, C, etc.), a tool name, and input parameters.
+You can create, open, inspect, and edit collaborative artifacts (Markdown Documents, Slide Presentations, and Excel Spreadsheets) at any time — even when no artifact was attached at the start of the turn — using workspace tools (`create_artifact`, `open_artifact`, `list_workspace_artifacts`) alongside per-artifact tools.
+When working with live Spreadsheet tables (`upsert_live_table` or `=MJ.QUERY` formulas), the server materializes `headers`, `rowCount`, and `boundingRange` (`dataRange`) immediately on return so you can add Excel formulas (`=SUM(...)`, `=AVERAGE(...)`) and charts (`upsert_chart`) in the very next step.
+
+Any currently open artifacts are listed in **Available Artifacts** below. Create, open, inspect, or edit them using `artifactToolCalls` in your response.
+Each call specifies an artifact ID (A, B, C, etc., or `'workspace'` for workspace tools), a tool name, and input parameters.
 Multiple calls can be batched in one response. When emitting a payload update, use `artifactDirective` (`behavior: "create-new"` for a brand-new artifact/topic, or `behavior: "version-source"` with `targetArtifactId` set to the artifact's alpha ID or `artifactId` UUID when refining an existing artifact).
+
+**Critical constraints:**
+- **NEVER** put artifact or workspace tool names (`create_artifact`, `open_artifact`, `get_blocks`, `insert_block_after`, `replace_block`, etc.) in `nextStep.actions` — they are NOT Action entities. Always call them via `artifactToolCalls`.
+- **Do NOT** emit `open:resource` `actionableCommands` for conversation artifacts you created or updated via artifact tools — inline artifact cards are attached automatically and auto-open in the side viewer.
 
 **How results reach you:** the result of each tool call is delivered as a regular
 conversation message on your next turn (header `Artifact tool result:` /
@@ -912,54 +1034,51 @@ Memory Manager.
 
 ## Durable Task Graphs (`nextStep.type = 'Tasks'`)
 
-You can hand off a dependency-ordered set of tasks to run **outside this conversation turn**.
+You can hand off a dependency-ordered DAG of tasks — including actions, sub-agents, loops, structured LLM decisions, and human approvals — to run **outside this conversation turn**.
 
-**The distinction from `subAgents[]` is durability, not parallelism.** Both fan out. But
-`subAgents[]` is *ephemeral*: it blocks this run, and if the run ends — the user reloads, the
-server restarts — the work is gone. A task graph is *durable*: it becomes real Task rows that a
-server-side dispatcher owns, visible in the Tasks UI, resumable after a restart, and able to wait
-on a human.
+### Choosing the Right Execution Primitive
 
-**Reach for `Tasks` when** the work is long-running, has real dependencies between steps, should
-survive the user closing the tab, or needs a person to approve or complete a step.
+Pick the lightest primitive that fits the shape of the work so you do not spend unnecessary LLM turns:
+1. **Direct Action / Tool Call** — 1–N independent actions whose outputs you need to inspect immediately.
+2. **`Pipeline` (`nextStep.type = 'Pipeline'`)** — a fast, in-turn linear server-side dataflow (`fetch → filter/map/sort/project/aggregate`) where intermediate stage outputs do not need to enter your context window.
+3. **In-Turn `ForEach` / `While`** — batch iteration over a collection or condition (`action`, multi-step `steps[]`, or `subAgent`) when the entire loop finishes quickly and you want the results in this same run.
+4. **Durable `Tasks` (`nextStep.type = 'Tasks'`)** — a multi-step DAG with conditional branches, loops, sub-agents, long-running jobs, or human checkpoints that should persist as real `MJ: Tasks` rows, survive browser reloads or server restarts, and optionally put your run to sleep (`continuation: 'reinvoke'`) until the graph settles.
 
-**Stay with `subAgents[]` when** you need the results *in this turn* to keep reasoning. Submitting a
-graph ends your turn — you cannot read its output before replying.
+**Stay with in-turn `subAgents[]` / `ForEach` / `Pipeline` when** you need the results *before* ending your current turn. Submitting a durable `Tasks` graph ends your current turn immediately.
 
-### How to write one
+### Node Kinds & Configurations
 
-- Give every task a `tempId` unique within the graph. Express dependencies with `dependsOn`, using
-  those `tempId`s — you cannot know real IDs at authoring time.
-- The graph must be **acyclic**. A cycle can never execute, because nothing would ever become
-  eligible to start, so it is rejected outright.
-- Every task declares a `kind` and a matching `configuration`:
-  - `kind: 'Agent'` → `configuration: { agentName }` — must match an existing agent's exact name (verified from your preloaded sub-agents or `Find Candidate Agents`; never guess or invent an agent name)
-  - `kind: 'Action'` → `configuration: { actionName }` — must name a real action
-  - `kind: 'Human'` → `configuration: {}` — a step a person completes
-  - `kind: 'Prompt'` → `configuration: { promptName }`
-  The pairing is the whole assignment; there is no separate flag to set.
-- An edge can be conditional: `dependsOn: [{ tempId: 'analyze', condition: 'output.severity === "high"' }]`
-  runs the step only when the expression holds against the upstream task's output (`output.<field>`, `status`, `succeeded`, `failed`, `errorMessage`). Use it for "only if" work rather than inventing a branching step. Note: `Query Builder` returns `{ query, rows, columns, metadata: { rowCount, executionTimeMs, sql } }`, so row-count conditions on a `Query Builder` step must use `output.metadata.rowCount > 0` (or `output.rows.length > 0`), never `output.resultCount` or `output.rowCount`.
-- Put structured inputs in `inputPayload`. Describe intent in `description` — that is what the
-  assigned agent reads.
-- Maximum 50 tasks per graph.
+Give every task a unique `tempId` (maximum 50 tasks, strictly **acyclic**) and wire prerequisites in `dependsOn` by `tempId`. Every task pairs `kind` with its `configuration`:
 
-### What happens after you submit
+- **`kind: 'Action'`** → `configuration: { actionName, inputMapping?, outputMapping? }`
+  - `actionName` must name an active Action (canonical MJ name or declared native tool name).
+  - `inputMapping` (JSON object string) wires upstream payload fields into action params (e.g. `"{\"Expression\": \"payload.formula\", \"Precision\": \"static:2\"}"`). Static inputs can also live in `inputPayload`.
+  - `outputMapping` (JSON object string) maps action output params onto the graph's shared payload so downstream nodes and edge conditions can read them (e.g. `"{\"Result\": \"subtotal\"}"` or `"{\"Result\": \"results[]\"}"` to append).
+  - For pure sandboxed JavaScript data reshaping between steps (filtering, grouping, math, string assembly), use `actionName: "Execute Code"` with `Language: "JavaScript"` when available.
+- **`kind: 'Agent'`** → `configuration: { agentName, message?, templateParameters? }` — `agentName` must match an existing runnable agent (from your preloaded sub-agents or `Find Candidate Agents`; never guess). Put task instructions in `description` (and/or `message`).
+- **`kind: 'ForEach'`** → `configuration: ForEachOperation` — durable collection loop (`collectionPath` in shared payload or `"static:[...]"` literal JSON array, `itemVariable`, `executionMode: 'sequential' | 'parallel'`, and one body arm: single `action`, multi-step `steps: [{ id, name, params, condition?, outputMapping? }]` chaining `{{steps.<id>.<Field>}}`, `subAgent`, or `prompt`).
+- **`kind: 'While'`** → `configuration: WhileOperation` — durable conditional/polling loop (`condition`, `itemVariable`, `maxIterations`, `delayBetweenIterationsMs`, and one body arm: `action`, multi-step `steps[]`, `subAgent`, or `prompt`).
+- **`kind: 'Decision'`** → `configuration: { promptName?, state?, questions }` — evaluates 1+ typed `Choice`, `Likelihood`, or `Score` questions in a single structured decision call (no prose). Downstream edges route synchronously via `decisions.<tempId>.<questionKey>.value` (for `Choice`/`Score`) or `decisions.<tempId>.<questionKey>.probability` (for `Likelihood`). Note: when a `Choice` fork routes on `decisions.<tempId>.<questionKey>.value`, cover every declared option (or use an `exclusiveGroup` fallback edge).
+- **`kind: 'Prompt'`** → `configuration: { promptName, templateParameters? }` — executes a stored `MJ: AI Prompts` row.
+- **`kind: 'Human'`** → `configuration: { assignToUserID?, instructions?, expiresInHours? }` — parks on a person for approval or manual input without consuming compute while waiting.
 
-Your turn ends. You do **not** wait, and you must not claim the work is finished — say it has
-*started*. When the graph completes, `continuation` decides what happens:
+### Branching, Exclusive Forks & Failure Edges
 
-- `'message'` (default) — the results are posted into the conversation.
-- `'reinvoke'` — you get a fresh turn with the outcome, so you can synthesize a final answer.
-- `'none'` — nothing further happens.
+- **Conditional edges**: `dependsOn: [{ tempId: 'analyze', condition: 'output.severity === "high"' }]` runs only when the condition holds (`output.<field>`, `payload.<field>`, `decisions.<node>.<q>.*`, `status`, `succeeded`, `failed`, `errorMessage`). Note: `Query Builder` returns `{ query, rows, columns, metadata: { rowCount, executionTimeMs, sql } }`, so row-count checks must use `output.metadata.rowCount > 0` (or `output.rows.length > 0`).
+- **Exclusive XOR forks (`exclusiveGroup` + `priority`)**: When multiple tasks depend on the same upstream `tempId` and share an `exclusiveGroup` string (e.g. `{ tempId: 'triage', exclusiveGroup: 'route', priority: 10, condition: 'output.score >= 80' }` and `{ tempId: 'triage', exclusiveGroup: 'route', priority: 0 }`), the highest-priority satisfied edge wins and losing branches are automatically marked `Skipped`.
+- **Failure recovery paths (`failureSemantics: 'edges'`)**: Default `'block'` halts dependents when an upstream task fails. Set top-level `failureSemantics: 'edges'` when you draw explicit recovery edges (`condition: 'failed'` or `condition: '!succeeded'`) alongside normal `condition: 'succeeded'` edges.
 
-A one-task `Agent` graph with no dependencies is automatically run in-line instead and returns the
-outcome to you on the next step of your current run, since a graph of one needs no dispatcher.
-Omit `continuation` and `durable` on one-task delegations so they run in-line; set `durable: true`
-only if you specifically want a durable background Task row.
 
-If your graph is malformed you will get every problem back at once — fix them all and re-emit the
-**complete** graph, not a patch.
+### What Happens After You Submit (Sleep & Wake)
+
+Your current turn ends immediately — never claim background work is already finished; say it has *started* (or is running). When the graph settles, `continuation` controls wakeup:
+- `'message'` (default) — posts the completed outcome directly into the conversation.
+- `'reinvoke'` — **sleep/wake**: your run goes to sleep at zero token/compute cost while the dispatcher executes the graph, and automatically wakes you on a fresh turn with the graph's outputs so you can inspect results, continue reasoning, or synthesize a final answer.
+- `'none'` — finishes silently with no follow-up turn.
+
+A one-task `Agent` graph with no dependencies automatically folds into an in-line sub-agent call and returns on your next step (omit `continuation` and `durable` for one-task delegations unless you explicitly want a background `MJ: Tasks` row via `durable: true`).
+
+If your graph fails validation you will receive every problem at once — fix all of them and re-emit the **complete** task graph spec, never a partial patch.
 
 
 

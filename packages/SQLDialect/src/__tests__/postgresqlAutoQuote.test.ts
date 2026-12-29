@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     AutoQuotePostgreSQLIdentifiers,
+    AutoQuoteLeavesWordBare,
     PostgreSQLQuotingKeywords,
     PostgreSQLStructuralKeywords,
 } from '../postgresqlAutoQuote.js';
@@ -114,6 +115,11 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
         });
 
+        it('leaves SET local lock_timeout bare without adding LOCAL to keyword denylist', () => {
+            const sql = "SET local lock_timeout = '30000ms'";
+            expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
+        });
+
         it('leaves SAVEPOINT / RELEASE / DEFERRED bare (was codegen-only)', () => {
             expect(AutoQuotePostgreSQLIdentifiers('SAVEPOINT sp1')).toBe('SAVEPOINT sp1');
             expect(AutoQuotePostgreSQLIdentifiers('RELEASE SAVEPOINT sp1')).toBe('RELEASE SAVEPOINT sp1');
@@ -178,6 +184,7 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
                 'SELECT * FROM t WHERE a ISNULL OR b NOTNULL',
                 'SELECT * FROM a NATURAL JOIN b',
                 'SELECT * FROM t FOR UPDATE NOWAIT',
+                'SELECT * FROM t FOR SHARE',
             ];
             for (const sql of cases) {
                 expect(AutoQuotePostgreSQLIdentifiers(sql), sql).toBe(sql);
@@ -211,8 +218,74 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
 
         it('still quotes the mixed-case column spelling of the newly added words', () => {
             // Same contract as the niladic functions: adding a keyword never costs a column.
-            for (const col of ['Within', 'Character', 'Escape', 'Natural', 'Stored', 'Exclude', 'Binary']) {
+            for (const col of ['Within', 'Character', 'Escape', 'Natural', 'Stored', 'Exclude', 'Binary', 'Share']) {
                 expect(AutoQuotePostgreSQLIdentifiers(`SELECT ${col} FROM t`)).toContain(`"${col}"`);
+            }
+        });
+
+        it('leaves INFORMATION_SCHEMA.ROUTINES columns bare while preserving alias and identifier quoting (#6947)', () => {
+            // Exact query from ManageMetadataBase.seedLegacyHierarchyConfiguration
+            const routinesQuery =
+                'SELECT ROUTINE_SCHEMA AS "RoutineSchema", ROUTINE_NAME AS "RoutineName"\n' +
+                'FROM INFORMATION_SCHEMA.ROUTINES\n' +
+                "WHERE ROUTINE_TYPE = 'FUNCTION' AND LOWER(ROUTINE_NAME) LIKE '%root%id'";
+            expect(AutoQuotePostgreSQLIdentifiers(routinesQuery)).toBe(routinesQuery);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(routinesQuery))).toBe(routinesQuery);
+
+            // Unquoted PascalCase aliases and user identifiers in the same query still get quoted.
+            expect(
+                AutoQuotePostgreSQLIdentifiers(
+                    'SELECT ROUTINE_SCHEMA AS RoutineSchema, ROUTINE_NAME AS RoutineName ' +
+                    "FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND RoutineName = 'x'"
+                )
+            ).toBe(
+                'SELECT ROUTINE_SCHEMA AS "RoutineSchema", ROUTINE_NAME AS "RoutineName" ' +
+                "FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'FUNCTION' AND \"RoutineName\" = 'x'"
+            );
+
+            // Dot-qualified ALL-CAPS catalog columns stay bare while mixed-case user columns quote.
+            expect(
+                AutoQuotePostgreSQLIdentifiers('SELECT r.ROUTINE_SCHEMA, r.RoutineSchema FROM INFORMATION_SCHEMA.ROUTINES r')
+            ).toBe(
+                'SELECT r.ROUTINE_SCHEMA, r."RoutineSchema" FROM INFORMATION_SCHEMA.ROUTINES r'
+            );
+
+            // Mixed-case column names matching the INFORMATION_SCHEMA.ROUTINES words still quote.
+            for (const col of ['Routine_Schema', 'Routine_Name', 'Routine_Type']) {
+                expect(AutoQuotePostgreSQLIdentifiers(`SELECT ${col} FROM t`)).toBe(`SELECT "${col}" FROM t`);
+            }
+        });
+
+        it('leaves INFORMATION_SCHEMA.PARAMETERS and its columns bare while preserving alias and identifier quoting', () => {
+            // Exact query from ManageMetadataBase.pruneSupportsProtectedFieldNames
+            const parametersQuery =
+                'SELECT PARAMETER_NAME FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                "WHERE SPECIFIC_SCHEMA = '__mj' " +
+                "AND SPECIFIC_NAME LIKE 'spDeleteUnneededEntityFields%' AND PARAMETER_MODE = 'IN'";
+            expect(AutoQuotePostgreSQLIdentifiers(parametersQuery)).toBe(parametersQuery);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(parametersQuery))).toBe(parametersQuery);
+
+            // Unquoted PascalCase aliases and user identifiers in the same query still get quoted.
+            expect(
+                AutoQuotePostgreSQLIdentifiers(
+                    'SELECT PARAMETER_NAME AS ParameterName FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                    "WHERE SPECIFIC_SCHEMA = '__mj' AND SPECIFIC_NAME LIKE 'sp%' AND PARAMETER_MODE = 'IN' AND ParameterName = 'x'"
+                )
+            ).toBe(
+                'SELECT PARAMETER_NAME AS "ParameterName" FROM INFORMATION_SCHEMA.PARAMETERS ' +
+                "WHERE SPECIFIC_SCHEMA = '__mj' AND SPECIFIC_NAME LIKE 'sp%' AND PARAMETER_MODE = 'IN' AND \"ParameterName\" = 'x'"
+            );
+
+            // Dot-qualified ALL-CAPS catalog columns stay bare while mixed-case user columns quote.
+            expect(
+                AutoQuotePostgreSQLIdentifiers('SELECT p.PARAMETER_NAME, p.Parameters FROM INFORMATION_SCHEMA.PARAMETERS p')
+            ).toBe(
+                'SELECT p.PARAMETER_NAME, p."Parameters" FROM INFORMATION_SCHEMA.PARAMETERS p'
+            );
+
+            // Mixed-case column names matching the INFORMATION_SCHEMA.PARAMETERS words still quote.
+            for (const col of ['Parameters', 'Parameter_Name', 'Parameter_Mode', 'Specific_Schema', 'Specific_Name']) {
+                expect(AutoQuotePostgreSQLIdentifiers(`SELECT ${col} FROM t`)).toBe(`SELECT "${col}" FROM t`);
             }
         });
 
@@ -222,7 +295,7 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             // block at the end of PostgreSQLQuotingKeywords. `USER` is excluded for the same reason
             // and is the sharpest case: unquoted it silently resolves to the session user rather
             // than failing loudly.
-            for (const word of ['USER', 'LEVEL', 'MODE', 'OPTION', 'SHARE', 'START', 'CACHE', 'POLICY']) {
+            for (const word of ['USER', 'LEVEL', 'MODE', 'OPTION', 'START', 'CACHE', 'POLICY']) {
                 expect(
                     AutoQuotePostgreSQLIdentifiers(`SELECT ${word} FROM t`),
                     `${word} must stay quoted — it is a legal bare column name in PostgreSQL`
@@ -492,5 +565,22 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             const nonUpper = [...PostgreSQLQuotingKeywords].filter((k) => k !== k.toUpperCase());
             expect(nonUpper).toEqual([]);
         });
+    });
+});
+
+describe('AutoQuoteLeavesWordBare', () => {
+    const bare = (sql: string, word: string): boolean => {
+        const start = sql.indexOf(word);
+        return AutoQuoteLeavesWordBare(sql, start, start + word.length);
+    };
+
+    it('agrees with AutoQuotePostgreSQLIdentifiers on which words it quotes', () => {
+        expect(bare('Salary > 1', 'Salary')).toBe(false);
+        expect(bare('SALRY > 1', 'SALRY')).toBe(false);
+        expect(bare('e.sAlary > 1', 'sAlary')).toBe(false);
+        expect(bare('salary > 1', 'salary')).toBe(true);
+        expect(bare('sAlary > 1', 'sAlary')).toBe(true);
+        expect(bare('x IS NULL', 'NULL')).toBe(true);
+        expect(bare('Coalesce(x, 1)', 'Coalesce')).toBe(true);
     });
 });

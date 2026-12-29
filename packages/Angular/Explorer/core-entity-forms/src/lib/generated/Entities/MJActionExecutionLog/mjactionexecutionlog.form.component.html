@@ -14,12 +14,12 @@
     <mj-collapsible-panel
         SectionKey="retentionAudit"
         SectionName="Retention & Audit"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="RetentionPeriod"
             Type="number"
             [EditMode]="EditMode"
@@ -32,7 +32,7 @@
     <mj-collapsible-panel
         SectionKey="associatedEntities"
         SectionName="Associated Entities"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -69,7 +69,7 @@
     <mj-collapsible-panel
         SectionKey="executionDetails"
         SectionName="Execution Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -136,7 +136,7 @@
     <mj-collapsible-panel
         SectionKey="targetRecord"
         SectionName="Target Record"
-        Icon="fa fa-crosshairs"
+        Icon="fa-solid fa-crosshairs"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -163,7 +163,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -195,7 +195,7 @@
     <mj-collapsible-panel
         SectionKey="mJProcessRunDetails"
         SectionName="Process Run Details"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-tasks"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -220,7 +220,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserRoutineRuns"
         SectionName="User Routine Runs"
-        Icon="fa fa-play-circle"
+        Icon="fa-solid fa-play-circle"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -235,6 +235,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJUserRoutineRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessages"
+        SectionName="Inbox Messages"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','ActionExecutionLogID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','ActionExecutionLogID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessages', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

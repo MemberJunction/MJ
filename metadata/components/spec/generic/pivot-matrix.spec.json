@@ -1,0 +1,82 @@
+{
+  "name": "PivotMatrix",
+  "title": "Pivot Matrix",
+  "description": "@file:../../descriptions/generic/pivot-matrix.md",
+  "type": "report",
+  "language": "tsx",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/pivot-matrix.md",
+  "technicalDesign": "@file:../../technical-design/generic/pivot-matrix.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "typeDefinitions": {
+    "PivotValueMetric": {
+      "description": "Metric aggregation descriptor for a pivot table cell",
+      "properties": {
+        "Field": {
+          "type": "string",
+          "required": true,
+          "description": "Entity field name or * for count"
+        },
+        "Op": {
+          "type": "string",
+          "required": true,
+          "allowedValues": ["sum", "avg", "count", "count_distinct", "min", "max"],
+          "description": "Aggregation operator"
+        },
+        "Label": {
+          "type": "string",
+          "required": false,
+          "description": "Optional display header label"
+        }
+      }
+    }
+  },
+  "properties": [
+    {
+      "name": "records",
+      "type": "Array<object>",
+      "description": "Input records to cross-tabulate",
+      "required": true
+    },
+    {
+      "name": "entityName",
+      "type": "string",
+      "description": "Entity name used for FLS field omission checks",
+      "required": false
+    },
+    {
+      "name": "rowFields",
+      "type": "Array<string>",
+      "description": "Row dimension field names",
+      "required": false
+    },
+    {
+      "name": "columnFields",
+      "type": "Array<string>",
+      "description": "Column dimension field names",
+      "required": false
+    },
+    {
+      "name": "values",
+      "type": "Array<PivotValueMetric>",
+      "description": "Value metrics aggregated in each pivot cell",
+      "required": false
+    },
+    {
+      "name": "blankLabel",
+      "type": "string",
+      "description": "Label used for null/blank dimension keys",
+      "required": false,
+      "defaultValue": "(Blank)"
+    }
+  ],
+  "events": [],
+  "dependencies": [],
+  "code": "@file:../../code/generic/pivot-matrix.tsx",
+  "exampleUsage": "<PivotMatrix records={deals} entityName=\"Deals\" rowFields={['Stage']} columnFields={['Region']} values={[{ Field: 'Amount', Op: 'sum', Label: 'Pipeline' }]} />"
+}

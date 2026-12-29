@@ -25,6 +25,23 @@ import { GraphQLDataProvider } from './graphQLDataProvider';
 /** Where an offer stands. */
 export type HandoffOfferStatus = 'Pending' | 'Accepted' | 'Declined' | 'Expired' | 'Cancelled';
 
+/**
+ * Structured, non-duplicative context attached to a handoff offer.
+ * Top-level `Summary` and `InteractionID` live on {@link HandoffOfferInfo} directly.
+ */
+export interface HandoffContext {
+  /** Why the AI escalated or initiated the handoff. */
+  EscalationTrigger?: string;
+  /** Whether the caller or session identity has been verified prior to handoff. */
+  Verified?: boolean;
+  /** Optional MJ Person/Contact record ID associated with the caller, if resolved. */
+  PersonID?: string;
+  /** Optional MJ Organization/Company record ID associated with the caller, if resolved. */
+  OrganizationID?: string;
+  /** Optional `MJ: Conversations` record ID associated with the room/call, if known. */
+  ConversationID?: string;
+}
+
 /** One conversation offered to the signed-in user. */
 export interface HandoffOfferInfo {
   OfferID: string;
@@ -44,6 +61,8 @@ export interface HandoffOfferInfo {
   ExpiresAt: string;
   /** The MJ interaction ID associated with this conversation/room, if known. */
   InteractionID?: string | null;
+  /** Optional structured handoff context, if supplied with the handoff request. */
+  Context?: HandoffContext;
 }
 
 /** One change to an offer, pushed live. */
@@ -79,6 +98,13 @@ const OFFER_FIELDS = `
   CreatedAt
   ExpiresAt
   InteractionID
+  Context {
+    EscalationTrigger
+    Verified
+    PersonID
+    OrganizationID
+    ConversationID
+  }
 `;
 
 export class GraphQLHandoffClient {
@@ -106,9 +132,10 @@ export class GraphQLHandoffClient {
       `;
       const result = await this._dataProvider.ExecuteGQL(query, {});
       const offers: HandoffOfferInfo[] | undefined = result?.MyHandoffOffers;
-      return offers ?? [];
-    } catch (error: unknown) {
-      LogError('GraphQLHandoffClient.GetMyOffers failed', undefined, error as Error);
+      return (offers ?? []).map((offer) => this.normalizeOffer(offer));
+    } catch (error) {
+      const e = error instanceof Error ? error : new Error(String(error));
+      LogError('GraphQLHandoffClient.GetMyOffers failed', undefined, e);
       return [];
     }
   }
@@ -138,9 +165,9 @@ export class GraphQLHandoffClient {
       if (!raw) {
         throw new Error('Invalid response from server');
       }
-      return raw;
-    } catch (error: unknown) {
-      const e = error as Error;
+      return raw.Offer ? { ...raw, Offer: this.normalizeOffer(raw.Offer) } : raw;
+    } catch (error) {
+      const e = error instanceof Error ? error : new Error(String(error));
       LogError('GraphQLHandoffClient.AcceptOffer failed', undefined, e);
       return { Success: false, ErrorMessage: e.message || 'Unknown error', RoomName: '' };
     }
@@ -167,8 +194,8 @@ export class GraphQLHandoffClient {
         throw new Error('Invalid response from server');
       }
       return raw;
-    } catch (error: unknown) {
-      const e = error as Error;
+    } catch (error) {
+      const e = error instanceof Error ? error : new Error(String(error));
       LogError('GraphQLHandoffClient.DeclineOffer failed', undefined, e);
       return { Success: false, ErrorMessage: e.message || 'Unknown error' };
     }
@@ -192,6 +219,34 @@ export class GraphQLHandoffClient {
     return this._dataProvider.Subscribe(subscription).pipe(
       map((data: { HandoffOfferChanges?: HandoffOfferChange } | undefined) => data?.HandoffOfferChanges),
       filter((change): change is HandoffOfferChange => change != null),
+      map((change) => ({ ...change, Offer: this.normalizeOffer(change.Offer) })),
     );
+  }
+
+  private normalizeOffer(offer: HandoffOfferInfo): HandoffOfferInfo {
+    if (offer.Context == null) {
+      if ('Context' in offer) {
+        const { Context: _omitted, ...rest } = offer;
+        return rest;
+      }
+      return offer;
+    }
+    const cleanContext: HandoffContext = {};
+    if (typeof offer.Context.EscalationTrigger === 'string') {
+      cleanContext.EscalationTrigger = offer.Context.EscalationTrigger;
+    }
+    if (typeof offer.Context.Verified === 'boolean') {
+      cleanContext.Verified = offer.Context.Verified;
+    }
+    if (typeof offer.Context.PersonID === 'string') {
+      cleanContext.PersonID = offer.Context.PersonID;
+    }
+    if (typeof offer.Context.OrganizationID === 'string') {
+      cleanContext.OrganizationID = offer.Context.OrganizationID;
+    }
+    if (typeof offer.Context.ConversationID === 'string') {
+      cleanContext.ConversationID = offer.Context.ConversationID;
+    }
+    return { ...offer, Context: cleanContext };
   }
 }

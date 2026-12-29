@@ -1,0 +1,514 @@
+<div class="comms-card">
+  <div class="comms-card-header">
+    <div>
+      <h3 class="comms-card-title">Compliance Regimes</h3>
+      <p class="comms-card-subtitle">Select a regime to toggle status or manage its rules and mapped jurisdictions.</p>
+    </div>
+    @if (SelectedRegime) {
+      <div class="comms-actions-row">
+        <button type="button" mjButton variant="outline" size="sm" (click)="OpenRegimeForm(SelectedRegime)">
+          Edit in Form
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          [disabled]="IsBusy(SelectedRegime.ID)"
+          (click)="ToggleRegimeStatus(SelectedRegime)"
+        >
+          {{ SelectedRegime.Status === 'Active' ? 'Disable' : 'Activate' }} {{ SelectedRegime.Name }}
+        </button>
+      </div>
+    }
+  </div>
+
+  <ag-grid-angular
+    [theme]="GridTheme"
+    [columnDefs]="RegimeCols"
+    [gridOptions]="GridOptions"
+    [rowData]="Metadata?.Regimes ?? []"
+    (rowClicked)="OnRegimeRowClicked($event)"
+  />
+  @if (ErrorMessage) {
+    <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
+  }
+  @if (StatusMessage) {
+    <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
+  }
+</div>
+
+@if (SelectedRegime) {
+  <div class="comms-card">
+    <div class="comms-card-header">
+      <div>
+        <h3 class="comms-card-title">Regime Rules — {{ SelectedRegime.Name }}</h3>
+        <p class="comms-card-subtitle">Rules evaluated when this regime applies ({{ SelectedRegimeRules.length }}).</p>
+      </div>
+    </div>
+
+    @if (SelectedRegimeRules.length > 0) {
+      <div class="comms-table-wrap">
+        <table class="comms-table">
+          <thead>
+            <tr>
+              <th>Rule Type</th>
+              <th>Message Class</th>
+              <th>Channel</th>
+              <th>Status</th>
+              <th>Parameters / Notes</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (rule of SelectedRegimeRules; track rule.ID) {
+              <tr>
+                <td class="comms-cell-primary">{{ ResolveRuleTypeName(rule) }}</td>
+                <td>{{ rule.MessageClass || 'All Classes' }}</td>
+                <td>{{ ResolveChannelName(rule) }}</td>
+                <td>
+                  <span
+                    class="comms-pill"
+                    [class.comms-pill--active]="rule.Status === 'Active'"
+                    [class.comms-pill--disabled]="rule.Status !== 'Active'"
+                  >
+                    {{ rule.Status }}
+                  </span>
+                </td>
+                <td>
+                  @if (rule.Parameters) {
+                    <div class="comms-cell-mono">{{ rule.Parameters }}</div>
+                  }
+                  @if (rule.Notes) {
+                    <div class="comms-cell-secondary">{{ rule.Notes }}</div>
+                  }
+                  @if (!rule.Parameters && !rule.Notes) {
+                    <span class="comms-cell-secondary">—</span>
+                  }
+                </td>
+                <td>
+                  <div class="comms-actions-row">
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsBusy(rule.ID)"
+                      (click)="ToggleRuleStatus(rule)"
+                    >
+                      {{ rule.Status === 'Active' ? 'Disable' : 'Activate' }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <p class="comms-card-subtitle">No rules configured for {{ SelectedRegime.Name }} yet.</p>
+    }
+
+    <div class="comms-inline-section">
+      <h4 class="comms-card-title" style="margin-bottom: 0.75rem;">Add Rule</h4>
+      <div class="comms-form-grid">
+        <label class="comms-field">
+          <span>Rule Type</span>
+          <select class="mj-input" [(ngModel)]="NewRuleTypeId">
+            <option value="">Select rule type…</option>
+            @for (rt of Metadata?.RuleTypes ?? []; track rt.ID) {
+              <option [value]="rt.ID">{{ rt.Name }}</option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Message Class</span>
+          <select class="mj-input" [(ngModel)]="NewRuleMessageClass">
+            <option value="">All Classes</option>
+            <option value="Marketing">Marketing</option>
+            <option value="Operational">Operational</option>
+            <option value="Transactional">Transactional</option>
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Channel</span>
+          <select class="mj-input" [(ngModel)]="NewRuleBaseMessageTypeId">
+            <option value="">All Channels</option>
+            @for (ch of Metadata?.BaseMessageTypes ?? []; track ch.ID) {
+              <option [value]="ch.ID">{{ ch.Type }}</option>
+            }
+          </select>
+        </label>
+        <label class="comms-field">
+          <span>Notes (optional)</span>
+          <input class="mj-input" type="text" [(ngModel)]="NewRuleNotes" placeholder="Legal citation or reviewer notes" />
+        </label>
+        <div class="comms-field">
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            [disabled]="IsSavingRule || !NewRuleTypeId"
+            (click)="AddRegimeRule()"
+          >
+            <i class="fa-solid fa-plus"></i>
+            {{ IsSavingRule ? 'Adding…' : 'Add Rule' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="comms-card">
+    <div class="comms-card-header">
+      <div>
+        <h3 class="comms-card-title">Regime Jurisdictions — {{ SelectedRegime.Name }}</h3>
+        <p class="comms-card-subtitle">Jurisdictions where this regime applies ({{ SelectedRegimeJurisdictions.length }}).</p>
+      </div>
+    </div>
+
+    @if (SelectedRegimeJurisdictions.length > 0) {
+      <div class="comms-table-wrap">
+        <table class="comms-table">
+          <thead>
+            <tr>
+              <th>Jurisdiction</th>
+              <th>Code</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (mapping of SelectedRegimeJurisdictions; track mapping.ID) {
+              <tr>
+                <td class="comms-cell-primary">{{ ResolveJurisdictionName(mapping) }}</td>
+                <td><span class="comms-pill">{{ ResolveJurisdictionCode(mapping) }}</span></td>
+                <td>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="danger"
+                    size="sm"
+                    [disabled]="IsBusy(mapping.ID)"
+                    (click)="RemoveRegimeJurisdiction(mapping)"
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <p class="comms-card-subtitle">No jurisdictions mapped to {{ SelectedRegime.Name }} yet.</p>
+    }
+
+    <div class="comms-inline-section">
+      <div class="comms-actions-row">
+        <select
+          class="mj-input"
+          style="max-width: 320px;"
+          [(ngModel)]="NewJurisdictionId"
+          aria-label="Add jurisdiction to regime"
+        >
+          <option value="">Select jurisdiction to add…</option>
+          @for (j of AvailableJurisdictions; track j.ID) {
+            <option [value]="j.ID">{{ j.Name }}{{ j.Code ? ' (' + j.Code + ')' : '' }}</option>
+          }
+        </select>
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsSavingJurisdiction || !NewJurisdictionId"
+          (click)="AddRegimeJurisdiction()"
+        >
+          <i class="fa-solid fa-plus"></i>
+          {{ IsSavingJurisdiction ? 'Adding…' : 'Add Jurisdiction' }}
+        </button>
+      </div>
+    </div>
+  </div>
+}
+
+<!-- Hybrid Jurisdictions & Hierarchy Manager -->
+<div class="comms-card">
+  <div class="comms-card-header">
+    <div>
+      <h3 class="comms-card-title">Jurisdictions &amp; Hierarchy ({{ Metadata?.Jurisdictions?.length ?? 0 }})</h3>
+      <p class="comms-card-subtitle">
+        Manage regional groupings, inspect transitive compliance regime rollups, and open standard forms for record edits.
+      </p>
+    </div>
+    <div class="comms-actions-row">
+      <input
+        class="mj-input"
+        style="width: 220px;"
+        type="text"
+        [(ngModel)]="JurisdictionSearchText"
+        placeholder="Search code or name…"
+        aria-label="Search jurisdictions"
+      />
+      <button type="button" mjButton variant="primary" size="sm" (click)="CreateNewJurisdiction()">
+        <i class="fa-solid fa-plus"></i> New Jurisdiction
+      </button>
+    </div>
+  </div>
+
+  <div class="comms-split-pane">
+    <!-- Left pane: interactive hierarchy tree -->
+    <div class="comms-hierarchy-pane">
+      @for (node of FilteredJurisdictionTree; track node.Jurisdiction.ID + '-' + node.Depth) {
+        <div
+          class="comms-tree-row"
+          [class.selected]="IsJurisdictionSelected(node.Jurisdiction)"
+          [style.padding-left.px]="10 + node.Depth * 18"
+          (click)="SelectJurisdiction(node.Jurisdiction)"
+        >
+          <span>
+            <i class="fa-solid fa-earth-americas"></i>
+            {{ node.Jurisdiction.Name }}
+          </span>
+          <span class="comms-tree-meta">
+            @if (GetDirectRegimeCount(node.Jurisdiction.ID) > 0) {
+              <span class="comms-pill comms-pill--info">
+                {{ GetDirectRegimeCount(node.Jurisdiction.ID) }}
+                {{ GetDirectRegimeCount(node.Jurisdiction.ID) === 1 ? 'regime' : 'regimes' }}
+              </span>
+            }
+            <span class="comms-pill">{{ node.Jurisdiction.Code || node.Jurisdiction.Type || 'Region' }}</span>
+          </span>
+        </div>
+      }
+      @if (FilteredJurisdictionTree.length === 0) {
+        <mj-empty-state Variant="no-results" Size="compact" Title="No jurisdictions match your search." />
+      }
+    </div>
+
+    <!-- Right pane: hybrid inspector (vanilla form escape hatch + membership CRUD + rollup) -->
+    <div class="comms-inspector-pane">
+      @if (SelectedJurisdiction) {
+        <div class="comms-card-header" style="margin-bottom: 0.875rem;">
+          <div>
+            <h4 class="comms-card-title">
+              {{ SelectedJurisdiction.Name }}
+              @if (SelectedJurisdiction.Code) {
+                <span class="comms-pill" style="margin-left: 0.375rem;">{{ SelectedJurisdiction.Code }}</span>
+              }
+            </h4>
+            <p class="comms-card-subtitle">
+              Type: {{ SelectedJurisdiction.Type }} ·
+              <span
+                class="comms-pill"
+                [class.comms-pill--active]="SelectedJurisdiction.Status === 'Active'"
+                [class.comms-pill--disabled]="SelectedJurisdiction.Status !== 'Active'"
+              >
+                {{ SelectedJurisdiction.Status }}
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            (click)="OpenJurisdictionForm(SelectedJurisdiction)"
+          >
+            <i class="fa-solid fa-pen-to-square"></i> Edit in Form
+          </button>
+        </div>
+
+        @if (SelectedJurisdiction.Description) {
+          <p class="comms-card-subtitle" style="margin-bottom: 0.875rem;">
+            {{ SelectedJurisdiction.Description }}
+          </p>
+        }
+
+        <!-- Belongs To (Parent Groups) -->
+        <div class="comms-subpanel">
+          <div class="comms-subpanel-header">
+            <h5 class="comms-section-label">Belongs To (Parent Groups)</h5>
+          </div>
+          @if (SelectedParentMemberships.length > 0) {
+            <div class="comms-chip-list">
+              @for (edge of SelectedParentMemberships; track edge.ID) {
+                <span class="comms-chip">
+                  <span>{{ FormatJurisdictionLabel(edge.GroupJurisdictionID) }}</span>
+                  <button
+                    type="button"
+                    class="comms-chip-remove"
+                    [disabled]="IsBusy(edge.ID)"
+                    (click)="RemoveJurisdictionMembership(edge)"
+                    aria-label="Remove parent group"
+                    title="Remove from parent group"
+                  >
+                    <i class="fa-solid fa-xmark"></i>
+                  </button>
+                </span>
+              }
+            </div>
+          } @else {
+            <p class="comms-card-subtitle" style="margin-bottom: 0.5rem;">Top-level jurisdiction (no parent groups).</p>
+          }
+          <div class="comms-actions-row">
+            <select
+              class="mj-input"
+              style="max-width: 280px;"
+              [(ngModel)]="SelectedParentToAttachId"
+              aria-label="Select parent jurisdiction group"
+            >
+              <option value="">Select parent group…</option>
+              @for (j of AvailableParentJurisdictions; track j.ID) {
+                <option [value]="j.ID">{{ j.Name }}{{ j.Code ? ' (' + j.Code + ')' : '' }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              mjButton
+              variant="outline"
+              size="sm"
+              [disabled]="IsSavingMembership || !SelectedParentToAttachId"
+              (click)="AttachParentJurisdiction()"
+            >
+              <i class="fa-solid fa-plus"></i> Attach
+            </button>
+          </div>
+        </div>
+
+        <!-- Contains (Child Members) -->
+        <div class="comms-subpanel">
+          <div class="comms-subpanel-header">
+            <h5 class="comms-section-label">Contains (Child Members)</h5>
+          </div>
+          @if (SelectedChildMemberships.length > 0) {
+            <div class="comms-chip-list">
+              @for (edge of SelectedChildMemberships; track edge.ID) {
+                <span class="comms-chip">
+                  <span>{{ FormatJurisdictionLabel(edge.MemberJurisdictionID) }}</span>
+                  <button
+                    type="button"
+                    class="comms-chip-remove"
+                    [disabled]="IsBusy(edge.ID)"
+                    (click)="RemoveJurisdictionMembership(edge)"
+                    aria-label="Remove child member"
+                    title="Remove child member"
+                  >
+                    <i class="fa-solid fa-xmark"></i>
+                  </button>
+                </span>
+              }
+            </div>
+          } @else {
+            <p class="comms-card-subtitle" style="margin-bottom: 0.5rem;">Leaf jurisdiction (no child members).</p>
+          }
+          <div class="comms-actions-row">
+            <select
+              class="mj-input"
+              style="max-width: 280px;"
+              [(ngModel)]="SelectedChildToAddId"
+              aria-label="Select child member jurisdiction"
+            >
+              <option value="">Select child member…</option>
+              @for (j of AvailableChildJurisdictions; track j.ID) {
+                <option [value]="j.ID">{{ j.Name }}{{ j.Code ? ' (' + j.Code + ')' : '' }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              mjButton
+              variant="outline"
+              size="sm"
+              [disabled]="IsSavingMembership || !SelectedChildToAddId"
+              (click)="AddChildJurisdiction()"
+            >
+              <i class="fa-solid fa-plus"></i> Add
+            </button>
+          </div>
+        </div>
+
+        <!-- Effective Regimes & Quiet-Hours Timezones -->
+        <div class="comms-subpanel">
+          <div class="comms-subpanel-header">
+            <h5 class="comms-section-label">
+              Effective Regimes @if (CurrentInspection) {({{ EffectiveRegimes.length }})}
+            </h5>
+            <button
+              type="button"
+              mjButton
+              variant="secondary"
+              size="sm"
+              (click)="TestSelectedInGateSimulator()"
+            >
+              <i class="fa-solid fa-vial-circle-check"></i>
+              Test {{ SelectedJurisdiction.Code || SelectedJurisdiction.Name }} in Gate Simulator →
+            </button>
+          </div>
+
+          @if (IsInspectingJurisdiction) {
+            <mj-loading text="Resolving effective regimes and timezones…" size="small"></mj-loading>
+          } @else if (InspectionErrorMessage) {
+            <mj-alert
+              Variant="error"
+              Size="sm"
+              Title="Effective regimes and timezones are unavailable"
+              [Message]="InspectionErrorMessage"
+            >
+              <button actions type="button" mjButton variant="outline" size="sm" (click)="RetryInspection()">
+                <i class="fa-solid fa-rotate-right"></i> Retry
+              </button>
+            </mj-alert>
+          } @else if (CurrentInspection) {
+            @if (EffectiveRegimes.length > 0) {
+              <div class="comms-rollup-list">
+                @for (er of EffectiveRegimes; track er.RegimeID) {
+                  <div class="comms-rollup-row">
+                    <div>
+                      <span class="comms-cell-primary">{{ er.RegimeName }}</span>
+                      <span class="comms-cell-secondary" style="margin-left: 0.5rem;">
+                        {{ er.IsDirect ? 'Direct' : 'Inherited via ' + (er.MatchedJurisdictionCode || er.MatchedJurisdictionName) }}
+                        · {{ er.ActiveRuleCount }} active {{ er.ActiveRuleCount === 1 ? 'rule' : 'rules' }}
+                      </span>
+                    </div>
+                    <span
+                      class="comms-pill"
+                      [class.comms-pill--active]="er.Status === 'Active'"
+                      [class.comms-pill--disabled]="er.Status !== 'Active'"
+                    >
+                      {{ er.Status }}
+                    </span>
+                  </div>
+                }
+              </div>
+            } @else {
+              <p class="comms-card-subtitle">No compliance regimes currently map to this jurisdiction or its ancestors.</p>
+            }
+
+            <div class="comms-inline-section">
+              <span class="comms-section-label">Quiet-Hours Timezones</span>
+              @if (ResolvedTimezones.length > 0) {
+                <div class="comms-chip-list" style="margin-top: 0.375rem; margin-bottom: 0;">
+                  @for (tz of ResolvedTimezones; track tz) {
+                    <span class="comms-pill comms-pill--info">{{ tz }}</span>
+                  }
+                </div>
+              } @else {
+                <p class="comms-card-subtitle">
+                  No default jurisdiction timezone mapped — Quiet Hours will use the recipient principal's Timezone slot.
+                </p>
+              }
+            </div>
+          }
+        </div>
+      } @else {
+        <mj-empty-state
+          Size="compact"
+          Icon="fa-solid fa-earth-americas"
+          Title="No jurisdiction selected"
+          Message="Select a jurisdiction on the left to inspect its parent/child memberships, effective compliance regimes, and timezones — or click New Jurisdiction to add one."
+        />
+      }
+    </div>
+  </div>
+</div>

@@ -1,6 +1,7 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
     CRUDType,
     BaseViewGenerationContext,
@@ -10,7 +11,9 @@ import {
     PhasedExecutionResult,
     DataSourceResult,
     ExcludedBaseViewFieldNames,
+    OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { BuildMetadataSupportObjectsSQL } from './metadataSupportObjects';
@@ -19,6 +22,7 @@ import {
     shouldIncludeFieldInParams,
     useJsonArgShape,
     UserCache,
+    GetServerPrincipal,
 } from '@memberjunction/generic-database-provider';
 import {
     POSTGRESQL_PROCEDURE_PARAM_LIMIT,
@@ -28,11 +32,21 @@ import {
 import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import path from 'path';
 import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
 
 const pgDialect = new PostgreSQLDialect();
+
+/**
+ * Standard MemberJunction database roles granted schema-wide default privileges in
+ * PostgreSQL (`ALTER DEFAULT PRIVILEGES IN SCHEMA __mj`, migration `V202605040300`).
+ * Every generated view and CRUD routine on PostgreSQL must explicitly revoke ungranted
+ * default privileges from `PUBLIC` and from any of these roles lacking the corresponding
+ * `EntityPermission`.
+ */
+const DEFAULT_PRIVILEGED_PG_ROLES: readonly string[] = ['cdp_UI', 'cdp_Developer', 'cdp_Integration'];
 
 /**
  * PostgreSQL implementation of the CodeGen database provider.
@@ -45,6 +59,108 @@ const pgDialect = new PostgreSQLDialect();
  */
 @RegisterClass(CodeGenDatabaseProvider, 'postgresql')
 export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
+    /** PostgreSQL identifier ceiling (63 bytes in stock PostgreSQL builds). */
+    private static readonly MAX_PG_IDENTIFIER_LENGTH = 63; // PostgreSQL NAMEDATALEN - 1 identifier limit
+    /** Safe PostgreSQL expression extracting `mj.user_id` as UUID (NULL when unset, empty string, or non-UUID). */
+    private static readonly SESSION_USER_EXPRESSION =
+        `(CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN current_setting('mj.user_id', true)::UUID ELSE NULL END)`;
+
+    /**
+     * PostgreSQL `__mj_CreatedAt` and `__mj_UpdatedAt` columns are `TIMESTAMPTZ`.
+     * Emit bare `NOW()` rather than `(NOW() AT TIME ZONE 'UTC')` because `AT TIME ZONE 'UTC'`
+     * strips the offset into `TIMESTAMP WITHOUT TIME ZONE`, causing non-UTC session timezones
+     * to shift stored instants upon implicit coercion back to `TIMESTAMPTZ`.
+     */
+    public override get SpecialDateTimestampUTC(): string {
+        return 'NOW()';
+    }
+
+    /** @inheritdoc */
+    public override get SessionUserExpression(): string {
+        return PostgreSQLCodeGenProvider.SESSION_USER_EXPRESSION;
+    }
+
+    /** @inheritdoc */
+    public override get UserAuditColumnType(): string {
+        return 'UUID';
+    }
+
+    /** @inheritdoc */
+    public override IsSessionUserDefaultEquivalent(actualDefault: string | null | undefined): boolean {
+        if (!actualDefault) return false;
+        const normalized = actualDefault.toLowerCase().replace(/\s+/g, '');
+        return (
+            normalized.includes("current_setting('mj.user_id'") &&
+            normalized.includes('nullif') &&
+            normalized.includes('::uuid') &&
+            normalized.includes('case')
+        );
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditColumnSQL(schema: string, tableName: string, columnName: string, nullable: boolean): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const nullClause = nullable ? 'NULL' : 'NOT NULL';
+        return `ALTER TABLE ${table} ADD COLUMN ${col} UUID ${nullClause} DEFAULT ${this.SessionUserExpression}`;
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditForeignKeySQL(schema: string, tableName: string, columnName: string, mjCoreSchema: string): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const fkName = BuildBoundedConstraintName(
+            'FK',
+            tableName,
+            columnName,
+            PostgreSQLCodeGenProvider.MAX_PG_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE ${table} ADD CONSTRAINT ${pgDialect.QuoteIdentifier(fkName)} FOREIGN KEY (${col}) REFERENCES ${pgDialect.QuoteSchema(mjCoreSchema, 'User')}("ID") ON DELETE NO ACTION`;
+    }
+
+    /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT 1 AS "HasRow" FROM ${pgDialect.QuoteSchema(schema, tableName)} LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT 1 AS "HasNull" FROM ${pgDialect.QuoteSchema(schema, tableName)} WHERE ${pgDialect.QuoteIdentifier(columnName)} IS NULL LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, _dataType: string, nullable: boolean): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const nullAction = nullable ? 'DROP NOT NULL' : 'SET NOT NULL';
+        return `ALTER TABLE ${table} ALTER COLUMN ${col} ${nullAction}`;
+    }
+
+    /** @inheritdoc */
+    public override GetUserAuditForeignKeysSQL(
+        entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        mjCoreSchema: string
+    ): string {
+        const tableFilter = entities
+            .map(e => `(ns.nspname = '${EscapeSQLString(e.SchemaName)}' AND rel.relname = '${EscapeSQLString(e.BaseTable)}')`)
+            .join(' OR ');
+        const escapedCore = EscapeSQLString(mjCoreSchema);
+        return `SELECT ns.nspname AS "TABLE_SCHEMA", rel.relname AS "TABLE_NAME", att.attname AS "COLUMN_NAME"
+FROM pg_catalog.pg_constraint con
+INNER JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
+INNER JOIN pg_catalog.pg_namespace ns ON ns.oid = rel.relnamespace
+INNER JOIN pg_catalog.pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = con.conkey[1]
+INNER JOIN pg_catalog.pg_class rrel ON rrel.oid = con.confrelid
+INNER JOIN pg_catalog.pg_namespace rns ON rns.oid = rrel.relnamespace
+INNER JOIN pg_catalog.pg_attribute ratt ON ratt.attrelid = con.confrelid AND ratt.attnum = con.confkey[1]
+WHERE con.contype = 'f'
+  AND array_length(con.conkey, 1) = 1
+  AND (${tableFilter})
+  AND att.attname IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}')
+  AND rns.nspname = '${escapedCore}'
+  AND rrel.relname = 'User'
+  AND ratt.attname = 'ID'`;
+    }
     /** @inheritdoc */
     get Dialect(): SQLDialect {
         return pgDialect;
@@ -76,11 +192,8 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
 
         const dpConfig = new PostgreSQLProviderConfigData(
             {
-                Host: pgConfig.Host,
+                ...pgConfig,
                 Port: pgConfig.Port ?? 5432,
-                Database: pgConfig.Database,
-                User: pgConfig.User,
-                Password: pgConfig.Password,
             },
             coreSchema,
             1, // checkRefreshIntervalSeconds: must be > 0 to trigger initial metadata load
@@ -92,10 +205,9 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         const conn = new PostgreSQLCodeGenConnection(pool);
 
         await UserCache.Instance.Refresh(provider);
-        const userMatch = UserCache.Users.find((u) => u?.Type?.trim().toLowerCase() === 'owner');
-        const currentUser = userMatch ?? UserCache.Users[0];
+        const currentUser = GetServerPrincipal();
         if (!currentUser) {
-            throw new Error('No users found in PostgreSQL. Ensure vwUsers has at least one user.');
+            throw new Error('No active system user or Owner found in PostgreSQL; CodeGen needs one to run as.');
         }
 
         // Run MJ startup with the same 'task' entry-point default as the SQL Server path
@@ -208,13 +320,14 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
 
         const selectParts = this.buildBaseViewSelectParts(context, alias);
         const fromParts = this.buildBaseViewFromParts(context, entity, alias);
         const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
         const schemaLit = entity.SchemaName.replace(/'/g, "''");
         const viewNameLit = viewName.replace(/'/g, "''");
+        const isUnfilteredWrapper = viewName.toLowerCase().endsWith('_unfiltered');
 
         // Inner CREATE OR REPLACE statement (no trailing semicolon — embedded inside
         // the DO block via dollar-quoted literal).
@@ -226,6 +339,57 @@ FROM
     ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts}
 ${whereClause}`;
 
+        // Helper SQL fragment to restore captured reloptions and enforce
+        // (security_invoker = true, security_barrier = true) whenever the view
+        // transitively reads any table with ROW LEVEL SECURITY enabled (or
+        // previously carried security_invoker/security_barrier options).
+        const reassertTargetOptionsSQL = isUnfilteredWrapper
+            ? ''
+            : `
+  IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (%s)', '${schemaLit}', '${viewNameLit}', array_to_string(v_target_reloptions, ', '));
+  END IF;
+  SELECT EXISTS (
+    WITH RECURSIVE ref_objs(obj_oid) AS (
+      SELECT DISTINCT d.refobjid
+      FROM pg_catalog.pg_class vc
+      JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE vn.nspname = '${schemaLit}'
+        AND vc.relname = '${viewNameLit}'
+        AND vc.relkind = 'v'
+        AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> vc.oid
+      UNION
+      SELECT DISTINCT d.refobjid
+      FROM ref_objs ro
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> ro.obj_oid
+    )
+    SELECT 1
+    FROM ref_objs ro
+    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+    WHERE tc.relkind IN ('r', 'p')
+      AND tc.relrowsecurity = TRUE
+      AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policy p
+        WHERE p.polrelid = tc.oid
+          AND p.polname LIKE 'pol_rls_%'
+          AND p.polcmd = 'r'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
+      )
+  ) INTO v_needs_rls_opts;
+  IF v_needs_rls_opts THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '${schemaLit}', '${viewNameLit}');
+  END IF;`;
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -236,28 +400,48 @@ ${whereClause}`;
 DO $vw_regen$
 DECLARE
   vsql CONSTANT TEXT := $vsql$${createOrReplaceSQL}$vsql$;
+  v_target_reloptions TEXT[];
+  v_target_owner_oid OID;
+  v_target_owner_name TEXT;
+  v_needs_rls_opts BOOLEAN := FALSE;
+  v_current_user_oid OID;
+  v_revoke_grantee OID;
+  v_unrestorable_owners TEXT;
+  v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  EXECUTE vsql;
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = '${schemaLit}'
+    AND c.relname = '${viewNameLit}'
+    AND c.relkind = 'v';
+
+  EXECUTE vsql;${reassertTargetOptionsSQL}
 EXCEPTION WHEN invalid_table_definition THEN
   -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
   -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
   -- every dependent view (anything that JOINs this view in its body), so we
-  -- capture each dependent's definition + grants BEFORE the drop and replay
+  -- capture each dependent's definition + grants + reloptions BEFORE the drop and replay
   -- them afterward (best-effort). Without this, on a fresh-DB replay where
   -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
   -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
   -- that the wrapper for this entity doesn't know how to recreate, and
   -- those views stay permanently missing.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  CREATE TEMP TABLE _vw_regen_deps (
     schema_name TEXT,
     view_name   TEXT,
     relkind     CHAR(1),
+    relispop    BOOLEAN,
+    owner_oid   OID,
+    owner_name  TEXT,
     definition  TEXT,
-    grants_sql  TEXT,
+    grants_sql  TEXT[],
+    reloptions  TEXT[],
     depth       INT
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_deps;
 
   -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
   -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
@@ -302,13 +486,18 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
   -- trailing semicolon; replaying them verbatim recreates the function
   -- with its original body, parameter list, and return type.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
-    schema_name TEXT,
-    fn_name     TEXT,
-    fn_oid      OID,
-    definition  TEXT
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+  CREATE TEMP TABLE _vw_regen_fn_deps (
+    schema_name   TEXT,
+    fn_name       TEXT,
+    fn_oid        OID,
+    identity_args TEXT,
+    prokind       CHAR(1),
+    owner_oid     OID,
+    owner_name    TEXT,
+    definition    TEXT,
+    grants_sql    TEXT[]
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_fn_deps;
 
   -- Capture dependents. NOTES on the grants_sql build:
   --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
@@ -330,21 +519,26 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
   SELECT
       dn.nspname,
       dc.relname,
       dc.relkind,
-      pg_get_viewdef(dc.oid),
-      (SELECT string_agg(
-          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
-          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
-          E'\n')
-       FROM (
-           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
-                  (aclexplode(dc.relacl)).privilege_type AS privilege
-       ) g
-       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      dc.relispopulated,
+      dc.relowner,
+      pg_catalog.pg_get_userbyid(dc.relowner),
+      rtrim(btrim(pg_catalog.pg_get_viewdef(dc.oid), E' \\t\\r\\n'), ';'),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner))) g
+        WHERE g.grantee <> dc.relowner
+      ), ARRAY[]::TEXT[]),
+      dc.reloptions,
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -362,12 +556,33 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- functions all RETURNS SETOF the matching vwX).
   -- The set is the target view plus every view captured above, because CASCADE drops the
   -- functions of each of them, not only the target's.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  -- Capture effective target ACL via coalesce(pp.proacl, acldefault('f', pp.proowner))
+  -- so both explicit ACLs and proacl IS NULL get an exact target, and after recreate we
+  -- revoke all non-owner grantees added by ALTER DEFAULT PRIVILEGES before replaying.
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
   SELECT DISTINCT
       pn.nspname,
       pp.proname,
       pp.oid,
-      pg_get_functiondef(pp.oid)
+      pg_catalog.pg_get_function_identity_arguments(pp.oid),
+      pp.prokind,
+      pp.proowner,
+      pg_catalog.pg_get_userbyid(pp.proowner),
+      pg_catalog.pg_get_functiondef(pp.oid),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' ||
+          (CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END) ||
+          quote_ident(pn.nspname) || '.' || quote_ident(pp.proname) ||
+          '(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')' ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+        WHERE g.grantee <> pp.proowner
+          AND g.privilege_type IN ('EXECUTE')
+      ), ARRAY[]::TEXT[])
   FROM pg_proc pp
   JOIN pg_namespace pn ON pn.oid = pp.pronamespace
   WHERE pp.prokind IN ('f', 'p')
@@ -387,34 +602,132 @@ EXCEPTION WHEN invalid_table_definition THEN
                           AND d.refobjid = c.oid))
   );
 
+  -- Pre-flight ownership check: refuse 42P16 CASCADE before dropping anything if the
+  -- target view or any captured dependent view or routine is owned by a role whose
+  -- privileges current_user does not inherit (USAGE), so OWNER TO and subsequent
+  -- reloptions/REVOKE/GRANT statements succeed cleanly.
+  SELECT r.oid INTO v_current_user_oid
+  FROM pg_catalog.pg_roles r
+  WHERE r.rolname = current_user;
+
+  SELECT string_agg(label, ', ' ORDER BY label)
+    INTO v_unrestorable_owners
+  FROM (
+    SELECT format('view %I.%I (owner %I)', '${schemaLit}', '${viewNameLit}', v_target_owner_name) AS label
+    WHERE v_target_owner_oid IS NOT NULL
+      AND v_target_owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('view %I.%I (owner %I)', v.schema_name, v.view_name, v.owner_name) AS label
+    FROM _vw_regen_deps v
+    WHERE v.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('%s %I.%I(%s) (owner %I)', CASE WHEN f.prokind = 'p' THEN 'procedure' ELSE 'function' END, f.schema_name, f.fn_name, f.identity_args, f.owner_name) AS label
+    FROM _vw_regen_fn_deps f
+    WHERE f.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')
+  ) u;
+
+  IF v_unrestorable_owners IS NOT NULL THEN
+    DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+    RAISE EXCEPTION 'vw_regen(%.%): refusing 42P16 CASCADE because current_user (%) cannot restore ownership for: %',
+      '${schemaLit}', '${viewNameLit}', current_user, v_unrestorable_owners;
+  END IF;
+
   DROP VIEW IF EXISTS ${quotedView} CASCADE;
   EXECUTE vsql;
+  IF v_target_owner_oid IS NOT NULL AND v_target_owner_oid <> v_current_user_oid THEN
+    EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '${schemaLit}', '${viewNameLit}', v_target_owner_name);
+  END IF;${reassertTargetOptionsSQL}
 
   -- Replay captured dependents. Best-effort: log + continue on failure.
-  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
-  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
-  -- and rolls back EVERY statement in the block on any exception. If we
-  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
-  -- present in target environment), the just-recreated VIEW would also
-  -- get rolled back and stay missing — the exact failure mode this
-  -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
+  -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
+  -- savepoint and rolls back EVERY statement in the block on any exception.
+  -- Ownership restoration runs unwrapped so failed ownership handover rolls
+  -- back loudly. Exact ACL replay revokes all non-owner grantees added by
+  -- default privileges (including PUBLIC) before replaying captured grants.
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
-        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        -- When the matview belongs to another role, create it WITH NO DATA first,
+        -- restore ownership, then REFRESH MATERIALIZED VIEW so PostgreSQL executes
+        -- the matview query under the restored owner rather than current_user.
+        EXECUTE format(
+          'CREATE MATERIALIZED VIEW %I.%I AS %s%s',
+          rec.schema_name,
+          rec.view_name,
+          rec.definition,
+          CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END
+        );
       ELSE
-        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        EXECUTE format('CREATE VIEW %I.%I AS %s', rec.schema_name, rec.view_name, rec.definition);
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
     END;
 
-    IF rec.grants_sql IS NOT NULL THEN
+    IF rec.owner_oid <> v_current_user_oid AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format(
+        'ALTER %s %I.%I OWNER TO %I',
+        CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END,
+        rec.schema_name,
+        rec.view_name,
+        rec.owner_name
+      );
+      IF rec.relkind = 'm' AND rec.relispop THEN
+        BEGIN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I.%I', rec.schema_name, rec.view_name);
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort refresh skipped dependent matview %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        END;
+      END IF;
+    END IF;
+
+    IF rec.relkind = 'v' AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
       BEGIN
-        EXECUTE rec.grants_sql;
+        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
+        END IF;
+        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%!_Unfiltered' ESCAPE '!' THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
+        END IF;
       EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        RAISE NOTICE 'Best-effort reloptions restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
       END;
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+      WHERE n.nspname = rec.schema_name
+        AND c.relname = rec.view_name
+        AND g.grantee <> c.relowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', rec.schema_name, rec.view_name);
+        ELSE
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', rec.schema_name, rec.view_name, pg_catalog.pg_get_userbyid(v_revoke_grantee));
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
     END IF;
   END LOOP;
 
@@ -423,17 +736,82 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- target view AND the dependent views in their bodies/return types.
   -- Wrapped per-function in its own savepoint so a single failure
   -- doesn't poison subsequent restores or the just-recreated target.
-  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+  -- Ownership restoration runs without swallowing errors; exact ACL replay
+  -- revokes all non-owner grantees added by default privileges (including PUBLIC)
+  -- before replaying the captured target grants.
+  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
     BEGIN
       EXECUTE rec.definition;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
     END;
+
+    IF rec.owner_oid <> v_current_user_oid AND EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+    ) THEN
+      EXECUTE format(
+        'ALTER %s %I.%I(%s) OWNER TO %I',
+        CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+        rec.schema_name,
+        rec.fn_name,
+        rec.identity_args,
+        rec.owner_name
+      );
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+        AND g.grantee <> pp.proowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args
+          );
+        ELSE
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM %I',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args,
+            pg_catalog.pg_get_userbyid(v_revoke_grantee)
+          );
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent function %.%(%): %', rec.schema_name, rec.fn_name, rec.identity_args, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent function %.% (%): %', rec.schema_name, rec.fn_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
+    END IF;
   END LOOP;
 
-  DROP TABLE _vw_regen_deps;
-  DROP TABLE _vw_regen_dep_oids;
-  DROP TABLE _vw_regen_fn_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
 END $vw_regen$;
 `;
     }
@@ -637,6 +1015,14 @@ $do$;
         });
         // __mj_UpdatedAt is always touched on UPDATE, never driven by p_data.
         setClauses.push(`${pgDialect.QuoteIdentifier(EntityInfo.UpdatedAtFieldName)} = NOW()`);
+        if (this.IsUserAuditTrackingEnabledForEntity(entity)) {
+            const updatedByField = entity.Fields.find(
+                (f: EntityFieldInfo) => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            );
+            if (updatedByField) {
+                setClauses.push(`${pgDialect.QuoteIdentifier(updatedByField.Name)} = ${this.SessionUserExpression}`);
+            }
+        }
         return setClauses.join(',\n        ');
     }
 
@@ -666,9 +1052,9 @@ $do$;
             (pk) => `${pgDialect.QuoteIdentifier(pk.Name)} = v_${this.toSnakeCase(pk.CodeName)}`
         ).join(' AND ');
 
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, whereClause);
+        const returnType = this.buildCRUDReturnType(entity, viewName, false);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, whereClause, false);
 
         return `
 ------------------------------------------------------------
@@ -790,9 +1176,9 @@ ${trigger}
     END IF;
     ${v.varName} := (p_data->>'${v.field.Name}')::${v.pgType};`).join('\n');
 
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, pkWhere);
+        const returnType = this.buildCRUDReturnType(entity, viewName, true);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, pkWhere, true);
 
         return `
 ------------------------------------------------------------
@@ -828,7 +1214,7 @@ ${fieldCastEntries}
             v_val_list := v_val_list || ', ' || v_cast_expr;
         END IF;
     END LOOP;
-
+${this.renderJsonArgCreateUserAuditAppends(entity)}
     v_sql := format(
         'INSERT INTO ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable).replace(/'/g, "''")} (%s) VALUES (%s)',
         v_col_list,
@@ -896,8 +1282,8 @@ ${permissions}
         const strategy = this.buildCreateInsertStrategy(
             entity, firstKey, insertColumns, insertValues
         );
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
+        const returnType = this.buildCRUDReturnType(entity, viewName, true);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true) ? '\n#variable_conflict use_column' : '';
 
         return `
 ------------------------------------------------------------
@@ -935,8 +1321,8 @@ ${permissions}
      * - When `entity.SaveReturnMode` is `'datestamps_only'`, returns `TABLE(...)` listing only the
      *   primary key column(s) plus `__mj_CreatedAt` and `__mj_UpdatedAt` (via {@link EntityInfo.DatestampReturnFields}).
      */
-    protected buildCRUDReturnType(entity: EntityInfo, viewName: string): string {
-        if (entity.SaveReturnMode === 'datestamps_only') {
+    protected buildCRUDReturnType(entity: EntityInfo, viewName: string, isCreate: boolean = true): string {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields
                 .map((f: EntityFieldInfo) => `${pgDialect.QuoteIdentifier(f.Name)} ${this.mapSQLType(f.SQLFullType)}`)
                 .join(', ');
@@ -954,8 +1340,8 @@ ${permissions}
      *   directly from `"schema"."BaseTable"`, avoiding the post-write `BaseView` joins and large
      *   payload columns while still returning DB-generated key and timestamp values.
      */
-    protected buildCRUDReturnSelect(entity: EntityInfo, viewName: string, whereClause: string): string {
-        if (entity.SaveReturnMode === 'datestamps_only') {
+    protected buildCRUDReturnSelect(entity: EntityInfo, viewName: string, whereClause: string, isCreate: boolean = true): string {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields.map((f: EntityFieldInfo) => pgDialect.QuoteIdentifier(f.Name)).join(', ');
             return `SELECT ${cols} FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause}`;
         }
@@ -982,12 +1368,12 @@ ${permissions}
         const viewName = this.getBaseViewName(entity);
         const paramString = this.generateCRUDParamString(entity.Fields, true);
         const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Update);
-        const updateFields = this.generateUpdateFieldString(entity.Fields);
+        const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const whereClause = this.buildPrimaryKeyWhereClause(entity);
         const selectWhereClause = this.buildPrimaryKeyWhereClause(entity);
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, selectWhereClause);
+        const returnType = this.buildCRUDReturnType(entity, viewName, false);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, selectWhereClause, false);
 
         const trigger = this.generateTimestampTrigger(entity);
 
@@ -1081,32 +1467,100 @@ ${permissions}
 `;
     }
 
+    /**
+     * Emits PL/pgSQL statements appending `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`
+     * column + `<SessionUserExpression>` entries inside JSON-arg `fn_create_*` when user-audit
+     * tracking is enabled for `entity`.
+     */
+    private renderJsonArgCreateUserAuditAppends(entity: EntityInfo): string {
+        if (!this.IsUserAuditTrackingEnabledForEntity(entity)) {
+            return '';
+        }
+        const auditFields = entity.Fields.filter(
+            (f: EntityFieldInfo) => !f.IsVirtual && f.IsSpecialUserAuditField
+        );
+        if (auditFields.length === 0) {
+            return '';
+        }
+        const escapedExpr = this.SessionUserExpression.replace(/'/g, "''");
+        const lines: string[] = [''];
+        for (const f of auditFields) {
+            lines.push(`    v_col_list := v_col_list || ', ' || quote_ident('${f.Name.replace(/'/g, "''")}');`);
+            lines.push(`    v_val_list := v_val_list || ', ${escapedExpr}';`);
+        }
+        return lines.join('\n') + '\n';
+    }
+
     // ─── TIMESTAMP TRIGGER ───────────────────────────────────────────────
 
     /**
      * Generates a PL/pgSQL trigger function and a `BEFORE UPDATE` trigger that
-     * automatically sets the `__mj_UpdatedAt` column to the current UTC time on every
-     * row update. Uses `CREATE OR REPLACE FUNCTION` for the trigger function and
-     * `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER` for idempotent trigger creation.
-     * Returns an empty string if the entity has no `__mj_UpdatedAt` field.
+     * automatically sets `__mj_UpdatedAt` (and `__mj_UpdatedByUserID` when user-audit
+     * tracking is enabled for the entity) on every row update. Uses `CREATE OR REPLACE FUNCTION`
+     * for the trigger function and `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER` for idempotent
+     * trigger creation. Returns an empty string if the entity has neither column enabled.
      */
     generateTimestampTrigger(entity: EntityInfo): string {
         const updatedAtField = entity.Fields.find(
             (f: EntityFieldInfo) => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
         );
-        if (!updatedAtField) return '';
+        const updatedByField = this.IsUserAuditTrackingEnabledForEntity(entity)
+            ? entity.Fields.find(
+                (f: EntityFieldInfo) => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            )
+            : undefined;
+        if (!updatedAtField && !updatedByField) return '';
 
         const trigFnName = `fn_trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
         const trigName = `trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
 
-        return `
+        if (updatedAtField && !updatedByField) {
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';
+    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN
+        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ${pgDialect.QuoteIdentifier(trigName)} ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)};
+
+CREATE TRIGGER ${pgDialect.QuoteIdentifier(trigName)}
+BEFORE UPDATE ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+FOR EACH ROW
+EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
+`;
+        }
+
+        const assignments: string[] = [];
+        const headerFields: string[] = [];
+        if (updatedAtField) {
+            assignments.push(
+                `    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN\n` +
+                `        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();\n` +
+                `    END IF;`
+            );
+            headerFields.push(EntityInfo.UpdatedAtFieldName);
+        }
+        if (updatedByField) {
+            assignments.push(`    NEW."${EntityInfo.UpdatedByUserIDFieldName}" := ${this.SessionUserExpression};`);
+            headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
+        }
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${headerFields.join(' / ')} field(s) for the ${entity.BaseTable} table
+------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
+RETURNS TRIGGER AS $$
+BEGIN
+${assignments.join('\n')}
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1146,9 +1600,44 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
     }
 
     protected formatIndexStatement(entity: EntityInfo, f: EntityFieldInfo, indexName: string): string {
-        return (
+        return this.guardedCreateIndex(
+            entity,
+            [f],
             `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
-            `    ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${pgDialect.QuoteIdentifier(f.Name)});`
+            `            ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${pgDialect.QuoteIdentifier(f.Name)});`
+        );
+    }
+
+    /**
+     * Wraps a generated `CREATE INDEX IF NOT EXISTS` in a `DO` block that skips it when another
+     * non-partial index on the table already has `fields` as its leading key columns, in order
+     * (#6466). `IF NOT EXISTS` still covers the generated name itself.
+     */
+    protected guardedCreateIndex(entity: EntityInfo, fields: EntityFieldInfo[], createStatement: string): string {
+        const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+        const leading = fields
+            .map((f, i) =>
+                `              AND ix.indkey[${i}] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = ${literal(f.Name)})`)
+            .join('\n');
+        return (
+            `-- Skipped when another non-partial index already leads with ${fields.length === 1 ? 'the column' : 'these columns'}.\n` +
+            `DO $$\n` +
+            `BEGIN\n` +
+            `    IF NOT EXISTS (\n` +
+            `        SELECT 1\n` +
+            `        FROM pg_index ix\n` +
+            `        INNER JOIN pg_class t ON t.oid = ix.indrelid\n` +
+            `        INNER JOIN pg_namespace n ON n.oid = t.relnamespace\n` +
+            `        WHERE n.nspname = ${literal(entity.SchemaName)}\n` +
+            `          AND t.relname = ${literal(entity.BaseTable)}\n` +
+            `          AND ix.indpred IS NULL\n` +
+            `          AND ix.indnkeyatts >= ${fields.length}\n` +
+            `${leading}\n` +
+            `    ) THEN\n` +
+            `        ${createStatement}\n` +
+            `    END IF;\n` +
+            `END\n` +
+            `$$;`
         );
     }
 
@@ -1172,8 +1661,12 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
             `-- Index for the soft primary key (${fields.map(f => f.Name).join(', ')}) in table ${entity.BaseTable}.\n` +
             `-- The key is metadata-only — no PRIMARY KEY constraint — so without this the per-record\n` +
             `-- existence check on the create path scans the whole table.\n` +
-            `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
-            `    ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${cols});`
+            this.guardedCreateIndex(
+                entity,
+                fields,
+                `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
+                `            ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${cols});`
+            )
         );
     }
 
@@ -1344,12 +1837,17 @@ CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, fnName)}(
     )
     SELECT
         a.${pgDialect.QuoteIdentifier(primaryKey)} AS "RootID",
-        (SELECT MAX(depth) FROM cte_ancestors)::INTEGER AS "Depth",
-        (SELECT path FROM cte_ancestors ORDER BY depth DESC LIMIT 1)::TEXT AS "Path",
-        (NOT EXISTS (SELECT 1 FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id))::BOOLEAN AS "IsLeaf",
-        (SELECT COUNT(1)::INTEGER FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id) AS "ChildCount"
+        a.depth::INTEGER AS "Depth",
+        a.path::TEXT AS "Path",
+        (ch.child_count = 0)::BOOLEAN AS "IsLeaf",
+        ch.child_count AS "ChildCount"
     FROM
         cte_ancestors a
+    CROSS JOIN LATERAL (
+        SELECT COUNT(1)::INTEGER AS child_count
+        FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+        WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id
+    ) ch
     WHERE
         a.${pgDialect.QuoteIdentifier(fieldName)} IS NULL OR p_parent_id IS NULL
     ORDER BY
@@ -1482,15 +1980,20 @@ $$ LANGUAGE sql STABLE;
     }
 
     public getHierarchyMetaFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_hierarchy_meta`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_hierarchy_meta');
     }
 
     public getDescendantsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_descendants`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_descendants');
     }
 
     public getAncestorsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_ancestors`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_ancestors');
+    }
+
+    /** `fn_<table>_<field>`, the shared stem of an entity field's hierarchy function names. */
+    protected HierarchyFunctionPrefix(entity: EntityInfo, field: EntityFieldInfo): string {
+        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}`;
     }
 
     /** @inheritdoc */
@@ -1588,7 +2091,7 @@ $$ LANGUAGE sql STABLE;
      * is consistent with how downstream views are emitted.
      */
     public getRootIDFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_root_id`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_root_id');
     }
 
     /** @inheritdoc */
@@ -1614,68 +2117,303 @@ $$ LANGUAGE sql STABLE;
     // ─── PERMISSIONS ─────────────────────────────────────────────────────
 
     /** @inheritdoc */
+    override GenerateViewPermissionsForTarget(
+        entity: EntityInfo,
+        targetSchemaName: string,
+        targetViewName: string,
+    ): string {
+        const target = pgDialect.QuoteSchema(targetSchemaName, targetViewName);
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) => (ep.IsDeny ? ep.CanRead === true : ep.CanRead !== false),
+        );
+        const lines: string[] = [
+            `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
+        ];
+        const guardedViewRevokes: Array<{ role: string; sql: string }> = [
+            ...disallowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            ...allowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        ];
+        const viewRevokeBlock = this.emitRoleGuardedStatements(guardedViewRevokes);
+        if (viewRevokeBlock.length > 0) {
+            lines.push(viewRevokeBlock);
+        }
+        const viewGrantBlock = this.emitRoleGuardedStatements(
+            allowedRoles.map((role) => ({
+                role,
+                sql: `GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        );
+        if (viewGrantBlock.length > 0) {
+            lines.push(viewGrantBlock);
+        }
+
+        // Revoke PUBLIC and disallowed base-table SELECT whenever targeting a non-virtual entity's
+        // primary base view (V202605040300 granted SELECT ON ALL TABLES TO cdp_*), and grant
+        // base-table SELECT to authorized roles ONLY when the target view carries
+        // security_invoker = true so owner-rights views never expose soft-deleted/filtered rows via
+        // direct base-table reads by custom permission roles.
+        if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
+            const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+            lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
+            const tableRevokeBlock = this.emitRoleGuardedStatements([
+                ...disallowedRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
+                ...this.collectRoleCRUDSelectGrants(entity, disallowedRoles, table),
+            ]);
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
+            }
+            const tableGrantBlock = this.emitSecurityInvokerTableGrants(
+                entity,
+                targetSchemaName,
+                targetViewName,
+                table,
+                allowedRoles,
+            );
+            if (tableGrantBlock.length > 0) {
+                lines.push(tableGrantBlock);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    /** @inheritdoc */
+    override GenerateDisabledViewRevokePermissionsForTarget(
+        entity: EntityInfo,
+        targetSchemaName: string,
+        targetViewName: string,
+    ): string {
+        const target = pgDialect.QuoteSchema(targetSchemaName, targetViewName);
+        const permissionRoles = this.collectPermissionRoles(entity.Permissions);
+        const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
+        const lines: string[] = [
+            `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
+        ];
+        const viewRevokeBlock = this.emitRoleGuardedStatements([
+            ...allRoles.map((role) => ({
+                role,
+                sql: `REVOKE SELECT ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            ...allRoles.map((role) => ({
+                role,
+                sql: `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        ]);
+        if (viewRevokeBlock.length > 0) {
+            lines.push(viewRevokeBlock);
+        }
+
+        // Only revoke base-table SELECT when disabling the entity's primary base view itself
+        // (never when disabling an alternate base view while the entity's main view stays active).
+        if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
+            const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+            lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
+            const tableRevokeBlock = this.emitRoleGuardedStatements(
+                allRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
+            );
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    /** @inheritdoc */
+    override GenerateDisabledCRUDRevokePermissions(entity: EntityInfo, type: CRUDType): string {
+        if (entity.VirtualEntity || !entity.BaseTable) {
+            return '';
+        }
+        const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+        const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
+        const isSoftDelete = type === CRUDType.Delete && entity.DeleteType !== 'Hard';
+        const deletedAtCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const permissionRoles = this.collectPermissionRoles(entity.Permissions);
+        const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
+        const lines: string[] = [
+            `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`,
+        ];
+        if (isSoftDelete) {
+            lines.push(`REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM PUBLIC;`);
+        }
+        const roleRevokes: Array<{ role: string; sql: string }> = allRoles.map((role) => ({
+            role,
+            sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+        }));
+        if (isSoftDelete) {
+            for (const role of allRoles) {
+                roleRevokes.push({
+                    role,
+                    sql: `REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                });
+            }
+        }
+        const tableRevokeBlock = this.emitRoleGuardedStatements(roleRevokes);
+        if (tableRevokeBlock.length > 0) {
+            lines.push(tableRevokeBlock);
+        }
+        return lines.join('\n');
+    }
+
+    /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
         const viewName = this.getBaseViewName(entity);
-        const roles = this.collectPermissionRoles(entity.Permissions);
-        if (roles.length === 0) return '';
-        return roles.map((role: string) =>
-            `GRANT SELECT ON ${pgDialect.QuoteSchema(entity.SchemaName, viewName)} TO ${pgDialect.QuoteIdentifier(role)};`
-        ).join('\n');
+        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
     }
 
     /**
-     * Generates `GRANT EXECUTE ON FUNCTION` statements for the given CRUD function,
-     * granting access to each role that has the corresponding permission (Create, Update,
-     * or Delete) on the entity.
+     * Generates catalog/role-guarded `REVOKE EXECUTE` and base-table DML `REVOKE`/`GRANT` statements
+     * for `PUBLIC`, default-privileged `cdp_*` roles, and configured `EntityPermission` roles,
+     * followed by role-guarded `GRANT EXECUTE ON FUNCTION`, matching base-table DML `GRANT`, and
+     * narrow column-level `GRANT SELECT (<cols>)` statements for authorized roles (so `SECURITY INVOKER`
+     * routines work for all granted roles including custom non-`cdp_*` roles on owner-rights views
+     * without exposing table-wide `SELECT *` or failing when any role is absent).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
-        const roles: string[] = [];
-        for (const ep of entity.Permissions) {
-            if (!ep.RoleSQLName || ep.RoleSQLName.length === 0) {
-                this.logAppTierOnlyRoleSkip(ep.Role);
-                continue;
+        const fn = pgDialect.QuoteSchema(entity.SchemaName, routineName);
+        const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
+        const isSoftDelete = type === CRUDType.Delete && entity.DeleteType !== 'Hard';
+        const deletedAtCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) =>
+                (type === CRUDType.Create && Boolean(ep.CanCreate)) ||
+                (type === CRUDType.Update && Boolean(ep.CanUpdate)) ||
+                (type === CRUDType.Delete && Boolean(ep.CanDelete)),
+        );
+
+        const lines: string[] = [
+            this.emitRoutineGuardedRevokes(entity.SchemaName, routineName, disallowedRoles),
+        ];
+        const hasBaseTable = !entity.VirtualEntity && Boolean(entity.BaseTable);
+        const table = hasBaseTable ? pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable) : '';
+        if (hasBaseTable) {
+            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
+            if (isSoftDelete) {
+                lines.push(`REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM PUBLIC;`);
             }
-            if (
-                (type === CRUDType.Create && ep.CanCreate) ||
-                (type === CRUDType.Update && ep.CanUpdate) ||
-                (type === CRUDType.Delete && ep.CanDelete)
-            ) {
-                roles.push(ep.RoleSQLName);
+            const revokeStatements: Array<{ role: string; sql: string }> = disallowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            }));
+            if (isSoftDelete) {
+                for (const role of disallowedRoles) {
+                    revokeStatements.push({
+                        role,
+                        sql: `REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                    });
+                }
+            }
+            // Standalone spUpdate regen on a soft-delete entity revokes table-level UPDATE from
+            // CanUpdate=false roles; re-grant column-level UPDATE ("__mj_DeletedAt") for any such
+            // role that still holds CanDelete so soft-delete routines remain order-independent.
+            if (type === CRUDType.Update && entity.DeleteType !== 'Hard' && entity.AllowDeleteAPI) {
+                const softDeleteAllowed = new Set(
+                    this.partitionRolesByPermission(entity, (ep: EntityPermissionInfo) => Boolean(ep.CanDelete))
+                        .allowedRoles.map((r) => r.toLowerCase()),
+                );
+                for (const role of disallowedRoles) {
+                    if (softDeleteAllowed.has(role.toLowerCase())) {
+                        revokeStatements.push({
+                            role,
+                            sql: `GRANT UPDATE (${deletedAtCol}) ON TABLE ${table} TO ${pgDialect.QuoteIdentifier(role)}`,
+                        });
+                    }
+                }
+            }
+            const tableRevokeBlock = this.emitRoleGuardedStatements(revokeStatements);
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
             }
         }
-        if (roles.length === 0) return '';
-        return roles.map((role: string) =>
-            `GRANT EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, routineName)} TO ${pgDialect.QuoteIdentifier(role)};`
-        ).join('\n');
+        const selectCols = hasBaseTable ? this.getCRUDSelectColumns(entity, type) : [];
+        const quotedSelectCols = selectCols.map((c) => pgDialect.QuoteIdentifier(c)).join(', ');
+        const grantStatements: Array<{ role: string; sql: string }> = [];
+        for (const role of allowedRoles) {
+            const quotedRole = pgDialect.QuoteIdentifier(role);
+            grantStatements.push({
+                role,
+                sql: `GRANT EXECUTE ON FUNCTION ${fn} TO ${quotedRole}`,
+            });
+            if (hasBaseTable) {
+                if (isSoftDelete) {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT UPDATE (${deletedAtCol}) ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                } else {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                }
+                if (quotedSelectCols.length > 0) {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT SELECT (${quotedSelectCols}) ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                }
+            }
+        }
+        const grantBlock = this.emitRoleGuardedStatements(grantStatements);
+        if (grantBlock.length > 0) {
+            lines.push(grantBlock);
+        }
+        return lines.join('\n');
     }
 
     /** @inheritdoc */
     generateFullTextSearchPermissions(entity: EntityInfo, functionName: string): string {
-        const roles = this.collectPermissionRoles(entity.Permissions);
-        if (roles.length === 0) return '';
-        // Each GRANT is guarded by an existence check rather than issued bare.
-        // The permissions file is replayed for EVERY full-text-enabled entity,
-        // including entities whose DDL phase did not run in this pass, and the
-        // 42P16 view-recovery fallback's `DROP ... CASCADE` can take the search
-        // function with it. A GRANT on a function that is not there raises 42883,
-        // which aborts the ENTIRE CodeGen run — an absent function now logs a
-        // NOTICE and the run carries on.
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) => (ep.IsDeny ? ep.CanRead === true : ep.CanRead !== false),
+        );
+        // Guard both REVOKE (missing/overloaded routines + absent roles via `$mjfts_revoke$`)
+        // and GRANT (`$mjfts$`: missing FTS function + absent roles) against 42883/42704.
+        const revokeBlock = this.emitRoutineGuardedRevokes(
+            entity.SchemaName,
+            functionName,
+            disallowedRoles,
+            '$mjfts_revoke$',
+        );
         const schemaLiteral = entity.SchemaName.replace(/'/g, "''");
         const functionLiteral = functionName.replace(/'/g, "''");
-        return roles.map((role: string) =>
-            `DO $mjfts$
+        const quotedFunction = pgDialect.QuoteSchema(entity.SchemaName, functionName);
+        const grantBlocks = allowedRoles.map((role: string) => {
+            const grantBody = this.renderRoleGuardedStatementsBody(
+                [
+                    {
+                        role,
+                        sql: `GRANT EXECUTE ON FUNCTION ${quotedFunction} TO ${pgDialect.QuoteIdentifier(role)}`,
+                    },
+                ],
+                '        ',
+            );
+            return `DO $mjfts$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = '${schemaLiteral}' AND p.proname = '${functionLiteral}'
     ) THEN
-        GRANT EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, functionName)} TO ${pgDialect.QuoteIdentifier(role)};
+${grantBody}
     ELSE
         RAISE NOTICE 'Skipping GRANT on missing full-text search function %.%', '${schemaLiteral}', '${functionLiteral}';
     END IF;
-END $mjfts$;`
-        ).join('\n');
+END $mjfts$;`;
+        });
+        return [revokeBlock, ...grantBlocks].join('\n');
     }
 
     // ─── CASCADE DELETES ─────────────────────────────────────────────────
@@ -1705,11 +2443,11 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${tableName}' AND column_name = '__mj_CreatedAt') THEN
         ALTER TABLE ${pgDialect.QuoteSchema(schema, tableName)}
-        ADD COLUMN __mj_CreatedAt TIMESTAMPTZ NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC');
+        ADD COLUMN __mj_CreatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${tableName}' AND column_name = '__mj_UpdatedAt') THEN
         ALTER TABLE ${pgDialect.QuoteSchema(schema, tableName)}
-        ADD COLUMN __mj_UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC');
+        ADD COLUMN __mj_UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW();
     END IF;
 END $$;
 `;
@@ -1837,7 +2575,7 @@ END $$;
 
     /**
      * SQL Server built-in functions (e.g., `NEWID()` to `gen_random_uuid()`,
-     * `GETUTCDATE()` to `NOW() AT TIME ZONE 'UTC'`), strips outer parentheses and
+     * `GETUTCDATE()` to `NOW()`), strips outer parentheses and
      * surrounding single quotes, and re-applies quoting based on the {@link needsQuotes}
      * flag. Returns `'NULL'` for empty or whitespace-only input.
      */
@@ -1847,16 +2585,18 @@ END $$;
         let trimmedValue = defaultValue.trim();
         const lowerValue = trimmedValue.toLowerCase();
 
-        // Map SQL Server and PostgreSQL functions to canonical PostgreSQL equivalents
+        // Map SQL Server and PostgreSQL functions to canonical PostgreSQL equivalents.
+        // TIMESTAMPTZ defaults/timestamps must use bare NOW() rather than NOW() AT TIME ZONE 'UTC'
+        // (which strips the offset into timestamp without time zone and shifts non-UTC sessions).
         const functionMap: Record<string, string> = {
             'newid()': 'gen_random_uuid()',
             'newsequentialid()': 'gen_random_uuid()',
             'gen_random_uuid()': 'gen_random_uuid()',
-            'getdate()': "NOW() AT TIME ZONE 'UTC'",
-            'getutcdate()': "NOW() AT TIME ZONE 'UTC'",
-            'sysdatetime()': "NOW() AT TIME ZONE 'UTC'",
-            'sysdatetimeoffset()': "NOW() AT TIME ZONE 'UTC'",
-            'sysutcdatetime()': "NOW() AT TIME ZONE 'UTC'",
+            'getdate()': 'NOW()',
+            'getutcdate()': 'NOW()',
+            'sysdatetime()': 'NOW()',
+            'sysdatetimeoffset()': 'NOW()',
+            'sysutcdatetime()': 'NOW()',
             'now()': 'NOW()',
             'current_timestamp': 'CURRENT_TIMESTAMP',
             'user_name()': 'CURRENT_USER',
@@ -2065,22 +2805,138 @@ END $$`;
 
     /** @inheritdoc */
     getViewExistsSQL(): string {
-        return `SELECT 1 FROM information_schema.views WHERE table_name = @ViewName AND table_schema = @SchemaName`;
+        // Query pg_catalog so both regular views ('v') and materialized views ('m') are recognized,
+        // matching getViewColumnsSQL() which introspects both relation kinds.
+        return `SELECT 1
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = @SchemaName
+  AND c.relname = @ViewName
+  AND c.relkind IN ('v', 'm')`;
+    }
+
+    /** @inheritdoc */
+    get ViewColumnsReportNullability(): boolean {
+        return false;
     }
 
     /** @inheritdoc */
     getViewColumnsSQL(schema: string, viewName: string): string {
-        return `SELECT
-    column_name AS "FieldName",
-    data_type AS "Type",
-    COALESCE(character_maximum_length, 0) AS "Length",
-    COALESCE(numeric_precision, 0) AS "Precision",
-    COALESCE(numeric_scale, 0) AS "Scale",
-    CASE WHEN is_nullable = 'YES' THEN TRUE ELSE FALSE END AS "AllowsNull"
-FROM information_schema.columns
-WHERE table_schema = '${schema}'
-  AND table_name = '${viewName}'
-ORDER BY ordinal_position`;
+        const safeSchema = schema.replace(/'/g, "''");
+        const safeView = viewName.replace(/'/g, "''");
+        // Query pg_catalog using the exact same MJ-canonical Type/Length/Precision/Scale mapping as
+        // vwSQLColumnsAndEntityFields so virtual entities keep cross-platform SQL-Server-compatible
+        // EntityField metadata (e.g. 'uniqueidentifier' length 16, 'nvarchar', 'datetimeoffset', 'bit')
+        // instead of raw PostgreSQL information_schema names ('uuid', 'character varying', etc.).
+        // M13: Recursively unwind domain-over-domain chains (typtype = 'd') carrying forward the first
+        // non-default typmod down to the root non-domain base type.
+        // L3: Decode PostgreSQL's signed 11-bit numeric scale so negative scales (e.g. numeric(3,-2))
+        // map to -2 rather than unsigned 2046.
+        return `WITH RECURSIVE domain_chain AS (
+    SELECT
+        t.oid AS orig_oid,
+        t.oid AS cur_oid,
+        t.typname AS cur_typname,
+        t.typtype AS cur_typtype,
+        t.typbasetype AS next_oid,
+        t.typtypmod AS eff_typmod
+    FROM pg_catalog.pg_type t
+    UNION ALL
+    SELECT
+        dc.orig_oid,
+        parent.oid AS cur_oid,
+        parent.typname AS cur_typname,
+        parent.typtype AS cur_typtype,
+        parent.typbasetype AS next_oid,
+        COALESCE(NULLIF(dc.eff_typmod, -1), parent.typtypmod) AS eff_typmod
+    FROM domain_chain dc
+    JOIN pg_catalog.pg_type parent ON parent.oid = dc.next_oid
+    WHERE dc.cur_typtype = 'd'
+      AND dc.next_oid <> 0
+),
+resolved_types AS (
+    SELECT
+        orig_oid,
+        cur_typname AS base_typname,
+        eff_typmod AS domain_typmod
+    FROM domain_chain
+    WHERE cur_typtype <> 'd' OR next_oid = 0
+)
+SELECT
+    a.attname AS "FieldName",
+    CASE rt.base_typname
+        WHEN 'varchar'     THEN 'nvarchar'
+        WHEN 'text'        THEN 'nvarchar'
+        WHEN 'bpchar'      THEN 'nchar'
+        WHEN 'char'        THEN 'nchar'
+        WHEN 'uuid'        THEN 'uniqueidentifier'
+        WHEN 'bool'        THEN 'bit'
+        WHEN 'timestamptz' THEN 'datetimeoffset'
+        WHEN 'timestamp'   THEN 'datetime'
+        WHEN 'int4'        THEN 'int'
+        WHEN 'int2'        THEN 'smallint'
+        WHEN 'int8'        THEN 'bigint'
+        WHEN 'numeric'     THEN 'decimal'
+        WHEN 'float8'      THEN 'float'
+        WHEN 'float4'      THEN 'real'
+        WHEN 'bytea'       THEN 'varbinary'
+        WHEN 'jsonb'       THEN 'nvarchar'
+        WHEN 'json'        THEN 'nvarchar'
+        ELSE rt.base_typname::text
+    END AS "Type",
+    CASE
+        WHEN rt.base_typname IN ('varchar', 'bpchar', 'char') THEN
+            CASE WHEN tm.eff_typmod = -1 THEN -1 ELSE (tm.eff_typmod - 4) * 2 END
+        WHEN rt.base_typname IN ('text', 'bytea', 'jsonb', 'json') THEN -1
+        WHEN rt.base_typname = 'uuid'        THEN 16
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'timestamptz' THEN 10
+        WHEN rt.base_typname = 'timestamp'   THEN 8
+        WHEN rt.base_typname = 'numeric' THEN
+            CASE
+                WHEN tm.eff_typmod = -1 THEN 17
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 9  THEN 5
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 19 THEN 9
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 28 THEN 13
+                ELSE 17
+            END
+        ELSE a.attlen::integer
+    END AS "Length",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN ((tm.eff_typmod - 4) >> 16) & 65535
+        WHEN rt.base_typname = 'numeric'     THEN 38
+        WHEN rt.base_typname = 'int4'        THEN 10
+        WHEN rt.base_typname = 'int2'        THEN 5
+        WHEN rt.base_typname = 'int8'        THEN 19
+        WHEN rt.base_typname = 'timestamptz' THEN 34
+        WHEN rt.base_typname = 'timestamp'   THEN 23
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'float8'      THEN 53
+        WHEN rt.base_typname = 'float4'      THEN 24
+        ELSE 0
+    END AS "Precision",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN
+            CASE WHEN ((tm.eff_typmod - 4) & 2047) >= 1024
+                THEN ((tm.eff_typmod - 4) & 2047) - 2048
+                ELSE (tm.eff_typmod - 4) & 2047
+            END
+        WHEN rt.base_typname = 'timestamptz' THEN 7
+        WHEN rt.base_typname = 'timestamp'   THEN 3
+        ELSE 0
+    END AS "Scale",
+    NOT a.attnotnull AS "AllowsNull"
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+JOIN resolved_types rt ON rt.orig_oid = a.atttypid
+CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(a.atttypmod, -1), rt.domain_typmod) AS eff_typmod
+) tm
+WHERE n.nspname = '${safeSchema}'
+  AND c.relname = '${safeView}'
+  AND c.relkind IN ('v', 'm', 'r', 'p', 'f')
+ORDER BY a.attnum`;
     }
 
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
@@ -2135,16 +2991,51 @@ ORDER BY ordinal_position`;
         if (!entity.HasLayeredBaseView) {
             return '';
         }
+        return this.GenerateAlternateBaseViewRebindSQL(
+            entity,
+            entity.SchemaName,
+            entity.BaseView,
+            entity.GeneratedViewName,
+        );
+    }
+
+    /** @inheritdoc */
+    override GenerateAlternateBaseViewRebindSQL(
+        _entity: EntityInfo,
+        altViewSchema: string,
+        altViewName: string,
+        innerViewName: string,
+    ): string {
         let core = '__mj';
         try {
             core = (MjCoreSchema() || '__mj').replace(/"/g, '""');
         } catch {
             core = '__mj';
         }
-        const schema = entity.SchemaName.replace(/'/g, "''");
-        const outer = entity.BaseView.replace(/'/g, "''");
-        const inner = entity.GeneratedViewName.replace(/'/g, "''");
+        const schema = altViewSchema.replace(/'/g, "''");
+        const outer = altViewName.replace(/'/g, "''");
+        const inner = innerViewName.replace(/'/g, "''");
         return `SELECT "${core}"."spRebindLayeredOuterView"('${schema}', '${outer}', '${inner}');`;
+    }
+
+    /** @inheritdoc */
+    override getViewDependenciesSQL(schema: string, viewName: string): string {
+        const escapedSchema = EscapeSQLString(schema);
+        const escapedView = EscapeSQLString(viewName);
+        return `SELECT DISTINCT
+    ns.nspname AS "ReferencedSchema",
+    cl.relname AS "ReferencedObject",
+    cl.relkind AS "ReferencedType"
+FROM pg_depend d
+JOIN pg_rewrite r ON r.oid = d.objid
+JOIN pg_class v ON v.oid = r.ev_class
+JOIN pg_namespace vns ON vns.oid = v.relnamespace
+JOIN pg_class cl ON cl.oid = d.refobjid
+JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+WHERE vns.nspname = '${escapedSchema}'
+  AND v.relname = '${escapedView}'
+  AND cl.oid <> v.oid
+  AND cl.relkind IN ('r', 'v', 'm', 'f', 'p')`;
     }
 
     /**
@@ -2160,21 +3051,86 @@ ORDER BY ordinal_position`;
         if (!entity.HasLayeredBaseView) {
             return;
         }
-        const schemaLit = entity.SchemaName.replace(/'/g, "''").replace(/"/g, '""');
-        const outerLit = entity.BaseView.replace(/'/g, "''").replace(/"/g, '""');
-        const innerLit = entity.GeneratedViewName.replace(/'/g, "''").replace(/"/g, '""');
+        await this.rebindOuterViewAgainstInnerIfPresent(
+            client,
+            entity.SchemaName,
+            entity.BaseView,
+            entity.SchemaName,
+            entity.GeneratedViewName,
+            willRegenerate,
+        );
+    }
+
+    /**
+     * Rebinds each registered alternate base view on `entity` in topological
+     * `ParentID` order so `SELECT *` / `alias.*` re-expands after the entity's
+     * `BaseView` (or parent alternate view) is regenerated. Wrapped per-view in
+     * `try/catch` so a single broken alternate view logs a warning without
+     * failing the owning entity's view phase.
+     */
+    private async rebindAlternateBaseViewsIfPresent(
+        client: PGQueryable,
+        entity: EntityInfo,
+        willRegenerate?: Set<string>,
+    ): Promise<void> {
+        const orderedAltViews = OrderAlternateBaseViewsTopologically(entity.AlternateBaseViews ?? []);
+        if (orderedAltViews.length === 0) {
+            return;
+        }
+        const defaultInnerName = this.getBaseViewName(entity);
+        for (const altView of orderedAltViews) {
+            if (!IsValidSQLIdentifier(altView.EffectiveSchemaName) || !IsValidSQLIdentifier(altView.ViewName)) {
+                logError(
+                    `[AlternateBaseView] Skipping rebind for alternate view '${altView.Name}' on '${entity.Name}': invalid SQL identifier '${altView.EffectiveSchemaName}.${altView.ViewName}'.`
+                );
+                continue;
+            }
+            const parentView = altView.ParentView;
+            const innerSchema = parentView ? parentView.EffectiveSchemaName : entity.SchemaName;
+            const innerName = parentView ? parentView.ViewName : defaultInnerName;
+            try {
+                await this.rebindOuterViewAgainstInnerIfPresent(
+                    client,
+                    altView.EffectiveSchemaName,
+                    altView.ViewName,
+                    innerSchema,
+                    innerName,
+                    willRegenerate,
+                );
+            } catch (e) {
+                LogWarning(
+                    `   ⚠️  [AlternateBaseView] Failed to rebind alternate view '${altView.Name}' (${altView.EffectiveSchemaName}.${altView.ViewName}) on '${entity.Name}': ${
+                        e instanceof Error ? e.message : String(e)
+                    }`,
+                );
+            }
+        }
+    }
+
+    private async rebindOuterViewAgainstInnerIfPresent(
+        client: PGQueryable,
+        outerSchema: string,
+        outerViewName: string,
+        innerSchema: string,
+        innerViewName: string,
+        willRegenerate?: Set<string>,
+    ): Promise<void> {
+        const outerSchemaLit = outerSchema.replace(/'/g, "''").replace(/"/g, '""');
+        const outerLit = outerViewName.replace(/'/g, "''").replace(/"/g, '""');
+        const innerSchemaLit = innerSchema.replace(/'/g, "''").replace(/"/g, '""');
+        const innerLit = innerViewName.replace(/'/g, "''").replace(/"/g, '""');
         const existsResult = await client.query(
-            `SELECT to_regclass('"${schemaLit}"."${outerLit}"') IS NOT NULL AS present`,
+            `SELECT to_regclass('"${outerSchemaLit}"."${outerLit}"') IS NOT NULL AS present`,
         );
         if (!existsResult.rows?.[0]?.['present']) {
             return;
         }
 
-        const defResult = await client.query(this.getViewDefinitionSQL(entity.SchemaName, entity.BaseView));
+        const defResult = await client.query(this.getViewDefinitionSQL(outerSchema, outerViewName));
         const viewDefinition = String(defResult.rows?.[0]?.['ViewDefinition'] ?? defResult.rows?.[0]?.['viewdefinition'] ?? '');
         if (!viewDefinition) {
             throw new LayeredOuterRestarError(
-                `Could not read pg_get_viewdef for layered outer view ${entity.SchemaName}.${entity.BaseView}`,
+                `Could not read pg_get_viewdef for layered outer view ${outerSchema}.${outerViewName}`,
             );
         }
 
@@ -2183,7 +3139,7 @@ ORDER BY ordinal_position`;
              FROM pg_attribute a
              JOIN pg_class c ON c.oid = a.attrelid
              JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = '${schemaLit}'
+             WHERE n.nspname = '${innerSchemaLit}'
                AND c.relname = '${innerLit}'
                AND a.attnum > 0
                AND NOT a.attisdropped
@@ -2192,14 +3148,14 @@ ORDER BY ordinal_position`;
         const innerColumns = (colResult.rows ?? []).map((r) => String(r['Name'] ?? r['name'] ?? ''));
         const restarred = restarLayeredOuterView({
             viewDefinition,
-            innerViewName: entity.GeneratedViewName,
+            innerViewName,
             innerColumns,
         });
-        const createSQL = buildCreateOrReplaceLayeredOuterViewSQL(entity.SchemaName, entity.BaseView, restarred);
+        const createSQL = buildCreateOrReplaceLayeredOuterViewSQL(outerSchema, outerViewName, restarred);
         await ExecuteWithFallback({
             Client: client,
-            schema: entity.SchemaName,
-            ViewName: entity.BaseView,
+            schema: outerSchema,
+            ViewName: outerViewName,
             CreateOrReplaceSQL: createSQL,
             WillRegenerate: willRegenerate,
         });
@@ -2300,9 +3256,9 @@ $if_view_exists$;
     }
 
     /** @inheritdoc */
-    getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string {
+    getFixVirtualFieldNullabilitySQL(mjCoreSchema: string, excludeSchemas?: string[]): string {
         const qs = pgDialect.QuoteSchema.bind(pgDialect);
-        return this.buildFixVirtualFieldNullabilityUpdateSQL(mjCoreSchema, qs);
+        return this.buildFixVirtualFieldNullabilityUpdateSQL(mjCoreSchema, qs, excludeSchemas);
     }
 
     /** @inheritdoc */
@@ -2371,6 +3327,33 @@ FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE p.prokind IN ('f', 'p')
   AND n.nspname IN (${inList});`;
+    }
+
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT n.nspname AS schema_name,
+       t.relname AS table_name,
+       i.relname AS index_name,
+       (ix.indpred IS NOT NULL) AS has_filter,
+       (NOT ix.indisready) AS is_disabled,
+       false AS is_hypothetical,
+       k.ord::int AS key_ordinal,
+       a.attname::text AS column_name
+FROM pg_index ix
+JOIN pg_class i ON i.oid = ix.indexrelid
+JOIN pg_class t ON t.oid = ix.indrelid
+JOIN pg_namespace n ON n.oid = t.relnamespace
+LEFT JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+       ON k.ord <= ix.indnkeyatts
+LEFT JOIN pg_attribute a
+       ON a.attrelid = ix.indrelid
+      AND a.attnum = k.attnum
+      AND k.attnum > 0
+WHERE ix.indisvalid
+  AND n.nspname IN (${inList})
+ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     }
 
     /**
@@ -2454,6 +3437,7 @@ WHERE p.prokind IN ('f', 'p')
                 BaseTableQualified: pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable),
             });
             await this.rebindLayeredOuterIfPresent(client, entity, willRegenerate);
+            await this.rebindAlternateBaseViewsIfPresent(client, entity, willRegenerate);
         } finally {
             client.release();
         }
@@ -2471,8 +3455,12 @@ WHERE p.prokind IN ('f', 'p')
      * because node-pg's simple query protocol would then abort the whole
      * batch on the first failure; running them separately gives a per-routine
      * error signal. Phase 3 installs the full-text objects, whose search
-     * function returns the base view's rowtype and so depends on phase 1.
-     * Phase 4 applies view-level GRANTs.
+     * Phase 3 installs the full-text objects, whose search function returns
+     * the base view's rowtype and so depends on phase 1. Phase 4 creates the
+     * entity's foreign-key and soft-PK indexes, one statement at a time;
+     * ownership/privilege errors log a warning and continue, while other failed
+     * indexes are reported (phase `indexes`) without skipping phase 5, the
+     * view-level GRANTs.
      */
     override async executeEntityPhased(opts: {
         entity: EntityInfo;
@@ -2482,8 +3470,10 @@ WHERE p.prokind IN ('f', 'p')
         crudUpdateSQL: string;
         crudDeleteSQL: string;
         ftsSQL: string;
+        indexStatements?: ReadonlyArray<string>;
         viewPermSQL: string;
         willRegenerate?: Set<string>;
+        OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult> {
         // [Large Schema Series] pooled client (was `new pg.Client()` per entity —
         // the per-entity handshake that dominated manageSQLScriptsAndExecution).
@@ -2516,8 +3506,10 @@ WHERE p.prokind IN ('f', 'p')
                         CreateOrReplaceSQL: opts.viewSQL,
                         WillRegenerate: opts.willRegenerate,
                         BaseTableQualified: pgDialect.QuoteSchema(opts.entity.SchemaName, opts.entity.BaseTable),
+                        OnDependentViewUnrestored: opts.OnDependentViewUnrestored,
                     });
                     await this.rebindLayeredOuterIfPresent(client, opts.entity, opts.willRegenerate);
+                    await this.rebindAlternateBaseViewsIfPresent(client, opts.entity, opts.willRegenerate);
                 } catch (e) {
                     return {
                         success: false,
@@ -2561,7 +3553,16 @@ WHERE p.prokind IN ('f', 'p')
                 }
             }
 
-            // ── Phase 4: view permissions ────────────────────────────────
+            // ── Phase 4: indexes ─────────────────────────────────────────
+            // CodeGen generated these and wrote them to the index file, but no
+            // phase ran them on PostgreSQL, so FK and soft-PK indexes were never
+            // created (#5217). Each statement runs on its own so one bad index
+            // does not stop the rest. Ownership/privilege errors on tables owned
+            // by another role (e.g. Open App installers) warn and continue; other
+            // failures are reported without skipping the permissions phase.
+            const indexFailure = await this.RunIndexPhase(client, opts.entity, opts.indexStatements ?? []);
+
+            // ── Phase 5: view permissions ────────────────────────────────
             if (opts.viewPermSQL && opts.viewPermSQL.trim()) {
                 try {
                     await client.query(opts.viewPermSQL);
@@ -2574,9 +3575,84 @@ WHERE p.prokind IN ('f', 'p')
                 }
             }
 
+            if (indexFailure) {
+                return { success: false, phase: 'indexes', error: indexFailure };
+            }
             return { success: true, phase: null };
         } finally {
             client.release();
+        }
+    }
+
+    /**
+     * Runs the entity's index statements one at a time (`CREATE INDEX IF NOT EXISTS`, so a rerun is
+     * a no-op), then reports any index on the entity's table that PostgreSQL marks invalid
+     * (`pg_index.indisvalid = false`, left behind by an interrupted build): `IF NOT EXISTS` skips
+     * such an index forever, so it needs a manual `REINDEX`.
+     *
+     * PostgreSQL requires table ownership to run `CREATE INDEX` (even with `IF NOT EXISTS`), so on
+     * installer-owned Open App tables a privilege error (`42501` / `must be owner of`) is logged as
+     * a warning rather than failing the entity. Returns an error only for non-privilege failures.
+     */
+    protected async RunIndexPhase(client: PGQueryable, entity: EntityInfo, statements: ReadonlyArray<string>): Promise<Error | null> {
+        const runnable = statements.filter(statement => statement.trim().length > 0);
+        if (runnable.length === 0) {
+            return null;
+        }
+        const failures: string[] = [];
+        for (const statement of runnable) {
+            try {
+                await client.query(statement);
+            } catch (e) {
+                const message = e instanceof Error ? e.message : String(e);
+                if (this.isIndexPrivilegeError(e, message)) {
+                    LogWarning(
+                        `Skipped index creation on ${entity.SchemaName}.${entity.BaseTable} due to table ownership/privileges: ${message}`
+                    );
+                } else {
+                    failures.push(message);
+                }
+            }
+        }
+        await this.ReportInvalidIndexes(client, entity);
+        if (failures.length === 0) {
+            return null;
+        }
+        return new Error(
+            `${failures.length} of ${runnable.length} index statement(s) failed on ${entity.SchemaName}.${entity.BaseTable}: ${failures.join('; ')}`
+        );
+    }
+
+    /** Returns true when a PostgreSQL error indicates insufficient table ownership/privileges (`42501`). */
+    private isIndexPrivilegeError(error: unknown, message: string): boolean {
+        const pgCode = typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        return pgCode === '42501' || /must be owner of|permission denied/i.test(message);
+    }
+
+    /** Logs a warning naming each invalid index on the entity's table. Never throws. */
+    protected async ReportInvalidIndexes(client: PGQueryable, entity: EntityInfo): Promise<void> {
+        try {
+            const result = await client.query(
+                `SELECT c.relname AS "IndexName"
+                   FROM pg_index i
+                   JOIN pg_class c ON c.oid = i.indexrelid
+                   JOIN pg_class t ON t.oid = i.indrelid
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                  WHERE n.nspname = '${EscapeSQLString(entity.SchemaName)}'
+                    AND t.relname = '${EscapeSQLString(entity.BaseTable)}'
+                    AND i.indisvalid = false`
+            );
+            const names = (result.rows ?? []).map(row => String((row as { IndexName?: unknown }).IndexName));
+            if (names.length > 0) {
+                LogWarning(
+                    `Invalid index(es) on ${entity.SchemaName}.${entity.BaseTable}: ${names.join(', ')}. ` +
+                    `CREATE INDEX IF NOT EXISTS skips an existing invalid index; run REINDEX INDEX on each to rebuild it.`
+                );
+            }
+        } catch (e) {
+            LogWarning(`Could not check for invalid indexes on ${entity.SchemaName}.${entity.BaseTable}: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -2649,14 +3725,6 @@ WHERE p.prokind IN ('f', 'p')
         return entity.BaseView || `vw_${this.toSnakeCase(entity.CodeName)}`;
     }
 
-    /** Builds the WHERE clause for soft-delete filtering */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string): string {
-        if (entity.DeleteType === 'Soft') {
-            return `WHERE\n    ${alias}.${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL\n`;
-        }
-        return '';
-    }
-
     /** Assembles the SELECT parts for a base view */
     private buildBaseViewSelectParts(context: BaseViewGenerationContext, alias: string): string {
         // parentFieldsSelect and rootFieldsSelect have leading commas (e.g. ",\n    Field AS Alias").
@@ -2666,7 +3734,8 @@ WHERE p.prokind IN ('f', 'p')
         let select = this.baseTableSelectList(
             context.entity,
             alias,
-            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? [])
+            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
         );
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
@@ -2757,10 +3826,13 @@ WHERE p.prokind IN ('f', 'p')
             };
         }
 
-        // Composite keys or non-auto, non-UUID PKs
-        const selectWhere = entity.PrimaryKeys.map((k: EntityFieldInfo) =>
-            `${pgDialect.QuoteIdentifier(k.Name)} = ${pgDialect.ParameterRef(k.CodeName)}`
-        ).join(' AND ');
+        // Composite keys or non-auto, non-UUID PKs. #3526: a key column that allows NULL is matched
+        // NULL-safely (IS NOT DISTINCT FROM would not use a btree index).
+        const selectWhere = entity.PrimaryKeys.map((k: EntityFieldInfo) => {
+            const col = pgDialect.QuoteIdentifier(k.Name);
+            const param = pgDialect.ParameterRef(k.CodeName);
+            return k.AllowsNull ? `(${col} = ${param} OR (${col} IS NULL AND ${param} IS NULL))` : `${col} = ${param}`;
+        }).join(' AND ');
 
         // Composite-PK tables: every PK column has AllowUpdateAPI=0, so generateInsertFieldString
         // filters them all out. Prepend them to finalColumns/finalValues so the INSERT is valid.
@@ -2814,10 +3886,14 @@ WHERE p.prokind IN ('f', 'p')
 
         let deleteBody: string;
         if (entity.DeleteType === 'Hard') {
-            deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM ${pgDialect.QuoteSchema(desc.SchemaName, desc.BaseTable)}\n    WHERE ${whereClause}\n        AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NOT NULL;\n`;
+            }).join('');
+            deleteBody = `${softDescendantPurgeSQL}    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
-    SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW() AT TIME ZONE 'UTC'
+    SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW()
     WHERE ${whereClause}
         AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL;`;
         }
@@ -2896,17 +3972,358 @@ WHERE p.prokind IN ('f', 'p')
 `;
     }
 
-    /** Collects unique role SQL names from permissions that have a role name */
-    private collectPermissionRoles(permissions: EntityPermissionInfo[]): string[] {
-        const roles: string[] = [];
-        for (const ep of permissions) {
-            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && !roles.includes(ep.RoleSQLName)) {
-                roles.push(ep.RoleSQLName);
-            } else if (!ep.RoleSQLName || ep.RoleSQLName.length === 0) {
-                this.logAppTierOnlyRoleSkip(ep.Role);
+    /** Returns true when `roleName` is PostgreSQL's built-in `PUBLIC` pseudo-role (which must never be double-quoted or looked up in `pg_roles`). */
+    private isPublicRoleName(roleName: string): boolean {
+        return roleName.trim().toLowerCase() === 'public';
+    }
+
+    /** Returns true when `(targetSchemaName, targetViewName)` refers to a non-virtual entity's primary base view rather than an alternate base view. */
+    private isBaseViewTarget(entity: EntityInfo, targetSchemaName: string, targetViewName: string): boolean {
+        return (
+            !entity.VirtualEntity &&
+            Boolean(entity.BaseTable) &&
+            targetSchemaName.toLowerCase() === entity.SchemaName.toLowerCase() &&
+            targetViewName.toLowerCase() === this.getBaseViewName(entity).toLowerCase()
+        );
+    }
+
+    /** Maps a CodeGen CRUD verb to its PostgreSQL base-table DML privilege keyword. */
+    private dmlPrivilegeForCRUDType(type: CRUDType): 'INSERT' | 'UPDATE' | 'DELETE' {
+        return type === CRUDType.Create ? 'INSERT' : type === CRUDType.Update ? 'UPDATE' : 'DELETE';
+    }
+
+    /**
+     * Renders indented `IF EXISTS (... pg_roles ...) THEN EXECUTE '...'; END IF;` guards grouped
+     * by exact PostgreSQL role name (quoted identifiers in `pg_roles.rolname` are case-sensitive)
+     * so clusters missing/renaming any `cdp_*` or custom role never fail `42704`.
+     */
+    private renderRoleGuardedStatementsBody(
+        statements: ReadonlyArray<{ role: string; sql: string }>,
+        indent: string = '    ',
+    ): string {
+        const grouped = new Map<string, string[]>();
+        for (const { role, sql } of statements) {
+            let sqls = grouped.get(role);
+            if (!sqls) {
+                sqls = [];
+                grouped.set(role, sqls);
+            }
+            sqls.push(sql);
+        }
+        return Array.from(grouped.entries())
+            .map(([role, sqls]) => {
+                const roleLit = role.replace(/'/g, "''");
+                const execLines = sqls.map((s) => `${indent}    EXECUTE '${s.replace(/'/g, "''")}';`);
+                return `${indent}IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n${execLines.join('\n')}\n${indent}END IF;`;
+            })
+            .join('\n');
+    }
+
+    /**
+     * Wraps per-role `REVOKE` or `GRANT` statements in a PL/pgSQL `DO $$` `pg_catalog.pg_roles`
+     * existence guard so clusters that omitted or renamed default `cdp_*` (or custom) roles never
+     * fail with `role "..." does not exist`.
+     */
+    private emitRoleGuardedStatements(statements: ReadonlyArray<{ role: string; sql: string }>): string {
+        if (statements.length === 0) {
+            return '';
+        }
+        return `DO $$\nBEGIN\n${this.renderRoleGuardedStatementsBody(statements, '    ')}\nEND $$;`;
+    }
+
+    /**
+     * Returns the exact base-table columns read (via `WHERE`, `RETURNING`, `CASE ... ELSE`, or
+     * `datestamps_only` return `SELECT`) by a PostgreSQL `SECURITY INVOKER` CRUD routine so
+     * column-level `GRANT SELECT (<cols>)` lets authorized write roles execute `spCreate*`/
+     * `spUpdate*`/`spDelete*` on owner-rights views without granting table-wide `SELECT *`.
+     */
+    private getCRUDSelectColumns(entity: EntityInfo, type: CRUDType): string[] {
+        const cols = new Set<string>();
+        for (const pk of entity.PrimaryKeys) {
+            cols.add(pk.Name);
+        }
+        const isCreateOrUpdateDatestamps =
+            (type === CRUDType.Create && IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true)) ||
+            (type === CRUDType.Update && IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false));
+        if (isCreateOrUpdateDatestamps) {
+            for (const f of entity.DatestampReturnFields) {
+                cols.add(f.Name);
             }
         }
-        return roles;
+        if (type === CRUDType.Update) {
+            // Both typed-arg (COALESCE(p_col, "Col")) and JSON-arg (CASE WHEN p_data ? 'Col' THEN ... ELSE "Col" END)
+            // read every updatable non-PK column on the RHS of SET, so PostgreSQL requires column-level SELECT on each.
+            for (const f of entity.Fields) {
+                if (
+                    !f.IsPrimaryKey &&
+                    !f.IsVirtual &&
+                    !f.IsComputed &&
+                    f.AllowUpdateAPI &&
+                    !f.AutoIncrement &&
+                    !f.IsSpecialDateField &&
+                    !f.IsSpecialUserAuditField
+                ) {
+                    cols.add(f.Name);
+                }
+            }
+        }
+        if (type === CRUDType.Delete && entity.DeleteType !== 'Hard') {
+            cols.add(EntityInfo.DeletedAtFieldName);
+        }
+        return Array.from(cols);
+    }
+
+    /**
+     * Builds narrow column-level `GRANT SELECT (<cols>) ON TABLE` statements for any role in `roles`
+     * that holds an enabled CRUD write permission (`AllowCreateAPI`/`AllowUpdateAPI`/`AllowDeleteAPI`),
+     * so table-level `REVOKE SELECT ON TABLE` (on owner-rights views or `CanRead=false` roles) never
+     * breaks `SECURITY INVOKER` CRUD `WHERE`/`RETURNING` predicates regardless of view vs CRUD regen order.
+     */
+    private collectRoleCRUDSelectGrants(
+        entity: EntityInfo,
+        roles: readonly string[],
+        quotedTable: string,
+    ): Array<{ role: string; sql: string }> {
+        if (roles.length === 0) {
+            return [];
+        }
+        const ops: Array<{ type: CRUDType; allowedLower: Set<string>; cols: string[] }> = [];
+        const registerOp = (type: CRUDType, enabled: boolean, predicate: (ep: EntityPermissionInfo) => boolean): void => {
+            if (!enabled) {
+                return;
+            }
+            const cols = this.getCRUDSelectColumns(entity, type);
+            if (cols.length === 0) {
+                return;
+            }
+            const allowedLower = new Set(
+                this.partitionRolesByPermission(entity, predicate).allowedRoles.map((r) => r.toLowerCase()),
+            );
+            if (allowedLower.size > 0) {
+                ops.push({ type, allowedLower, cols });
+            }
+        };
+        registerOp(CRUDType.Create, Boolean(entity.AllowCreateAPI), (ep) => Boolean(ep.CanCreate));
+        registerOp(CRUDType.Update, Boolean(entity.AllowUpdateAPI), (ep) => Boolean(ep.CanUpdate));
+        registerOp(CRUDType.Delete, Boolean(entity.AllowDeleteAPI), (ep) => Boolean(ep.CanDelete));
+        if (ops.length === 0) {
+            return [];
+        }
+
+        const grants: Array<{ role: string; sql: string }> = [];
+        for (const role of roles) {
+            const lower = role.toLowerCase();
+            const unionCols = new Set<string>();
+            for (const op of ops) {
+                if (op.allowedLower.has(lower)) {
+                    for (const col of op.cols) {
+                        unionCols.add(col);
+                    }
+                }
+            }
+            if (unionCols.size > 0) {
+                const colList = Array.from(unionCols).map((c) => pgDialect.QuoteIdentifier(c)).join(', ');
+                grants.push({
+                    role,
+                    sql: `GRANT SELECT (${colList}) ON TABLE ${quotedTable} TO ${pgDialect.QuoteIdentifier(role)}`,
+                });
+            }
+        }
+        return grants;
+    }
+
+    /**
+     * Emits base-table `GRANT SELECT ON TABLE` guarded by BOTH `security_invoker = true` on the
+     * target view (`pg_class.reloptions`) and `pg_catalog.pg_roles` role existence, ensuring
+     * owner-rights views never leak direct table read (bypassing soft-delete filters) to custom roles.
+     * In the `ELSE` branch (view does not carry `security_invoker = true`, including after a view
+     * later drops `security_invoker`), revokes table-level `SELECT` from allowed custom (non-`cdp_*`)
+     * roles while (a) re-granting only narrow column-level `SELECT (<cols>)` required by enabled
+     * `SECURITY INVOKER` CRUD routines and (b) preserving `cdp_*` default base-table `SELECT`.
+     */
+    private emitSecurityInvokerTableGrants(
+        entity: EntityInfo,
+        targetSchemaName: string,
+        targetViewName: string,
+        quotedTable: string,
+        allowedRoles: readonly string[],
+    ): string {
+        if (allowedRoles.length === 0) {
+            return '';
+        }
+        const schemaLit = targetSchemaName.replace(/'/g, "''");
+        const viewLit = targetViewName.replace(/'/g, "''");
+        const grantBody = this.renderRoleGuardedStatementsBody(
+            allowedRoles.map((role) => ({
+                role,
+                sql: `GRANT SELECT ON TABLE ${quotedTable} TO ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            '        ',
+        );
+        const defaultRoleSet = new Set(DEFAULT_PRIVILEGED_PG_ROLES);
+        const customAllowedRoles = allowedRoles.filter((role) => !defaultRoleSet.has(role));
+        const elseBranch = customAllowedRoles.length > 0
+            ? `\n    ELSE\n${this.renderRoleGuardedStatementsBody(
+                [
+                    ...customAllowedRoles.map((role) => ({
+                        role,
+                        sql: `REVOKE SELECT ON TABLE ${quotedTable} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                    })),
+                    ...this.collectRoleCRUDSelectGrants(entity, customAllowedRoles, quotedTable),
+                ],
+                '        ',
+            )}`
+            : '';
+        return `DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class vc
+        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+        WHERE vn.nspname = '${schemaLit}'
+          AND vc.relname = '${viewLit}'
+          AND vc.relkind = 'v'
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(vc.reloptions) AS opt
+              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
+          )
+    ) THEN
+${grantBody}${elseBranch}
+    END IF;
+END $$;`;
+    }
+
+    /**
+     * Emits a `pg_proc` + `pg_roles`-guarded `REVOKE EXECUTE ON ROUTINE` block for `PUBLIC` and
+     * all `disallowedRoles`, handling overloaded signatures (`oid::regprocedure`), custom
+     * `PROCEDURE`s (`prokind IN ('f', 'p')`), absent routines, and missing roles without erroring.
+     */
+    private emitRoutineGuardedRevokes(
+        schemaName: string,
+        routineName: string,
+        disallowedRoles: readonly string[],
+        dollarTag: string = '$$',
+    ): string {
+        const schemaLit = schemaName.replace(/'/g, "''");
+        const routineLit = routineName.replace(/'/g, "''");
+        const roleBranches = disallowedRoles.map((role) => {
+            const roleLit = role.replace(/'/g, "''");
+            return `        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, '${roleLit}');\n        END IF;`;
+        });
+        return [
+            `DO ${dollarTag}`,
+            `DECLARE`,
+            `    r RECORD;`,
+            `BEGIN`,
+            `    FOR r IN`,
+            `        SELECT p.oid::regprocedure AS sig`,
+            `        FROM pg_catalog.pg_proc p`,
+            `        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace`,
+            `        WHERE n.nspname = '${schemaLit}'`,
+            `          AND p.proname = '${routineLit}'`,
+            `          AND p.prokind IN ('f', 'p')`,
+            `    LOOP`,
+            `        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);`,
+            ...roleBranches,
+            `    END LOOP;`,
+            `END ${dollarTag};`,
+        ].join('\n');
+    }
+
+    /**
+     * Partitions database roles into `allowedRoles` and `disallowedRoles` for a single operation.
+     * Includes `DEFAULT_PRIVILEGED_PG_ROLES` (`cdp_UI`, `cdp_Developer`, `cdp_Integration`) so any
+     * default-privileged role omitted from or lacking `EntityPermission` is explicitly revoked.
+     */
+    private partitionRolesByPermission(
+        entity: EntityInfo,
+        hasPermission: (ep: EntityPermissionInfo) => boolean,
+    ): { allowedRoles: string[]; disallowedRoles: string[] } {
+        const allowSet = new Map<string, string>();
+        const denySet = new Set<string>();
+        const seenPermissionRoles = new Map<string, string>();
+
+        for (const ep of entity.Permissions) {
+            const roleName = (ep.RoleSQLName ?? '').trim();
+            if (roleName.length === 0) {
+                this.logAppTierOnlyRoleSkip(ep.Role);
+                continue;
+            }
+            if (this.isPublicRoleName(roleName)) {
+                continue;
+            }
+            const lower = roleName.toLowerCase();
+            if (!seenPermissionRoles.has(lower)) {
+                seenPermissionRoles.set(lower, roleName);
+            }
+            if (ep.IsDeny) {
+                if (hasPermission(ep)) {
+                    denySet.add(lower);
+                }
+            } else if (hasPermission(ep) && !allowSet.has(lower)) {
+                allowSet.set(lower, roleName);
+            }
+        }
+
+        const allowedRoles: string[] = [];
+        for (const [lower, roleName] of allowSet.entries()) {
+            if (!denySet.has(lower)) {
+                allowedRoles.push(roleName);
+            }
+        }
+
+        const allowedLower = new Set(allowedRoles.map((r) => r.toLowerCase()));
+        const disallowedMap = new Map<string, string>();
+        for (const stdRole of DEFAULT_PRIVILEGED_PG_ROLES) {
+            const lower = stdRole.toLowerCase();
+            if (!allowedLower.has(lower)) {
+                disallowedMap.set(lower, stdRole);
+            }
+        }
+        for (const [lower, roleName] of seenPermissionRoles.entries()) {
+            if (!allowedLower.has(lower) && !disallowedMap.has(lower)) {
+                disallowedMap.set(lower, roleName);
+            }
+        }
+        return {
+            allowedRoles,
+            disallowedRoles: Array.from(disallowedMap.values()),
+        };
+    }
+
+    /** Merges two lists of SQL role names case-insensitively while preserving order and excluding `PUBLIC`. */
+    private mergeRoleNames(primary: readonly string[], secondary: readonly string[]): string[] {
+        const merged = new Map<string, string>();
+        for (const role of [...primary, ...secondary]) {
+            const trimmed = role.trim();
+            if (trimmed.length === 0 || this.isPublicRoleName(trimmed)) continue;
+            const lower = trimmed.toLowerCase();
+            if (!merged.has(lower)) {
+                merged.set(lower, trimmed);
+            }
+        }
+        return Array.from(merged.values());
+    }
+
+    /** Collects trimmed, case-insensitively deduplicated role SQL names from permissions, excluding `PUBLIC`. */
+    private collectPermissionRoles(permissions: EntityPermissionInfo[]): string[] {
+        const roles = new Map<string, string>();
+        for (const ep of permissions) {
+            const trimmed = (ep.RoleSQLName ?? '').trim();
+            if (trimmed.length === 0) {
+                this.logAppTierOnlyRoleSkip(ep.Role);
+                continue;
+            }
+            if (this.isPublicRoleName(trimmed)) {
+                continue;
+            }
+            const lower = trimmed.toLowerCase();
+            if (!roles.has(lower)) {
+                roles.set(lower, trimmed);
+            }
+        }
+        return Array.from(roles.values());
     }
 
     /**
@@ -3027,21 +4444,46 @@ WHERE p.prokind IN ('f', 'p')
         const scopeFilter = entityIDs && entityIDs.length > 0
             ? `AND sf."EntityID" IN (${entityIDs.map(id => `'${id}'`).join(',')})`
             : '';
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // H13/M9: Match excludeSchemas case-insensitively and honor `%` wildcards (with literal `_` escaped)
+        // via the shared schema exclusion predicate builder.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true).trimStart();
         return `
-WITH fk_cache AS (
-   SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema"
+WITH fk_all AS (
+   SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema",
+          COUNT(*) OVER (PARTITION BY "FK_NAME", "schema_name", "table") AS "ComponentCount"
    FROM ${qs(schema, 'vwForeignKeys')}
 ),
+-- "KeyColumnCount": a column of a composite primary key is not unique on its own (#4536)
 pk_cache AS (
-   SELECT "TableName", "ColumnName", "SchemaName"
+   SELECT "TableName", "ColumnName", "SchemaName",
+          COUNT(*) OVER (PARTITION BY "SchemaName", "TableName") AS "KeyColumnCount"
    FROM ${qs(schema, 'vwTablePrimaryKeys')}
 ),
+-- Only columns that are, alone, the key of a non-partial unique index or constraint (#4536).
+-- Composite unique keys are recorded as key sets in EntityUniqueKey, not on their columns.
 uk_cache AS (
-   SELECT "TableName", "ColumnName", "SchemaName"
+   SELECT DISTINCT "TableName", "ColumnName", "SchemaName"
    FROM ${qs(schema, 'vwTableUniqueKeys')}
+   WHERE "KeyColumnCount" = 1
+     AND NOT "IsFiltered"
+),
+-- A column of a multi-column foreign key is a usable single-column reference only when the column
+-- it references is unique on its own. Joined alone, any other component matches many referenced
+-- rows and the base view's label join multiplies rows, so it gets no related entity.
+fk_cache AS (
+   SELECT fk.*
+   FROM fk_all fk
+   WHERE fk."ComponentCount" = 1
+      OR EXISTS (
+            SELECT 1 FROM pk_cache pk
+            WHERE pk."SchemaName" = fk."referenced_schema" AND pk."TableName" = fk."referenced_table"
+              AND pk."ColumnName" = fk."referenced_column" AND pk."KeyColumnCount" = 1
+         )
+      OR EXISTS (
+            SELECT 1 FROM uk_cache uk
+            WHERE uk."SchemaName" = fk."referenced_schema" AND uk."TableName" = fk."referenced_table"
+              AND uk."ColumnName" = fk."referenced_column"
+         )
 ),
 max_sequences AS (
    SELECT
@@ -3079,7 +4521,7 @@ numbered_rows AS (
       CASE WHEN sf."FieldName" = 'Name' THEN TRUE ELSE FALSE END AS "IsNameField",
       CASE WHEN pk."ColumnName" IS NOT NULL THEN TRUE ELSE FALSE END AS "IsPrimaryKey",
       CASE
-            WHEN pk."ColumnName" IS NOT NULL THEN TRUE
+            WHEN pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1 THEN TRUE
             WHEN uk."ColumnName" IS NOT NULL THEN TRUE
             ELSE FALSE
       END AS "IsUnique",
@@ -3117,10 +4559,12 @@ ORDER BY "EntityID", "Sequence";
         // sf is the schema view (vwSQLColumnsAndEntityFields), whose "IsVirtual"
         // is an INTEGER 1/0 (not the EntityField table's BOOLEAN). Compare with
         // <> 0, not `= true`, or PG raises `operator does not exist: integer = boolean`.
-        return `CASE WHEN sf."IsVirtual" <> 0 THEN FALSE
+        return `CASE WHEN sf."IsVirtual" <> 0 OR sf."IsComputed" <> 0 THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.CreatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.UpdatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.DeletedAtFieldName}' THEN FALSE
+           WHEN sf."FieldName" = '${EntityInfo.CreatedByUserIDFieldName}' THEN FALSE
+           WHEN sf."FieldName" = '${EntityInfo.UpdatedByUserIDFieldName}' THEN FALSE
            WHEN pk."ColumnName" IS NOT NULL THEN FALSE
            ELSE TRUE
       END AS "AllowUpdateAPI"`;
@@ -3132,8 +4576,13 @@ ORDER BY "EntityID", "Sequence";
      */
     private buildFixVirtualFieldNullabilityUpdateSQL(
         mjCoreSchema: string,
-        qs: (schema: string, name: string) => string
+        qs: (schema: string, name: string) => string,
+        excludeSchemas?: string[]
     ): string {
+        const excludePredicate = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true);
+        const schemaFilter = excludePredicate
+            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID"${excludePredicate})`
+            : '';
         return `
 UPDATE ${qs(mjCoreSchema, 'EntityField')} vf
 SET "AllowsNull" = fk."AllowsNull"
@@ -3153,8 +4602,28 @@ WHERE vf."IsVirtual" = true
       AND fk."RelatedEntityNameFieldMap" != ''
       AND LOWER(vf."Name") = LOWER(fk."RelatedEntityNameFieldMap"))
   )
-  AND vf."AllowsNull" != fk."AllowsNull";
+  AND vf."AllowsNull" != fk."AllowsNull"${schemaFilter};
 `;
     }
 
+}
+
+/** PostgreSQL's identifier limit (NAMEDATALEN - 1). Longer names are silently truncated. */
+export const PG_MAX_IDENTIFIER_LENGTH = 63;
+
+/**
+ * `prefix + suffix` when it fits PostgreSQL's 63-character identifier limit; otherwise the suffix is
+ * kept whole and the prefix's tail is replaced with `_` plus the first 8 hex characters of a SHA-256
+ * of the full name. PostgreSQL truncates a longer name silently, so `fn_<long table>_<field>_get_descendants`
+ * and `..._get_ancestors` could truncate to the same name and overwrite each other (#5541). The hash
+ * keeps each fitted name distinct and stable across runs; a name that already fits is unchanged.
+ */
+export function FitPGIdentifier(prefix: string, suffix: string): string {
+    const full = `${prefix}${suffix}`;
+    if (full.length <= PG_MAX_IDENTIFIER_LENGTH) {
+        return full;
+    }
+    const hash = createHash('sha256').update(full).digest('hex').substring(0, 8);
+    const keep = Math.max(0, PG_MAX_IDENTIFIER_LENGTH - suffix.length - hash.length - 1);
+    return `${prefix.substring(0, keep)}_${hash}${suffix}`;
 }

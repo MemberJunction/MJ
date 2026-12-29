@@ -12,8 +12,42 @@
 
 import { ChatMessage } from '@memberjunction/ai';
 import { AIPromptParams } from './prompt.types';
+import {
+    DatabasePlatform,
+    DEFAULT_DATABASE_PLATFORM,
+    DescribeSQLDialectForPrompt,
+    DescribeSQLDialectName,
+    Metadata,
+    ResolvePlatformKey,
+} from '@memberjunction/core';
 import { format } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
+
+/**
+ * Resolves the database platform whose SQL this prompt execution should target.
+ *
+ * Order of preference:
+ *   1. `params.provider` — the per-request metadata provider. On a multi-tenant
+ *      server this is the ONLY correct source: the global provider may belong to
+ *      a different tenant on a different platform.
+ *   2. `Metadata.Provider` — the process-wide provider, for single-tenant hosts
+ *      and CLI/worker contexts that never set a per-request provider.
+ *   3. {@link DEFAULT_DATABASE_PLATFORM} — unchanged historical behaviour when
+ *      nothing is configured (e.g. rendering a prompt in a unit test).
+ *
+ * Never throws: `Metadata.Provider` throws when there is no global object store,
+ * and a prompt render must not fail because of that.
+ */
+function resolvePromptSQLPlatform(params: AIPromptParams): DatabasePlatform {
+    if (params?.provider) {
+        return ResolvePlatformKey(params.provider);
+    }
+    try {
+        return ResolvePlatformKey(Metadata.Provider); // global-provider-ok: deliberate last resort — `params.provider` is preferred immediately above and is the only correct source on a multi-tenant server; this branch serves single-tenant hosts and CLI/worker renders that never set one, and throwing here would fail a prompt render rather than pick a dialect
+    } catch {
+        return DEFAULT_DATABASE_PLATFORM;
+    }
+}
 
 /**
  * Defines a system placeholder that can be used in prompt templates.
@@ -98,6 +132,11 @@ export const SYSTEM_PLACEHOLDER_CATEGORIES: SystemPlaceholderCategory[] = [
         name: 'Environment',
         icon: 'fa-server',
         color: '#dc3545'
+    },
+    {
+        name: 'Data Platform',
+        icon: 'fa-database',
+        color: '#20c997'
     }
 ];
 
@@ -343,6 +382,39 @@ export const DEFAULT_SYSTEM_PLACEHOLDERS: SystemPlaceholder[] = [
         getValue: async (params: AIPromptParams) => {
             return params.skipValidation ? 'false' : 'true';
         }
+    },
+
+    // Data platform placeholders
+    //
+    // These exist so that a template which asks an LLM for SQL can be
+    // parameterised by dialect WITHOUT being registered anywhere. Every prompt
+    // render resolves every system placeholder, so "which templates get the
+    // dialect?" is answered by a predicate — does the template reference the
+    // placeholder? — rather than by a hardcoded list of TemplateIDs that a later
+    // template inevitably fails to join.
+    {
+        name: '_SQL_DIALECT',
+        description: "Platform key of the database this tenant's SQL runs on ('sqlserver', 'postgresql')",
+        category: 'Data Platform',
+        getValue: async (params: AIPromptParams) => {
+            return resolvePromptSQLPlatform(params);
+        }
+    },
+    {
+        name: '_SQL_DIALECT_NAME',
+        description: "Human-readable name of the tenant's database platform, e.g. 'PostgreSQL'",
+        category: 'Data Platform',
+        getValue: async (params: AIPromptParams) => {
+            return DescribeSQLDialectName(resolvePromptSQLPlatform(params));
+        }
+    },
+    {
+        name: '_SQL_DIALECT_RULES',
+        description: "Syntax briefing for the tenant's database platform — quoting, row limits, null-coalescing, date math. Drop into any prompt that asks for SQL.",
+        category: 'Data Platform',
+        getValue: async (params: AIPromptParams) => {
+            return DescribeSQLDialectForPrompt(resolvePromptSQLPlatform(params));
+        }
     }
 ];
 
@@ -492,6 +564,19 @@ export class SystemPlaceholderManager {
         return messages.map(m => typeof m.content === 'string'
             ? { ...m, content: m.content.replace(PLACEHOLDER_TOKEN, (token, name: string) => values.get(name) ?? token) }
             : m);
+    }
+
+    /**
+     * Values for every placeholder whose `requires` the params meet: the clock and environment values, and
+     * with `contextUser` the user values. Placeholders that need the prompt or the execution, fail, or
+     * return no value are left out. For templates rendered outside a prompt run, such as skill instructions.
+     *
+     * @param params - What is known outside a prompt run, typically `contextUser`
+     * @returns Placeholder names mapped to their values
+     */
+    public static async ResolveAvailablePlaceholders(params: Partial<AIPromptParams>): Promise<Record<string, string>> {
+        const names = new Set(this.placeholders.map(p => p.name));
+        return Object.fromEntries(await this.resolveAvailable(names, params));
     }
 
     /** Values for those of `names` whose `requires` the params meet; failed and empty ones are left out. */

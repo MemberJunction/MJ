@@ -1,0 +1,412 @@
+{
+  "TestId": "ACAD5230-AD93-4343-9751-E31CC3991E35",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "ba7239b4",
+  "RecordedAt": "2026-12-26T23:13:37.686Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A Welcome to MemberJunction tour modal is open over the Queries page. I will click 'Not now' to dismiss it so I can interact with the Queries interface.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The Queries page currently shows '0 of 0 queries' and 'No queries available'. I will click the Refresh button in the header to trigger loading the queries list, then wait a few seconds.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Refresh",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1021,
+            "YMin": 101,
+            "XMax": 1121,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The queries list has loaded (72 of 74 queries). I will type 'Active Users' into the 'Search queries...' input [21] to find the Active Users query.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "type",
+        "Text": "Active Users",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search queries...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 45,
+            "YMin": 235,
+            "XMax": 258,
+            "YMax": 267
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The 'Active Users' query appears in the filtered list at [33]. I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' [30], then click 'Active Users' [33] to open it in the",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The 'Active Users' query appears in the filtered list at [33]. I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' [30], then click 'Active Users' [33] to open it in the",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Active Users\nReturns all active users with basic profile info. Designed as a reusable building block for composed querie",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[3]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 64,
+            "YMin": 394,
+            "XMax": 315,
+            "YMax": 442
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "Active Users is open and its results grid is populated. I will click the 'Info' button ([37] 'Query information') in the viewer header to open the Query Information slide-in panel showing the read-onl",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query information",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/button[4]",
+          "Scope": "toolbar:Query actions",
+          "BoundingBox": {
+            "XMin": 1112,
+            "YMin": 244,
+            "XMax": 1192,
+            "YMax": 278
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Query Information slide-in panel is now open for 'Active Users'. I will click the 'SQL Query' section header ([105]) to expand it and view the read-only SQL text, reaching the query-info-sql check",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[5]/div[1]/div[1]/button[1]",
+          "Scope": "region:Active Users",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 1196,
+            "XMax": 1219,
+            "YMax": 1238
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion in the Query Information slide-in panel is now expanded, displaying the read-only SQL text for 'Active Users'. I will signal the 'query-info-sql' checkpoint on this frame, then",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[4]/button[2]",
+          "Scope": "region:Active Users",
+          "BoundingBox": {
+            "XMin": 1026,
+            "YMin": 666,
+            "XMax": 1096,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion in the Query Information slide-in panel is now expanded, displaying the read-only SQL text for 'Active Users'. I will signal the 'query-info-sql' checkpoint on this frame, then",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Export data",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "toolbar:Query actions",
+          "BoundingBox": {
+            "XMin": 792,
+            "YMin": 244,
+            "XMax": 886,
+            "YMax": 278
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'Export Active Users' dialog is open showing format options (Excel, CSV, JSON), File Name, and Row Selection. I will signal the 'query-export-dialog' checkpoint, then click Cancel ([104]) to close",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-export-dialog[1]/div[2]/div[3]/button[2]",
+          "Scope": "dialog:Export Active Users",
+          "BoundingBox": {
+            "XMin": 538,
+            "YMin": 630,
+            "XMax": 624,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Export Active Users' dialog is open showing format options (Excel, CSV, JSON), File Name, and Row Selection. I will signal the 'query-export-dialog' checkpoint, then click Cancel ([104]) to close",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "ListConversationDetailFeedbackStats",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search queries...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 45,
+            "YMin": 235,
+            "XMax": 218,
+            "YMax": 267
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Export dialog is closed and 'ListConversationDetailFeedbackStats' is visible in the filtered left sidebar at [98]. I will click it to open the parameterized query in the viewer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "ListConversationDetailFeedbackStats\nAggregate companion for ListConversationDetailFeedback. Returns Total, AvgRating, Po",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[3]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 64,
+            "YMin": 394,
+            "XMax": 315,
+            "YMax": 442
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "ListConversationDetailFeedbackStats is open and its results grid has loaded. I will click the 'Edit parameters' button [38] to open the Parameters panel so I can enter '5' for MinRating.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit parameters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/button[5]",
+          "Scope": "toolbar:Query actions",
+          "BoundingBox": {
+            "XMin": 1287,
+            "YMin": 244,
+            "XMax": 1418,
+            "YMax": 278
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Query Parameters panel is open for ListConversationDetailFeedbackStats. I will enter '5' into the MinRating textbox [46] and click 'Run Query' [50].",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "5",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "MinRating (number)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-parameter-form[1]/div[2]/div[2]/div[1]/div[5]/input[1]",
+          "Scope": "region:ListConversationDetailFeedbackStats",
+          "BoundingBox": {
+            "XMin": 686,
+            "YMin": 999,
+            "XMax": 1046,
+            "YMax": 1033
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      },
+      "CheckpointsSeen": [
+        "query-info-sql",
+        "query-export-dialog"
+      ]
+    },
+    {
+      "Instruction": "The Query Parameters panel is open for ListConversationDetailFeedbackStats. I will enter '5' into the MinRating textbox [46] and click 'Run Query' [50].",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-parameter-form[1]/div[2]/div[3]/div[1]/button[2]",
+          "Scope": "region:ListConversationDetailFeedbackStats",
+          "BoundingBox": {
+            "XMin": 923,
+            "YMin": 670,
+            "XMax": 1046,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "query-param-roundtrip"
+  ]
+}

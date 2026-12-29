@@ -1,11 +1,27 @@
 import { defineProject, mergeConfig } from 'vitest/config';
-import sharedConfig from '../../../../vitest.shared';
+import domSharedConfig from '../../../../vitest.dom.shared';
+
+const ANGULAR_DEDUPE_DEPS = [
+    '@angular/common',
+    '@angular/compiler',
+    '@angular/core',
+    '@angular/platform-browser',
+    '@angular/service-worker',
+    'rxjs',
+];
 
 export default mergeConfig(
-    sharedConfig,
+    domSharedConfig,
     defineProject({
+        resolve: {
+            dedupe: ANGULAR_DEDUPE_DEPS,
+        },
         test: {
-            environment: 'jsdom',
+            server: {
+                deps: {
+                    inline: ANGULAR_DEDUPE_DEPS,
+                },
+            },
         },
     })
 );

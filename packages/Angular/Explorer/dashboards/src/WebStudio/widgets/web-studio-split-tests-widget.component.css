@@ -1,0 +1,171 @@
+:host {
+  display: block;
+  height: 100%;
+  container-type: inline-size;
+  container-name: web-studio-split-tests-widget;
+
+  /* 8 series colors matching <mj-split-test-analytics> — semantic tokens only (both themes keep contrast). */
+  --wst-series-0: var(--mj-text-violet);
+  --wst-series-1: var(--mj-brand-primary);
+  --wst-series-2: var(--mj-status-success-text);
+  --wst-series-3: var(--mj-status-warning-text);
+  --wst-series-4: var(--mj-brand-tertiary-active);
+  --wst-series-5: var(--mj-status-error);
+  --wst-series-6: var(--mj-agent-accent-indigo);
+  --wst-series-7: color-mix(in srgb, var(--mj-status-error) 55%, var(--mj-text-violet));
+}
+
+.wst-widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3);
+  padding: var(--mj-space-3);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  height: 100%;
+  overflow-y: auto;
+}
+
+.wst-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mj-space-2);
+}
+
+.wst-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--mj-space-3);
+}
+
+.wst-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-2);
+  min-height: 0;
+}
+
+.wst-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-1);
+  min-width: 0;
+}
+
+.wst-row-title {
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wst-row-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mj-space-2);
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+}
+
+.wst-stat strong {
+  color: var(--mj-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wst-row-trailing {
+  flex-shrink: 0;
+}
+
+/* The chart is laid out at this element's measured width, so it renders 1:1 (no SVG scaling). */
+.wst-chart-host {
+  width: 100%;
+  min-width: 0;
+}
+
+.wst-chart {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.wst-note {
+  display: block;
+  padding: var(--mj-space-1) var(--mj-space-2);
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.wst-grid {
+  stroke: var(--mj-border-subtle);
+  stroke-width: 1;
+}
+
+.wst-axis-label {
+  fill: var(--mj-text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wst-arm-label {
+  fill: var(--mj-text-primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.wst-point-label {
+  fill: var(--mj-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wst-whisker {
+  stroke: var(--wst-series-color);
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+
+.wst-whisker-cap {
+  stroke: var(--wst-series-color);
+  stroke-width: 2;
+}
+
+.wst-dot {
+  fill: var(--wst-series-color);
+  stroke: var(--mj-bg-surface);
+  stroke-width: 2;
+}
+
+[data-series='0'] { --wst-series-color: var(--wst-series-0); }
+[data-series='1'] { --wst-series-color: var(--wst-series-1); }
+[data-series='2'] { --wst-series-color: var(--wst-series-2); }
+[data-series='3'] { --wst-series-color: var(--wst-series-3); }
+[data-series='4'] { --wst-series-color: var(--wst-series-4); }
+[data-series='5'] { --wst-series-color: var(--wst-series-5); }
+[data-series='6'] { --wst-series-color: var(--wst-series-6); }
+[data-series='7'] { --wst-series-color: var(--wst-series-7); }
+
+.wst-empty {
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}
+
+@container web-studio-split-tests-widget (max-width: 380px) {
+  .wst-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Variant keys can be 64 characters: the leader badge grows with its key up to a bounded width, then
+   ellipsizes (the full key is in its title). The selector targets the host, not the badge internals. */
+.wst-leader {
+  display: inline-flex;
+  max-width: min(100%, 16rem);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -22,6 +22,8 @@ import {
     TypeAction,
     ClickElementAction,
     TypeIntoElementAction,
+    SelectOptionAction,
+    HoverElementAction,
     KeypressAction,
     KeyDownAction,
     KeyUpAction,
@@ -34,6 +36,7 @@ import {
     DragAction,
 } from '../types/browser.js';
 import type { KeyModifier } from '../types/browser.js';
+import { ToKeyModifier } from '../types/browser.js';
 
 /** Shape of the raw JSON we expect from the controller LLM */
 interface RawControllerResponse {
@@ -150,6 +153,22 @@ export class ResponseParser {
                 action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
                 action.Text = String(raw.Text ?? raw.text ?? '');
                 action.PressEnter = (raw.PressEnter ?? raw.pressEnter) === true;
+                return action;
+            }
+
+            case 'SelectOption': {
+                const action = new SelectOptionAction();
+                action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
+                const selector = raw.Selector ?? raw.selector;
+                action.Selector = typeof selector === 'string' && selector ? selector : undefined;
+                action.Option = String(raw.Option ?? raw.option ?? '');
+                return action;
+            }
+
+            case 'HoverElement': {
+                const action = new HoverElementAction();
+                action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
+                action.Selector = ResponseParser.toSelector(raw.Selector ?? raw.selector);
                 return action;
             }
 
@@ -270,18 +289,41 @@ export class ResponseParser {
         }
 
         // Try markdown code block first
-        const codeBlockMatch = trimmed.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
-        if (codeBlockMatch) {
-            return codeBlockMatch[1].trim();
+        const fenced = ResponseParser.extractFencedBlock(trimmed);
+        if (fenced !== null) {
+            return fenced;
         }
 
-        // Find first { ... } block anywhere in text
-        const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-            return jsonMatch[0];
+        // Find first { ... } block anywhere in text: first '{' through last '}'
+        const open = trimmed.indexOf('{');
+        const close = trimmed.lastIndexOf('}');
+        if (open !== -1 && close > open) {
+            return trimmed.slice(open, close + 1);
         }
 
         return null;
+    }
+
+    /**
+     * Contents of the first ``` fenced block (an optional `json` tag after the opening fence is
+     * skipped), trimmed; null when there is no closing fence. Scans with indexOf rather than a
+     * regex so a long reply full of backticks parses in linear time (model output is untrusted).
+     */
+    private static extractFencedBlock(text: string): string | null {
+        const FENCE = '```';
+        const openFence = text.indexOf(FENCE);
+        if (openFence === -1) {
+            return null;
+        }
+        let start = openFence + FENCE.length;
+        if (text.startsWith('json', start)) {
+            start += 'json'.length;
+        }
+        const closeFence = text.indexOf(FENCE, start);
+        if (closeFence === -1) {
+            return null;
+        }
+        return text.slice(start, closeFence).trim();
     }
 
     // ─── Type Coercion Helpers ─────────────────────────────
@@ -338,21 +380,10 @@ export class ResponseParser {
      */
     private static toKeyModifiers(value: unknown): KeyModifier[] | undefined {
         const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
-        const canonical: Record<string, KeyModifier> = {
-            shift: 'Shift',
-            control: 'Control',
-            ctrl: 'Control',
-            alt: 'Alt',
-            option: 'Alt',
-            meta: 'Meta',
-            cmd: 'Meta',
-            command: 'Meta',
-            controlormeta: 'ControlOrMeta',
-        };
         const modifiers: KeyModifier[] = [];
         for (const entry of raw) {
             if (typeof entry === 'string') {
-                const mapped = canonical[entry.trim().toLowerCase()];
+                const mapped = ToKeyModifier(entry);
                 if (mapped && !modifiers.includes(mapped)) {
                     modifiers.push(mapped);
                 }

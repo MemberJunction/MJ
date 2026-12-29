@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   GetGlobalObjectStore,
+  IsBrowser,
   CleanJSON,
   SafeJSONParse,
   CleanAndParseJSON,
@@ -8,6 +9,7 @@ import {
   ConvertCamelCaseToHaveSpaces,
   CreateDisplayName,
   GeneratePluralName,
+  GenerateSingularName,
   GetIrregularPlural,
   StripWhitespace,
   Uuidv4,
@@ -18,6 +20,33 @@ import {
   EscapeSQLString,
   HighlightSearchMatches,
 } from '../util';
+
+describe('IsBrowser', () => {
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  afterEach(() => {
+    if (originalWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
+
+  it('should return false when window is undefined', () => {
+    Reflect.deleteProperty(globalThis, 'window');
+    expect(IsBrowser()).toBe(false);
+  });
+
+  it('should return false when window is null', () => {
+    Reflect.set(globalThis, 'window', null);
+    expect(IsBrowser()).toBe(false);
+  });
+
+  it('should return true when window is a non-null object', () => {
+    Reflect.set(globalThis, 'window', {});
+    expect(IsBrowser()).toBe(true);
+  });
+});
 
 describe('GetGlobalObjectStore', () => {
   it('should return a non-null object in Node environment', () => {
@@ -802,5 +831,64 @@ describe('EscapeSQLString', () => {
     expect(EscapeSQLString('')).toBe('');
     expect(EscapeSQLString('plain.email@example.com')).toBe('plain.email@example.com');
   });
+
+  it('handles clean and escaped values independently in a batch', () => {
+    expect(['A-1', "'B''", 'C\0D\0', 'λ', "\0'\0'", 'E'].map(EscapeSQLString))
+      .toEqual(['A-1', "''B''''", 'CD', 'λ', "''''", 'E']);
+  });
 });
 
+
+describe('GenerateSingularName', () => {
+  it('singularizes regular plurals and keeps case', () => {
+    expect(GenerateSingularName('Deals')).toBe('Deal');
+    expect(GenerateSingularName('Companies')).toBe('Company');
+    expect(GenerateSingularName('Boxes')).toBe('Box');
+    expect(GenerateSingularName('deals')).toBe('deal');
+    expect(GenerateSingularName('DEALS')).toBe('DEAL');
+  });
+
+  it('singularizes irregular plurals', () => {
+    expect(GenerateSingularName('People')).toBe('Person');
+    expect(GenerateSingularName('Children')).toBe('Child');
+  });
+
+  it('handles -ie, Greek -ses, -ches, and invariant nouns without mangling them', () => {
+    expect(GenerateSingularName('Movies')).toBe('Movie');
+    expect(GenerateSingularName('Series')).toBe('Series');
+    expect(GenerateSingularName('Species')).toBe('Species');
+    expect(GenerateSingularName('Analyses')).toBe('Analysis');
+    expect(GenerateSingularName('Diagnoses')).toBe('Diagnosis');
+    expect(GenerateSingularName('News')).toBe('News');
+    expect(GenerateSingularName('Feature Value Caches')).toBe('Feature Value Cache');
+    expect(GenerateSingularName('Knowledge Bases')).toBe('Knowledge Base');
+    expect(GenerateSingularName('Data')).toBe('Data');
+  });
+
+  it('singularizes only the last word of a multi-word name', () => {
+    expect(GenerateSingularName('Contact People')).toBe('Contact Person');
+    expect(GenerateSingularName('MJ: AI Models')).toBe('MJ: AI Model');
+    expect(GenerateSingularName('Sales Accounts')).toBe('Sales Account');
+  });
+
+  it('handles -ses endings', () => {
+    expect(GenerateSingularName('Licenses')).toBe('License');
+    expect(GenerateSingularName('Responses')).toBe('Response');
+    expect(GenerateSingularName('Classes')).toBe('Class');
+    expect(GenerateSingularName('Addresses')).toBe('Address');
+    expect(GenerateSingularName('Statuses')).toBe('Status');
+  });
+
+  it('returns a name that is already singular unchanged', () => {
+    expect(GenerateSingularName('Deal')).toBe('Deal');
+    expect(GenerateSingularName('Status')).toBe('Status');
+    expect(GenerateSingularName('Analysis')).toBe('Analysis');
+    expect(GenerateSingularName('Address')).toBe('Address');
+    expect(GenerateSingularName('Person')).toBe('Person');
+  });
+
+  it('returns an empty or blank input trimmed', () => {
+    expect(GenerateSingularName('')).toBe('');
+    expect(GenerateSingularName('  Deals  ')).toBe('Deal');
+  });
+});

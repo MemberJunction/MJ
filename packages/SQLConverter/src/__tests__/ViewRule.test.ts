@@ -65,6 +65,8 @@ CROSS APPLY (SELECT TOP 1 [Val] FROM [__mj].[Bar] WHERE [FooID] = f.[ID]) b`;
       const result = convert(sql);
       expect(result).toContain('CROSS JOIN LATERAL');
       expect(result).not.toMatch(/CROSS\s+APPLY/i);
+      // A CROSS join takes no condition: `ON TRUE` after one is a PG syntax error.
+      expect(result).not.toMatch(/\)\s*b\s+ON\s+TRUE/i);
     });
   });
 
@@ -219,6 +221,33 @@ INNER JOIN [__mj].[vwEntities] relatedEntity
       expect(result).not.toContain('"relatedEntity"');
     });
 
+    // Regression: V202611110216 — ORDER BY's bare-identifier quoting swallowed the qualifier of
+    // `cirInner.StartedAt`, quoting the alias in ORDER BY alone while FROM/SELECT/WHERE left it bare.
+    it('does not quote an implicit alias used as an ORDER BY / GROUP BY qualifier', () => {
+      const sql = `CREATE OR ALTER VIEW __mj.vwCompanyIntegrations
+AS
+SELECT ci.*, cir.ID LastRunID, cir.StartedAt LastRunStartedAt
+FROM __mj.CompanyIntegration ci
+OUTER APPLY (
+  SELECT TOP 1 cirInner.ID, cirInner.StartedAt, cirInner.EndedAt
+  FROM __mj.CompanyIntegrationRun cirInner
+  WHERE cirInner.CompanyIntegrationID = ci.ID
+  ORDER BY cirInner.StartedAt DESC
+) cir`;
+      const result = convert(sql);
+      expect(result).toContain('ORDER BY cirInner."StartedAt" DESC');
+      expect(result).not.toContain('"cirInner"');
+      // Every reference agrees with the unquoted FROM-clause definition.
+      expect(result).toContain('__mj."CompanyIntegrationRun" cirInner');
+    });
+
+    it('still quotes a bare PascalCase ORDER BY / GROUP BY column', () => {
+      const result = convert(`CREATE VIEW [__mj].[vwFoo] AS
+SELECT PatronID, SUM(Amount) AS Total FROM [__mj].[Payment] GROUP BY PatronID ORDER BY Total`);
+      expect(result).toContain('GROUP BY "PatronID"');
+      expect(result).toContain('ORDER BY "Total"');
+    });
+
     it('should leave an all-lowercase alias unquoted', () => {
       const sql = `CREATE VIEW [__mj].[vwFoo] AS
 SELECT p.[ID] FROM [__mj].[Payment] AS p`;
@@ -247,6 +276,95 @@ SELECT x.[ID] FROM [\${mjSchema}_BizAppsCommon].[Person] AS x`;
 SELECT [ID] FROM [__mj].[Foo]`;
       const result = convert(sql);
       expect(result).toMatch(/\$do\$;\n$/);
+    });
+  });
+
+  describe('CASCADE preservation of dependent views, functions, and grants (#5835)', () => {
+    const viewSQL = `CREATE OR ALTER VIEW [__mj].[vwBase] AS
+SELECT [ID], [Name] FROM [__mj].[Base]`;
+
+    it('captures direct and transitive dependent views with d.deptype = n on both recursive CTE terms', () => {
+      const result = convert(viewSQL);
+      const deptypeMatches = result.match(/d\.deptype = 'n'/g) ?? [];
+      // 2 in recursive CTE (base + recursive) + 1 in dependent function lookup
+      expect(deptypeMatches.length).toBeGreaterThanOrEqual(3);
+      expect(result).toContain('pg_catalog.pg_get_viewdef(c.oid, true)');
+      expect(result).toContain('ORDER BY od.max_depth ASC');
+      expect(result).toContain('CREATE OR REPLACE VIEW %I.%I AS %s');
+    });
+
+    it('captures and restores dependent functions and procedures via pg_get_functiondef', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain('pg_catalog.pg_proc');
+      expect(result).toContain('pg_catalog.pg_get_functiondef(p.oid)');
+      expect(result).toContain('pg_catalog.pg_get_function_identity_arguments(p.oid)');
+      expect(result).toContain("p.prokind IN ('f', 'p')");
+      expect(result).toContain("CASE WHEN v_fn.kind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
+      expect(result).toContain('v_view_reltypes');
+      expect(result).toContain("EXECUTE v_captured_funcs[v_n]->>'def';");
+    });
+
+    it('captures and restores explicit relacl and proacl grants including PUBLIC and WITH GRANT OPTION', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain('aclexplode(v_target_acl)');
+      expect(result).toContain('aclexplode(v_dep.relacl)');
+      expect(result).toContain('aclexplode(v_fn.proacl)');
+      expect(result).toContain("CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END");
+      expect(result).toContain('WITH GRANT OPTION');
+      expect(result).toContain('GRANT %s ON TABLE %I.%I TO %s%s');
+      expect(result).toContain('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
+      expect(result).toContain('GRANT %s ON %s %I.%I(%s) TO %s%s');
+      expect(result).toContain("EXECUTE v_captured_grants[v_n]->>'sql';");
+      // REVOKE FROM PUBLIC must precede routine GRANT replay so restored functions do not retain default PUBLIC EXECUTE
+      const revokeIdx = result.indexOf('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
+      const routineGrantIdx = result.indexOf('GRANT %s ON %s %I.%I(%s) TO %s%s');
+      expect(revokeIdx).toBeGreaterThan(-1);
+      expect(routineGrantIdx).toBeGreaterThan(revokeIdx);
+    });
+
+    it('restores views, then functions, then grants AFTER DROP CASCADE and EXECUTE vsql', () => {
+      const result = convert(viewSQL);
+      const dropIdx = result.indexOf("DROP VIEW IF EXISTS %I.%I CASCADE");
+      const restoreViewsIdx = result.indexOf("CREATE OR REPLACE VIEW %I.%I AS %s");
+      const restoreFuncsIdx = result.indexOf("EXECUTE v_captured_funcs[v_n]->>'def';");
+      const restoreGrantsIdx = result.indexOf("EXECUTE v_captured_grants[v_n]->>'sql';");
+      expect(dropIdx).toBeGreaterThan(-1);
+      expect(restoreViewsIdx).toBeGreaterThan(dropIdx);
+      expect(restoreFuncsIdx).toBeGreaterThan(restoreViewsIdx);
+      expect(restoreGrantsIdx).toBeGreaterThan(restoreFuncsIdx);
+    });
+
+    it('emits RAISE WARNING with object kind, schema, name, and SQLERRM on any restoration failure', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain("RAISE WARNING 'Could not restore dependent view %.%: %'");
+      expect(result).toContain("RAISE WARNING 'Could not restore dependent % %.%(%): %'");
+      expect(result).toContain("RAISE WARNING 'Could not restore grant on % %.%: %'");
+      expect(result).toContain('SQLERRM');
+    });
+  });
+
+  describe('regex-safe schema escaping and SWITCHOFFSET in views (#7675)', () => {
+    it('escapes schema metacharacters when wrapping LATERAL function calls', () => {
+      const dollarCtx = CreateConversionContext('tsql', 'postgres', 'app$v1');
+      const sql = `CREATE VIEW [app$v1].[vwWithFn] AS
+SELECT a.[ID], f.[Val]
+FROM [app$v1].[Parent] a
+OUTER APPLY [app$v1].[fnGetVal](a.[ID]) AS f`;
+      const result = rule.PostProcess!(sql, sql, dollarCtx);
+      expect(result).toContain('LATERAL (SELECT * FROM app$v1."fnGetVal"(a."ID")) AS f');
+    });
+
+    it('converts SWITCHOFFSET, CAST AS DATETIME2(7), and date_trunc inside views (#7675)', () => {
+      const sql = `CREATE VIEW [__mj].[vwUsageHourly] AS
+SELECT
+  DATEADD(hour, DATEDIFF(hour, 0, SWITCHOFFSET(r.[StartedAt], '+00:00')), 0) AS [HourBucket],
+  CAST(CAST(SWITCHOFFSET(r.[StartedAt], '+00:00') AS DATETIME2(7)) AS DATE) AS [UtcDate]
+FROM [__mj].[Run] r`;
+      const result = convert(sql);
+      expect(result).not.toMatch(/\bSWITCHOFFSET\b/i);
+      expect(result).not.toContain('TIMESTAMPTZ(7)');
+      expect(result).toContain(`date_trunc('hour', (r."StartedAt" AT TIME ZONE 'UTC'))`);
+      expect(result).toContain(`CAST((r."StartedAt" AT TIME ZONE 'UTC') AS DATE)`);
     });
   });
 });

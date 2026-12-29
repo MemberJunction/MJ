@@ -378,4 +378,12 @@ When CUA models mature:
 
 ---
 
-**Note:** This UI package is currently in planning phase. Implementation will begin after Engine and CLI are functional.
+## Implemented UI Primitives & Current Surfaces
+
+The Testing dashboard components actively compose `@memberjunction/ui-primitives-core/angular` primitives styled with semantic `--mj-*` tokens:
+
+- **Testing Dashboard Tab (`app-testing-dashboard-tab`)**: Renders the top KPI bar inside `<mj-surface>` + `<mj-stat-tile>`, live activity and test suite health panels inside `<mj-card>`, and alert severity / pass-rate indicators using `<mj-badge>` (`Tone="success" | "warning" | "error"`).
+- **Test Runs (`app-testing-runs`)**: Renders run summary KPIs inside `<mj-surface>` + `<mj-stat-tile>`.
+- **Review Queue (`app-testing-review`)**: Renders review KPIs inside `<mj-surface>` + `<mj-stat-tile>`.
+- **Analytics (`app-testing-analytics`)**: Renders trend panels (`Pass Rate Trend`, `Run Volume`, `Score Trend`, `Cost Trend`) in `<mj-card>` with direction indicators styled via `<mj-badge>`.
+- **Shell Lifecycle**: `TestingDashboardComponent` extends `BaseDashboard` (`BaseResourceComponent`), wraps content in `<mj-page-layout>`, and invokes `this.NotifyLoadComplete()`.

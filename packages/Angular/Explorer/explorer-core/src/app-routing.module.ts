@@ -7,11 +7,22 @@ import {
 } from './public-api';
 import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
-import { DATA_EXPLORER_DASHBOARDS_ROUTE } from './lib/guards/moved-nav-item-redirect';
+import { OfficeConnectComponent } from './lib/office/office-connect.component';
+import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
+import { PublicMeetingGuestComponent } from './lib/public-guest/public-meeting-guest.component';
+import { OFFICE_CONNECT_ROUTE_PATH } from '@memberjunction/excel-addin';
+import {
+  CHAT_COLLECTIONS_ROUTE,
+  CHAT_TASKS_ROUTE,
+  DATA_EXPLORER_DASHBOARDS_ROUTE,
+  MOVED_NAV_ITEM_REDIRECT_ROUTE,
+  RETIRED_APP_REDIRECT_ROUTE,
+} from './lib/guards/moved-nav-item-redirect';
+import { IsDashboardAuthorized } from './lib/guards/dashboard-authorization';
 import { LogError, Metadata, StartupManager, IMetadataProvider, IsNewEntityRecordUrlId, NEW_RECORD_VALUES_QUERY_PARAM, CompositeKey } from '@memberjunction/core';
-import { SharedService, SYSTEM_APP_ID, RECORDS_RESOURCE_TYPE, RecordTabQueryParams } from '@memberjunction/ng-shared';
+import { SharedService, SYSTEM_APP_ID, RECORDS_RESOURCE_TYPE, RecordTabQueryParams, FindMovedNavItem } from '@memberjunction/ng-shared';
 import { DetachedRouteHandle, RouteReuseStrategy } from '@angular/router';
-import { ApplicationManager, TabService } from '@memberjunction/ng-base-application';
+import { ApplicationManager, TabService, UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { MJGlobal, MJEventType } from '@memberjunction/global';
 import { firstValueFrom, filter, take } from 'rxjs';
 
@@ -276,20 +287,7 @@ export class ResourceResolver implements Resolve<void> {
       switch (resourceType) {
         case 'dashboard': {
           // /app/:appName/dashboard/:dashboardId
-          const dashboardId = param1;
-          this.tabService.OpenTab({
-            ApplicationId: app.ID,
-            Title: `Dashboard - ${dashboardId}`,
-            Configuration: {
-              resourceType: 'Dashboards',
-              dashboardId,
-              recordId: dashboardId,
-              appName: appName,
-              appId: app.ID
-            },
-            ResourceRecordId: dashboardId,
-            IsPinned: false
-          });
+          this.openDashboardRoute(app.ID, app.Name, param1, md);
           return;
         }
 
@@ -326,7 +324,7 @@ export class ResourceResolver implements Resolve<void> {
               isNew: isNew || undefined,
               NewRecordValues: newRecordValues,
               ...RecordTabQueryParams(route.queryParams),
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: isNew ? '' : recordId,
@@ -341,7 +339,9 @@ export class ResourceResolver implements Resolve<void> {
             // Dynamic view: /app/:appName/view/dynamic/:entityName
             const entityName = decodeURIComponent(param2);
             const extraFilter = route.queryParams['ExtraFilter'] || route.queryParams['extraFilter'];
-            const filterSuffix = extraFilter ? ' (Filtered)' : '';
+            const rawAbv = route.queryParams['AlternateBaseView'] ?? route.queryParams['alternateBaseView'] ?? route.queryParams['abv'];
+            const alternateBaseView = typeof rawAbv === 'string' ? rawAbv : (Array.isArray(rawAbv) ? rawAbv[0] : undefined);
+            const filterSuffix = (extraFilter || alternateBaseView) ? ' (Filtered)' : '';
 
             this.tabService.OpenTab({
               ApplicationId: app.ID,
@@ -350,9 +350,10 @@ export class ResourceResolver implements Resolve<void> {
                 resourceType: 'MJ: User Views',
                 Entity: entityName,
                 ExtraFilter: extraFilter,
+                AlternateBaseView: alternateBaseView,
                 isDynamic: true,
                 recordId: 'dynamic',
-                appName: appName,
+                appName: app.Name,
                 appId: app.ID
               },
               ResourceRecordId: 'dynamic',
@@ -369,7 +370,7 @@ export class ResourceResolver implements Resolve<void> {
                 resourceType: 'MJ: User Views',
                 viewId,
                 recordId: viewId,
-                appName: appName,
+                appName: app.Name,
                 appId: app.ID
               },
               ResourceRecordId: viewId,
@@ -390,7 +391,7 @@ export class ResourceResolver implements Resolve<void> {
               resourceType: 'Queries',
               queryId,
               recordId: queryId,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: queryId,
@@ -410,7 +411,7 @@ export class ResourceResolver implements Resolve<void> {
               resourceType: 'Artifacts',
               artifactId,
               recordId: artifactId,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: artifactId,
@@ -432,7 +433,7 @@ export class ResourceResolver implements Resolve<void> {
               Entity: entityName,
               SearchInput: searchInput,
               recordId: searchInput,
-              appName: appName,
+              appName: app.Name,
               appId: app.ID
             },
             ResourceRecordId: searchInput,
@@ -469,86 +470,13 @@ export class ResourceResolver implements Resolve<void> {
 
     // Handle app navigation: /app/:appName/:navItemName
     if (route.params['appName'] !== undefined && route.params['navItemName'] !== undefined) {
-      const appName = decodeURIComponent(route.params['appName']);
-      const navItemName = decodeURIComponent(route.params['navItemName']);
-
-      // IMPORTANT: Check if user has access to this app BEFORE proceeding
-      // Use the ApplicationManager's access check which respects UserApplication records
-      const accessResult = this.appManager.CheckAppAccess(appName);
-
-      if (accessResult.status !== 'accessible') {
-        // User doesn't have access - let the shell component handle the error dialog
-        // Don't create any tabs here
-        return;
-      }
-
-      // Find the app in metadata for nav item details
-      const app = applications.find(a =>
-        a.Path.trim().toLowerCase() === appName.trim().toLowerCase()  ||
-        a.Name.trim().toLowerCase() === appName.trim().toLowerCase()
+      this.resolveAppNavItemRoute(
+        decodeURIComponent(route.params['appName']),
+        decodeURIComponent(route.params['navItemName']),
+        route.queryParams,
+        md,
+        applications,
       );
-
-      if (!app) {
-        LogError(`Application ${appName} not found in metadata`);
-        return;
-      }
-
-      // Get nav items from the app's DefaultNavItems JSON
-      let navItems: any[] = [];
-      if (app.DefaultNavItems) {
-        try {
-          navItems = JSON.parse(app.DefaultNavItems);
-        } catch (e) {
-          LogError(`Failed to parse DefaultNavItems for app ${appName}`);
-          console.error(e);
-          return;
-        }
-      }
-
-      // Find the nav item by label (case-insensitive)
-      const navItem = navItems.find(item =>
-        item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
-      );
-
-      if (!navItem) {
-        LogError(`Nav item ${navItemName} not found in app ${appName}`);
-        return;
-      }
-
-      // Get the resource type from the nav item
-      if (!navItem.ResourceType) {
-        LogError(`Nav item ${navItemName} has no ResourceType defined`);
-        return;
-      }
-
-      // NOTE: Don't set active app here - the shell component handles that
-      // based on the URL to avoid navigation loops
-
-      // Queue tab request via TabService
-      // Build configuration - include DriverClass for Custom resource types
-      const config: any = {
-        route: navItem.Route,
-        resourceType: navItem.ResourceType,
-        recordId: navItem.RecordID,
-        appName: appName,
-        appId: app.ID,
-        navItemName: navItem.Label,
-        ...(navItem.Configuration || {}),
-        queryParams: route.queryParams
-      };
-
-      // For Custom resource types, include the DriverClass
-      if (navItem.ResourceType === 'Custom' && navItem.DriverClass) {
-        config.driverClass = navItem.DriverClass;
-      }
-
-      this.tabService.OpenTab({
-        ApplicationId: app.ID,
-        Title: navItem.Label,
-        Configuration: config,
-        IsPinned: false
-      });
-
       return;
     }
 
@@ -617,8 +545,10 @@ export class ResourceResolver implements Resolve<void> {
       // /resource/view/dynamic/:entityName
       const entityName = decodeURIComponent(route.params['entityName']);
       const extraFilter = route.queryParams['ExtraFilter'] || route.queryParams['extraFilter'];
+      const rawAbv = route.queryParams['AlternateBaseView'] ?? route.queryParams['alternateBaseView'] ?? route.queryParams['abv'];
+      const alternateBaseView = typeof rawAbv === 'string' ? rawAbv : (Array.isArray(rawAbv) ? rawAbv[0] : undefined);
 
-      const filterSuffix = extraFilter ? ' (Filtered)' : '';
+      const filterSuffix = (extraFilter || alternateBaseView) ? ' (Filtered)' : '';
 
       // Queue tab request via TabService
       this.tabService.OpenTab({
@@ -628,6 +558,7 @@ export class ResourceResolver implements Resolve<void> {
           resourceType: 'MJ: User Views',
           Entity: entityName,
           ExtraFilter: extraFilter,
+          AlternateBaseView: alternateBaseView,
           isDynamic: true,
           recordId: 'dynamic'
         },
@@ -639,20 +570,7 @@ export class ResourceResolver implements Resolve<void> {
 
     if (route.params['dashboardId'] !== undefined) {
       // /resource/dashboard/:dashboardId
-      const dashboardId = route.params['dashboardId'];
-
-      // Queue tab request via TabService
-      this.tabService.OpenTab({
-        ApplicationId: SYSTEM_APP_ID,
-        Title: `Dashboard - ${dashboardId}`,
-        Configuration: {
-          resourceType: 'Dashboards',
-          dashboardId,
-          recordId: dashboardId
-        },
-        ResourceRecordId: dashboardId,
-        IsPinned: false
-      });
+      this.openDashboardRoute(SYSTEM_APP_ID, null, route.params['dashboardId'], md);
       return;
     }
 
@@ -718,6 +636,164 @@ export class ResourceResolver implements Resolve<void> {
     LogError(`Unable to parse resource route parameters from URL: ${state.url}`);
   }
 
+  /**
+   * Opens a dashboard tab for direct `/app/:appName/dashboard/:dashboardId` and
+   * `/resource/dashboard/:dashboardId` URLs after verifying any required authorization.
+   */
+  private openDashboardRoute(
+    applicationId: string,
+    appName: string | null,
+    dashboardId: string,
+    md: IMetadataProvider,
+  ): void {
+    if (!IsDashboardAuthorized(dashboardId, md)) {
+      LogError(`User is not authorized to open dashboard ${dashboardId}`);
+      this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
+      return;
+    }
+
+    const configuration: Record<string, unknown> = {
+      resourceType: 'Dashboards',
+      dashboardId,
+      recordId: dashboardId,
+    };
+    if (appName !== null) {
+      configuration['appName'] = appName;
+      configuration['appId'] = applicationId;
+    }
+
+    this.tabService.OpenTab({
+      ApplicationId: applicationId,
+      Title: `Dashboard - ${dashboardId}`,
+      Configuration: configuration,
+      ResourceRecordId: dashboardId,
+      IsPinned: false,
+    });
+  }
+
+  /**
+   * Resolves an `/app/:appName/:navItemName` route, consulting moved nav items when renamed
+   * and enforcing `MJ: Authorizations` before queueing a tab.
+   */
+  private resolveAppNavItemRoute(
+    appName: string,
+    navItemName: string,
+    queryParams: ActivatedRouteSnapshot['queryParams'],
+    md: IMetadataProvider,
+    applications: IMetadataProvider['Applications'],
+  ): void {
+    const accessResult = this.appManager.CheckAppAccess(appName);
+    if (accessResult.status !== 'accessible') {
+      return;
+    }
+
+    const app = applications.find(a =>
+      a.Path.trim().toLowerCase() === appName.trim().toLowerCase() ||
+      a.Name.trim().toLowerCase() === appName.trim().toLowerCase()
+    );
+    if (!app) {
+      LogError(`Application ${appName} not found in metadata`);
+      return;
+    }
+
+    let navItems: Array<{
+      Label?: string;
+      ResourceType?: string;
+      RecordID?: string;
+      Route?: string;
+      DriverClass?: string;
+      AuthorizationName?: string;
+      Configuration?: Record<string, unknown>;
+    }> = [];
+    if (app.DefaultNavItems) {
+      try {
+        navItems = JSON.parse(app.DefaultNavItems);
+      } catch (e) {
+        LogError(`Failed to parse DefaultNavItems for app ${appName}`);
+        console.error(e);
+        return;
+      }
+    }
+
+    let targetApp = app;
+    let targetAppName = app.Name;
+    let movedQueryParams: Record<string, string> | undefined;
+    let navItem = navItems.find(item =>
+      item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
+    );
+
+    if (!navItem) {
+      const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
+      const moved = FindMovedNavItem(app.Name, navItemName, undefined, incomingSection);
+      if (moved) {
+        const movedApp = applications.find(a =>
+          a.Name.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase() ||
+          a.Path.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase()
+        );
+        if (movedApp && this.appManager.CheckAppAccess(movedApp.Name).status === 'accessible') {
+          let movedNavItems: typeof navItems = [];
+          if (movedApp.DefaultNavItems) {
+            try {
+              movedNavItems = JSON.parse(movedApp.DefaultNavItems);
+            } catch {
+              movedNavItems = [];
+            }
+          }
+          const movedCandidate = movedNavItems.find(item =>
+            item.Label?.trim().toLowerCase() === moved.ToNavItem.trim().toLowerCase()
+          );
+          if (movedCandidate) {
+            targetApp = movedApp;
+            targetAppName = movedApp.Name;
+            navItem = movedCandidate;
+            movedQueryParams = moved.ToQueryParams;
+          }
+        }
+      }
+    }
+
+    if (!navItem) {
+      LogError(`Nav item ${navItemName} not found in app ${appName}`);
+      return;
+    }
+
+    if (!UserHasNavItemAuthorization(navItem.AuthorizationName, md)) {
+      LogError(`User is not authorized to open nav item ${navItem.Label ?? navItemName} in app ${targetApp.Name}`);
+      this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
+      return;
+    }
+
+    if (!navItem.ResourceType) {
+      LogError(`Nav item ${navItemName} has no ResourceType defined`);
+      return;
+    }
+
+    const effectiveQueryParams = movedQueryParams
+      ? { ...movedQueryParams, ...(queryParams || {}) }
+      : queryParams;
+    const config: Record<string, unknown> = {
+      route: navItem.Route,
+      resourceType: navItem.ResourceType,
+      recordId: navItem.RecordID,
+      appName: targetAppName,
+      appId: targetApp.ID,
+      navItemName: navItem.Label,
+      ...(navItem.Configuration || {}),
+      queryParams: effectiveQueryParams,
+    };
+
+    if (navItem.ResourceType === 'Custom' && navItem.DriverClass) {
+      config['driverClass'] = navItem.DriverClass;
+    }
+
+    this.tabService.OpenTab({
+      ApplicationId: targetApp.ID,
+      Title: navItem.Label ?? navItemName,
+      Configuration: config,
+      IsPinned: false,
+    });
+  }
+
   /** @deprecated Use {@link Resolve}. */
   async resolve(route: ActivatedRouteSnapshot, state: RouterStateSnapshot): Promise<void> {
     return this.Resolve(route, state);
@@ -746,6 +822,32 @@ const routes: Routes = [
     component: ClaimRedeemComponent
   },
 
+  // Excel add-in sign-in window — opened by the add-in pane in an Office dialog with its one-time
+  // public key and state (office/connect?pk=..&state=..). Same posture as the claim page: no
+  // AuthGuard (the component waits for the session and offers sign-in itself), and a direct
+  // component for the same library-routing reason.
+  {
+    path: OFFICE_CONNECT_ROUTE_PATH,
+    component: OfficeConnectComponent
+  },
+
+  // External guest artifact share route (NW-1) — standalone route activated via Magic Link
+  // `#token=<jwt>` redemption redirect; resolves the Frozen snapshot via ResolveGuestArtifactSnapshot.
+  {
+    path: 'guest/artifact',
+    component: PublicArtifactGuestComponent
+  },
+
+  // External guest meeting routes — standalone routes accessible without full Explorer auth chrome.
+  {
+    path: 'meet/:code',
+    component: PublicMeetingGuestComponent
+  },
+  {
+    path: 'guest/meet',
+    component: PublicMeetingGuestComponent
+  },
+
   // App-scoped resource routes (new pattern)
   // These must come BEFORE app/:appName/:navItemName to be matched first
   {
@@ -772,6 +874,9 @@ const routes: Routes = [
   // when Data Explorer no longer has that nav item and the user has the Dashboards app (NavigationService applies
   // the same rule to pins and saved tabs)
   DATA_EXPLORER_DASHBOARDS_ROUTE,
+  CHAT_TASKS_ROUTE,
+  CHAT_COLLECTIONS_ROUTE,
+  MOVED_NAV_ITEM_REDIRECT_ROUTE,
   // App navigation routes
   {
     path: 'app/:appName/:navItemName',
@@ -779,6 +884,7 @@ const routes: Routes = [
     canActivate: [AuthGuard, AppLockGuard],
     component: SingleRecordComponent,
   },
+  RETIRED_APP_REDIRECT_ROUTE,
   {
     path: 'app/:appName',
     resolve: { data: ResourceResolver },

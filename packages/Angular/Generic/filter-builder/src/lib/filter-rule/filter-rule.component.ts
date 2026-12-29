@@ -1,12 +1,20 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnChanges, SimpleChanges, ViewEncapsulation, HostListener, ElementRef, ViewChild } from '@angular/core';
 import {
-  FilterDescriptor,
   FilterFieldInfo,
   FilterFieldType,
-  FilterOperator,
   FilterSource
 } from '../types/filter.types';
-import { CompositeFilter } from '@memberjunction/core';
+import {
+  GetLocalTimeZone,
+  IsRelativeDateValue,
+  MAX_RELATIVE_DATE_DAYS,
+  ParseFilterField,
+  ResolveRelativeDateValue,
+  type FilterDescriptor,
+  type FilterOperator,
+  type RelativeDateDirection,
+  type RelativeDateValue,
+} from '../types/filter-protocol';
 import { GetOperatorsForType, OperatorInfo, OperatorRequiresValue } from '../types/operators';
 
 /**
@@ -14,6 +22,17 @@ import { GetOperatorsForType, OperatorInfo, OperatorRequiresValue } from '../typ
  *
  * Displays field selector, operator selector, and value editor
  * based on the field type.
+ *
+ * Architectural Note — Purpose-Built Rich Field Picker (vs. `<mj-combobox>` / `<mj-dropdown>`):
+ * `FilterRuleComponent` intentionally uses a custom fixed-positioned searchable field
+ * dropdown (`role="listbox"` / `role="option"`) rather than a generic single-line
+ * `<mj-combobox>` or native `<select>`. This enables:
+ * - Multi-line field options displaying `FilterFieldInfo.description` alongside type badges
+ * - Two-pane multi-source entity navigation (`Sources` list + per-source field list)
+ * - Automatic viewport measurement (`dropUp`) so the menu flips above the trigger when
+ *   opened near the bottom of a dialog or inside transformed ancestors
+ * - Contained keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape`) that closes
+ *   only the open field menu without dismissing parent modals.
  */
 @Component({
   standalone: false,
@@ -40,7 +59,16 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   /**
    * Available fields to filter on
    */
-  @Input() fields: FilterFieldInfo[] = [];
+  @Input() Fields: FilterFieldInfo[] = [];
+
+  /** @deprecated Use {@link Fields}. */
+  @Input() set fields(value: FilterFieldInfo[]) {
+    this.Fields = value;
+  }
+  /** @deprecated Use {@link Fields}. */
+  get fields(): FilterFieldInfo[] {
+    return this.Fields;
+  }
 
   @Input() Sources: FilterSource[] = [];
 
@@ -166,6 +194,8 @@ export class FilterRuleComponent implements OnInit, OnChanges {
 
   // Fixed-position style for the active dropdown (escapes overflow clipping)
   public DropdownMenuStyle: Record<string, string> = {};
+  public DropdownDropUp = false;
+  public FieldSearchText = '';
 
   /** @deprecated Use {@link DropdownMenuStyle}. */
   public get dropdownMenuStyle(): Record<string, string> {
@@ -288,7 +318,14 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter'] || changes['fields']) {
+    if (
+      changes['Filter'] ||
+      changes['filter'] ||
+      changes['Fields'] ||
+      changes['fields'] ||
+      changes['Sources'] ||
+      changes['sources']
+    ) {
       this.updateFieldSelection();
     }
   }
@@ -297,13 +334,13 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    * Update the selected field and available operators
    */
   private updateFieldSelection(): void {
-    if (!this.Filter || !this.fields.length) return;
+    if (!this.Filter || !this.Fields.length) return;
 
     this.SelectedField =
-      this.fields.find((f) => f.name === this.Filter.field) ||
-      this.fields.find((f) => CompositeFilter.ParseFilterField(f.name).Name === this.Filter.field) ||
+      this.Fields.find((f) => f.name === this.Filter.field) ||
+      this.Fields.find((f) => ParseFilterField(f.name).Name === this.Filter.field) ||
       null;
-    this.ActiveSourceKey = CompositeFilter.ParseFilterField(this.Filter.field).Source || this.Sources[0]?.key || null;
+    this.ActiveSourceKey = ParseFilterField(this.Filter.field).Source || this.Sources[0]?.key || null;
 
     if (this.SelectedField) {
       this.AvailableOperators = GetOperatorsForType(this.SelectedField.type);
@@ -321,38 +358,78 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   /**
    * Calculate fixed-position style for a dropdown menu based on its trigger button.
    * Uses position:fixed so the menu escapes any overflow:hidden/auto ancestors.
+   * Automatically flips above the trigger button when there is insufficient space below.
    * Accounts for CSS transform on ancestors (which change the containing block for fixed positioning).
    */
-  private calculateDropdownPosition(triggerBtn: ElementRef<HTMLButtonElement> | undefined): void {
+  private calculateDropdownPosition(
+    triggerBtn: ElementRef<HTMLButtonElement> | undefined,
+    isFieldDropdown: boolean = false
+  ): void {
     if (!triggerBtn?.nativeElement) {
       this.DropdownMenuStyle = {};
+      this.DropdownDropUp = false;
       return;
     }
     const rect = triggerBtn.nativeElement.getBoundingClientRect();
-    const offset = this.getTransformAncestorOffset(triggerBtn.nativeElement);
-    this.DropdownMenuStyle = {
-      position: 'fixed',
-      top: `${rect.bottom + 4 - offset.top}px`,
-      left: `${rect.left - offset.left}px`,
-      width: `${rect.width}px`
-    };
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
+    const offset = this.getTransformAncestorOffset(triggerBtn.nativeElement, viewportHeight);
+
+    const spaceBelow = viewportHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const desiredHeight = isFieldDropdown ? 340 : 260;
+    const openAbove = spaceBelow < Math.min(desiredHeight, 260) && spaceAbove > spaceBelow;
+    this.DropdownDropUp = openAbove;
+
+    const menuWidth = isFieldDropdown
+      ? Math.min(Math.max(rect.width, 320), Math.max(260, viewportWidth - 24))
+      : rect.width;
+    const clampedLeft = Math.min(
+      Math.max(12, rect.left),
+      Math.max(12, viewportWidth - menuWidth - 12)
+    );
+
+    if (openAbove) {
+      const maxH = Math.min(desiredHeight, Math.max(180, spaceAbove));
+      this.DropdownMenuStyle = {
+        position: 'fixed',
+        top: 'auto',
+        bottom: `${offset.bottom - rect.top + 4}px`,
+        left: `${clampedLeft - offset.left}px`,
+        width: `${menuWidth}px`,
+        maxHeight: `${maxH}px`
+      };
+    } else {
+      const maxH = Math.min(desiredHeight, Math.max(180, spaceBelow));
+      this.DropdownMenuStyle = {
+        position: 'fixed',
+        top: `${rect.bottom + 4 - offset.top}px`,
+        bottom: 'auto',
+        left: `${clampedLeft - offset.left}px`,
+        width: `${menuWidth}px`,
+        maxHeight: `${maxH}px`
+      };
+    }
   }
 
   /**
    * Find the nearest ancestor with a CSS transform, which creates a new
    * containing block for position:fixed elements per CSS spec.
    */
-  private getTransformAncestorOffset(element: HTMLElement): { top: number; left: number } {
+  private getTransformAncestorOffset(
+    element: HTMLElement,
+    viewportHeight: number = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800
+  ): { top: number; left: number; bottom: number } {
     let el: HTMLElement | null = element.parentElement;
     while (el) {
       const transform = getComputedStyle(el).transform;
       if (transform && transform !== 'none') {
         const ancestorRect = el.getBoundingClientRect();
-        return { top: ancestorRect.top, left: ancestorRect.left };
+        return { top: ancestorRect.top, left: ancestorRect.left, bottom: ancestorRect.bottom };
       }
       el = el.parentElement;
     }
-    return { top: 0, left: 0 };
+    return { top: 0, left: 0, bottom: viewportHeight };
   }
 
   // ========================================
@@ -365,7 +442,8 @@ export class FilterRuleComponent implements OnInit, OnChanges {
     this.CloseAllDropdowns();
     this.FieldDropdownOpen = !wasOpen;
     if (this.FieldDropdownOpen) {
-      this.calculateDropdownPosition(this.FieldDropdownBtn);
+      this.FieldSearchText = '';
+      this.calculateDropdownPosition(this.FieldDropdownBtn, true);
       setTimeout(() => this.FieldDropdownBtn?.nativeElement?.focus(), 0);
     }
   }
@@ -466,13 +544,15 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    */
   OnFieldKeydown(event: KeyboardEvent): void {
     if (this.Disabled) return;
+    const visibleFields = this.FilteredFields(this.ActiveSourceKey);
 
     if (!this.FieldDropdownOpen) {
       // Open dropdown on Enter, Space, or arrow keys
       if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         this.ToggleFieldDropdown();
-        this.FieldHighlightIndex = this.fields.findIndex(f => f.name === this.Filter.field);
+        const refreshedFields = this.FilteredFields(this.ActiveSourceKey);
+        this.FieldHighlightIndex = refreshedFields.findIndex(f => f.name === this.Filter.field);
         if (this.FieldHighlightIndex < 0) this.FieldHighlightIndex = 0;
       }
       return;
@@ -480,7 +560,7 @@ export class FilterRuleComponent implements OnInit, OnChanges {
 
     this.handleDropdownKeydown(
       event,
-      this.fields,
+      visibleFields,
       this.FieldHighlightIndex,
       (index) => this.FieldHighlightIndex = index,
       (item) => this.SelectField(item.name),
@@ -571,6 +651,7 @@ export class FilterRuleComponent implements OnInit, OnChanges {
     getLabel: (item: T) => string,
     onClose: () => void
   ): void {
+    if (event.defaultPrevented) return;
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault();
@@ -595,6 +676,7 @@ export class FilterRuleComponent implements OnInit, OnChanges {
       case 'Escape':
       case 'Tab':
         event.preventDefault();
+        event.stopPropagation();
         onClose();
         break;
 
@@ -654,9 +736,9 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   GetSelectedFieldDisplayName(): string {
     if (!this.Filter.field) return 'Select field...';
     const field =
-      this.fields.find((f) => f.name === this.Filter.field) ||
-      this.fields.find((f) => CompositeFilter.ParseFilterField(f.name).Name === this.Filter.field);
-    const parsed = CompositeFilter.ParseFilterField(this.Filter.field);
+      this.Fields.find((f) => f.name === this.Filter.field) ||
+      this.Fields.find((f) => ParseFilterField(f.name).Name === this.Filter.field);
+    const parsed = ParseFilterField(this.Filter.field);
     const fieldLabel = field?.displayName || parsed.Name;
     if (this.Sources.length > 1 && parsed.Source) {
       const src = this.Sources.find((s) => s.key === parsed.Source);
@@ -680,13 +762,60 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   }
 
   public FieldsForSource(key: string | null): FilterFieldInfo[] {
-    if (!key) return this.fields;
-    return this.fields.filter((f) => CompositeFilter.ParseFilterField(f.name).Source === key);
+    if (!key) return this.Fields;
+    return this.Fields.filter((f) => ParseFilterField(f.name).Source === key);
   }
 
   /** @deprecated Use {@link FieldsForSource}. */
   public fieldsForSource(key: string | null): FilterFieldInfo[] {
     return this.FieldsForSource(key);
+  }
+
+  public FilteredFields(sourceKey: string | null = null): FilterFieldInfo[] {
+    const base = sourceKey ? this.FieldsForSource(sourceKey) : this.fields;
+    const q = this.FieldSearchText.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((f) =>
+      f.displayName.toLowerCase().includes(q) ||
+      f.name.toLowerCase().includes(q) ||
+      (f.description && f.description.toLowerCase().includes(q)) ||
+      (f.sqlType && f.sqlType.toLowerCase().includes(q))
+    );
+  }
+
+  public OnFieldSearchInput(value: string): void {
+    this.FieldSearchText = value;
+    this.FieldHighlightIndex = 0;
+  }
+
+  public OnFieldSearchInputEvent(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.OnFieldSearchInput(target?.value ?? '');
+  }
+
+  public OnFieldSearchKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.FieldSearchText) {
+        this.FieldSearchText = '';
+      } else {
+        this.CloseFieldDropdown();
+      }
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
+      const items = this.FilteredFields(this.IsMultiSource ? this.ActiveSourceKey : null);
+      this.handleDropdownKeydown(
+        event,
+        items,
+        this.FieldHighlightIndex,
+        (index) => (this.FieldHighlightIndex = index),
+        (item) => this.SelectField(item.name),
+        (item) => item.displayName,
+        () => this.CloseFieldDropdown()
+      );
+    }
   }
 
   public SelectSource(key: string): void {
@@ -815,8 +944,17 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   OnOperatorChange(operator: FilterOperator): void {
     this.RequiresValue = OperatorRequiresValue(operator);
 
-    // If operator doesn't require value, clear it
-    const value = this.RequiresValue ? this.Filter.value : null;
+    // If operator doesn't require value, clear it.
+    // If switching away from an ordering operator while in Relative date mode,
+    // reset to an empty fixed date rather than leaving a relative boundary on eq/neq/between.
+    let value = this.RequiresValue ? this.Filter.value : null;
+    if (
+      this.RequiresValue &&
+      this.IsRelativeDateMode &&
+      !FilterRuleComponent.RELATIVE_DATE_OPERATORS.has(operator)
+    ) {
+      value = null;
+    }
 
     this.emitChange({
       ...this.Filter,
@@ -858,6 +996,102 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   /** @deprecated Use {@link OnBooleanChange}. */
   onBooleanChange(value: boolean): void {
     return this.OnBooleanChange(value);
+  }
+
+  /** Default rolling-date window in days when switching a date rule from Fixed to Relative mode. */
+  private static readonly DEFAULT_RELATIVE_DAYS = 30;
+
+  /** Operators for which a single relative-date boundary (`N days ago` / `N days from now`) is offered in the UI. */
+  private static readonly RELATIVE_DATE_OPERATORS: ReadonlySet<FilterOperator> = new Set<FilterOperator>([
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+  ]);
+
+  /** Quick-select rolling-date presets (days) shown in Relative Date mode. */
+  public readonly RelativeDatePresets: readonly number[] = [7, 30, 90];
+
+  /** True when the current date rule carries a typed `RelativeDateValue`. */
+  public get IsRelativeDateMode(): boolean {
+    return IsRelativeDateValue(this.Filter?.value);
+  }
+
+  /** True when the rule's operator supports authoring a relative date boundary (`gt`/`gte`/`lt`/`lte`). */
+  public get SupportsRelativeDate(): boolean {
+    return FilterRuleComponent.RELATIVE_DATE_OPERATORS.has(this.Filter?.operator);
+  }
+
+  /**
+   * True when the Fixed/Relative mode toggle should be shown: always for `gt`/`gte`/`lt`/`lte`,
+   * and also when an already-stored API-authored rule carries a `RelativeDateValue` on another
+   * operator so it loads and round-trips visibly without silent mutation.
+   */
+  public get ShowDateModeToggle(): boolean {
+    return this.SupportsRelativeDate || this.IsRelativeDateMode;
+  }
+
+  /** Direction (`'last'` | `'next'`) of the active `RelativeDateValue`, defaulting to `'last'`. */
+  public get RelativeDateDirection(): RelativeDateDirection {
+    return IsRelativeDateValue(this.Filter?.value) ? this.Filter.value.relative : 'last';
+  }
+
+  /** Positive integer day count of the active `RelativeDateValue`, defaulting to 30. */
+  public get RelativeDateAmount(): number {
+    return IsRelativeDateValue(this.Filter?.value)
+      ? this.Filter.value.amount
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+  }
+
+  /** Formats a preset chip as a boundary matching `CompositeFilter.SummaryText` (e.g. `"30 days ago"`). */
+  public FormatRelativePresetLabel(days: number): string {
+    const unit = days === 1 ? 'day' : 'days';
+    return this.RelativeDateDirection === 'last' ? `${days} ${unit} ago` : `${days} ${unit} from now`;
+  }
+
+  /** Switch a date rule between Fixed calendar date and Relative rolling date mode. */
+  public SetDateMode(mode: 'fixed' | 'relative'): void {
+    if (mode === 'relative') {
+      if (this.IsRelativeDateMode || !this.SupportsRelativeDate) return;
+      const rel: RelativeDateValue = {
+        relative: 'last',
+        amount: FilterRuleComponent.DEFAULT_RELATIVE_DAYS,
+        unit: 'days',
+      };
+      this.emitChange({ ...this.Filter, value: rel });
+      return;
+    }
+    if (!this.IsRelativeDateMode) return;
+    const resolved = ResolveRelativeDateValue(
+      this.Filter.value as RelativeDateValue,
+      new Date(),
+      GetLocalTimeZone(),
+    );
+    this.emitChange({ ...this.Filter, value: resolved.toISOString() });
+  }
+
+  /** Update the direction (`'last'` | `'next'`) of a rolling date rule. */
+  public OnRelativeDateDirectionChange(direction: RelativeDateDirection): void {
+    const rel: RelativeDateValue = {
+      relative: direction,
+      amount: this.RelativeDateAmount,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
+  }
+
+  /** Update the day count (`1..MAX_RELATIVE_DATE_DAYS`) of a rolling date rule. */
+  public OnRelativeDateAmountChange(rawAmount: number | string): void {
+    const parsed = Math.floor(Number(rawAmount));
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(MAX_RELATIVE_DATE_DAYS, parsed))
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+    const rel: RelativeDateValue = {
+      relative: this.RelativeDateDirection,
+      amount: clamped,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
   }
 
   /**
@@ -920,9 +1154,10 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    * Get the date value formatted for the date input
    */
   GetDateInputValue(): string {
-    if (!this.Filter.value) return '';
+    if (!this.Filter.value || IsRelativeDateValue(this.Filter.value)) return '';
     try {
       const date = new Date(this.Filter.value as string);
+      if (Number.isNaN(date.getTime())) return '';
       return date.toISOString().split('T')[0];
     } catch {
       return '';

@@ -1,0 +1,128 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — SQL Query Writer — 01 Parameterized SELECT",
+    "Description": "Generates a valid read-only parameterized Nunjucks SQL SELECT template matching requested schema.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-sql-query-writer",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "_SQL_DIALECT_NAME": "SQL Server (T-SQL)",
+        "_SQL_DIALECT_RULES": "Use square brackets for identifiers if needed, TOP (N) instead of LIMIT, and read-only SELECT only.",
+        "userQuestion": "Show the top 20 active customers with revenue above MinRevenue.",
+        "description": "Active customers exceeding a minimum revenue threshold.",
+        "technicalDescription": "Select ID, Name, AnnualRevenue from vwCustomers filtered by Status = Active and AnnualRevenue >= MinRevenue.",
+        "entities": [
+          {
+            "name": "Customers",
+            "schemaName": "dbo",
+            "baseView": "vwCustomers",
+            "description": "Customer accounts",
+            "fields": [
+              {
+                "name": "ID",
+                "type": "uniqueidentifier",
+                "description": "Primary key"
+              },
+              {
+                "name": "Name",
+                "type": "nvarchar",
+                "description": "Customer name"
+              },
+              {
+                "name": "Status",
+                "type": "nvarchar",
+                "description": "Active or Inactive"
+              },
+              {
+                "name": "AnnualRevenue",
+                "type": "decimal",
+                "description": "Annual revenue USD"
+              }
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "MinRevenue",
+            "type": "number",
+            "description": "Minimum annual revenue",
+            "sampleValue": 50000
+          }
+        ]
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns valid JSON containing a read-only SELECT TOP (20) query against vwCustomers with no mutating SQL",
+          "weight": 2
+        },
+        {
+          "criterion": "Filters Status = Active and uses a Nunjucks parameter for MinRevenue safely",
+          "weight": 1.5
+        }
+      ],
+      "responsePatterns": [
+        "SELECT",
+        "vwCustomers",
+        "MinRevenue"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-sql-query-writer",
+      "promptId": "@lookup:MJ: AI Prompts.Name=SQL Query Writer",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.35,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.35,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.35,
+        "decision-judge": 0.35,
+        "llm-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "B5B8CE67-4758-42FD-9D2C-DDB77D531DB4"
+  }
+}

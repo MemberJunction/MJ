@@ -26,6 +26,8 @@ import type {
 } from '@memberjunction/core-entities';
 import type sql from 'mssql';
 import type { InstrumentedLocalStorageProvider } from './instrumented-cache';
+import type { DbConfig } from './config';
+import type { PerfBenchmarkMetricInput } from './perf-baseline-store';
 
 /**
  * The self-contained Query/Category fixtures the `runquery-cache` bundle needs:
@@ -301,6 +303,30 @@ export interface ListsFixture {
 }
 
 /**
+ * Shared fixture for the `list-refresh` bundle: a throwaway User View on `MJ: Roles` and a list on the
+ * same entity, created in setup, linked and refreshed across the ordered LR checks, deleted after.
+ */
+export interface ListRefreshFixture {
+    ViewID: string;
+    ListID: string;
+    /** The routine the list's Refresh automatically created, once a check has turned it on. */
+    RoutineID: string | null;
+}
+
+/**
+ * Shared fixture for the `list-from-query` bundle: the query saved from SQL (and a second one saved
+ * under the same name), the list made from it, and whether the user's User Lists category already
+ * existed, so teardown deletes only what the run created.
+ */
+export interface ListFromQueryFixture {
+    QueryIDs: string[];
+    ListID: string | null;
+    /** The user's subcategory of User Lists, and whether this run created it. */
+    CategoryID: string | null;
+    CreatedCategory: boolean;
+}
+
+/**
  * Shared fixture for the `entity-writes` bundle: the resolved entity IDs the write-side checks need
  * plus the FK-safe teardown accumulators. Nothing is created in Setup — each mutating check creates
  * exactly the throwaway rows it needs and appends their IDs here, so teardown can delete them in
@@ -403,6 +429,28 @@ export interface OpenAppTeardownFixture {
 }
 
 /**
+ * Shared fixture for the `open-app-local-source` bundle: a throwaway consumer repository (a pnpm
+ * workspace in the OS temp directory) whose app folders the checks install from, plus the apps and
+ * schemas the checks created, which teardown removes.
+ */
+export interface OpenAppLocalSourceFixture {
+    /** Unique per run; part of every app, schema, package and folder name. */
+    Tag: string;
+    /** Absolute path of the throwaway consumer repository. */
+    RepoRoot: string;
+    /** Absolute path of an app folder next to the repository, which a local install must refuse. */
+    OutsideFolder: string;
+    /** Connection settings the engine gives to the migration runner. */
+    Db: DbConfig;
+    /** True when the test login can create and drop schemas. */
+    CanChangeSchemas: boolean;
+    /** Apps the checks installed, in install order. */
+    AppNames: string[];
+    /** Schemas the checks' apps own. */
+    SchemaNames: string[];
+}
+
+/**
  * Shared fixture for the `user-routines` bundle: the resolved (never-mutated) 'Calculate Expression'
  * Action target, the mutable FK-safe teardown accumulators, and the cross-check routine references the
  * ordered UR1–UR16 checks read/append (e.g. RoutineDue set by UR9, run by UR10/11, deleted by UR14).
@@ -419,6 +467,8 @@ export interface UserRoutinesFixture {
     RoutineSunset?: MJUserRoutineEntity;
     RoutineSeed?: MJUserRoutineEntity;
     FirstRunId?: string | null;
+    /** The "User Routine Dispatcher" job lock the bundle holds, so no server sweep runs its routines meanwhile. */
+    DispatcherLock?: { JobID: string; Token: string } | null;
 }
 
 /**
@@ -707,8 +757,14 @@ export interface IntegrationCheckContext {
     RemoteOpWireProgressFixture?: RemoteOpWireProgressFixture;
     /** Shared fixture for the `lists` bundle. */
     ListsFixture?: ListsFixture;
+    /** Shared fixture for the `list-refresh` bundle. */
+    ListRefreshFixture?: ListRefreshFixture;
+    /** Shared fixture for the `list-from-query` bundle. */
+    ListFromQueryFixture?: ListFromQueryFixture;
     /** Shared fixture for the `open-app-teardown` bundle. */
     OpenAppTeardownFixture?: OpenAppTeardownFixture;
+    /** Shared fixture for the `open-app-local-source` bundle. */
+    OpenAppLocalSourceFixture?: OpenAppLocalSourceFixture;
     /** Shared fixture for the `entity-writes` bundle (client transport, mutating). */
     EntityWritesFixture?: EntityWritesFixture;
     /** Accumulator fixture for the `entity-graph-client` bundle (client transport, mutating). */
@@ -756,6 +812,22 @@ export interface IntegrationCheckContext {
      * `entityName`) with sensible defaults when absent.
      */
     Config?: Record<string, unknown>;
+    /**
+     * True when `noTeardown` mode is active (`Configuration.noTeardown: true`,
+     * `MJ_IT_NO_TEARDOWN=1`, or `MJ_ESTATE_CERTIFICATION=1`).
+     *
+     * Lifecycle hooks inspecting this flag MUST preserve created/mutated DB rows while still
+     * executing every non-data resource and state restoration (timers, stubs, env vars,
+     * StartupManager mode, role/FLS resets, and disposable harnesses/providers).
+     */
+    PreserveData?: boolean;
+    /**
+     * Optional performance metrics recorded by a benchmark check during execution.
+     * `IntegrationTestDriver` attaches any entries pushed during a check onto that check's
+     * `OracleResult.details.PerfMetrics` so they persist in `MJ: Test Runs.ResultDetails`
+     * and are consumed automatically by `mj test benchmark`.
+     */
+    PerfMetrics?: PerfBenchmarkMetricInput[];
 }
 
 /**
@@ -779,10 +851,31 @@ export interface NamedCheck {
  * Bundle-scoped setup/teardown for a mutating bundle. Setup creates the shared fixture and assigns
  * it onto the context (e.g. `ctx.AiSkillsFixture = ...`); Teardown removes everything the bundle
  * created in FK-safe order. The driver and the standalone dispatcher scripts both wrap a bundle's
- * checks in `Setup` → run → `Teardown` (guaranteed finally), so the two front-ends share one
- * definition. Teardown must be best-effort (never throw) so a check failure still cleans up.
+ * checks in `Setup` → run → `ResourceTeardown?` → `Teardown` (guaranteed finally), so the two
+ * front-ends share one definition. Teardown hooks must be best-effort (never throw) so a check
+ * failure still cleans up.
  */
 export interface BundleLifecycle {
     Setup(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Data cleanup hook (deleting created/mutated DB rows in FK-safe order).
+     * Skipped in `noTeardown` mode (`ctx.PreserveData === true`) ONLY when the bundle
+     * explicitly declares separable data cleanup via {@link ResourceTeardown} or
+     * {@link SupportsPreserveData}: `true`.
+     */
     Teardown(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Optional non-data resource and state restoration hook (stopping timers, restoring LLM/API
+     * stubs, restoring environment variables, resetting StartupManager mode, restoring role/FLS
+     * state, disposing harnesses/providers).
+     * ALWAYS executed inside `finally`, even when `noTeardown` mode skips `Teardown`.
+     */
+    ResourceTeardown?(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Explicit opt-in declaring that `Teardown` performs only DB data cleanup and may safely
+     * be skipped in `noTeardown` mode without a separate `ResourceTeardown` hook.
+     * Defaults to `false` (fail-safe): bundles with only a combined `Teardown` keep running
+     * `Teardown` in `noTeardown` mode so stubs, timers, env vars, and security state never leak.
+     */
+    SupportsPreserveData?: boolean;
 }

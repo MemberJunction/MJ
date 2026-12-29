@@ -54,7 +54,7 @@
 
   display: block;
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  font-family: var(--mj-font-family);
 }
 
 /* ========================================
@@ -71,33 +71,58 @@
 }
 
 /* ========================================
-   Toolbar
+   Toolbar (Container-Query Responsive)
    ======================================== */
+
+.mj-grid-toolbar-host {
+  container-type: inline-size;
+  container-name: grid-toolbar;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+}
 
 .mj-grid-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   min-height: var(--grid-toolbar-height);
   padding: 0 12px;
   background: var(--grid-toolbar-bg);
   border-bottom: 1px solid var(--grid-toolbar-border-color);
-  gap: 12px;
+  gap: 10px;
+  position: relative;
 }
 
-.toolbar-left,
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .toolbar-center {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 0 8px;
   color: var(--mj-text-secondary);
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  flex-shrink: 0;
 }
 
 .toolbar-search {
@@ -144,17 +169,27 @@
 }
 
 .toolbar-button {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 6px 11px;
+  min-block-size: 30px;
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-strong);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--mj-text-primary);
-  transition: background-color 0.2s, border-color 0.2s;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.toolbar-button:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 
 .toolbar-button:hover:not(:disabled) {
@@ -167,8 +202,32 @@
   cursor: not-allowed;
 }
 
+.toolbar-button.toolbar-btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mj-text-secondary);
+  padding: 5px 8px;
+  min-block-size: 28px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.toolbar-button.toolbar-btn-quiet:hover:not(:disabled) {
+  background: var(--mj-bg-surface-sunken);
+  border-color: transparent;
+  color: var(--mj-text-primary);
+}
+
+.toolbar-button.toolbar-btn-active,
+.toolbar-button.toolbar-btn-quiet.toolbar-btn-active {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 32%, transparent);
+  color: var(--mj-brand-primary);
+}
+
 .toolbar-button i {
-  font-size: 14px;
+  font-size: 13px;
+  flex-shrink: 0;
 }
 
 .toolbar-button-danger {
@@ -183,6 +242,78 @@
 .row-count,
 .selection-count {
   font-weight: 500;
+  white-space: nowrap;
+}
+
+/* ========================================
+   Row Density Segmented Control (Grid Toolbar)
+   ======================================== */
+
+.grid-density-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.grid-density-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  min-block-size: 24px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.grid-density-btn:hover:not(.active) {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.grid-density-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  border-color: var(--mj-border-subtle);
+  box-shadow: var(--mj-shadow-xs);
+  font-weight: 600;
+}
+
+.grid-density-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.density-label-compact {
+  display: none;
+}
+
+@container grid-toolbar (max-width: 860px) {
+  .density-label-full {
+    display: none;
+  }
+
+  .density-label-compact {
+    display: inline;
+  }
+
+  .grid-density-btn {
+    padding: 4px 7px;
+    min-inline-size: 24px;
+  }
 }
 
 /* ========================================
@@ -193,6 +324,18 @@
   flex: 1;
   position: relative;
   overflow: hidden;
+}
+
+.mj-grid-content:has(> mj-empty-state) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 76px;
+  overflow: visible;
+}
+
+.mj-grid-container:has(> .mj-grid-content > mj-empty-state) {
+  min-height: 126px;
 }
 
 .mj-grid-scroll-container {
@@ -424,32 +567,130 @@
 }
 
 /* ========================================
-   Responsive Adjustments
+   Responsive Adjustments (Container Queries + Fallback)
    ======================================== */
 
-@media (max-width: 768px) {
+/* Medium container (520px–759px): keep primary action ("+ New") labeled,
+   collapse secondary action labels and Recycle Bin label to compact icon/badge controls
+   so the toolbar stays on a single crisp 40px row with zero wrapping. */
+@container grid-toolbar (max-width: 759px) {
   .mj-grid-toolbar {
-    flex-wrap: wrap;
-    padding: 8px;
+    min-height: 40px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .toolbar-center {
+    font-size: 12px;
+  }
+
+  .toolbar-right {
+    gap: 5px;
+  }
+
+  .toolbar-btn-secondary {
+    padding: 5px 8px;
+  }
+
+  .toolbar-btn-secondary .button-text {
+    display: none;
+  }
+
+  .toolbar-btn-primary {
+    padding: 5px 10px;
+  }
+
+  .mj-grid-toolbar ::ng-deep .rbc-chip {
+    padding: 4px 8px;
+    gap: 5px;
+  }
+
+  .mj-grid-toolbar ::ng-deep .rbc-chip-label {
+    display: none;
+  }
+
+  .search-input {
+    width: 150px;
+  }
+}
+
+/* Narrow container (< 520px, e.g., side panels & chat artifact panes):
+   compact single-row icon controls with full tooltips/aria-labels and zero overflow. */
+@container grid-toolbar (max-width: 519px) {
+  .mj-grid-toolbar {
+    min-height: 40px;
+    padding: 0 8px;
+    gap: 6px;
   }
 
   .toolbar-search {
-    order: 3;
+    flex: 1 1 auto;
+    min-width: 0;
     width: 100%;
-    margin-top: 8px;
   }
 
   .search-input {
     width: 100%;
+    min-width: 0;
   }
 
-  .toolbar-center {
-    order: 2;
+  .toolbar-right {
+    gap: 4px;
   }
 
-  /* Hide button text on mobile */
-  .toolbar-button .button-text {
+  .toolbar-button {
+    padding: 5px 7px;
+    min-inline-size: 30px;
+  }
+
+  .toolbar-button .button-text,
+  .excel-menu-caret {
     display: none;
+  }
+
+  .grid-density-btn {
+    padding: 3px 6px;
+    min-inline-size: 22px;
+    font-size: 11px;
+  }
+}
+
+/* Viewport fallback for browsers without CSS container-query support */
+@supports not (container-type: inline-size) {
+  @media (max-width: 768px) {
+    .mj-grid-toolbar {
+      flex-wrap: nowrap;
+      min-height: 40px;
+      padding: 0 8px;
+      gap: 6px;
+    }
+
+    .toolbar-search {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .search-input {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .toolbar-center {
+      font-size: 12px;
+    }
+
+    .toolbar-right {
+      gap: 4px;
+    }
+
+    .toolbar-button {
+      padding: 5px 8px;
+    }
+
+    .toolbar-button .button-text {
+      display: none;
+    }
   }
 }
 
@@ -459,6 +700,7 @@
 
 .toolbar-button .button-text {
   font-size: 13px;
+  white-space: nowrap;
 }
 
 /* ========================================
@@ -544,6 +786,154 @@
 /* Entity Actions submenu styling */
 .overflow-item.action-item i {
   color: var(--mj-brand-primary);
+}
+
+/* ========================================
+   Unified Excel / Export Action Popover
+   ======================================== */
+
+.toolbar-excel-dropdown {
+  position: relative;
+}
+
+.excel-menu-trigger.active {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-brand-primary);
+}
+
+.excel-menu-trigger i.excel-menu-caret {
+  font-size: 10px;
+  color: var(--mj-text-secondary);
+  margin-left: 2px;
+  transition: transform 0.15s ease;
+}
+
+.excel-menu-trigger i.excel-menu-caret.rotated {
+  transform: rotate(180deg);
+}
+
+@keyframes mjExcelMenuEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.excel-action-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  padding: 6px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--mj-text-primary) 16%, transparent),
+              0 2px 6px color-mix(in srgb, var(--mj-text-primary) 8%, transparent);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  animation: mjExcelMenuEnter 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .excel-action-menu {
+    animation: none;
+  }
+  .excel-menu-trigger i.excel-menu-caret {
+    transition: none;
+  }
+}
+
+.excel-action-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--mj-text-primary);
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+
+.excel-action-item:hover:not(:disabled),
+.excel-action-item:focus-visible:not(:disabled) {
+  background: var(--mj-bg-surface-hover);
+  outline: none;
+}
+
+.excel-action-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.excel-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.excel-action-icon i {
+  font-size: 13px;
+}
+
+.excel-action-icon.excel-action-icon-live {
+  background: color-mix(in srgb, var(--mj-status-success) 14%, var(--mj-bg-surface));
+  color: var(--mj-status-success);
+}
+
+.excel-action-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.excel-action-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  line-height: 1.3;
+}
+
+.excel-live-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: color-mix(in srgb, var(--mj-status-success) 16%, var(--mj-bg-surface));
+  color: var(--mj-status-success);
+}
+
+.excel-action-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--mj-text-muted);
 }
 
 /* ========================================
@@ -813,6 +1203,21 @@
 
 ::ng-deep .header-align-right .ag-header-cell-label {
   justify-content: flex-end;
+}
+
+/* Host-declared alignment (GridColumnConfig.align / headerAlign) */
+::ng-deep .cell-align-center {
+  text-align: center;
+  justify-content: center;
+}
+
+::ng-deep .cell-align-left {
+  text-align: left;
+  justify-content: flex-start;
+}
+
+::ng-deep .header-align-center .ag-header-cell-label {
+  justify-content: center;
 }
 
 /* Empty cell placeholder */
@@ -1337,4 +1742,207 @@
   object-fit: cover;
   object-position: center;
   display: block;
+}
+
+/* ========================================
+   User filter (opt-in Filter button)
+   ======================================== */
+
+.toolbar-user-filter {
+  flex-shrink: 0;
+}
+
+/* Projected into mj-filter-popover's overlay, so it is styled from here without ::ng-deep */
+.mj-grid-user-filter-builder {
+  width: min(640px, 90vw);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.mj-grid-concurrency-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background-color: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+.mj-grid-concurrency-banner .concurrency-message {
+  flex: 1;
+}
+
+/* ========================================
+   Conditional Formatting Cells
+   ======================================== */
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap {
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.15s ease;
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-brand {
+  --mj-cf-tone-color: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-success {
+  --mj-cf-tone-color: var(--mj-status-success);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-warning {
+  --mj-cf-tone-color: var(--mj-status-warning);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-error {
+  --mj-cf-tone-color: var(--mj-status-error);
+}
+
+:host ::ng-deep .ag-cell.mj-cf-cell.mj-cf-heatmap.mj-cf-tone-info {
+  --mj-cf-tone-color: var(--mj-status-info);
+}
+
+/* Badge pill */
+:host ::ng-deep .mj-cf-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid transparent;
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-brand {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-success {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border-color: var(--mj-status-success-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-warning {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-color: var(--mj-status-warning-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-error {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  border-color: var(--mj-status-error-border);
+}
+
+:host ::ng-deep .mj-cf-badge.mj-cf-tone-info {
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border-color: var(--mj-status-info-border);
+}
+
+/* Inline Progress Bar */
+:host ::ng-deep .mj-cf-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+:host ::ng-deep .mj-cf-progress-track {
+  flex: 1 1 auto;
+  height: 7px;
+  min-width: 44px;
+  border-radius: 999px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+:host ::ng-deep .mj-cf-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+  background: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-brand {
+  background: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-success {
+  background: var(--mj-status-success);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-warning {
+  background: var(--mj-status-warning);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-error {
+  background: var(--mj-status-error);
+}
+
+:host ::ng-deep .mj-cf-progress-fill.mj-cf-tone-info {
+  background: var(--mj-status-info);
+}
+
+:host ::ng-deep .mj-cf-progress-val {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--mj-text-primary);
+}
+
+/* Inline Sparkline */
+:host ::ng-deep .mj-cf-sparkline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-brand polyline {
+  stroke: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-success polyline {
+  stroke: var(--mj-status-success);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-warning polyline {
+  stroke: var(--mj-status-warning);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-error polyline {
+  stroke: var(--mj-status-error);
+}
+
+:host ::ng-deep .mj-cf-sparkline-svg.mj-cf-tone-info polyline {
+  stroke: var(--mj-status-info);
+}
+
+:host ::ng-deep .mj-cf-sparkline-val {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--mj-text-secondary);
 }

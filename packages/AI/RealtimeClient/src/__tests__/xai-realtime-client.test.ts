@@ -237,6 +237,35 @@ describe('xAIRealtimeClient', () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
         });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IPcmMicCapture) => void;
+            const deferredMic = new Promise<IPcmMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicxAIClient extends TestxAIClient {
+                protected override createMicCapture(): Promise<IPcmMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicxAIClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            deferredClient.Fake.Open();
+            await flushAsync();
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
+        });
     });
 
     describe('transcript translation', () => {
@@ -755,21 +784,22 @@ describe('xAIRealtimeClient', () => {
             expect(client.Fake.Sent.length).toBe(framesBefore);
         });
 
-        it('should surface a socket error as a FATAL error and not emit closed afterwards', () => {
+        it('should hand a live socket error and its close to the connection-lost reconnect, not end the call', () => {
+            const reconnect = vi.spyOn(client, 'TriggerReconnect').mockResolvedValue(true);
             const { errors, states } = collect(client);
             client.Fake.onerror?.('socket dropped');
-            expect(errors).toEqual([{ Message: 'xAI Grok Voice realtime transport error: socket dropped', Fatal: true }]);
-            expect(states.at(-1)).toBe('error');
-
             client.Fake.onclose?.();
-            expect(states.at(-1)).toBe('error');
+            expect(reconnect).toHaveBeenCalledWith('connection-lost');
+            expect(errors).toEqual([]);
+            expect(states).toEqual([]);
         });
 
-        it('should surface an UNEXPECTED socket close as FATAL', () => {
-            const { errors, states } = collect(client);
+        it('should hand an UNEXPECTED live socket close to the connection-lost reconnect', () => {
+            const reconnect = vi.spyOn(client, 'TriggerReconnect').mockResolvedValue(true);
+            const { errors } = collect(client);
             client.Fake.onclose?.();
-            expect(errors).toEqual([{ Message: 'xAI Grok Voice realtime connection closed unexpectedly', Fatal: true }]);
-            expect(states.at(-1)).toBe('error');
+            expect(reconnect).toHaveBeenCalledWith('connection-lost');
+            expect(errors).toEqual([]);
         });
     });
 

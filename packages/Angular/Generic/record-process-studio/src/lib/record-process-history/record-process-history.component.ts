@@ -4,7 +4,7 @@
  * audit surface. Generic + reusable.
  * @module @memberjunction/ng-record-process-studio
  */
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Output, inject } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, RunView } from '@memberjunction/core';
@@ -131,6 +131,10 @@ export class RecordProcessHistoryComponent extends BaseAngularComponent implemen
 
     /** Optional: show runs for one Record Process only. */
     @Input() RecordProcessID: string | null = null;
+    /** Optional externally requested run ID to open on load / deep link. */
+    @Input() SelectedRunID: string | null = null;
+    /** Emitted when opening or returning from a run detail view. */
+    @Output() OpenRunIDChange = new EventEmitter<string | null>();
 
     public Mode: 'list' | 'detail' = 'list';
     public Loading = true;
@@ -214,8 +218,26 @@ export class RecordProcessHistoryComponent extends BaseAngularComponent implemen
             ProcessName: nameByID.get(NormalizeUUID(r.RecordProcessID)) ?? '(deleted)',
             EntityName: this.ProviderToUse.EntityByID(r.EntityID)?.Name ?? r.EntityID,
         }));
+        if (this.SelectedRunID && this.Mode === 'list') {
+            const match = this.Runs.find((r) => NormalizeUUID(r.ID) === NormalizeUUID(this.SelectedRunID!));
+            if (match) {
+                void this.OpenRun(match);
+            }
+        }
         this.Loading = false;
         this.cdr.detectChanges();
+    }
+
+    /** Opens a run detail view by ID if loaded, or returns to list when null. */
+    public async OpenById(runId: string | null): Promise<void> {
+        if (!runId) {
+            if (this.Mode !== 'list') this.BackToList();
+            return;
+        }
+        const match = this.Runs.find((r) => NormalizeUUID(r.ID) === NormalizeUUID(runId));
+        if (match && (!this.OpenRunRow || NormalizeUUID(this.OpenRunRow.ID) !== NormalizeUUID(match.ID))) {
+            await this.OpenRun(match);
+        }
     }
 
     /** @deprecated Use {@link Reload}. */
@@ -224,7 +246,9 @@ export class RecordProcessHistoryComponent extends BaseAngularComponent implemen
     }
 
     async OpenRun(run: RunRow): Promise<void> {
-        this.OpenRunRow = run; this.Mode = 'detail'; this.DetailLoading = true; this.Details = []; this.cdr.detectChanges();
+        this.OpenRunRow = run; this.Mode = 'detail'; this.DetailLoading = true; this.Details = [];
+        this.OpenRunIDChange.emit(run.ID);
+        this.cdr.detectChanges();
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const result = await rv.RunView<RawDetail>({
             EntityName: 'MJ: Process Run Details',
@@ -246,6 +270,7 @@ export class RecordProcessHistoryComponent extends BaseAngularComponent implemen
     BackToList(): void {
         this.Mode = 'list';
         this.OpenRunRow = null;
+        this.OpenRunIDChange.emit(null);
         this.cdr.detectChanges();
         if (this.pendingReload) {
             this.pendingReload = false;

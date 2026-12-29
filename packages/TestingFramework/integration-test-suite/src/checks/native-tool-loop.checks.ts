@@ -18,7 +18,8 @@
  *   NTL4  a text-terminal agent's final permitted turn asks for text (toolChoice 'none');
  *   NTL5  native-only mode renders a tools-only system prompt and declares the framework tools; a
  *         scratchpad write made on a tool-call turn reaches the next turn's runtime state;
- *   NTL6  an agent without NativeOnly keeps the envelope-teaching prompt and its control tools;
+ *   NTL6  an implicit native agent without NativeOnly uses the unified native control plane (tools-only
+ *         prompt + framework/loop control tools), while a hybrid/envelope model keeps LoopAgentResponse;
  *   NTL7  with relaxed turn shapes, two payload_change_request calls in one turn apply in call order;
  *   NTL8  with relaxed turn shapes, complete_task after a payload write completes in one turn;
  *   NTL9  an Action plus ask_user in one turn: by default nothing runs and every call is answered
@@ -26,7 +27,8 @@
  *   NTL10 a failed Action's guidance rides inside its own is_error result;
  *   NTL11 a tool call the provider rejected comes back as a corrective retry naming the tools;
  *   NTL12 a tools-payload rejection retries once without tools, keeping the calls in the history as text;
- *   NTL13 older large tool-call arguments are compacted when the agent opts in.
+ *   NTL13 older large tool-call arguments are compacted when the agent opts in;
+ *   NTL14 a complete_task refused by FinalPayloadValidation holds its payload change; the next completion builds on it.
  *
  * Self-cleaning: Setup creates the vendor, model, model-vendor row, prompts and agents (named
  * 'IT: NTL …', and removes any an interrupted earlier run left); Teardown purges every run and
@@ -40,19 +42,21 @@ import type { ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
-import { AGENT_LIVE_SETTLE_MS, Sleep } from './agent-live-shared';
+import { AGENT_LIVE_SETTLE_MS } from './agent-live-shared';
 import {
     AdjacencyViolations, CreateLoopAgent, CreateModel, CreateModelVendor, CreateNativePrompt, CreateVendor, FailedTurn,
-    NewFixture, RejectedCallTurn, RemoveStaleFixtures, ResetScript, ResultBlocksOf, SCRIPTED_DRIVER, ScriptState, StepsOf,
+    IdsWhere, NewFixture, RejectedCallTurn, RemoveStaleFixtures, ResetScript, ResultBlocksOf, SCRIPTED_DRIVER, ScriptState, StepsOf,
     TeardownFixture, TextOf, TextTurn, ToolCallTurn, ToolCallingModesOf,
     type NativeLoopFixture, type RecordedRequest, type ScriptedTurn
 } from './native-tool-loop-shared';
+import { WaitUntil } from './wait-until';
 
 const PREFIX = 'IT: NTL ';
 const ACTION_AGENT = `${PREFIX}Action Agent`;
 const RELAXED_AGENT = `${PREFIX}Relaxed Agent`;
 const DOC_AGENT = `${PREFIX}Doc Agent`;
 const FINAL_TURN_AGENT = `${PREFIX}Final Turn Agent`;
+const VALIDATED_AGENT = `${PREFIX}Validated Agent`;
 const DOC_AGENT_DRIVER = 'ITNtlDocAgent';
 const ACTION_NAME = 'Calculate Expression';
 const ACTION_TOOL = 'calculate_expression';
@@ -92,6 +96,7 @@ export class ITNtlDocAgent extends BaseAgent {
 
 interface NtlFixture extends NativeLoopFixture {
     ModelID: string;
+    HybridModelID: string;
     VendorID: string;
 }
 
@@ -106,7 +111,7 @@ const INSTRUCTIONS = '# Native Tool Loop Fixture\n\nDo what the user asks using 
 
 async function setup(ctx: IntegrationCheckContext): Promise<void> {
     await RemoveStaleFixtures(ctx, PREFIX);
-    const f: NtlFixture = { ...NewFixture(), ModelID: '', VendorID: '' };
+    const f: NtlFixture = { ...NewFixture(), ModelID: '', HybridModelID: '', VendorID: '' };
     fixture = f;
     // The prompt runner only calls a model it holds a credential for; the stand-in needs none.
     process.env[`AI_VENDOR_API_KEY__${SCRIPTED_DRIVER.toUpperCase()}`] ??= 'scripted';
@@ -114,7 +119,11 @@ async function setup(ctx: IntegrationCheckContext): Promise<void> {
     f.ModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Model`, {
         LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'implicit', NativeToolResults: true }
     });
+    f.HybridModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Hybrid Model`, {
+        LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'envelope', NativeToolResults: true }
+    });
     await CreateModelVendor(ctx, f, { ModelID: f.ModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted' });
+    await CreateModelVendor(ctx, f, { ModelID: f.HybridModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted-hybrid' });
     const actionPrompt = await CreateNativePrompt(ctx, f, `${ACTION_AGENT} - Prompt`, INSTRUCTIONS);
     const docPrompt = await CreateNativePrompt(ctx, f, `${DOC_AGENT} - Prompt`, INSTRUCTIONS);
     const docControl = { NativeControl: { Terminal: 'text', PayloadChangeTool: false, NativeOnly: true, CompactToolArguments: true } };
@@ -122,6 +131,7 @@ async function setup(ctx: IntegrationCheckContext): Promise<void> {
     await CreateLoopAgent(ctx, f, { Name: RELAXED_AGENT, PromptID: actionPrompt, ActionNames: [ACTION_NAME], TypeConfiguration: { NativeControl: { RelaxedTurnShapes: true } } });
     await CreateLoopAgent(ctx, f, { Name: DOC_AGENT, PromptID: docPrompt, DriverClass: DOC_AGENT_DRIVER, TypeConfiguration: docControl });
     await CreateLoopAgent(ctx, f, { Name: FINAL_TURN_AGENT, PromptID: docPrompt, DriverClass: DOC_AGENT_DRIVER, TypeConfiguration: docControl, MaxIterationsPerRun: 2 });
+    await CreateLoopAgent(ctx, f, { Name: VALIDATED_AGENT, PromptID: actionPrompt, ActionNames: [ACTION_NAME], FinalPayloadValidation: { 'status:string': 'ready', 'count:number': 1 } });
     // The prompt runner renders through the template engine's cache, which holds the new templates
     // only after a refresh; the agent and model catalogs likewise.
     await TemplateEngineServer.Instance.Config(true, ctx.User, ctx.Provider);
@@ -146,7 +156,7 @@ interface Outcome {
 }
 
 /** Runs a fixture agent against the scripted model and returns what happened. */
-async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[]): Promise<Outcome> {
+async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[], modelId: string = fx().ModelID): Promise<Outcome> {
     const agent = AIEngine.Instance.Agents.find((a) => a.Name === agentName);
     Assert(!!agent, `fixture agent '${agentName}' is loaded in AIEngine`);
     ResetScript(turns);
@@ -154,12 +164,42 @@ async function run(ctx: IntegrationCheckContext, agentName: string, request: str
         agent: agent!,
         conversationMessages: [{ role: ChatMessageRole.user, content: request }],
         contextUser: ctx.User,
-        override: { modelId: fx().ModelID, vendorId: fx().VendorID }
+        override: { modelId, vendorId: fx().VendorID }
     });
     const runID = result.agentRun?.ID;
     Assert(!!runID, `${agentName}: the run was recorded`);
     fx().RunIds.push(runID!);
-    await Sleep(AGENT_LIVE_SETTLE_MS);
+
+    // Step and prompt-run rows are written fire-and-forget AFTER RunAgent returns. Nothing in this
+    // bundle reads them — every assertion below is on the in-memory Outcome — but TEARDOWN does:
+    // PurgeAgentRun finds a run's prompt runs only by reading its step rows first ("the steps are
+    // the only path to them"). If they have not landed when the fixture is torn down, the parent
+    // run is deleted and every step and prompt-run row is orphaned, silently, with the tier still
+    // green. That is why this wait exists.
+    //
+    // It used to be `Sleep(AGENT_LIVE_SETTLE_MS)` — a flat 5s, 13 times, about 65s a run. A fixed
+    // sleep is the wrong shape twice over: it pays 5s when the rows land in 200ms, and it is still
+    // not enough on a runner slow enough to need 6, where it leaks without saying so. The run
+    // itself knows how many steps it produced, so wait for exactly that many to be readable and
+    // let the old constant be the ceiling instead of the floor.
+    const expectedSteps = result.agentRun?.Steps?.length ?? 0;
+    if (expectedSteps > 0) {
+        try {
+            await WaitUntil(
+                async () => (await IdsWhere(ctx, 'MJ: AI Agent Run Steps', `AgentRunID='${runID}'`)).length >= expectedSteps,
+                `${agentName}: ${expectedSteps} agent-run step row(s) to land`,
+                // Double the old constant as the ceiling: strictly more headroom than the sleep it
+                // replaces. StableReads guards the case where the server writes more rows than the
+                // in-memory run knows about, so the count is confirmed settled, not merely reached.
+                { TimeoutMs: AGENT_LIVE_SETTLE_MS * 2, PollMs: 100, StableReads: 2 }
+            );
+        } catch (e) {
+            // Non-fatal, matching the suite's teardown philosophy: deliberately non-throwing, but
+            // NOT silent. Turning a slow write into a red check would trade a quiet leak for a
+            // flake; the warning is what makes the leak visible.
+            console.warn(`native-tool-loop: ${e instanceof Error ? e.message : String(e)} — teardown may orphan this run's step and prompt-run rows.`);
+        }
+    }
     return {
         RunID: runID!,
         Status: result.agentRun?.Status ?? 'Unknown',
@@ -286,16 +326,37 @@ export const NativeToolLoopChecks: NamedCheck[] = [
     },
     {
         Id: 'native-tool-loop.NTL6',
-        Name: 'NTL6: an agent without NativeOnly keeps the envelope-teaching prompt and the default control tools',
+        Name: 'NTL6: an implicit agent without NativeOnly uses the unified native control plane while a hybrid/envelope model keeps LoopAgentResponse',
         Fn: async (ctx) => {
             const o = await run(ctx, ACTION_AGENT, 'Say hello.', [TextTurn('Hello.')]);
-            assertCompleted(o, 'NTL6');
-            const first = request(o, 0, 'NTL6');
-            Assert(systemPrompt(first).includes('LoopAgentResponse'), 'NTL6: the hybrid prompt still renders');
-            for (const tool of [ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task']) {
-                Assert(first.Tools.includes(tool), `NTL6: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            assertCompleted(o, 'NTL6 implicit');
+            const first = request(o, 0, 'NTL6 implicit');
+            const prompt = systemPrompt(first);
+            Assert(prompt.includes('# How You Act'), 'NTL6 implicit: unified tools-only prompt renders without NativeOnly');
+            for (const envelope of ['LoopAgentResponse', 'nextStep', 'taskComplete']) {
+                Assert(!prompt.includes(envelope), `NTL6 implicit: unified prompt teaches no envelope token '${envelope}'`);
             }
-            Assert(!first.Tools.includes('scratchpad_write'), 'NTL6: no framework tools without NativeOnly');
+            for (const tool of [
+                ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task',
+                'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline', 'expand_message', 'emit_ui_commands'
+            ]) {
+                Assert(first.Tools.includes(tool), `NTL6 implicit: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            }
+
+            const hybrid = await run(
+                ctx,
+                ACTION_AGENT,
+                'Say hello.',
+                [TextTurn(JSON.stringify({ taskComplete: true, message: 'Hello.' }))],
+                fx().HybridModelID
+            );
+            assertCompleted(hybrid, 'NTL6 hybrid');
+            const firstHybrid = request(hybrid, 0, 'NTL6 hybrid');
+            Assert(systemPrompt(firstHybrid).includes('LoopAgentResponse'), 'NTL6 hybrid: envelope-teaching prompt still renders for non-implicit models');
+            Assert(firstHybrid.Tools.includes(ACTION_TOOL), `NTL6 hybrid: Action tool '${ACTION_TOOL}' is declared`);
+            for (const controlOnly of ['payload_change_request', 'ask_user', 'complete_task', 'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline']) {
+                Assert(!firstHybrid.Tools.includes(controlOnly), `NTL6 hybrid: control tool '${controlOnly}' is stripped on non-implicit turns`);
+            }
         }
     },
     {
@@ -413,6 +474,28 @@ export const NativeToolLoopChecks: NamedCheck[] = [
             AssertEqual(calls.length, 3, 'NTL13: three call turns in the history');
             Assert(calls[0].startsWith('[content omitted:'), `NTL13: the oldest argument is stubbed, got ${calls[0].slice(0, 60)}`);
             Assert(calls[1] === big(2) && calls[2] === big(3), 'NTL13: the two most recent are whole');
+        }
+    },
+    {
+        Id: 'native-tool-loop.NTL14',
+        Name: 'NTL14: a complete_task refused by FinalPayloadValidation holds its payload change, says so, and the next completion builds on it',
+        Fn: async (ctx) => {
+            const complete = (elements: Record<string, unknown>) =>
+                ToolCallTurn([{ name: 'complete_task', args: { message: 'Done.', payloadChangeRequest: { newElements: elements } } }]);
+            // The first completion lacks the count and is refused; its change is held, not applied.
+            // The second sends only the count, is validated on top of the held status, and passes.
+            const o = await run(ctx, VALIDATED_AGENT, 'Record the status and the count, then finish.', [
+                complete({ status: 'ready' }), complete({ count: 2 })
+            ]);
+            assertCompleted(o, 'NTL14');
+            AssertEqual(o.Requests.length, 2, 'NTL14: one refused completion, then an accepted correction');
+            const second = request(o, 1, 'NTL14');
+            assertValidHistory(second, 'NTL14');
+            const refused = answersTo(second, 'complete_task');
+            Assert(refused.length === 1 && refused[0].isError === true && (refused[0].content ?? '').includes('was not applied yet: it is held'),
+                `NTL14: the refused complete_task says its change is held, got ${JSON.stringify(refused)}`);
+            AssertEqual(o.FinalStep, 'Success', 'NTL14: the run ended on Success');
+            AssertEqual(JSON.stringify(o.Payload), JSON.stringify({ status: 'ready', count: 2 }), 'NTL14: the held change and the correction are both in the payload');
         }
     }
 ];

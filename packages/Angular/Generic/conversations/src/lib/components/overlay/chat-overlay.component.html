@@ -1,7 +1,56 @@
 @if (IsVisible) {
-    <!-- Floating Button (collapsed state, not hidden) -->
-    @if (State === 'collapsed' && !IsHidden) {
+    @let onCall = RealtimeSession.Active$ | async;
+    @if (State === 'collapsed' && onCall) {
+        @let controlling = (TabControl.State$ | async)?.Enabled;
+        @if (!SuppressLiveCallPill || controlling) {
+        <div #callPill class="chat-overlay-live-call" data-mj-tab-control-exclude
+             [class.chat-overlay-live-call--controlling]="controlling"
+             [style.--call-header]="TopBoundaryPx + 'px'"
+             [style.--call-top]="(CallPosition?.Top ?? LiveCallTopPx) + 'px'"
+             [style.--call-left]="CallPosition ? CallPosition.Left + 'px' : null">
+            <button #grip type="button" class="chat-overlay-live-call-grip"
+                    aria-label="Move live call with arrow keys"
+                    title="Drag to move or use arrow keys"
+                    (pointerdown)="StartCallDrag($event, callPill, grip)"
+                    (pointermove)="MoveCallDrag($event, callPill)"
+                    (pointerup)="EndCallDrag($event)"
+                    (pointercancel)="EndCallDrag($event)"
+                    (lostpointercapture)="EndCallDrag($event)"
+                    (keydown)="MoveCallByKey($event, callPill)">
+                <i class="fa-solid fa-grip-vertical" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="chat-overlay-live-call-expand"
+                    aria-label="Expand live call"
+                    title="Expand floating call panel"
+                    (click)="OpenLiveCall()">
+                <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+                Live call
+                <span class="chat-overlay-live-call-time" aria-hidden="true">{{ CallElapsed$ | async }}</span>
+                <span class="chat-overlay-live-call-action">
+                    Expand <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                </span>
+            </button>
+            @let muted = RealtimeSession.MicrophoneMuted$ | async;
+            @let canMute = RealtimeSession.CanMuteMicrophone;
+            @let micAction = !canMute ? 'Microphone unavailable' : muted ? 'Unmute microphone' : 'Mute microphone';
+            <button type="button" class="chat-overlay-live-call-mic"
+                    [class.is-muted]="muted"
+                    [disabled]="!canMute"
+                    [attr.aria-label]="micAction"
+                    [title]="micAction"
+                    (click)="RealtimeSession.ToggleMute()">
+                <i class="fa-solid" [class.fa-microphone]="canMute && !muted"
+                   [class.fa-microphone-slash]="!canMute || muted" aria-hidden="true"></i>
+            </button>
+            @if (controlling) {
+                <button type="button" class="chat-overlay-stop-control"
+                        (click)="TabControl.Revoke()">Stop control</button>
+            }
+        </div>
+        }
+    } @else if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
+             data-mj-tour-anchor="core.shell.chat"
              [class.is-pressed]="IsBubblePressed"
              [class.is-dragging]="IsBubbleDragging"
              [style.bottom.px]="BubbleBottomPx"
@@ -22,14 +71,10 @@
                 <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
         </div>
-    }
-
-    <!-- Collapsed sliver — flush with the right edge when the bubble is hidden.
-         Click opens the chat directly; closing returns to the bubble (not the
-         sliver). To re-enter hidden mode the user clicks the × pill again. -->
-    @if (State === 'collapsed' && IsHidden) {
+    } @else if (State === 'collapsed' && IsHidden) {
         <button type="button"
                 class="chat-overlay-sliver"
+                data-mj-tour-anchor="core.shell.chat"
                 title="Open chat"
                 aria-label="Open chat"
                 [style.bottom.px]="BubbleBottomPx"
@@ -43,10 +88,14 @@
 
     <!-- Expanded / Maximized Chat Panel -->
     @if (State === 'expanded' || State === 'maximized') {
+        @let callId = onCall ? RealtimeSession.ActiveConversationId : null;
         <div class="chat-overlay-panel"
+             [class.chat-overlay-panel--call]="ShowingCall"
+             [style.--call-height-delta.px]="ShowingCall ? CallHeightDelta : null"
+             [attr.data-mj-tab-control-exclude]="ShowingCall ? '' : null"
              [class.maximized]="State === 'maximized'"
-             [style.width.px]="State === 'maximized' ? null : PanelWidth"
-             [style.height.px]="State === 'maximized' ? null : PanelHeight"
+             [style.width.px]="State === 'maximized' ? null : VisibleWidth"
+             [style.height.px]="State === 'maximized' ? null : VisibleHeight"
              [style.bottom.px]="State === 'maximized' ? null : PanelBottomPx">
 
             <!-- Resize handles (only in expanded, not maximized) -->
@@ -59,44 +108,47 @@
                      (mousedown)="OnResizeStart($event, 'top-left')"></div>
             }
 
-            <!-- Panel Header -->
-            <div class="chat-overlay-header">
-                <div class="chat-overlay-title">
-                    <i class="fa-solid fa-robot"></i>
-                    <span>AI Assistant</span>
-                </div>
-                <div class="chat-overlay-header-actions">
-                    <button
-                        class="chat-overlay-header-btn"
-                        title="New conversation"
-                        (click)="StartNewConversation()">
-                        <i class="fa-solid fa-plus"></i>
-                    </button>
-                    @if (ConversationId) {
+            <!-- During calls the session owns the only header and minimize action. -->
+            @if (!ShowingCall) {
+                <div class="chat-overlay-header">
+                    <div class="chat-overlay-title">
+                        <i class="fa-solid fa-robot"></i>
+                        <span>AI Assistant</span>
+                    </div>
+                    <div class="chat-overlay-header-actions">
                         <button
                             class="chat-overlay-header-btn"
-                            title="Open in full chat workspace"
-                            (click)="OnOpenFullChatWorkspace()">
-                            <i class="fa-solid fa-up-right-from-square"></i>
+                            title="New conversation"
+                            (click)="StartNewConversation()">
+                            <i class="fa-solid fa-plus"></i>
                         </button>
-                    }
-                    <button
-                        class="chat-overlay-header-btn"
-                        [title]="State === 'maximized' ? 'Restore size' : 'Maximize'"
-                        (click)="ToggleMaximize()">
-                        <i class="fa-solid" [class.fa-expand]="State !== 'maximized'" [class.fa-compress]="State === 'maximized'"></i>
-                    </button>
-                    <button
-                        class="chat-overlay-header-btn"
-                        title="Minimize"
-                        (click)="Collapse()">
-                        <i class="fa-solid fa-minus"></i>
-                    </button>
+                        @if (callId || ConversationId) {
+                            <button
+                                class="chat-overlay-header-btn"
+                                title="Open in full chat workspace"
+                                (click)="OnOpenFullChatWorkspace()">
+                                <i class="fa-solid fa-up-right-from-square"></i>
+                            </button>
+                        }
+                        <button
+                            class="chat-overlay-header-btn"
+                            [title]="State === 'maximized' ? 'Restore size' : 'Maximize'"
+                            (click)="ToggleMaximize()">
+                            <i class="fa-solid" [class.fa-expand]="State !== 'maximized'" [class.fa-compress]="State === 'maximized'"></i>
+                        </button>
+                        <button
+                            class="chat-overlay-header-btn"
+                            title="Minimize"
+                            aria-label="Minimize"
+                            (click)="Collapse()">
+                            <i class="fa-solid fa-minus" aria-hidden="true"></i>
+                        </button>
+                    </div>
                 </div>
-            </div>
+            }
 
             <!-- Active Record Context Bar (when viewing an entity record form) -->
-            @if (ActiveRecordContext; as ctx) {
+            @if (!ShowingCall && ActiveRecordContext; as ctx) {
                 <div class="chat-overlay-record-context-bar" role="status" aria-live="polite">
                     <div class="chat-overlay-context-main">
                         <i class="fa-solid fa-wand-magic-sparkles chat-overlay-context-icon" aria-hidden="true"></i>
@@ -135,6 +187,59 @@
                                 {{ ctx.TotalLinksCount }} {{ ctx.TotalLinksCount === 1 ? 'link' : 'links' }}
                             </span>
                         }
+                        @if (RecordConversations.length > 1) {
+                            <select
+                                class="chat-overlay-record-convo-select"
+                                aria-label="Switch AI conversation for this record"
+                                [value]="ConversationId ?? ''"
+                                (change)="OnSelectRecordConversationChange($event)">
+                                @for (rc of RecordConversations; track rc.ID) {
+                                    <option [value]="rc.ID">{{ rc.Name || 'Conversation' }}</option>
+                                }
+                            </select>
+                        }
+                    </div>
+                </div>
+            }
+
+            <!-- Inline AI Assistant Context Bar (Docs / Slides / Sheets /ai or Ask AI) -->
+            @if (!ShowingCall && ActiveArtifactAiRequest; as aiReq) {
+                <div class="chat-overlay-artifact-ai-bar" data-testid="overlay-artifact-ai-bar" role="region" aria-label="Inline AI Assistant context">
+                    <div class="chat-overlay-artifact-ai-top">
+                        <div class="chat-overlay-context-main">
+                            <i class="fa-solid fa-sparkles chat-overlay-context-icon" aria-hidden="true"></i>
+                            <span class="chat-overlay-context-entity">{{ aiReq.ArtifactKind === 'doc' ? 'Doc' : aiReq.ArtifactKind === 'slides' ? 'Slides' : 'Sheet' }}</span>
+                            <span class="chat-overlay-context-sep" aria-hidden="true">·</span>
+                            <span class="chat-overlay-context-record-name" [title]="aiReq.ArtifactTitle">{{ aiReq.ArtifactTitle }}</span>
+                            <span class="chat-overlay-context-chip">{{ aiReq.ContextLabel }}</span>
+                        </div>
+                        <button
+                            type="button"
+                            class="chat-overlay-artifact-ai-dismiss"
+                            title="Clear editor context"
+                            aria-label="Clear editor context"
+                            (click)="DismissArtifactAiContext()">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                    <div class="chat-overlay-artifact-ai-actions">
+                        <label class="chat-overlay-artifact-ai-suggest-toggle" title="Insert AI proposal as a tracked suggestion when supported by the editor">
+                            <input
+                                type="checkbox"
+                                [checked]="ArtifactAiSuggestingMode"
+                                (change)="OnToggleArtifactAiSuggestingMode($event)"
+                                data-testid="overlay-artifact-ai-suggest-toggle" />
+                            <span>Suggest changes</span>
+                        </label>
+                        <button
+                            type="button"
+                            class="chat-overlay-artifact-ai-apply-btn"
+                            [disabled]="!aiReq.ApplySuggestion || !ArtifactAiLatestProposal.trim()"
+                            (click)="ApplyArtifactAiProposal()"
+                            data-testid="overlay-apply-ai-proposal-btn">
+                            <i class="fa-solid" [class.fa-check]="ArtifactAiProposalApplied" [class.fa-wand-magic-sparkles]="!ArtifactAiProposalApplied"></i>
+                            {{ ArtifactAiProposalApplied ? 'Applied to ' + (aiReq.ArtifactKind === 'doc' ? 'Doc' : aiReq.ArtifactKind === 'slides' ? 'Slide' : 'Sheet') : 'Apply to ' + (aiReq.ArtifactKind === 'doc' ? 'Doc' : aiReq.ArtifactKind === 'slides' ? 'Slide' : 'Sheet') }}
+                        </button>
                     </div>
                 </div>
             }
@@ -142,24 +247,31 @@
             <!-- Chat Content — wraps conversation-chat-area -->
             <div class="chat-overlay-body">
                 <mj-conversation-chat-area
+                    [Provider]="Provider"
                     [environmentId]="EnvironmentId"
                     [currentUser]="CurrentUser"
-                    [conversationId]="ConversationId"
-                    [conversation]="Conversation"
-                    [isNewConversation]="IsNewConversation"
+                    [conversationId]="callId ?? ConversationId"
+                    [conversation]="callId ? null : Conversation"
+                    [isNewConversation]="!callId && IsNewConversation"
                     [pendingMessage]="PendingMessage"
                     [pendingAttachments]="PendingAttachments"
                     [pendingMessageConversationId]="PendingMessageConversationId"
+                    [composerDraft]="ArtifactAiComposerDraft"
+                    [linkedEntityId]="ActiveRecordEntityId"
+                    [linkedRecordId]="ActiveLinkedRecordId"
                     [overlayMode]="true"
                     [showExportButton]="false"
                     [showShareButton]="false"
                     [showArtifactIndicator]="false"
-                    [appContext]="AppContext"
+                    [appContext]="EffectiveAppContext"
                     [emptyStateGreeting]="EmptyStateGreeting"
                     (conversationCreated)="OnConversationCreated($event)"
                     (conversationRenamed)="OnConversationRenamed($event)"
                     (pendingMessageConsumed)="OnPendingMessageConsumed()"
+                    (composerDraftConsumed)="OnArtifactAiComposerDraftConsumed()"
+                    (AgentMessageReceived)="OnAgentMessageReceived($event)"
                     (openEntityRecord)="OnOpenEntityRecord($event)"
+                    (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
                     (navigationRequest)="OnNavigationRequest($event)"
                     (taskClicked)="OnTaskClicked($event)"
                 ></mj-conversation-chat-area>

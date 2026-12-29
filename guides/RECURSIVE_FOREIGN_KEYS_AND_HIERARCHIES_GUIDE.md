@@ -20,7 +20,7 @@ Hierarchical and tree-structured data models (e.g. self-referencing entities whe
 - Schema authors define a simple, clean self-referencing foreign key (e.g. `ParentID` pointing to the same table).
 - MemberJunction's CodeGen automatically creates a high-performance **Table-Valued Function (TVF) hierarchy suite** on the database and enriches the base view with calculated hierarchy metadata.
 - **Zero Query Overhead**: Unselected hierarchy columns are pruned by the SQL query optimizer. When queried, inline TVFs / lateral joins compute root identifiers, tree depth, lineage path, leaf status, and child count in a single set-based scan.
-- **Strongly Typed TypeScript Methods**: Entity subclasses automatically gain `GetDescendants()`, `GetAncestors()`, and `GetChildren()` backed by single-query `RunView` calls.
+- **Strongly typed traversal.** Entity subclasses inherit `GetDescendants()`, `GetAncestors()` and `GetChildren()`. Descendant traversal batches parent keys at each level.
 - **Out-of-the-Box Angular Visualization**: The `<mj-hierarchy-tree>` form component renders interactive visual trees with automatic zoom-to-fit, pan, centering, and deep-link node selection.
 
 ### 1.1. Single-Column Primary Key & Foreign Key Invariant
@@ -184,30 +184,31 @@ LEFT JOIN LATERAL
 
 ## 4. TypeScript & BaseEntity API
 
-When CodeGen runs, generated entity subclasses (in `@memberjunction/core-entities` or application entity packages) inspect their metadata and automatically generate strongly-typed helper methods for each recursive relationship.
+The primary hierarchy methods come from `BaseEntity`. CodeGen adds typed helpers for additional recursive relationships.
 
 ### 4.1. Method Signatures
 
 ```typescript
-export class CategoryEntity extends BaseEntity<CategoryEntityType> {
+import type { MJAIAgentCategoryEntity as CategoryEntity } from '@memberjunction/core-entities';
+
+interface CategoryHierarchy {
     /**
-     * Retrieves all descendant records in the hierarchy under this record using a single RunView query.
-     * @param maxDepth Optional maximum relative depth to retrieve.
-     * @returns Array of descendant entity instances ordered by hierarchy depth.
+     * Retrieves visible descendants, children first. Depth is relative to this record.
+     * A failed or incomplete lookup rejects the call.
      */
-    public async GetDescendants(maxDepth?: number): Promise<CategoryEntity[]>;
+    GetDescendants(options?: number | { parentFieldName?: string; maxDepth?: number }): Promise<CategoryEntity[]>;
 
     /**
      * Retrieves all ancestor records in the hierarchy from the top-level root down to this record using a single RunView query.
      * @returns Array of ancestor entity instances ordered from root down to parent.
      */
-    public async GetAncestors(): Promise<CategoryEntity[]>;
+    GetAncestors(parentFieldName?: string): Promise<CategoryEntity[]>;
 
     /**
      * Retrieves all direct child records of this record using a single RunView query.
      * @returns Array of direct child entity instances.
      */
-    public async GetChildren(): Promise<CategoryEntity[]>;
+    GetChildren(parentFieldName?: string): Promise<CategoryEntity[]>;
 }
 ```
 
@@ -216,11 +217,16 @@ export class CategoryEntity extends BaseEntity<CategoryEntityType> {
 ### 4.2. TypeScript Usage Examples
 
 #### Example 1: Loading Subtree Descendants
-```typescript
-import { CategoryEntity } from '@memberjunction/core-entities';
 
-const category = new CategoryEntity();
-await category.Load('E2B45F20-1111-4A1B-8234-A0B1C2D3E4F5');
+For a chain `A → B → C → D`, calling `B.GetDescendants()` returns `[C, D]`. Calling `B.GetDescendants(1)` returns `[C]`. The starting record is always excluded. Traversal stops at a record the caller cannot read, and a cycle cannot return the same key twice.
+
+This example uses the request's metadata provider, user and category ID.
+
+```typescript
+import type { MJAIAgentCategoryEntity } from '@memberjunction/core-entities';
+
+const category = await provider.GetEntityObject<MJAIAgentCategoryEntity>('MJ: AI Agent Categories', contextUser);
+if (!await category.Load(categoryId)) throw new Error('Could not load the starting category.');
 
 // Retrieve all descendants at any depth
 const allDescendants = await category.GetDescendants();
@@ -259,48 +265,35 @@ if (path) {
 
 ### 4.3. Querying Hierarchies Directly via `RunView` (Outside `BaseEntity`)
 
-You do not need an instantiated entity object to query hierarchy structures. Because the base view (`vw<Entities>`) automatically projects `Root<Field>`, `<Field>Depth`, `<Field>Path`, `<Field>IsLeaf`, and `<Field>ChildCount`, you can pass standard filter expressions into `RunView`:
+Use the parent foreign key for direct children. To walk a subtree, `GetDescendants()` uses that same field with batches of visible parent keys. An index on the parent column helps those lookups. A deep tree requires more round trips than a shallow one.
+
+`RootParentID` identifies the topmost record. In the example above, filtering on `RootParentID = B` misses both C and D because their root is A. Similarly, `ParentIDDepth` counts from A. Filtering on these computed columns can also require scanning the view.
 
 ```typescript
-import { RunView } from '@memberjunction/core';
-import type { CategoryEntity } from '@memberjunction/core-entities';
+import { AssertRunViewNotTruncated, RunView } from '@memberjunction/core';
+import type { MJAIAgentCategoryEntity } from '@memberjunction/core-entities';
 
-const rv = new RunView();
-
-// 1. Retrieve all descendants under an item across the wire (with full RLS, permissions, and caching)
-const descendantsResult = await rv.RunView<CategoryEntity>({
-    EntityName: 'Product Categories',
-    ExtraFilter: `RootParentProductCategoryID = '${categoryId}'`,
-    OrderBy: 'ParentProductCategoryIDDepth ASC',
-});
-const descendants = descendantsResult.Success ? descendantsResult.Results : [];
-
-// 2. Retrieve subtree bounded to a maximum depth (e.g. 2 levels deep)
-const shallowResult = await rv.RunView<CategoryEntity>({
-    EntityName: 'Product Categories',
-    ExtraFilter: `RootParentProductCategoryID = '${categoryId}' AND ParentProductCategoryIDDepth <= 2`,
-    OrderBy: 'ParentProductCategoryIDDepth ASC',
-});
-
-// 3. Retrieve direct children only
-const childrenResult = await rv.RunView<CategoryEntity>({
-    EntityName: 'Product Categories',
-    ExtraFilter: `ParentProductCategoryID = '${categoryId}'`,
-});
+const rv = RunView.FromMetadataProvider(provider);
+const result = await rv.RunView<MJAIAgentCategoryEntity>({
+    EntityName: 'MJ: AI Agent Categories',
+    ExtraFilter: `ParentID = '${category.ID}'`,
+    ResultType: 'entity_object',
+}, contextUser);
+const children = AssertRunViewNotTruncated(result, { EntityName: 'MJ: AI Agent Categories' });
 ```
 
 ---
 
 ## 5. UI Layer: Angular `<mj-hierarchy-tree>` Component
 
-MemberJunction includes a specialized Angular component (`packages/Angular/Explorer/explorer-core/src/lib/hierarchy-tree/`) designed for embedding into entity record forms, dashboards, and custom viewers.
+MemberJunction includes a specialized standalone Angular component, `HierarchyTreeComponent` in [`@memberjunction/ng-hierarchy-tree`](../packages/Angular/Generic/hierarchy-tree/README.md) (`packages/Angular/Generic/hierarchy-tree/`, also exported through `HierarchyTreeModule`), designed for embedding into entity record forms, dashboards, and custom viewers.
 
 ```mermaid
 graph TD
     A[Form Record: Category] --> B["<mj-hierarchy-tree>"]
-    B --> C[Fetch Root Record via RootParentID]
-    C --> D[Fetch All Descendants via Single RunView]
-    D --> E[Construct Client Tree Graph]
+    B --> C["Load Rows via Single RunView<br/>(Config.ExtraFilter) or use [Data]"]
+    C --> D[Link Rows by ParentField]
+    D --> E["Construct Client Tree Graph<br/>(optional FocusRecordID subtree)"]
     E --> F[Render Interactive SVG/Canvas Tree]
     F --> G[Highlight Current Node & Ancestor Path]
     F --> H[Toolbar: Zoom to Fit, Center, Navigation]
@@ -312,21 +305,25 @@ graph TD
 <!-- Custom Form HTML: e.g. category.form.component.html -->
 <div class="category-hierarchy-container">
     <mj-hierarchy-tree
-        [entityName]="'Categories'"
-        [recordId]="record.ID"
-        [parentFieldName]="'ParentID'"
-        [displayFieldName]="'Name'"
-        (nodeSelected)="onCategoryNodeSelected($event)"
+        [Config]="{ EntityName: 'Categories', ParentField: 'ParentID', NameField: 'Name' }"
+        [ActiveRecordID]="record.ID"
+        (NodeSelect)="onCategoryNodeSelected($event)"
+        (Navigate)="onNavigate($event)"
     ></mj-hierarchy-tree>
 </div>
 ```
+
+- `[Config]` (`HierarchyTreeConfig`) names the entity (`EntityName`) and, optionally, the self-referencing `ParentField` and label `NameField` (both resolved from entity metadata when omitted), plus display options such as `SubtitleField`, `IconField`, `ExtraFilter`, `OrderBy` and `MaxRows`.
+- `[Data]` supplies pre-loaded rows and skips the `RunView` query.
+- `[ActiveRecordID]` highlights a record and expands its ancestors; `[FocusRecordID]` renders only that record and its descendants.
+- Outputs include `NodeClick`, `NodeSelect` and `NodeDoubleClick` (`HierarchyNodeEvent`), expand/collapse and reparent events, `NodeAction`, and `Navigate` (`FormNavigationEvent`) when the user opens a record.
 
 ### 5.2. Component Features
 
 - **Full-Height Container Fill**: The tree fluidly stretches to utilize 100% of available height within form sections and card panels.
 - **Smart Zoom-to-Fit & Center**: The dedicated toolbar button recalculates bounding boxes and scales the visual graph to fit the visible viewport cleanly.
 - **Active Node Highlighting**: The currently loaded record is visually accented with an active ring and glowing connector line trace back to root.
-- **Instant Node Navigation**: Clicking any node in the tree emits navigation events or opens the corresponding record seamlessly.
+- **Instant Node Navigation**: Clicking a node emits `NodeClick` / `NodeSelect`; opening a record from a node emits `Navigate` for the host to handle.
 
 ---
 
@@ -424,5 +421,15 @@ GROUP BY
 
 1. **Automatic View Regeneration**: When CodeGen detects a recursive foreign key in metadata, it generates the TVF suite and drops/recreates the base view with hierarchy columns.
 2. **Metadata Synchronization**: When upgrading an existing database, run `mj codegen` so that `spUpdateExistingEntityFieldsFromSchema` registers the new `Root*`, `*Depth`, `*Path`, `*IsLeaf`, and `*ChildCount` columns in the `EntityField` catalog.
-3. **Cross-Engine Support**: The hierarchy traversal engine is fully tested and supported on both **Microsoft SQL Server (2019+)** and **PostgreSQL (14+)**.
+3. **Cross-Engine Support**: The hierarchy traversal engine is fully tested and supported on both **Microsoft SQL Server (2019+)** and **PostgreSQL (16+)**.
 
+
+---
+
+## Related Guides & Package References
+
+- [Transactions, Batching & Entity Graphs](TRANSACTIONS_AND_BATCHING_GUIDE.md) — Saving parent/child entity graphs atomically
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Projecting recursive hierarchies through custom views
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Schema conventions for foreign keys and CodeGen
+- [`packages/CodeGenLib/README.md`](../packages/CodeGenLib/README.md) — How CodeGen emits metadata and views for self-referencing tables
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunView` and entity relationship metadata

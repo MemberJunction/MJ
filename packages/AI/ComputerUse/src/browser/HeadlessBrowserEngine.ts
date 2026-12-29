@@ -24,6 +24,8 @@
  *   await engine.Shutdown();
  */
 
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { BaseSingleton } from '@memberjunction/global';
 import type { Browser, BrowserContext } from 'playwright';
 import { BrowserConfig } from '../types/browser.js';
@@ -221,10 +223,16 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         await this.ensureBrowser();
         const cfg = config ?? new BrowserConfig();
         const browser = this._browser!;
-        const context = await this.createContext(cfg);
+        this.retainBrowserRef(browser);
+        let context: BrowserContext;
+        try {
+            context = await this.createContext(cfg, browser);
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._fresh.push({ Context: context, Adapter: adapter, Browser: browser });
-        this.retainBrowserRef(browser);
         return adapter;
     }
 
@@ -255,6 +263,7 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
             if (existing.UseCount >= this.RotateAfterUses) {
                 // Rotate: close stale context, fall through to create a fresh one
                 await this.Release(key);
+                await this.ensureBrowser();
             } else {
                 existing.UseCount++;
                 return existing.Adapter;
@@ -263,10 +272,16 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
 
         const cfg = config ?? new BrowserConfig();
         const browser = this._browser!;
-        const context = await this.createContext(cfg);
+        this.retainBrowserRef(browser);
+        let context: BrowserContext;
+        try {
+            context = await this.createContext(cfg, browser);
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._recycled.set(key, { Context: context, Adapter: adapter, UseCount: 1, Browser: browser });
-        this.retainBrowserRef(browser);
         return adapter;
     }
 
@@ -294,22 +309,30 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         this.retireBrowserIfDue();
         await this.ensureBrowser();
         const browser = this._browser!;
+        this.retainBrowserRef(browser);
         const cfg = config ?? new BrowserConfig();
         // Shared seed (single-login mode) wins over the per-worker capture: every
         // worker's context starts from the same up-front authenticated state.
         const cachedState = this._sharedSeedState ?? this._workerStorageState.get(workerKey);
-        const context = await browser.newContext({
-            viewport: {
-                width: cfg.ViewportWidth,
-                height: cfg.ViewportHeight,
-            },
-            userAgent: cfg.UserAgent,
-            storageState: cachedState,
-        });
+        let context: BrowserContext;
+        try {
+            context = await browser.newContext({
+                viewport: {
+                    width: cfg.ViewportWidth,
+                    height: cfg.ViewportHeight,
+                },
+                userAgent: cfg.UserAgent,
+                storageState: cachedState,
+            });
+        } catch (error) {
+            await this.releaseBrowserRef(browser);
+            throw error;
+        }
         const adapter = new SharedContextBrowserAdapter(context);
         this._isolatedAdapters.set(adapter, { Context: context, WorkerKey: workerKey, Browser: browser });
-        this._contextsSinceLaunch++;
-        this.retainBrowserRef(browser);
+        if (this._browser === browser) {
+            this._contextsSinceLaunch++;
+        }
         return adapter;
     }
 
@@ -392,13 +415,45 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
     public async EnsureSharedStorageStateFromFile(path: string): Promise<boolean> {
         if (this._sharedSeedState && this._sharedSeedLoadedFrom === path) return true;
         try {
-            // Dynamic import mirrors this module's lazy-Node pattern (see the
-            // `import('playwright')` in Initialize): the engine is Node-only but
-            // never eagerly binds Node built-ins at module top level.
-            const { readFile } = await import('node:fs/promises');
             const raw = await readFile(path, 'utf8');
-            this._sharedSeedState = JSON.parse(raw) as StorageState;
+            const parsed = JSON.parse(raw) as StorageState;
+            if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.cookies) && !Array.isArray(parsed.origins))) {
+                return false;
+            }
+            this._sharedSeedState = parsed;
             this._sharedSeedLoadedFrom = path;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Persist a worker's captured authenticated `storageState` to `filePath` (atomically
+     * via temp-file + rename) and promote it to the process-wide shared seed so remaining
+     * workers and subsequent local CLI invocations reuse the same authenticated session
+     * without re-running login.
+     *
+     * Only writes when the worker has non-empty state (at least one cookie or localStorage
+     * entry). Best-effort — returns `false` on any I/O error rather than throwing.
+     */
+    public async SaveWorkerStorageStateToFile(workerKey: string, filePath: string): Promise<boolean> {
+        const state = this._workerStorageState.get(workerKey);
+        if (!state) {
+            return false;
+        }
+        const hasCookies = Array.isArray(state.cookies) && state.cookies.length > 0;
+        const hasOrigins = Array.isArray(state.origins) && state.origins.some(o => Array.isArray(o.localStorage) && o.localStorage.length > 0);
+        if (!hasCookies && !hasOrigins) {
+            return false;
+        }
+        try {
+            await mkdir(dirname(filePath), { recursive: true });
+            const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+            await writeFile(tmpPath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
+            await rename(tmpPath, filePath);
+            this._sharedSeedState = state;
+            this._sharedSeedLoadedFrom = filePath;
             return true;
         } catch {
             return false;
@@ -418,10 +473,10 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
     public async Release(key: string): Promise<void> {
         const entry = this._recycled.get(key);
         if (!entry) return;
+        this._recycled.delete(key);
 
         try { if (entry.Adapter.IsOpen) await entry.Adapter.Close(); } catch { /* swallow */ }
         try { await entry.Context.close(); } catch { /* swallow */ }
-        this._recycled.delete(key);
         await this.releaseBrowserRef(entry.Browser);
     }
 
@@ -609,7 +664,11 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
      * Chromium's RSS actually returns to the OS.
      */
     private async releaseBrowserRef(browser: Browser): Promise<void> {
-        const remaining = (this._browserRefs.get(browser) ?? 1) - 1;
+        const current = this._browserRefs.get(browser);
+        if (current === undefined) {
+            return;
+        }
+        const remaining = current - 1;
         if (remaining > 0) {
             this._browserRefs.set(browser, remaining);
             return;
@@ -629,8 +688,8 @@ export class HeadlessBrowserEngine extends BaseSingleton<HeadlessBrowserEngine> 
         console.log('[HeadlessBrowserEngine] Closed retired Chromium — RSS reclaimed');
     }
 
-    private async createContext(config: BrowserConfig): Promise<BrowserContext> {
-        return this._browser!.newContext({
+    private async createContext(config: BrowserConfig, browser: Browser): Promise<BrowserContext> {
+        return browser.newContext({
             viewport: {
                 width: config.ViewportWidth,
                 height: config.ViewportHeight,

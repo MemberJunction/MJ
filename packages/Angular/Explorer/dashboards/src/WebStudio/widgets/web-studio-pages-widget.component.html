@@ -1,0 +1,72 @@
+<div class="wsp-widget">
+  <mj-surface class="wsp-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Web Studio page metrics">
+    <div class="wsp-kpi-grid">
+      <mj-stat-tile
+        class="wsp-kpi-tile"
+        Label="Published"
+        [Value]="PublishedCount"
+        IconName="check"
+        IconTone="success"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wsp-kpi-tile"
+        Label="Draft"
+        [Value]="DraftCount"
+        IconName="layers"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wsp-kpi-tile"
+        Label="Paused"
+        [Value]="PausedCount"
+        IconName="alert-triangle"
+        [IconTone]="PausedCount > 0 ? 'warning' : 'neutral'"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+    </div>
+  </mj-surface>
+
+  @if (IsLoading && RecentPages.length === 0) {
+    <div class="wsp-loading"><mj-loading text="Loading pages..." size="small"></mj-loading></div>
+  } @else if (ErrorMessage) {
+    <mj-card class="wsp-empty wsp-error" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (RecentPages.length > 0) {
+    <mj-card class="wsp-list" Level="base" Padding="xs" Gap="xs">
+      @for (page of RecentPages; track page.ID) {
+        <mj-row class="wsp-row" Density="sm" [Interactive]="true" (AfterSelect)="OnOpenPage(page)">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon Name="layers" Size="sm" [Tone]="page.Tone" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="wsp-row-body">
+            <span class="wsp-row-title">{{ page.Name }}</span>
+            <span class="wsp-row-subtitle">{{ page.Path }}</span>
+          </span>
+          <span mjRowTrailing class="wsp-row-trailing">
+            <mj-badge [Tone]="page.Tone" Variant="subtle" Size="xs" Pill>{{ page.Status }}</mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="wsp-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No Web Studio pages yet.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>

@@ -45,6 +45,7 @@ import { BaseEntity } from './baseEntity';
 import { ValidationResult } from './entityInfo';
 import type { EntitySavePlan } from './entitySavePlan';
 import type { EntitySaveOptions, IEntityDataProvider } from './interfaces';
+import type { UserInfo } from './securityInfo';
 
 /**
  * The serialized form of a single companion as it crosses the wire.
@@ -269,10 +270,38 @@ export abstract class EntityCompanion<TWire = unknown> {
     }
 
     /**
+     * Captures an opaque snapshot of this companion before a remote graph RPC begins, allowing
+     * post-RPC result adoption to preserve concurrent local mutations.
+     */
+    public CapturePreRpcSnapshot?(): unknown;
+
+    /**
+     * Stages authoritative post-save result deserialization without mutating this companion yet.
+     * Returns a synchronous commit callback that applies the staged state and merges any
+     * concurrent mutations captured in `preRpcSnapshot`.
+     */
+    public PrepareResultDeserialize?(data: TWire, preRpcSnapshot?: unknown): Promise<() => void>;
+
+    /**
+     * Resets this companion after a remote graph save while preserving concurrent mutations
+     * made after `preRpcSnapshot` was captured.
+     */
+    public AcceptChangesAfterRpc?(preRpcSnapshot?: unknown): void;
+
+    /**
      * Rebinds the provider used by this companion and its child entities.
      * Subclasses with child entities override this to propagate the provider.
      */
     public BindProvider(_provider: IEntityDataProvider | null): void {
+        /* no-op by default */
+    }
+
+    /**
+     * Called when the owner is given a different user (`BaseEntity.ContextCurrentUser`).
+     * Subclasses holding child entities override this to give them the same user, which narrows
+     * what they already hold to that user.
+     */
+    public OnOwnerContextUserChanged(_user: UserInfo): void {
         /* no-op by default */
     }
 }

@@ -1,5 +1,6 @@
-import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
-import { LogError, Metadata } from '@memberjunction/core';
+import type { DatabaseProviderBase, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { LogError, Metadata, RunView } from '@memberjunction/core';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import type {
     MJCompanyIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -13,11 +14,22 @@ import {
     SoftPKClassifier,
     type LLMOneShotCallback,
 } from '@memberjunction/integration-pk-classifier';
-import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
+import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
+import { BuildCatalogWriter, ResolveCatalogSource } from './CatalogSource.js';
+import {
+    FIELD_ROW_BUDGET,
+    LoadCatalogScope,
+    RefreshCatalogScope,
+    ReleaseTransientCatalogObjects,
+    RunInCatalogScope,
+    WarmCatalogObjects,
+    type WarmCatalogObjectsResult,
+} from './CatalogScope.js';
 import { IntegrationSchemaSync, type PersistSchemaOptions, type PersistSchemaResult } from './IntegrationSchemaSync.js';
 import type { IntrospectSchemaOptions, SourceObjectInfo, SourceSchemaInfo } from './types.js';
 import { MergeDeclaredWithSample } from './DeclaredSampleMerge.js';
+import { DescribePersistCounts } from './SchemaPersistCounts.js';
 import { getHeapStatistics } from 'node:v8';
 import { totalmem } from 'node:os';
 
@@ -112,6 +124,18 @@ export function ShouldStopForMemory(
 /** The run-deadline race `runInternal` wraps each stage in. */
 type StageDeadline = <T>(stage: string, work: Promise<T>) => Promise<T>;
 
+/**
+ * Idempotent release handle owned by the pipeline's ConnectionTest wait so transient catalog pins
+ * are released exactly once whether ConnectionTest settles normally, hits a timeout/deadline, or
+ * finishes warming after the wait has already ended.
+ */
+interface ConnectionTestWarmHandle {
+    readonly Signal: AbortSignal;
+    readonly IsReleased: boolean;
+    Track(warmed: WarmCatalogObjectsResult): void;
+    Release(): void;
+}
+
 /** A persist result with nothing in it yet — the accumulator a streaming persist sums into. */
 function emptyPersistResult(): PersistSchemaResult {
     return {
@@ -123,6 +147,25 @@ function emptyPersistResult(): PersistSchemaResult {
         FieldMergeLog: [],
         ObjectsDeactivated: [],
         FieldsDeactivated: [],
+    };
+}
+
+/**
+ * The first-discovery result once the healing pass has re-persisted the objects it sampled.
+ *
+ * Not a sum: the heal re-persists objects the first pass CREATED, so adding its counts would report
+ * them a second time, as updates. The first pass's object and field counts stand; what the heal adds
+ * is its provenance (the merge logs, now carrying the sampled evidence) and any field that sampling
+ * found and the declaration did not. It is scoped and never authoritative, so it retires nothing.
+ */
+export function MergeHealedPersistResult(first: PersistSchemaResult, heal: PersistSchemaResult): PersistSchemaResult {
+    return {
+        ...first,
+        FieldsCreated: first.FieldsCreated + heal.FieldsCreated,
+        ObjectMergeLog: [...first.ObjectMergeLog, ...heal.ObjectMergeLog],
+        FieldMergeLog: [...first.FieldMergeLog, ...heal.FieldMergeLog],
+        ObjectsDeactivated: [...first.ObjectsDeactivated],
+        FieldsDeactivated: [...first.FieldsDeactivated],
     };
 }
 
@@ -161,6 +204,9 @@ function serialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
         return run;
     };
 }
+
+/** How many field names a `pk.classifier.result` event carries — enough to read, bounded for a wide object. */
+const PK_VERDICT_FIELD_NAMES = 12;
 
 /** Options for the creation/refresh pipeline run. */
 export interface ConnectorCreationPipelineOptions {
@@ -233,6 +279,18 @@ export interface ConnectorCreationPipelineOptions {
      * retryable. A reported failure you can act on beats silence you cannot.
      */
     RunDeadlineMs?: number;
+    /**
+     * Per-stage timeout (ms) for `ConnectionTest` (field warming + `Connector.TestConnection`),
+     * applied independently of {@link RunDeadlineMs}.
+     *
+     * Resolution order: explicit argument → `CompanyIntegration.Configuration.connectionTestTimeoutMs`
+     * → `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS` → {@link DEFAULT_CONNECTION_TEST_TIMEOUT_MS}
+     * (16min). Unlike `RunDeadlineMs`, `0` and non-positive values are ignored rather than disabling
+     * the bound, because `ConnectionTest` may hold transient catalog pins while awaiting the
+     * connector and must terminate well before `IN_FLIGHT_MAX_AGE_MS` (20min) permits a replacement
+     * run.
+     */
+    ConnectionTestTimeoutMs?: number;
 }
 
 /** Outcome of a single pipeline invocation. */
@@ -311,6 +369,100 @@ export class IntegrationConnectorCreationPipeline {
      * `Configuration.runDeadlineMs`; the environment can set `MJ_INTEGRATION_RUN_DEADLINE_MS`.
      */
     private static readonly DEFAULT_RUN_DEADLINE_MS = 12 * 60 * 60_000;
+    /**
+     * Default per-stage ceiling for `ConnectionTest` (16min), independent of `RunDeadlineMs`
+     * (default 12h, or disabled when `RunDeadlineMs = 0`). Generous enough to accommodate
+     * cold-start field warming plus slow-but-healthy handshakes such as resuming a suspended
+     * cloud data warehouse (e.g., Databricks SQL warehouse auto-resume uses a 15-minute SDK
+     * retry budget), while still firing below `IN_FLIGHT_MAX_AGE_MS` (20min) so a truly hung
+     * `TestConnection` fails and releases any transient catalog pins before a replacement run
+     * can evict the in-flight slot. Overridable via `ConnectionTestTimeoutMs`,
+     * `CompanyIntegration.Configuration.connectionTestTimeoutMs`, or
+     * `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS`.
+     */
+    private static readonly DEFAULT_CONNECTION_TEST_TIMEOUT_MS = 16 * 60_000; // 16min default bound: covers 15min warehouse auto-resume + warming, below IN_FLIGHT_MAX_AGE_MS (20min)
+
+    /** Formats a millisecond duration as whole minutes (>=60s) or seconds (<60s) for error messages. */
+    private static formatDurationLabel(ms: number): string {
+        return ms >= 60_000
+            ? `${Math.round(ms / 60_000)}min`
+            : `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
+    }
+
+    /**
+     * Resolves the per-stage `ConnectionTest` timeout: explicit `opts.ConnectionTestTimeoutMs`
+     * → `CompanyIntegration.Configuration.connectionTestTimeoutMs` →
+     * `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS` → {@link DEFAULT_CONNECTION_TEST_TIMEOUT_MS}.
+     *
+     * Unlike `RunDeadlineMs`, `0` is NOT accepted as "disabled": `ConnectionTest` holds transient
+     * catalog pins, so an unbounded wait would leak those pins until process restart. Non-positive,
+     * non-finite, or malformed values fall through to the next source.
+     */
+    private static resolveConnectionTestTimeoutMs(opts: ConnectorCreationPipelineOptions): number {
+        const valid = (v: unknown): number | undefined =>
+            typeof v === 'number' && Number.isFinite(v) && Math.floor(v) > 0 ? Math.floor(v) : undefined;
+
+        const explicit = valid(opts.ConnectionTestTimeoutMs);
+        if (explicit != null) return explicit;
+
+        let fromConfig: number | undefined;
+        try {
+            const raw = opts.CompanyIntegration?.Configuration;
+            if (raw) fromConfig = valid((JSON.parse(raw) as Record<string, unknown>).connectionTestTimeoutMs);
+        } catch { /* malformed Configuration → fall through to env/default */ }
+        if (fromConfig != null) return fromConfig;
+
+        const rawEnv = process.env.MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS?.trim();
+        const fromEnv = rawEnv ? valid(Number(rawEnv)) : undefined;
+        if (fromEnv != null) return fromEnv;
+
+        return IntegrationConnectorCreationPipeline.DEFAULT_CONNECTION_TEST_TIMEOUT_MS;
+    }
+
+    /**
+     * Creates an idempotent release handle for one `ConnectionTest` invocation.
+     *
+     * Calling `Release()` aborts any in-flight warm and calls `ReleaseTransientCatalogObjects`
+     * exactly once; a late `Track()` call after `Release()` releases immediately, and a late
+     * second `Release()` (e.g. when a hung `TestConnection` eventually settles) is a no-op so
+     * another caller's pin cannot be decremented.
+     */
+    private static createConnectionTestWarmHandle(): ConnectionTestWarmHandle {
+        const controller = new AbortController();
+        let released = false;
+        let tracked: WarmCatalogObjectsResult | null = null;
+        return {
+            get Signal(): AbortSignal {
+                return controller.signal;
+            },
+            get IsReleased(): boolean {
+                return released;
+            },
+            Track(warmed: WarmCatalogObjectsResult): void {
+                if (warmed.Pinned.length === 0 && warmed.Loaded.length === 0) return;
+                if (released) {
+                    ReleaseTransientCatalogObjects(warmed);
+                    return;
+                }
+                if (!tracked) {
+                    tracked = { Pinned: [...warmed.Pinned], Loaded: [...warmed.Loaded] };
+                } else {
+                    tracked.Pinned.push(...warmed.Pinned);
+                    tracked.Loaded.push(...warmed.Loaded);
+                }
+            },
+            Release(): void {
+                if (released) return;
+                released = true;
+                controller.abort();
+                if (tracked) {
+                    const toRelease = tracked;
+                    tracked = null;
+                    ReleaseTransientCatalogObjects(toRelease);
+                }
+            },
+        };
+    }
 
     /**
      * Resolves the whole-run ceiling: explicit argument → the connection's `Configuration.runDeadlineMs`
@@ -391,8 +543,23 @@ export class IntegrationConnectorCreationPipeline {
      * is indistinguishable from "the run hasn't opened its stream yet". So whenever a caller supplied
      * a `RunID` and coalescing served a different run, we publish a terminal ALIAS run under the
      * requested ID pointing at the run that actually did the work. See {@link honourRequestedRunID}.
+     *
+     * CATALOG SCOPE. Every read a discovery makes — the connector's GetCachedObject/GetCachedFields during
+     * sampling, the dependency graph, the excluded-field resolution — happens with THIS connection
+     * in catalog scope. Scope-aware getters answer from the connection's own rows once it has any
+     * and fall back to the shared declared rows until then, so a first discovery still sees the
+     * connector's declared floor and a re-discovery sees what this connection found last time,
+     * not what some other connection of the same connector found.
      */
     public async Run(opts: ConnectorCreationPipelineOptions): Promise<ConnectorCreationPipelineResult> {
+        // Entered SYNCHRONOUSLY. The de-dup below registers this run before the caller's next
+        // statement, which is what lets a concurrent duplicate find it; awaiting the catalog load
+        // first would open a window in which both callers start a run. The connection's catalog is
+        // loaded inside the run instead (runInternal), where a failed read is a failed run.
+        return RunInCatalogScope(opts.CompanyIntegration?.ID ?? '', () => this.runWithDedup(opts));
+    }
+
+    private async runWithDedup(opts: ConnectorCreationPipelineOptions): Promise<ConnectorCreationPipelineResult> {
         const ciID = opts.CompanyIntegration?.ID;
         if (!ciID) return this.runInternal(opts); // no key to de-dup on — run directly
 
@@ -499,8 +666,8 @@ export class IntegrationConnectorCreationPipeline {
             if (served.Success) {
                 const p = served.PersistResult;
                 await emitter.complete(
-                    `${pointer} Outcome: ${p?.ObjectsCreated ?? 0} objects created, ` +
-                    `${p?.ObjectsUpdated ?? 0} updated, ${served.UnresolvedObjects.length} unresolved PKs.`
+                    `${pointer} Outcome: ${DescribePersistCounts(p)}, ` +
+                    `${served.UnresolvedObjects.length} unresolved PKs.`
                 );
             } else {
                 emitter.stageError('Coalesced', served.FailureMessage ?? 'no reason reported', {
@@ -560,9 +727,7 @@ export class IntegrationConnectorCreationPipeline {
         // The ceiling is configurable and a caller (or a connection) may set seconds — in
         // which case rounding to minutes reported the failure as a "deadline of 0min", which reads as
         // a bug in the pipeline rather than the limit the caller actually asked for.
-        const deadlineLabel = deadlineMs >= 60_000
-            ? `${Math.round(deadlineMs / 60_000)}min`
-            : `${(deadlineMs / 1000).toFixed(deadlineMs % 1000 === 0 ? 0 : 1)}s`;
+        const deadlineLabel = IntegrationConnectorCreationPipeline.formatDurationLabel(deadlineMs);
         let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
         const withDeadline = async <T>(stage: string, work: Promise<T>): Promise<T> => {
             if (deadlineMs <= 0) return work;
@@ -588,10 +753,57 @@ export class IntegrationConnectorCreationPipeline {
         };
 
         try {
-            await withDeadline('ConnectionTest', this.stageConnectionTest(emitter, opts));
+            // The connection's own catalog is no longer resident (MJ-RUN-43): load its objects and
+            // dependency edges into the scope before any stage reads them synchronously.
+            await LoadCatalogScope(opts.CompanyIntegration.ID, opts.ContextUser);
+            await this.runBoundedConnectionTest(emitter, opts, withDeadline);
             // Introspect + Persist as ONE traversal of the source when the connector can stream;
             // the old whole-schema persist when it cannot. See streamIntrospectAndPersist.
-            const persistResult = await this.streamIntrospectAndPersist(emitter, opts, withDeadline);
+            let persistResult = await this.streamIntrospectAndPersist(emitter, opts, withDeadline);
+
+            // MJ-DISC-16 — heal first-discovery sampling in the SAME run.
+            //
+            // The Introspect above could not sample any net-new object: sampling reads the catalog,
+            // and those rows only came into existence in the Persist that follows it. So a
+            // brand-new object lands with the widths its catalog DESCRIPTION claims and no evidence
+            // from actual records — and at sync, values longer than the guess are dropped. From the
+            // outside that is indistinguishable from a clean discovery.
+            //
+            // Their rows exist now. Refresh the engine's catalog cache and run one more
+            // Introspect+Persist, which this time can sample them. Verified live 2026-09-07: a
+            // manual second refresh sampled all 258 custom types cleanly.
+            //
+            // Scoped to the objects that went unsampled. Re-running the whole source would double a
+            // large connector's time and API calls for a handful of objects, inside the same run
+            // deadline PKClassify still needs. A scoped introspection is never authoritative, and
+            // DeactivateAbsent is off, so the heal cannot retire anything the first pass kept.
+            //
+            // Non-fatal by design — a failed heal leaves exactly the state we already had, and
+            // failing the whole discovery over it would be worse than the guessed widths. So it is
+            // a warning, which never fails the run, not a stage error.
+            const unsampled = [...(this._firstDiscoveryFallbacks ?? [])];
+            if (unsampled.length > 0) {
+                try {
+                    emitter.stageStart('Introspect', `${unsampled.length} first-discovered object(s) were persisted without sampling — sampling them now`);
+                    await IntegrationEngineBase.Instance.RefreshCatalog(opts.ContextUser);
+                    // The new rows are this connection's own, and those live in the catalog scope, not
+                    // in the engine's shared arrays (MJ-RUN-43). The scope was loaded before Persist
+                    // wrote them, so re-read it too, or the second pass samples the same empty
+                    // catalog as the first (MJ-RUN-46; see RefreshCatalog).
+                    await RefreshCatalogScope(opts.CompanyIntegration.ID, opts.ContextUser);
+                    const healOpts: ConnectorCreationPipelineOptions = {
+                        ...opts,
+                        IntrospectOptions: { ...(opts.IntrospectOptions ?? {}), ObjectNames: unsampled },
+                        DeactivateAbsent: false,
+                    };
+                    const healed = await this.streamIntrospectAndPersist(emitter, healOpts, withDeadline);
+                    persistResult = MergeHealedPersistResult(persistResult, healed);
+                } catch (healErr) {
+                    const hm = healErr instanceof Error ? healErr.message : String(healErr);
+                    emitter.Warning('Introspect', 'first-discovery-heal-failed', `First-discovery healing pass failed (run schema refresh once more to complete sampling evidence): ${hm}`);
+                }
+            }
+
             const { verdicts, unresolved } = await withDeadline('PKClassify', this.stagePKClassify(emitter, opts));
 
             emitter.stageComplete('Pipeline', {
@@ -599,7 +811,7 @@ export class IntegrationConnectorCreationPipeline {
                 succeeded: verdicts.filter(v => v.Confident).length,
                 skipped: unresolved.length,
             });
-            await emitter.complete(`Pipeline complete. ${persistResult.ObjectsCreated} objects created, ${persistResult.ObjectsUpdated} updated, ${unresolved.length} unresolved PKs.`);
+            await emitter.complete(`Pipeline complete. ${DescribePersistCounts(persistResult)}, ${unresolved.length} unresolved PKs.`);
 
             return {
                 RunID: runID,
@@ -627,28 +839,237 @@ export class IntegrationConnectorCreationPipeline {
 
     // ── Stage 1: connection ──────────────────────────────────────────────
 
+    /**
+     * Runs `ConnectionTest` bounded by both the per-stage `ConnectionTestTimeoutMs` ceiling and
+     * the overall `RunDeadlineMs` race, owning the idempotent {@link ConnectionTestWarmHandle} so
+     * transient catalog pins are released as soon as the pipeline stops waiting — even if
+     * `TestConnection` or a warm query never settles.
+     */
+    private async runBoundedConnectionTest(
+        emitter: IntegrationProgressEmitter,
+        opts: ConnectorCreationPipelineOptions,
+        withDeadline: StageDeadline,
+    ): Promise<void> {
+        const warmHandle = IntegrationConnectorCreationPipeline.createConnectionTestWarmHandle();
+        const stageTimeoutMs = IntegrationConnectorCreationPipeline.resolveConnectionTestTimeoutMs(opts);
+        let stageTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const stageWork = this.stageConnectionTest(emitter, opts, warmHandle);
+            const boundedStageWork = new Promise<void>((resolve, reject) => {
+                stageWork.then(resolve, reject);
+                stageTimer = setTimeout(
+                    () => reject(new Error(
+                        `Stage "ConnectionTest" did not finish within the ConnectionTest timeout of ` +
+                        `${IntegrationConnectorCreationPipeline.formatDurationLabel(stageTimeoutMs)}. ` +
+                        `The work may still be running on this process — it cannot be cancelled — ` +
+                        `but the run is being failed so it stops reporting itself in-flight and ` +
+                        `releases any catalog pins. Increase Configuration.connectionTestTimeoutMs or ` +
+                        `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS if this connection legitimately needs longer.`
+                    )),
+                    stageTimeoutMs,
+                );
+                stageTimer.unref?.();
+            });
+            await withDeadline('ConnectionTest', boundedStageWork);
+        } finally {
+            if (stageTimer) clearTimeout(stageTimer);
+            warmHandle.Release();
+        }
+    }
+
     private async stageConnectionTest(
         emitter: IntegrationProgressEmitter,
-        opts: ConnectorCreationPipelineOptions
+        opts: ConnectorCreationPipelineOptions,
+        warmHandle: ConnectionTestWarmHandle,
     ): Promise<void> {
         emitter.stageStart('ConnectionTest', 'Validating credentials before heavy work');
         const startMs = Date.now();
-        const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
-        if (!result.Success) {
-            emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
-            throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+        try {
+            await this.warmConnectionTestFields(emitter, opts, warmHandle);
+            if (warmHandle.IsReleased) return;
+
+            const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
+            if (warmHandle.IsReleased) return;
+
+            if (!result.Success) {
+                emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
+                throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+            }
+            emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
+            emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+        } finally {
+            // Limit the warm strictly to ConnectionTest: release pins and drop any rows this stage
+            // loaded (when no other caller holds a pin), so IntrospectSchema and subsequent runs do
+            // not read stale pre-upgrade or pre-Persist field values back from the field cache.
+            // Idempotent: if the deadline already released the handle, this is a no-op so a late
+            // TestConnection settlement cannot decrement another caller's pin.
+            warmHandle.Release();
         }
-        emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
-        emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+    }
+
+    /**
+     * Warms per-connection catalog object fields before `TestConnection` runs.
+     *
+     * `LoadCatalogScope` loads objects and dependency edges, NOT field rows. On a cold process
+     * (first discovery after restart) for a connection that already has rows in
+     * `CompanyIntegrationObject`/`CompanyIntegrationObjectField`, a connector's `TestConnection`
+     * that calls `GetCachedFields` against one of those objects would otherwise receive `[]` and
+     * fail before contacting the external system.
+     *
+     * Consults the connector's optional {@link BaseIntegrationConnector.GetConnectionTestObjectNames}
+     * hook first:
+     * - An empty array `[]` skips pre-warming entirely.
+     * - A non-empty list warms those specific per-connection objects directly (bypassing the
+     *   speculative batch budget so declared probe objects stay warm even on wide catalogs).
+     * - `undefined` (or when no declared names exist in this connection's catalog) falls back to
+     *   warming active objects in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence
+     *   active object and Declared objects prioritized first, emitting a warning if any active
+     *   objects remain cold.
+     *
+     * All warmed pins are registered on `warmHandle` so they are released — and any newly-loaded
+     * rows dropped if no other caller holds a pin — either in `stageConnectionTest`'s `finally`
+     * block or immediately when `runBoundedConnectionTest` stops waiting on timeout/deadline.
+     */
+    private async warmConnectionTestFields(
+        emitter: IntegrationProgressEmitter,
+        opts: ConnectorCreationPipelineOptions,
+        warmHandle: ConnectionTestWarmHandle,
+    ): Promise<void> {
+        if (warmHandle.IsReleased) return;
+        const companyIntegrationID = opts.CompanyIntegration?.ID;
+        if (!companyIntegrationID) return;
+        const allObjects = IntegrationEngineBase.Instance.GetCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (allObjects.length === 0) return;
+
+        const declaredNames = await opts.Connector.GetConnectionTestObjectNames?.(
+            opts.CompanyIntegration,
+            opts.ContextUser
+        );
+        if (warmHandle.IsReleased) return;
+        if (declaredNames != null) {
+            if (declaredNames.length === 0) return;
+            const matchedIDs = this.resolveCatalogObjectIDsByName(declaredNames, allObjects);
+            if (matchedIDs.length > 0) {
+                const warmed = await WarmCatalogObjects(matchedIDs, opts.ContextUser, { Signal: warmHandle.Signal });
+                warmHandle.Track(warmed);
+                return;
+            }
+        }
+
+        const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (activeObjects.length === 0) return;
+        const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
+        const warmed = await WarmCatalogObjects(orderedIDs, opts.ContextUser, {
+            StopAtBudget: true,
+            Signal: warmHandle.Signal,
+        });
+        warmHandle.Track(warmed);
+        if (warmHandle.IsReleased) return;
+        const coldCount = orderedIDs.length - warmed.Pinned.length;
+        if (coldCount > 0) {
+            this.emitPartialWarmWarning(emitter, warmed.Pinned.length, orderedIDs.length, coldCount);
+        }
+    }
+
+    /**
+     * Resolves connector-declared object names to per-connection catalog object IDs, preferring
+     * exact name matches over case-insensitive matches and Active rows over non-Active rows while
+     * preserving the connector's declared order.
+     */
+    private resolveCatalogObjectIDsByName(
+        objectNames: readonly string[],
+        catalogObjects: readonly MJIntegrationObjectEntity[]
+    ): string[] {
+        const byExactName = new Map<string, MJIntegrationObjectEntity>();
+        const byLowerName = new Map<string, MJIntegrationObjectEntity>();
+        for (const obj of catalogObjects) {
+            if (!obj.Name) continue;
+            const prevExact = byExactName.get(obj.Name);
+            if (!prevExact || (prevExact.Status !== 'Active' && obj.Status === 'Active')) {
+                byExactName.set(obj.Name, obj);
+            }
+            const lower = obj.Name.toLowerCase();
+            const prevLower = byLowerName.get(lower);
+            if (!prevLower || (prevLower.Status !== 'Active' && obj.Status === 'Active')) {
+                byLowerName.set(lower, obj);
+            }
+        }
+
+        const matched: string[] = [];
+        const seen = new UUIDSet();
+        for (const rawName of objectNames) {
+            const trimmed = rawName.trim();
+            if (!trimmed) continue;
+            const obj = byExactName.get(trimmed) ?? byLowerName.get(trimmed.toLowerCase());
+            if (!obj?.ID?.trim() || seen.Has(obj.ID)) continue;
+            seen.Add(obj.ID);
+            matched.push(obj.ID);
+        }
+        return matched;
+    }
+
+    /** Emits a structured warning when budget-capped default pre-warming leaves active objects cold. */
+    private emitPartialWarmWarning(
+        emitter: IntegrationProgressEmitter,
+        warmedCount: number,
+        totalActiveObjects: number,
+        coldCount: number
+    ): void {
+        emitter.Warning(
+            'ConnectionTest',
+            'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM',
+            `ConnectionTest field pre-warming stopped at the ${FIELD_ROW_BUDGET}-row cache budget: ` +
+            `${warmedCount} of ${totalActiveObjects} active per-connection object(s) were warmed and ` +
+            `${coldCount} object(s) were left cold. If TestConnection probes an unwarmed object by ` +
+            `name, GetCachedFields will return []. Override GetConnectionTestObjectNames() on the ` +
+            `connector to declare the specific object(s) TestConnection needs.`,
+            {
+                warmedCount,
+                coldCount,
+                totalActiveObjects,
+                fieldRowBudget: FIELD_ROW_BUDGET,
+            }
+        );
+    }
+
+    /**
+     * Orders active per-connection objects so the objects a `TestConnection` probe is most likely
+     * to query are warmed first: lowest-Sequence active object, then Declared objects (in Sequence
+     * order), then remaining active objects (in Sequence order).
+     */
+    private prioritizeObjectsForConnectionTest(activeObjects: readonly MJIntegrationObjectEntity[]): string[] {
+        const ordered: string[] = [];
+        const seen = new UUIDSet();
+        const push = (obj: MJIntegrationObjectEntity): void => {
+            if (!obj.ID?.trim() || seen.Has(obj.ID)) return;
+            seen.Add(obj.ID);
+            ordered.push(obj.ID);
+        };
+        if (activeObjects.length > 0) push(activeObjects[0]);
+        for (const obj of activeObjects) {
+            if (obj.MetadataSource === 'Declared') push(obj);
+        }
+        for (const obj of activeObjects) {
+            push(obj);
+        }
+        return ordered;
     }
 
     // ── Stage 2: introspect ──────────────────────────────────────────────
+
+    /**
+     * Objects whose sampling fell back because they had no catalog row yet — the first-discovery
+     * case. Reset at the start of every Introspect so a healing pass cannot inherit the first
+     * pass's list and loop.
+     */
+    private _firstDiscoveryFallbacks?: Set<string>;
 
     private async stageIntrospect(
         emitter: IntegrationProgressEmitter,
         opts: ConnectorCreationPipelineOptions,
         onObject?: (obj: SourceObjectInfo) => Promise<void>,
     ): Promise<SourceSchemaInfo> {
+        this._firstDiscoveryFallbacks = new Set<string>();
         emitter.stageStart('Introspect', 'Discovering objects and fields via connector');
         const startMs = Date.now();
         // Sampling is now per OBJECT, so this stage's cost scales with the catalog — and on a large
@@ -994,6 +1415,13 @@ export class IntegrationConnectorCreationPipeline {
      */
     private reportSampleFallback(objectName: string, err: unknown, emitter: IntegrationProgressEmitter): void {
         const msg = err instanceof Error ? err.message : String(err);
+        // MJ-DISC-16: an object discovered for the FIRST time cannot be sampled in the run that
+        // discovers it — sampling reads through the catalog, and its row only exists after Persist.
+        // Remember exactly those, so the pipeline can heal them in the same run rather than leaving
+        // a brand-new object with catalog-guessed widths until someone happens to refresh again.
+        if (/IntegrationObject not found/i.test(msg)) {
+            (this._firstDiscoveryFallbacks ??= new Set<string>()).add(objectName);
+        }
         emitter.stageError(
             'Introspect',
             `Sampling fell back to the catalog description for "${objectName}" — real widths and ` +
@@ -1108,6 +1536,45 @@ export class IntegrationConnectorCreationPipeline {
     }
 
     /**
+     * Is the connection this run belongs to still THERE?
+     *
+     * The run holds an in-memory `CompanyIntegration`; a delete that lands mid-run removes its row and
+     * nothing tells the pipeline. `startSchemaRefreshPipelineDetached` is fire-and-forget, nothing
+     * cancels it, and ConnectionTest passed before the delete — so the run carries on, the per-object
+     * credential lookups fail (the credential went with the connection), each failure is handled as a
+     * legitimate SAMPLING fallback, and Persist then writes 27 description-only object shapes for a
+     * connection that no longer exists. Observed live on the sandbox 2026-09-11: one full pass wrote
+     * 27 objects while the connection list reported zero connections.
+     *
+     * Whether that is loud or silent depends entirely on which catalog is the target, which is why the
+     * check belongs HERE and not in a writer. Per-connection, every row carries
+     * `CompanyIntegrationID` and the FK rejects all 27 — noisy, atomic, nothing lands. SHARED, every
+     * row is keyed by `IntegrationID`, which never goes away: the identical run SUCCEEDS and
+     * overwrites the declared floor with description-only shapes, for this connector's every other
+     * connection. That is the mechanism that corrupted a tenant's declared catalog earlier in this
+     * programme; the FK is all that turned it from invisible damage into clean rollbacks.
+     *
+     * Read with BypassCache — a cached row is exactly the stale answer this question cannot accept.
+     * A failed READ is NOT treated as a deleted connection: refusing a run because a SELECT failed
+     * would turn a transient DB blip into a failed discovery, so only a definitive empty result stops
+     * the write.
+     */
+    private async connectionStillExists(opts: ConnectorCreationPipelineOptions): Promise<boolean> {
+        // The run's own provider, as every other read in this run uses.
+        const rv = new RunView(opts.Provider as DatabaseProviderBase | undefined);
+        const result = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: Company Integrations',
+            ExtraFilter: `ID='${EscapeSQLString(String(opts.CompanyIntegration.ID))}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        }, opts.ContextUser);
+        if (!result.Success) return true;                 // could not ask ⇒ do not invent an answer
+        return result.Results.length > 0;
+    }
+
+    /**
      * One traversal of the source, persisted object by object.
      *
      * Peak memory becomes one object's fields instead of the whole catalog. Only object NAMES are
@@ -1167,8 +1634,26 @@ export class IntegrationConnectorCreationPipeline {
     ): Promise<PersistSchemaResult> {
         emitter.stageStart('Persist', 'Upserting IntegrationObject/Field rows with overlay precedence');
         const startMs = Date.now();
+
+        // Liveness, re-checked at the WRITE — not only at the start of the run. See
+        // connectionStillExists: the whole harm of a detached run outliving its connection lands in
+        // this stage, and on a shared catalog it lands as a SUCCESS.
+        if (!await this.connectionStillExists(opts)) {
+            const msg =
+                `Connection ${opts.CompanyIntegration.ID} was deleted while this discovery was running, so ` +
+                `nothing was persisted. The objects introspected by this run describe a connection that no ` +
+                `longer exists; writing them would overwrite the declared catalog every other connection of ` +
+                `this connector rebases from.`;
+            emitter.stageError('Persist', msg, { code: 'connection-deleted' });
+            throw new Error(msg);
+        }
         const persistResult = await IntegrationSchemaSync.PersistDiscoveredSchema({
             IntegrationID: opts.CompanyIntegration.IntegrationID,
+            // The connection this discovery belongs to, and which catalog it writes into. Resolved
+            // in ONE place (CatalogSource.ts) so the read side and the write side of the same run
+            // can never disagree about which catalog they are on.
+            CompanyIntegrationID: opts.CompanyIntegration.ID,
+            CatalogSource: ResolveCatalogSource(opts.CompanyIntegration),
             SourceSchema: sourceSchema,
             ContextUser: opts.ContextUser,
             Provider: opts.Provider,
@@ -1232,15 +1717,33 @@ export class IntegrationConnectorCreationPipeline {
     }> {
         emitter.stageStart('PKClassify', 'Soft PK classifier for objects still missing a PK');
         const md = opts.Provider ?? Metadata.Provider;
-        const engine = IntegrationEngineBase.Instance;
-        // See what Persist just wrote — but only that. `Config(true)` reloads every dataset the
-        // engine owns, which on a large catalog is the run's biggest single allocation, made at
-        // the moment the process has the least room for it (Persist has just finished). The two
-        // catalog arrays are all this stage reads; `RefreshCatalog` reloads exactly those and
-        // invalidates the memoised per-object field index by array identity.
-        await engine.Config(false, opts.ContextUser, md);
-        await engine.RefreshCatalog(opts.ContextUser);
-        const objects = engine.GetIntegrationObjectsByIntegrationID(opts.CompanyIntegration.IntegrationID);
+        // NO engine reload here (MJ-RUN-42). This stage used to open with
+        //     await IntegrationEngineBase.Instance.Config(true, opts.ContextUser, md);
+        // to "see what Persist just wrote". Config(true) reloads ALL EIGHT engine datasets,
+        // including every IntegrationObject and IntegrationObjectField row Persist has just written,
+        // and then this stage reads none of them: every read below goes through the catalog writer,
+        // which queries per call. So it bought nothing and cost a full second copy of the catalog in
+        // process memory at the exact moment memory peaks, immediately after the run's largest write.
+        // Observed 2026-09-19 (888 objects / 97,414 fields): the run persisted both passes and then
+        // died here with `Ineffective mark-compacts near heap limit`, taking classification with it —
+        // 412 keys instead of the 797 the same catalog produced the day before.
+        //
+        // Safe by ORDERING: this is the LAST stage of Run(), so no later stage can observe a staler
+        // cache; the discovery heal opens its second pass with its own refresh; and the callers that
+        // run this pipeline reload the engine once it returns. RefreshCatalog is no cheaper
+        // substitute: the two arrays it reloads ARE the cost. Do not reintroduce a reload here.
+        //
+        // Read through the writer rather than the cache. On the per-connection catalog the cached
+        // rows are read-only projections with no Save(), so the classifier's one write — promoting
+        // its nominee to primary key — would have had nothing to write to.
+        const writer = BuildCatalogWriter(md, opts.CompanyIntegration, opts.ContextUser);
+        const objects = (await writer.ObjectsInScope()).filter(o => o.Status === 'Active');
+        // Ask ONCE which objects already have a key. The loop below used to load every object's
+        // fields as entity objects just to test `some(IsPrimaryKey)` — 97,414 BaseEntity instances
+        // on an 888-object catalog, right after the run's largest write. The keyed majority needs
+        // nothing else and is settled from one scan; the entity read is kept for the keyless
+        // minority, whose nominee must be Saved.
+        const keyedObjectIDs = await writer.KeyedObjectIDs(objects.map(o => String(o.ID)));
 
         const classifier = new SoftPKClassifier();
         const verdicts: ConnectorCreationPipelineResult['PKVerdicts'] = [];
@@ -1280,7 +1783,11 @@ export class IntegrationConnectorCreationPipeline {
                 }
             }
             classifiedCount++;
-            const fields = engine.GetIntegrationObjectFields(obj.ID);
+            if (keyedObjectIDs.has(String(obj.ID).toLowerCase())) {
+                emitter.entityGenerated(obj.Name, obj.Name);
+                continue;
+            }
+            const fields = await writer.FieldsForObject(obj.ID);
             const hasPK = fields.some(f => f.IsPrimaryKey);
             if (hasPK) {
                 emitter.entityGenerated(obj.Name, obj.Name);
@@ -1295,6 +1802,16 @@ export class IntegrationConnectorCreationPipeline {
                 llmInference: opts.LLMInference,
             });
             emitter.pkClassifierResult(obj.Name, {
+                // How many fields the classifier was actually shown, the names of the first few, and
+                // the object id they were read against. Zero names a defect (an empty or failed
+                // catalog read); a non-zero count with no nominee is an honest "no signal". The names
+                // settle what the count cannot: on 2026-09-27 a connector reported all 34 objects
+                // keyless while 30 carried a primary key in the catalog, and the classifier claimed
+                // its naming strategy found nothing for objects whose field list contains a column
+                // literally named "id" — four theories were argued from that one ambiguous verdict.
+                FieldCount: fields.length,
+                FieldNames: fields.slice(0, PK_VERDICT_FIELD_NAMES).map(f => f.Name),
+                ObjectID: String(obj.ID),
                 Confident: verdict.Confident,
                 Nominee: verdict.Nominee,
                 Confidence: verdict.Confidence,

@@ -1448,7 +1448,7 @@ The guide is written in P5, when the patterns are validated in code, because `gu
 | `metadata/CLAUDE.md` | `metadata/entities/.clone-configurations.json` as the seed for clone bags; the rule that app repos ship theirs the same way |
 | `packages/Angular/CLAUDE.md` | Toolbar contribution via `BaseFormPanel` with the clone panel as the example |
 | `packages/Angular/Explorer/dashboards/CLAUDE.md` | The Authorizations resource in the agent-context registry table |
-| `plans/base-entity-composite-graph.md` | A pointer from §6 (adoption) to this plan's adoption obligation |
+| `plans/complete/base-entity-composite-graph.md` | A pointer from §6 (adoption) to this plan's adoption obligation |
 | App repos (phase 6) | Each `CLAUDE.md` gains a short section: where the app's clone configuration lives, which hand-rolled copy routine was retired, and a link to the guide |
 
 ### 14.3 Documentation acceptance

@@ -38,11 +38,11 @@ export interface TargetTableConfig {
     TableName: string;
     /** MJ entity display name (e.g., "HubSpot Deal", "YM Member"). */
     EntityName: string;
-    /** Human-readable description for the table (emitted as sp_addextendedproperty). */
+    /** Human-readable description for the table (emitted as MS_Description on SQL Server and COMMENT ON TABLE on PostgreSQL). */
     Description?: string;
     /**
      * Primary key field name(s) from the source system.
-     * These columns get a UNIQUE constraint and are registered as soft PKs.
+     * These columns receive a non-unique index (`IX_{Schema}_{Table}_PK`) and are registered as soft PKs.
      * Supports composite PKs (multiple fields). Must be a subset of Columns.
      */
     PrimaryKeyFields: string[];
@@ -50,6 +50,11 @@ export interface TargetTableConfig {
     Columns: TargetColumnConfig[];
     /** Soft FK relationships to configure. */
     SoftForeignKeys: SoftFKEntry[];
+    /**
+     * Optional organic key column tuples (cross-system natural match keys, e.g., [['Email']]).
+     * Each tuple receives a non-unique index (`IX_{Schema}_{Table}_OK_{Cols}`).
+     */
+    OrganicKeyFields?: string[][];
 }
 
 /** User's customization of a single column. */
@@ -70,7 +75,7 @@ export interface TargetColumnConfig {
     Scale: number | null;
     /** Default value SQL expression (null if none). */
     DefaultValue: string | null;
-    /** Human-readable description for the column (emitted as sp_addextendedproperty). */
+    /** Human-readable description for the column (emitted as MS_Description on SQL Server and COMMENT ON COLUMN on PostgreSQL). */
     Description?: string;
 }
 
@@ -99,6 +104,10 @@ export interface ExistingTableInfo {
     SchemaName: string;
     TableName: string;
     Columns: ExistingColumnInfo[];
+    /** Existing index names on the table (optional; used to skip already-present indexes in diffs). */
+    Indexes?: string[];
+    /** Current soft/physical primary key column names on the existing table (optional; used to detect re-keying). */
+    PrimaryKeyFields?: string[];
 }
 
 /** Describes an existing column in a target table. */
@@ -111,6 +120,17 @@ export interface ExistingColumnInfo {
     Scale: number | null;
 }
 
+/** Options controlling how SchemaEvolution handles differences on existing columns. */
+export interface SchemaDiffOptions {
+    /**
+     * When true, allow safe same-family widening and nullability ALTER COLUMN statements
+     * on existing non-PK columns. Defaults to false (add-only evolution) so deliberate
+     * admin column type/nullability fixes are preserved unless explicitly opted in.
+     * Invalid platform types and cross-family conversions are always skipped.
+     */
+    AllowColumnModifications?: boolean;
+}
+
 /** Result of diffing source schema against existing table. */
 export interface SchemaDiff {
     /** Columns that exist in source but not in target — need ALTER TABLE ADD. */
@@ -121,6 +141,14 @@ export interface SchemaDiff {
     RemovedColumns: string[];
     /** Warnings about skipped changes (PK type changes, etc.) — reported but not executed. */
     Warnings: string[];
+    /** Soft PK, Soft FK, and Organic Key indexes to ensure on the table. */
+    AddedIndexes?: Array<{ IndexName: string; Columns: string[] }>;
+    /** Existing indexes that must be dropped before recreating or altering (e.g. stale soft-PK indexes on re-key). */
+    DroppedIndexes?: string[];
+    /** Column names omitted from AddedColumns by the dialect row-size or column-count budget. */
+    DeferredColumns?: string[];
+    /** Existing-column type/nullability differences withheld from ModifiedColumns (e.g. add-only default). */
+    SkippedModifications?: ColumnModification[];
 }
 
 /** Describes a column type/nullability change. */
@@ -186,7 +214,11 @@ export interface SchemaBuilderInput {
     MJVersion: string;
     /** Source system name (e.g., "HubSpot"). */
     SourceType: string;
-    /** Path to existing additionalSchemaInfo JSON file. */
+    /**
+     * Absolute path to the additionalSchemaInfo JSON file — pass `RuntimeSchemaManager.AdditionalSchemaInfoPath`
+     * so the builder merges into the same file RSU writes and CodeGen reads. A relative path resolves
+     * against process.cwd(), which need not be the directory CodeGen resolves against (#5858).
+     */
     AdditionalSchemaInfoPath: string;
     /** Path to migrations directory (e.g., "migrations/v2"). */
     MigrationsDir: string;
@@ -196,6 +228,11 @@ export interface SchemaBuilderInput {
     ExistingTables: ExistingTableInfo[];
     /** EntitySettings for any __mj target entities (keyed by entity name). */
     EntitySettingsForTargets: Record<string, Array<{ Name: string; Value: string }>>;
+    /**
+     * Optional map of schemaName → EntityNamePrefix to register idempotently in `__mj.SchemaInfo`
+     * right after `CREATE SCHEMA` (used for 'Per Instance' schemas so entity names stay distinct across instances).
+     */
+    SchemaInfoPrefixes?: Record<string, string>;
 }
 
 /** Complete output of the SchemaBuilder orchestrator. */

@@ -2,7 +2,13 @@ import { Observable, Subject } from 'rxjs';
 import { IMetadataProvider } from '@memberjunction/core';
 import { IsPlainObject } from '@memberjunction/global';
 import {
-  CHANNEL_INBOUND_VIDEO_TRACK, JSONObject, JSONValue, RealtimeToolDefinition, RealtimeTrackDescriptor, RealtimeTrackDirection
+  CHANNEL_INBOUND_VIDEO_TRACK,
+  JSONObject,
+  JSONValue,
+  RealtimeToolDefinition,
+  RealtimeTrackDescriptor,
+  RealtimeTrackDirection,
+  type RealtimeContextNoteOptions,
 } from '@memberjunction/ai';
 import {
   ChannelInboundVideoBridge,
@@ -96,7 +102,7 @@ export interface RealtimeChannelContext {
    * requested) — the PERCEPTION direction of the channel: serialized state deltas flow here
    * so the agent stays aware of what's on the surface. No-op when the session isn't live.
    */
-  SendContextNote(text: string): void;
+  SendContextNote(text: string, options?: RealtimeContextNoteOptions): void;
 
   /**
    * Asks the host to persist `stateJson` as this channel's state of record. The host
@@ -124,6 +130,13 @@ export interface RealtimeChannelContext {
    * older host contexts may not supply it — plugins must call it null-safely.
    */
   RequestSpokenResponse?(instructions: string): void;
+
+  /**
+   * Interrupts any in-flight spoken response immediately (e.g. when a user manually steps forward
+   * or dismisses a Guided Tour so stale narration stops before the new step speaks). OPTIONAL
+   * member: older host contexts may not supply it — plugins must call it null-safely.
+   */
+  CancelActiveResponse?(): void;
 
   /**
    * Persists a snapshot of the channel's state as a first-class versioned artifact
@@ -204,6 +217,12 @@ export interface RealtimeChannelContext {
    * @returns A structured outcome the proxy serializes back to the model.
    */
   DispatchContextAction?(request: RealtimeContextActionRequest): Promise<RealtimeContextActionResult>;
+  /**
+   * OPTIONAL — returns a read-only JSON snapshot of all currently active surfaces (which surface
+   * tab the user is viewing plus each open channel's key, title, exposure, and state when
+   * `Exposure !== 'none'`). Provided by the runtime for read-only introspection tools.
+   */
+  GetSurfaceSnapshot?: () => JSONObject;
 
   /**
    * The resolved per-channel configuration for THIS channel: the host's defaults beneath the agent's
@@ -614,6 +633,16 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   }
 
   /**
+   * Subclass hook invoked once the realtime control channel first becomes live (`listening`), right
+   * after the `[channels]` catalog note is sent and before any queued channel spoken prompt flushes.
+   * Channels that record initial state during {@link OnInitialize} (while context notes are still
+   * dropped pre-live) can override this to push a fresh initial state snapshot. Default: no-op.
+   */
+  public OnControlChannelLive(): void {
+    // default: nothing to flush
+  }
+
+  /**
    * Adds the inbound video track this channel sources ({@link GetSourcedTracks}) when the call is live without one. A
    * channel open when the call connected had its track negotiated then, so this does nothing for it. A channel opened
    * mid-call (`on-demand`) was not part of that negotiation: without its own track it could only send on a track a camera
@@ -905,6 +934,43 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     return IsVerbWithheld(verb, effective) ? DescribeWithheldVerb(verb.Name, this.GetDescriptor().DisplayName, effective, this.exposureReasons) : null;
   }
 
+  /**
+   * Whether the given native tool is purely read-only (inspects state without mutating the channel's
+   * surface or presenting new visual content).
+   *
+   * Default implementation checks `ReadsOnly === true` on the matching entry in
+   * {@link GetToolDefinitions}. Used by `RealtimeSessionRuntime` so read-only inspection tools do not
+   * emit `ChannelActivity$` or spend the channel's auto-reveal.
+   *
+   * @param toolName The native tool name the model called.
+   */
+  public IsReadOnlyTool(toolName: string): boolean {
+    const tool = this.GetToolDefinitions().find((t) => t.Name === toolName);
+    return tool?.ReadsOnly === true;
+  }
+
+  /**
+   * Whether the given descriptor verb (addressed through `ContextTool`, or mapped from a native tool)
+   * is purely read-only (inspects state without mutating the channel's surface or presenting new
+   * visual content).
+   *
+   * Default implementation resolves a tool-backed verb's `NativeToolName` and delegates to
+   * {@link IsReadOnlyTool}. V2 proxy-only channels (no native tools) override this to flag their
+   * read-only inspection verbs so calling them via `ContextTool` does not emit `ChannelActivity$`
+   * or spend the channel's auto-reveal.
+   *
+   * @param verbName The descriptor verb name (matched case-insensitively).
+   * @param _instanceId Optional instance id for multi-instance channels.
+   */
+  public IsReadOnlyVerb(verbName: string, _instanceId?: string): boolean {
+    const wanted = verbName.trim().toLowerCase();
+    const verb = this.GetDescriptor().Verbs.find((v) => v.Name.toLowerCase() === wanted);
+    if (verb?.NativeToolName) {
+      return this.IsReadOnlyTool(verb.NativeToolName);
+    }
+    return false;
+  }
+
   /** Why a channel that overrides neither entry point cannot run anything. */
   private implementsNeitherMessage(): string {
     return `Channel '${this.ChannelName}' implements neither ApplyVerb nor ApplyAgentTool.`;
@@ -955,13 +1021,21 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     // A multi-instance channel names the instance it just created; every other channel has one id.
     const instanceId = opened?.Instance ?? this.InstanceId;
     this.EmitChannelEvent('opened', { inputs }, undefined, instanceId);
+    const stateKey = `channel:${descriptor.Key}:${instanceId}`;
     if (this.Exposure === 'none') {
       // The agent opened it and may use it, but exposure policy keeps what it holds from the model.
-      this.Context?.SendContextNote(FormatChannelNote(descriptor.Key, instanceId, 'opened', { exposure: 'none' }));
+      this.Context?.SendContextNote(
+        FormatChannelNote(descriptor.Key, instanceId, 'opened', { exposure: 'none' }),
+        { StateKey: stateKey },
+      );
     } else {
       const state = this.GetState();
       this.ensurePerception().SetBaseline(state);
-      this.Context?.SendContextNote(FormatChannelNote(descriptor.Key, instanceId, 'opened', { state }));
+      const wireNote = FormatChannelNote(descriptor.Key, instanceId, 'opened', { state });
+      this.Context?.SendContextNote(wireNote, {
+        StateKey: stateKey,
+        MemoryText: FormatChannelNote(descriptor.Key, instanceId, 'state_snapshot', { state }),
+      });
     }
     const extra = opened && IsPlainObject(opened.Result) ? (opened.Result as JSONObject) : {};
     return { Success: true, Result: { opened: true, channel: descriptor.Key, instance: instanceId, ...extra } };
@@ -1072,6 +1146,24 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     this.channelPerception?.Flush();
   }
 
+  /** Clears the perception diff baseline so the next {@link RecordChange} emits a full state snapshot. */
+  protected ResetPerceptionBaseline(): void {
+    this.channelPerception?.ResetBaseline();
+  }
+
+  /**
+   * Cancels any pending debounced perception note and advances the diff baseline to current state.
+   * Use when an agent-invoked verb already returns the fresh state inside its tool response so no
+   * redundant `SendContextNote` collides with or interrupts the model's spoken continuation.
+   */
+  protected SyncPerceptionBaseline(): void {
+    if (!this.channelPerception) {
+      return;
+    }
+    this.channelPerception.CancelPending();
+    this.channelPerception.SetBaseline(this.getStateChecked());
+  }
+
   /** The perception coalescer, created on first use. */
   private ensurePerception(): ChannelPerceptionCoalescer {
     if (!this.channelPerception) {
@@ -1085,7 +1177,16 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
             return channel.InstanceId;
           },
           GetState: () => this.getStateChecked(),
-          SendNote: (text: string) => this.Context?.SendContextNote(text),
+          SendNote: (text: string, latestState?: JSONObject) => {
+            const stateKey = `channel:${this.ChannelName}:${this.InstanceId}`;
+            const memoryText = latestState
+              ? FormatChannelNote(this.ChannelName, this.InstanceId, 'state_snapshot', { state: latestState })
+              : undefined;
+            this.Context?.SendContextNote(text, {
+              StateKey: stateKey,
+              ...(memoryText ? { MemoryText: memoryText } : {}),
+            });
+          },
           OnError: (error: unknown) => console.error(`[RealtimeChannel:${this.ChannelName}] Perception note failed:`, error)
         },
         this.PerceptionOptions
@@ -1255,7 +1356,13 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     }
     this.EmitChannelEvent('exposure_changed', payload);
     if (this.Context?.Client) {
-      this.Context.SendContextNote(FormatChannelNote(this.ChannelName, this.InstanceId, 'exposure_changed', payload));
+      const wireNote = FormatChannelNote(this.ChannelName, this.InstanceId, 'exposure_changed', payload);
+      if (next === 'none') {
+        // Overwrite the channel's state key so previously exposed state is purged from reconnect memory too.
+        this.Context.SendContextNote(wireNote, { StateKey: `channel:${this.ChannelName}:${this.InstanceId}` });
+      } else {
+        this.Context.SendContextNote(wireNote, { StateKey: `channel:${this.ChannelName}:${this.InstanceId}:exposure` });
+      }
     }
   }
 
@@ -1376,7 +1483,8 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
       GetChangeId: () => this.channelChangeSeq,
       OnFramePushed: (frame: string, reason: VisualFrameReason, changeId: number) =>
         this.EmitChannelEvent('frame_pushed', { reason, bytes: frame.length }, changeId),
-      SendConfirmationNote: (changeId: number) => this.Context?.SendContextNote(this.confirmationNote(changeId)),
+      SendConfirmationNote: (changeId: number) =>
+        this.Context?.SendContextNote(this.confirmationNote(changeId), { Ephemeral: true }),
       OnError: (context: string, error: unknown) =>
         console.error(`[RealtimeChannel:${this.ChannelName}] Error in the visual ${context} path:`, error)
     });

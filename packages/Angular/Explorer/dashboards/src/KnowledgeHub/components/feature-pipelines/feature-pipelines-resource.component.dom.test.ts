@@ -13,6 +13,7 @@ import {
   MJRefreshButtonComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 import { StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import type { IMetadataProvider, RemoteOpResult } from '@memberjunction/core';
 import type { PredictiveStudioRunFeaturePipelineOutput } from '@memberjunction/core-entities';
@@ -39,7 +40,7 @@ function render(pipeline: FeaturePipelineSummary, navigation: Partial<Navigation
     // the page chrome, badges, search and buttons are the real light components; loading and empty states are stubs
     imports: [
       MJPageLayoutComponent, MJPageHeaderComponent, MJPageBodyComponent, MJPageSearchComponent, MJRefreshButtonComponent,
-      MJStatBadgeComponent, MJButtonDirective, StubLoadingComponent, StubEmptyStateComponent,
+      MJStatBadgeComponent, MJButtonDirective, MJCardComponent, MJBadgeComponent, StubLoadingComponent, StubEmptyStateComponent,
     ],
     declarations: [FeaturePipelinesResourceComponent],
     providers: [{ provide: NavigationService, useValue: navigation }],

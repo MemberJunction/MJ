@@ -12,6 +12,7 @@ import {
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJConversationDetailEntity, MJConversationEntity } from '../generated/entity_subclasses';
 import { ConversationWriteDecision, UserMayWriteConversation } from './ConversationWriteAccess';
+import { DispatchConversationMentionNotifications } from './Permissions/mentionNotification';
 
 /**
  * Fields that represent the conversation owner's evaluation of an AI message.
@@ -20,6 +21,35 @@ import { ConversationWriteDecision, UserMayWriteConversation } from './Conversat
  * the parent conversation cannot retroactively rewrite the owner's rating.
  */
 const OWNER_ONLY_RATING_FIELDS = ['UserRating', 'UserFeedback'];
+
+/**
+ * Fixed seeded IDs for `MJ: Conversation Detail Source Types` (`metadata/conversation-detail-sources/`).
+ * Server code MUST compare by these permanent IDs rather than mutable `Name` strings.
+ * A `NULL` `SourceTypeID` on `MJ: Conversation Details` represents an ordinary interactive chat turn.
+ */
+export const CONVERSATION_DETAIL_SOURCE_TYPE_IDS = {
+    ROUTINE: '57E5448E-6623-44A7-AB09-18C7F2A6E0E9',
+    WAKE: '605913EF-0391-4D41-B313-FA2A7FEC74A3',
+    EMAIL: 'FCB64010-FC1F-49EA-9743-C4058EE3715F',
+    SMS: 'F461ACB0-8A50-42D0-8A22-031021C5A818',
+    PHONE: '9DFF66AE-826F-4018-B8D2-87DFA6216473',
+    AGENT_CHANNEL: '1488370C-FBD1-482B-9AB7-86C1E6256197',
+    INTER_AGENT: '755807D7-64B5-4D78-A154-7BA2B418CA49',
+    SLACK: '41C5C588-250D-485C-8CBF-EA7A5DF32818',
+    TEAMS: 'A0A1AC8B-A8E9-4A08-AF56-05200BE51CFC',
+    WHATSAPP: '39BD2DF2-B8D3-44CD-8E85-27FC2F6CF998',
+    WEBHOOK: '40E5ECD1-CDE4-4073-9A15-92FD03146D19',
+    SYSTEM: 'CA680FED-02D6-4E49-8944-3050C84CD03C',
+} as const;
+
+/**
+ * Server-set turn provenance columns. Only server code running as the System user or explicitly
+ * marked via {@link MJConversationDetailEntityExtended.MarkServerProvenance} /
+ * {@link MJConversationDetailEntityExtended.MarkServerAuthoredReply} may populate them.
+ * Clients cannot forge wake, routine, or inbound-channel provenance on create or update.
+ */
+const PROVENANCE_FIELDS = ['SourceTypeID', 'SourceEntityID', 'SourceRecordID'];
+const PROVENANCE_REFUSAL = 'Conversation detail source provenance is server-set only.';
 
 /**
  * The fields of a person's (`Role='User'`) message that say who wrote it and what it says: its author, its role, its
@@ -36,15 +66,52 @@ const AUTHORED_FIELDS = ['UserID', 'Role', 'Message', 'ArtifactID', 'ArtifactVer
 const PLACEMENT_FIELDS = ['ConversationID', 'BranchID'];
 
 /**
- * The fields the access rule, which holds for everyone, decides on: which row is written (`ID`; an update's SQL is
- * rebuilt with the variable's value at submit, so it would write another row), its conversation, and the owner's
- * rating. A transaction variable sets its field at submit, after the gate has run, so none of these may take its
- * value from one.
+ * The fields the access and reply-authorship rules, which hold for everyone (including the system user unless
+ * explicitly marked), decide on: which row is written (`ID`; an update's SQL is rebuilt with the variable's value at
+ * submit, so it would write another row), its conversation, its role (`Role` — a transaction variable setting `AI` or
+ * `Error` at submit would bypass the unmarked reply check), and the owner's rating. A transaction variable sets its
+ * field at submit, after the gate has run, so none of these may take its value from one.
  */
-const ACCESS_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIELDS];
+const ACCESS_GATED_FIELDS = ['ID', 'ConversationID', 'Role', ...OWNER_ONLY_RATING_FIELDS];
 
-/** {@link ACCESS_GATED_FIELDS} plus the fields the authorship rules decide on, which the system user skips. */
-const GATED_FIELDS = [...ACCESS_GATED_FIELDS, 'BranchID', ...AUTHORED_FIELDS];
+/**
+ * {@link ACCESS_GATED_FIELDS} plus `BranchID` (placement on a fork) and the remaining {@link AUTHORED_FIELDS}
+ * (`Role` is already in {@link ACCESS_GATED_FIELDS}), which the authorship rules decide on and the system user skips.
+ */
+const GATED_FIELDS = [
+    ...ACCESS_GATED_FIELDS,
+    'BranchID',
+    ...AUTHORED_FIELDS.filter(field => field !== 'Role')
+];
+
+/**
+ * The fields of an agent's reply (`Role` `AI` or `Error`) that say what the agent said, who said it, and where it sits:
+ * the authored fields ({@link AUTHORED_FIELDS}: `UserID`, `Role`, `Message`, `ArtifactID`, `ArtifactVersionID`,
+ * `MediaType`, `ParentID`), plus its conversation (`ConversationID`) and fork (`BranchID`), its agent (`AgentID`),
+ * its status (`Status`) and error (`Error`), the form (`ResponseForm`), commands (`ActionableCommands`,
+ * `AutomaticCommands`), suggested replies (`SuggestedResponses`) and reflection (`ReflectionInsights`) it offers, and
+ * the turn timing and external reference (`CompletionTime`, `ExternalID`). Only a server write marked with
+ * {@link MJConversationDetailEntityExtended.MarkServerAuthoredReply} changes them. Pinning, hiding, the owner's rating
+ * and the other bookkeeping keep the conversation-level rules.
+ */
+const REPLY_FIELDS = [
+    ...AUTHORED_FIELDS,
+    'ConversationID',
+    'BranchID',
+    'AgentID',
+    'Status',
+    'Error',
+    'ResponseForm',
+    'ActionableCommands',
+    'AutomaticCommands',
+    'SuggestedResponses',
+    'ReflectionInsights',
+    'CompletionTime',
+    'ExternalID'
+];
+
+/** The refusal for a write that would put words in an agent's mouth. */
+const REPLY_REFUSAL = "Only the server writes an agent's reply.";
 
 /**
  * Whether a `Role` value is a person's message. Compared the way validation and the database's CHECK constraint
@@ -52,6 +119,12 @@ const GATED_FIELDS = [...ACCESS_GATED_FIELDS, 'BranchID', ...AUTHORED_FIELDS];
  */
 function isPersonRole(role: string | null | undefined): boolean {
     return role != null && EntityFieldInfo.NormalizeValueListValue(role) === 'user';
+}
+
+/** Whether a `Role` value is an agent's reply (`AI` or `Error`), compared as {@link isPersonRole} compares. */
+function isReplyRole(role: string | null | undefined): boolean {
+    const normalized = role == null ? null : EntityFieldInfo.NormalizeValueListValue(role);
+    return normalized === 'ai' || normalized === 'error';
 }
 
 /**
@@ -82,9 +155,15 @@ function isPersonRole(role: string | null | undefined): boolean {
  * The system user is exempt from these authorship rules, since server code writes on people's behalf, but it still
  * needs to own the conversation or hold a grant on it, as before: some server paths elevate an anonymous visitor to
  * the system user (MJ#4791), and this gate keeps those paths out of other people's conversations, so no transaction
- * variable may set the row or conversation it writes ({@link ACCESS_GATED_FIELDS}) for it either. The plan's "the
- * system user may write any message" lands with A19's second half, which must design that boundary. Agent replies
- * (`Role='AI'`/`'Error'`) keep today's rules until MJ's chat stops writing them from the browser.
+ * variable may set the row or conversation it writes ({@link ACCESS_GATED_FIELDS}) for it either.
+ *
+ * **Only the server writes an agent's reply** (A19, second half). A reply (`Role` `AI` or `Error`) is created, and
+ * what it says ({@link REPLY_FIELDS}) changed, only on an instance server code marked with
+ * {@link MarkServerAuthoredReply}. The marker is not a field: no GraphQL input, `OldValues___` or transaction
+ * variable reaches it, so a person's save of a reply is refused whatever its user, and so is an unmarked save as the
+ * system user. A marked write still needs its context user (the person the reply is for, or whoever runs a
+ * host-driven turn) to own the conversation or hold a grant on it, so being the system user grants nothing new.
+ * Pinning, hiding, the owner's rating and other bookkeeping keep the conversation-level rules.
  * MJ's permissions engine has no native primitive for per-field row-conditional
  * write rules, so this gate lives here rather than in `MJ: Entity Permissions`.
  *
@@ -95,16 +174,68 @@ function isPersonRole(role: string | null | undefined): boolean {
  */
 @RegisterClass(BaseEntity, 'MJ: Conversation Details')
 export class MJConversationDetailEntityExtended extends MJConversationDetailEntity {
+    private serverAuthoredReply = false;
+    private serverProvenance = false;
+
+    /**
+     * Marks this instance as server code writing an agent's reply, so it may create a reply (`Role` `AI` or `Error`)
+     * and change what one says. Call it before `Save()`; it stays on the instance for every later save, like
+     * `SetCloneContext()`. The context user still needs to own the conversation or hold a grant on it.
+     *
+     * It is not a field: no GraphQL input, `OldValues___` or transaction variable can set it, and the browser's copy of
+     * this class never sends it. It has no effect on a person's message.
+     */
+    public MarkServerAuthoredReply(): void {
+        this.serverAuthoredReply = true;
+    }
+
+    /** Whether {@link MarkServerAuthoredReply} was called on this instance. */
+    public get IsServerAuthoredReply(): boolean {
+        return this.serverAuthoredReply;
+    }
+
+    /**
+     * Marks this instance as server code stamping turn provenance (`SourceTypeID`, `SourceEntityID`,
+     * `SourceRecordID`) in `RunAgentInConversation` or the inbound comms router.
+     * Like {@link MarkServerAuthoredReply}, this is an in-memory server flag that no client input
+     * or transaction variable can set.
+     */
+    public MarkServerProvenance(): void {
+        this.serverProvenance = true;
+    }
+
+    /** Whether {@link MarkServerProvenance} was called on this instance. */
+    public get IsServerProvenance(): boolean {
+        return this.serverProvenance;
+    }
+
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const callerUserID = this.UserID; // the gate may fill in a grantee's; a save that fails keeps the caller's
+        const wasSaved = this.IsSaved;
+        const previousMessage = wasSaved ? this.originalFieldText('Message') : null;
         if (!(await this.currentUserMayWrite('save'))) {
             return false;
         }
         const saved = await super.Save(options);
         if (!saved) {
             this.UserID = callerUserID;
+            return false;
         }
-        return saved;
+
+        const provider = this.ProviderToUse as unknown as IMetadataProvider;
+        const user = this.ContextCurrentUser;
+        if (provider?.ProviderType === 'Database' && user && isPersonRole(this.Role) && this.Message) {
+            await DispatchConversationMentionNotifications({
+                Provider: provider,
+                ContextUser: user,
+                ConversationID: this.ConversationID,
+                ConversationDetailID: this.ID,
+                AuthorUserID: this.UserID || user.ID,
+                Message: this.Message,
+                PreviousMessage: wasSaved ? previousMessage : null
+            });
+        }
+        return true;
     }
 
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
@@ -132,11 +263,19 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         // the conversation or hold a grant on it: some server paths elevate an anonymous visitor to the system user
         // (MJ#4791), and this gate is what keeps those paths out of other people's conversations.
         const isSystemUser = WellKnownUserSource.Instance.IsSystemUser(user);
-        if (operation === 'save' && this.fieldSetByTransactionVariable(isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS)) {
+        const variableGated = isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS;
+        const touchesReply = isReplyRole(this.Role) || isReplyRole(this.originalFieldText('Role'));
+        if (operation === 'save' && this.fieldSetByTransactionVariable(touchesReply && !this.serverAuthoredReply ? [...variableGated, ...REPLY_FIELDS] : variableGated)) {
             // A transaction variable sets its field after this check has passed, at submit, to any value an earlier
             // item in the group produced: a message would be checked as one row, author or conversation and saved as
-            // another.
+            // another, and an unmarked save could rewrite what an agent's reply says.
             this.recordDenied('A conversation message cannot take its values from a transaction variable.', resultType);
+            return false;
+        }
+
+        const provRefusal = this.evaluateProvenanceRefusal(operation, isSystemUser);
+        if (provRefusal) {
+            this.recordDenied(provRefusal, resultType);
             return false;
         }
 
@@ -152,7 +291,8 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         try {
             const access = await UserMayWriteConversation(provider, user, this.ConversationID);
             const refusal = (await this.accessRefusal(provider, access))
-                ?? (isSystemUser ? null : this.authorshipRefusal(operation, user, access.IsOwner));
+                ?? (isSystemUser ? null : this.authorshipRefusal(operation, user, access.IsOwner))
+                ?? this.replyRefusal(operation);
             if (refusal) {
                 this.recordDenied(refusal, resultType);
                 return false;
@@ -195,6 +335,51 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             return 'You do not have access to this conversation.';
         }
         return null;
+    }
+
+    /**
+     * Single canonical server-set turn provenance guard shared by both the standard save path and
+     * {@link MJConversationDetailEntityServer}'s pluggable write-permission path.
+     *
+     * Prevents non-system / unmarked client calls from forging or mutating `SourceTypeID`,
+     * `SourceEntityID`, or `SourceRecordID` directly or through a transaction variable.
+     * `NULL` `SourceTypeID` denotes an ordinary interactive chat turn.
+     */
+    protected evaluateProvenanceRefusal(operation: 'save' | 'delete', isSystemUser: boolean): string | null {
+        const canWriteProvenance = isSystemUser || this.serverProvenance || this.serverAuthoredReply;
+        if (operation === 'delete' || canWriteProvenance) {
+            return null;
+        }
+        if (this.fieldSetByTransactionVariable(PROVENANCE_FIELDS)) {
+            return 'A conversation message cannot take its values from a transaction variable.';
+        }
+        if (!this.IsSaved && this.CloneContext) {
+            return null;
+        }
+        if (!this.IsSaved) {
+            const hasClientProvenance =
+                this.SourceTypeID != null ||
+                this.SourceEntityID != null ||
+                (this.SourceRecordID != null && this.SourceRecordID.trim() !== '');
+            return hasClientProvenance ? PROVENANCE_REFUSAL : null;
+        }
+        return PROVENANCE_FIELDS.some((name) => this.isFieldDirty(name)) ? PROVENANCE_REFUSAL : null;
+    }
+
+    /**
+     * Why this write would put words in an agent's mouth, or `null` when it does not: an unmarked save that creates a
+     * reply, turns a message into one, or changes what one says ({@link REPLY_FIELDS}). Applies to every user, the
+     * system user included. Deleting a reply keeps the conversation-level rules.
+     */
+    private replyRefusal(operation: 'save' | 'delete'): string | null {
+        if (operation === 'delete' || this.serverAuthoredReply) {
+            return null;
+        }
+        if (!this.IsSaved) {
+            return isReplyRole(this.Role) ? REPLY_REFUSAL : null;
+        }
+        const touchesReply = isReplyRole(this.originalFieldText('Role')) || isReplyRole(this.Role);
+        return touchesReply && REPLY_FIELDS.some((name) => this.isFieldDirty(name)) ? REPLY_REFUSAL : null;
     }
 
     /**

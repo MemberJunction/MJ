@@ -17,6 +17,7 @@ export class MJTestRunFeedbackFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'reviewContext', sectionName: 'Review Context', isExpanded: true },
             { sectionKey: 'feedbackContent', sectionName: 'Feedback Content', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

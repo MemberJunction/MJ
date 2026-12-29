@@ -208,6 +208,13 @@ export class ConversationEmptyStateComponent {
   /** Forwarded from the inner composer — persist-drafts save point. */
   @Output() ComposerBlurred = new EventEmitter<void>();
 
+  /** Whether to show the mode picker in the empty-state composer bottom-left toolbar. */
+  @Input() ShowAgentModePicker: boolean = false;
+  /** Target agent ID for the empty-state composer mode picker. */
+  @Input() ModePickerTargetAgentId: string | null = null;
+  /** Emitted when the user picks a mode preset in the empty-state composer. */
+  @Output() AgentModePresetChanged = new EventEmitter<string | null>();
+
   @Output() MessageSent = new EventEmitter<{text: string; attachments: PendingAttachment[]}>();
 
   /**
@@ -388,6 +395,10 @@ export class ConversationEmptyStateComponent {
       return false;
     }
     return this.messageInput.InsertAgentMention(agentName, focus);
+  }
+
+  public EditFailedSend(text: string, attachments: PendingAttachment[]): boolean {
+    return this.messageInput?.EditFailedSend(text, attachments) ?? false;
   }
 
   public FocusInput(): void {

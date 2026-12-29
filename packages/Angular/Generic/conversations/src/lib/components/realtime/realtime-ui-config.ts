@@ -56,11 +56,14 @@ import { RealtimeUxDensity } from './realtime-disclosure';
  *   unless the user reveals them. Best for narrow/overlay/mobile contexts.
  * - `'console'` — the structured command console: header, transcript, composer
  *   dock, and (when room allows) the surface panel. Best for full-screen.
+ * - `'bar'` — a compact horizontal voice bar (mini orb, agent name + meter,
+ *   latest caption/status, and inline controls). Best for embedded cards such as
+ *   Guided Tours where the page underneath stays visible.
  * - `'auto'` — *(default)* start as an orb; graduate to a console when the
  *   container is wide enough **and** the user has revealed text. See the module
  *   docs for the exact rule.
  */
-export type RealtimeChromeMode = 'orb' | 'console' | 'auto';
+export type RealtimeChromeMode = 'orb' | 'console' | 'bar' | 'auto';
 
 /**
  * Identifies a control the user invoked. Emitted by the widget's `ControlInvoked`
@@ -133,8 +136,7 @@ export interface RealtimeUiInputs {
    */
   compact?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /**
-   * Fade non-essential controls when the session is idle (orb chrome only), for
-   * a cinematic feel. Default `true`.
+   * @deprecated No-op since 6.2: the idle fade was never implemented. Kept so existing `UiConfig` bags compile.
    */
   autoHideControls?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /**
@@ -143,10 +145,18 @@ export interface RealtimeUiInputs {
    * console in `'auto'` mode). Default `true`.
    */
   allowTextReveal?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /**
+   * May the participant type into the live session? `false` removes every road to the typed composer — the strip and
+   * lean-sheet Type buttons, the type-to-compose hotkey and programmatic open — and nothing else: transcript, captions,
+   * surface panel and channel strip are untouched. `allowTextReveal=false` implies `false`. Default `true`.
+   */
+  allowTyping?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /** Show the captions toggle. Default `true`. */
   showCaptionsControl?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** Show the density picker inside the gear menu. Default `true`. */
+  /**
+   * @deprecated The call has one layout: there is no density setting, so this no longer has any effect.
+   */
   showDensityPicker?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Show the minimize control (collapse the call without ending it). Default `true`. */
   showMinimize?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -158,7 +168,10 @@ export interface RealtimeUiInputs {
    * is actually earned.
    */
   showSurfacePanel?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** Show the channel strip (active interactive channels). Default `true`. */
+  /**
+   * @deprecated The channel strip was removed: the surface panel's tabs already list the live channels, so this no
+   * longer has any effect.
+   */
   showChannels?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Show the Activity rail/tab (delegations, artifacts timeline). Default `true`. */
   showActivityRail?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -170,6 +183,16 @@ export interface RealtimeUiInputs {
   showDevLinks?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Allow drag-to-resize of the surface panel. Default `true`. */
   allowResize?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Show the top agent banner header. Default `true`. */
+  showHeader?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Show the ambient pure-audio hero orb when no thread is visible. Default `true`. */
+  showOrb?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Show the conversation transcript thread. Default `true`. */
+  showTranscript?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Show the bottom composer / call controls dock. Default `true`. */
+  showComposer?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Show the surface panel's tab strip header. Set `false` for single-channel edge-to-edge embedding (e.g. Live Cards rail). Default `true`. */
+  showChannelTabs?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -183,8 +206,9 @@ export const DEFAULT_REALTIME_UI_INPUTS: Required<RealtimeUiInputs> = {
   compact: false,
   autoHideControls: true,
   allowTextReveal: true,
+  allowTyping: true,
   showCaptionsControl: true,
-  showDensityPicker: true,
+  showDensityPicker: false,
   showMinimize: true,
   showEnd: true,
   showSurfacePanel: true,
@@ -192,6 +216,11 @@ export const DEFAULT_REALTIME_UI_INPUTS: Required<RealtimeUiInputs> = {
   showActivityRail: true,
   showDevLinks: true,
   allowResize: true,
+  showHeader: true,
+  showOrb: true,
+  showTranscript: true,
+  showComposer: true,
+  showChannelTabs: true,
 };
 
 /**
@@ -212,8 +241,6 @@ export interface RealtimeUiSignals {
   TextRevealed: boolean;
   /** Disclosure model says a transcript may be shown. */
   DisclosureShowThread: boolean;
-  /** Disclosure model says the composer/text dock may be shown. */
-  DisclosureShowComposer: boolean;
   /** Disclosure model says a surface panel may be shown. */
   DisclosureShowPanel: boolean;
   /** Disclosure model says the gear/settings menu may be shown. */
@@ -241,18 +268,14 @@ export interface RealtimeUiSignals {
  */
 export interface ResolvedRealtimeUi {
   /** The effective chrome after resolving `'auto'`. */
-  chrome: 'orb' | 'console';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  chrome: 'orb' | 'console' | 'bar';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Whether compact spacing/typography applies. */
   compact: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** True while connecting — hosts can show a single, size-independent loader. */
-  connecting: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /** The big ambient hero orb is the primary surface. */
   showHero: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The transcript/thread is visible. */
   showThread: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** The text composer dock is visible. */
-  showComposer: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The right-hand surface panel is visible. */
   showSurfacePanel: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /**
@@ -263,13 +286,9 @@ export interface ResolvedRealtimeUi {
   SurfacePanelWaitsForRoom: boolean;
   /** The Activity tab/rail is available. */
   showActivityTab: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** The channel strip is visible. */
-  showChannelStrip: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /** The captions toggle is available. */
   showCaptionsControl: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** The density picker is available (inside the gear). */
-  showDensityPicker: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The gear/settings affordance is available. */
   showGear: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Developer links/panels are available. */
@@ -279,12 +298,22 @@ export interface ResolvedRealtimeUi {
   /** The end-call control is available. */
   showEnd: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
-  /** The surface panel may be drag-resized. */
-  allowResize: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The user has a path to reveal text. */
   allowTextReveal: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** Non-essential controls should auto-fade when idle. */
-  autoHideControls: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Typing into the session is allowed (see RealtimeUiInputs.allowTyping). */
+  allowTyping: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** The top agent banner header is visible. */
+  showHeader: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** The bottom composer / call controls dock is visible. */
+  showComposer: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** The surface panel's tab strip header is visible. */
+  showChannelTabs: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /**
+   * True when the host disabled both the hero orb and the transcript thread while keeping
+   * the surface panel enabled (e.g. a narrow Live Cards side rail in Notetaker Studio).
+   * In this mode the main call column collapses and the surface panel fills 100% width at any container size.
+   */
+  surfaceOnly: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -299,7 +328,6 @@ export const DEFAULT_REALTIME_UI_SIGNALS: RealtimeUiSignals = {
   ContainerWidthPx: 0,
   TextRevealed: false,
   DisclosureShowThread: false,
-  DisclosureShowComposer: false,
   DisclosureShowPanel: false,
   DisclosureShowGear: false,
   SurfacePanelEarned: false,
@@ -310,6 +338,32 @@ export const DEFAULT_REALTIME_UI_SIGNALS: RealtimeUiSignals = {
   channelFocus: false,
   ConnectionState: 'connecting',
 };
+
+/**
+ * The host's inputs laid over {@link DEFAULT_REALTIME_UI_INPUTS}. An explicit `undefined` ("not set") falls back to
+ * the default, which a plain spread would overwrite with `undefined`.
+ */
+function withDefaults(inputs: RealtimeUiInputs | null | undefined): Required<RealtimeUiInputs> {
+  const cfg: Required<RealtimeUiInputs> = { ...DEFAULT_REALTIME_UI_INPUTS };
+  if (inputs) {
+    for (const key of Object.keys(inputs) as Array<keyof RealtimeUiInputs>) {
+      assignDefined(cfg, inputs, key);
+    }
+  }
+  return cfg;
+}
+
+/**
+ * Copies one input onto the resolved config when the host set it. The target is typed as the optional shape
+ * because TypeScript cannot write a generic key into a `Required<>`; only a defined value is ever written, so
+ * the config stays complete.
+ */
+function assignDefined<K extends keyof RealtimeUiInputs>(target: RealtimeUiInputs, inputs: RealtimeUiInputs, key: K): void {
+  const value = inputs[key];
+  if (value !== undefined) {
+    target[key] = value;
+  }
+}
 
 /**
  * Resolve the consumer config + live signals into a render-ready view-model.
@@ -343,73 +397,68 @@ export function ResolveRealtimeUi(
   inputs: RealtimeUiInputs | null | undefined,
   signals: RealtimeUiSignals,
 ): ResolvedRealtimeUi {
-  const cfg: Required<RealtimeUiInputs> = { ...DEFAULT_REALTIME_UI_INPUTS, ...(inputs ?? {}) };
+  const cfg = withDefaults(inputs);
 
-  const connecting = signals.ConnectionState === 'connecting';
   const allowTextReveal = cfg.allowTextReveal;
   const chrome = resolveChrome(cfg, signals, allowTextReveal);
+  const isBar = chrome === 'bar';
   const isConsole = chrome === 'console';
-  const compact = cfg.compact || signals.ContainerWidthPx < cfg.consoleBreakpointPx;
+  const compact = isBar || cfg.compact || signals.ContainerWidthPx < cfg.consoleBreakpointPx;
 
-  // The transcript shows when the user has EXPLICITLY revealed text this session
-  // (`textRevealed`), OR we're in a console (consoles always carry the thread), OR we're
-  // reviewing a recording. We deliberately do NOT consult the disclosure ratchet here: a
-  // power user with a high base level still opens to the calm orb, exactly like the historical
-  // `ShowHero = !ShowCaptions` behaviour — "keep the orb until the user asks for text".
-  const showThread = allowTextReveal && (signals.TextRevealed || isConsole || signals.IsReviewing);
+  // Review always carries the thread unless the host explicitly disabled `showTranscript`. Live, the thread
+  // shows when the user has EXPLICITLY revealed text this session (`TextRevealed`) or we're in a console
+  // (consoles carry the thread) — both only if text and transcript are allowed. We deliberately do NOT consult
+  // the disclosure ratchet: a power user with a high base level still opens to the calm orb. Bar mode suppresses
+  // the thread in favor of the single-line bar.
+  const showThread = !isBar && cfg.showTranscript && (signals.IsReviewing || (allowTextReveal && (signals.TextRevealed || isConsole)));
 
-  // The hero orb owns the surface in orb chrome (and there's nothing else to show).
-  const showHero = chrome === 'orb' && !showThread;
+  // The hero is the surface whenever there is no thread AND the host allows the orb (except in bar mode).
+  const showHero = !isBar && cfg.showOrb && !showThread;
 
-  const showComposer = isConsole && allowTextReveal && signals.DisclosureShowComposer && !signals.IsReviewing;
+  const allowTyping = cfg.allowTyping && allowTextReveal;
 
-  // The surface/Details panel opens ON DEMAND when earned (the Details peek, the agent's
-  // OpenSurfacePanel, content auto-reveal — all set surfacePanelEarned). It is an INDEPENDENT
-  // right-hand peek that rides ALONGSIDE whatever the main column shows — it must NOT require the
-  // cross-session disclosure ratchet (disclosureShowPanel = SessionLevel >= 2), and it must NOT
-  // require the user to have revealed text.
-  //
-  // It was previously gated on `isConsole`, which bundled TWO things: "there's room" (legitimate —
-  // don't cram a side panel into a narrow overlay) AND "the user revealed text" (wrong for a peek).
-  // The text-reveal coupling meant opening Details with captions OFF flipped the whole left column
-  // from the hero orb to an empty transcript (the orb vanished), and toggling captions back off
-  // yanked the panel out from under an open peek. The design intent (see the auto-reveal comment in
-  // the overlay component: "the left column stays exactly as it was, pure audio included") is a peek
-  // beside the orb. So we keep only the ROOM half: the panel shows when earned and either the chrome
-  // is already a console (incl. review / forced-console at any width) OR the container is at least as
-  // wide as the console breakpoint — never in a cramped narrow overlay, and never dependent on text.
-  const roomForSurfacePanel = isConsole || signals.ContainerWidthPx >= cfg.consoleBreakpointPx;
-  // Everything the panel needs but room. Kept apart so the overlay can tell a panel that waits for room from one that
-  // was hidden on purpose (SurfacePanelWaitsForRoom).
-  const surfacePanelWanted = cfg.showSurfacePanel && signals.SurfacePanelEarned && !signals.channelFocus;
-  const showSurfacePanel = surfacePanelWanted && roomForSurfacePanel;
+  // Surface-only / cards-rail mode: the host turned off both the orb hero and the transcript thread while
+  // keeping the surface panel enabled. Without a main column fighting for horizontal width, the surface panel
+  // owns 100% of the container at any width (including narrow ~360px side rails). Bar mode never enters surface-only.
+  const surfaceOnly = !isBar && !showHero && !showThread && cfg.showSurfacePanel;
 
-  const showActivityTab = cfg.showActivityRail && (signals.HasActivity || signals.IsReviewing) && isConsole;
+  // The surface/Details panel opens ON DEMAND when earned (or immediately in surface-only mode when channels
+  // or surfaces exist). Outside surface-only mode, we keep the room gate so a side panel doesn't cram into
+  // a narrow overlay beside the orb. Bar mode never renders the surface panel.
+  const roomForSurfacePanel = surfaceOnly || isConsole || signals.ContainerWidthPx >= cfg.consoleBreakpointPx;
+  const surfacePanelEarned = signals.SurfacePanelEarned || (surfaceOnly && (signals.hasChannels || signals.IsReviewing));
+  const surfacePanelWanted = !isBar && cfg.showSurfacePanel && surfacePanelEarned && !signals.channelFocus;
+  const showSurfacePanel = !isBar && surfacePanelWanted && roomForSurfacePanel;
 
-  const showChannelStrip = cfg.showChannels && signals.hasChannels && isConsole && !signals.channelFocus;
+  const showActivityTab = !isBar && cfg.showActivityRail && (signals.HasActivity || signals.IsReviewing) && isConsole;
 
-  const showGear = signals.DisclosureShowGear || isConsole;
+  // The gear always holds the call's details (agent, voice, model, session record), so it shows in every live call,
+  // from the first one: the call no longer earns chrome over time (hidden in embedded bar chrome).
+  const showGear = !isBar && !signals.IsReviewing;
+
+  const showHeader = cfg.showHeader;
+  const showComposer = cfg.showComposer && !signals.IsReviewing;
+  const showChannelTabs = cfg.showChannelTabs;
 
   return {
     chrome,
     compact,
-    connecting,
     showHero,
     showThread,
-    showComposer,
     showSurfacePanel,
-    SurfacePanelWaitsForRoom: surfacePanelWanted && !roomForSurfacePanel,
+    SurfacePanelWaitsForRoom: !isBar && surfacePanelWanted && !roomForSurfacePanel,
     showActivityTab,
-    showChannelStrip,
-    showCaptionsControl: cfg.showCaptionsControl,
-    showDensityPicker: cfg.showDensityPicker && showGear,
+    showCaptionsControl: cfg.showCaptionsControl && allowTextReveal,
     showGear,
     showDevLinks: cfg.showDevLinks && signals.DevMode,
     showMinimize: cfg.showMinimize && !signals.IsReviewing,
     showEnd: cfg.showEnd,
-    allowResize: cfg.allowResize && showSurfacePanel,
     allowTextReveal,
-    autoHideControls: cfg.autoHideControls && chrome === 'orb',
+    allowTyping,
+    showHeader,
+    showComposer,
+    showChannelTabs,
+    surfaceOnly,
   };
 }
 
@@ -432,12 +481,15 @@ function resolveChrome(
   cfg: Required<RealtimeUiInputs>,
   signals: RealtimeUiSignals,
   allowTextReveal: boolean,
-): 'orb' | 'console' {
+): 'orb' | 'console' | 'bar' {
   if (cfg.chrome === 'orb') {
     return 'orb';
   }
   if (cfg.chrome === 'console') {
     return 'console';
+  }
+  if (cfg.chrome === 'bar') {
+    return signals.IsReviewing ? 'console' : 'bar';
   }
   // auto
   if (signals.IsReviewing) {

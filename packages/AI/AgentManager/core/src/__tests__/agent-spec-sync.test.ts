@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-vi.mock('@memberjunction/core', () => ({
+vi.mock('@memberjunction/core', async (original) => ({
+  RunInEntityTransaction: (await original<typeof import('@memberjunction/core')>()).RunInEntityTransaction,
   Metadata: vi.fn().mockImplementation(() => ({
     GetEntityObject: vi.fn().mockResolvedValue({
       Load: vi.fn().mockResolvedValue(true),
@@ -75,10 +76,11 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
   SubAgentSpec: vi.fn(),
 }));
 
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { AgentSpecSync } from '../agent-spec-sync';
 
 describe('AgentSpecSync', () => {
-  const mockUser = { ID: 'user-1', Email: 'test@test.com' } as never;
+  const mockUser = { ID: 'user-1', Name: 'Claire Dubois' } as UserInfo;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -226,11 +228,11 @@ describe('AgentSpecSync', () => {
         Name: 'Test',
         MaxCostPerRun: 10.0,
         MaxTokensPerRun: 5000,
-        InvocationMode: 'Chat',
+        InvocationMode: 'Top-Level',
       });
       expect(sync.spec.MaxCostPerRun).toBe(10.0);
       expect(sync.spec.MaxTokensPerRun).toBe(5000);
-      expect(sync.spec.InvocationMode).toBe('Chat');
+      expect(sync.spec.InvocationMode).toBe('Top-Level');
     });
   });
 
@@ -360,6 +362,205 @@ describe('AgentSpecSync', () => {
       expect(sync.spec.SubAgents).toHaveLength(1);
       expect(sync.spec.SubAgents![0].Type).toBe('child');
     });
+
+    it('should round-trip ConfigurationPresetID on a related sub-agent', async () => {
+      const savedRelEntity: Record<string, unknown> = {
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        NewRecord: vi.fn(),
+        ID: 'rel-1',
+        AgentID: null,
+        SubAgentID: null,
+        Status: null,
+        SubAgentOutputMapping: null,
+        SubAgentInputMapping: null,
+        SubAgentContextPaths: null,
+        ConfigurationPresetID: null,
+      };
+      const mockProvider = {
+        GetEntityObject: vi.fn().mockResolvedValue(savedRelEntity),
+      } as never;
+
+      const sync = new AgentSpecSync({ Name: 'Parent Agent' }, mockUser, mockProvider);
+      const internals = sync as unknown as {
+        mapRelatedAgentToSpec: (rel: Record<string, unknown>) => Record<string, unknown>;
+        saveRelatedSubAgent: (agentId: string, subSpec: Record<string, unknown>) => Promise<void>;
+      };
+
+      const mapped = internals.mapRelatedAgentToSpec({
+        ID: 'rel-1',
+        SubAgentID: 'sub-1',
+        Status: 'Active',
+        SubAgentOutputMapping: '{"*":"result"}',
+        SubAgentInputMapping: '{"*":"input"}',
+        SubAgentContextPaths: '["*"]',
+        ConfigurationPresetID: 'preset-uuid-123',
+      });
+      expect(mapped.ConfigurationPresetID).toBe('preset-uuid-123');
+
+      await internals.saveRelatedSubAgent('parent-uuid-1', mapped);
+      expect(savedRelEntity.ConfigurationPresetID).toBe('preset-uuid-123');
+      expect(savedRelEntity.Save).toHaveBeenCalled();
+    });
+
+    it('should round-trip ChatHandlingOption on a related sub-agent and MaxSubAgentConsultRounds (including 0) on the agent', async () => {
+      const savedAgentEntity: Record<string, unknown> = {
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        NewRecord: vi.fn(),
+        Validate: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
+        ID: 'agent-1',
+        Name: 'Parent Agent',
+        ChatHandlingOption: null,
+        MaxSubAgentConsultRounds: 3,
+      };
+      const savedRelEntity: Record<string, unknown> = {
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        NewRecord: vi.fn(),
+        ID: 'rel-1',
+        AgentID: null,
+        SubAgentID: null,
+        Status: null,
+        SubAgentOutputMapping: null,
+        SubAgentInputMapping: null,
+        SubAgentContextPaths: null,
+        ChatHandlingOption: null,
+        ConfigurationPresetID: null,
+      };
+      const mockProvider = {
+        GetEntityObject: vi.fn().mockImplementation((entityName: string) =>
+          Promise.resolve(entityName === 'MJ: AI Agent Relationships' ? savedRelEntity : savedAgentEntity)
+        ),
+      } as never;
+
+      const sync = new AgentSpecSync(
+        {
+          Name: 'Parent Agent',
+          ChatHandlingOption: 'Consult',
+          MaxSubAgentConsultRounds: 5,
+        },
+        mockUser,
+        mockProvider
+      );
+      expect(sync.spec.ChatHandlingOption).toBe('Consult');
+      expect(sync.spec.MaxSubAgentConsultRounds).toBe(5);
+
+      const internals = sync as unknown as {
+        mapEntitiesToRawSpec: (
+          agent: Record<string, unknown>,
+          actions: unknown[],
+          childAgents: unknown[],
+          relatedAgents: unknown[],
+          agentPrompts: unknown[],
+          fullPrompts: unknown[],
+          steps: unknown[],
+          paths: unknown[]
+        ) => Record<string, unknown>;
+        mapRelatedAgentToSpec: (rel: Record<string, unknown>) => Record<string, unknown>;
+        saveAgentEntity: (validate?: boolean) => Promise<Record<string, unknown>>;
+        saveRelatedSubAgent: (agentId: string, subSpec: Record<string, unknown>) => Promise<void>;
+      };
+
+      await internals.saveAgentEntity(false);
+      expect(savedAgentEntity.ChatHandlingOption).toBe('Consult');
+      expect(savedAgentEntity.MaxSubAgentConsultRounds).toBe(5);
+
+      const loadedSpec = internals.mapEntitiesToRawSpec(
+        {
+          ID: 'agent-1',
+          Name: 'Parent Agent',
+          Status: 'Active',
+          InvocationMode: 'Any',
+          ChatHandlingOption: 'Consult',
+          MaxSubAgentConsultRounds: 5,
+        },
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      );
+      expect(loadedSpec.ChatHandlingOption).toBe('Consult');
+      expect(loadedSpec.MaxSubAgentConsultRounds).toBe(5);
+
+      // Entity with MaxSubAgentConsultRounds: null -> spec -> save keeps MaxSubAgentConsultRounds as null
+      const nullRoundsSpec = internals.mapEntitiesToRawSpec(
+        {
+          ID: 'agent-2',
+          Name: 'Null Rounds Agent',
+          Status: 'Active',
+          InvocationMode: 'Any',
+          ChatHandlingOption: 'Consult',
+          MaxSubAgentConsultRounds: null,
+        },
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      );
+      expect(nullRoundsSpec.MaxSubAgentConsultRounds).toBeUndefined();
+      const nullSync = new AgentSpecSync(nullRoundsSpec, mockUser, mockProvider);
+      await (nullSync as unknown as typeof internals).saveAgentEntity(false);
+      expect(savedAgentEntity.MaxSubAgentConsultRounds).toBeNull();
+
+      const mappedRel = internals.mapRelatedAgentToSpec({
+        ID: 'rel-1',
+        SubAgentID: 'sub-1',
+        Status: 'Active',
+        ChatHandlingOption: 'Consult',
+      });
+      expect(mappedRel.ChatHandlingOption).toBe('Consult');
+
+      await internals.saveRelatedSubAgent('agent-1', mappedRel);
+      expect(savedRelEntity.ChatHandlingOption).toBe('Consult');
+    });
+
+    it('writes constructor-supplied category, base and prompt parameters without preloaded values and keeps the owner', async () => {
+      const savedAgentEntity: Partial<import('@memberjunction/core-entities').MJAIAgentEntity> = {
+        ID: '00000000-0000-4000-8000-000000000010',
+        OwnerUserID: '00000000-0000-4000-8000-000000000040',
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        Validate: vi.fn().mockReturnValue({ Success: true, Errors: [] }),
+      };
+      const mockProvider = Object.assign({} as IMetadataProvider, {
+        GetEntityObject: vi.fn().mockResolvedValue(savedAgentEntity),
+      });
+      const saveSync = new AgentSpecSync({
+        ID: savedAgentEntity.ID, Name: 'ICF Draft Agent',
+        BaseAgentID: '00000000-0000-4000-8000-000000000030',
+        CategoryID: '00000000-0000-4000-8000-000000000020',
+        AgentTypePromptParams: { enableBindingRequests: true },
+      }, mockUser, mockProvider);
+      await saveSync.SaveToDatabaseOrThrow();
+      expect(savedAgentEntity.Save).toHaveBeenCalledOnce();
+      expect(savedAgentEntity.OwnerUserID).toBe('00000000-0000-4000-8000-000000000040');
+      expect(savedAgentEntity.BaseAgentID).toBe('00000000-0000-4000-8000-000000000030');
+      expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
+      expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
+
+      // Omitting CategoryID and AgentTypePromptParams on an update must preserve existing entity values
+      const updateWithoutOptional = new AgentSpecSync(
+        {
+          ID: '00000000-0000-4000-8000-000000000010',
+          Name: 'ICF Draft Agent Renamed',
+          StartingPayloadValidationMode: 'Fail',
+        },
+        mockUser,
+        mockProvider,
+      );
+      await updateWithoutOptional.SaveToDatabaseOrThrow();
+      expect(savedAgentEntity.OwnerUserID).toBe('00000000-0000-4000-8000-000000000040');
+      expect(savedAgentEntity.BaseAgentID).toBe('00000000-0000-4000-8000-000000000030');
+      expect(savedAgentEntity.CategoryID).toBe('00000000-0000-4000-8000-000000000020');
+      expect(savedAgentEntity.AgentTypePromptParams).toBe(JSON.stringify({ enableBindingRequests: true }));
+    });
   });
 
   describe('spec with prompts', () => {
@@ -367,7 +568,7 @@ describe('AgentSpecSync', () => {
       const sync = new AgentSpecSync({
         Name: 'Test Agent',
         Prompts: [
-          { PromptID: 'p-1', PromptText: 'Hello', PromptRole: 'System', PromptPosition: 'First' },
+          { ID: '', PromptName: 'ICF review', PromptTypeID: '', PromptDescription: '', PromptID: 'p-1', PromptText: 'ICF', PromptRole: 'System', PromptPosition: 'First' },
         ],
       });
       expect(sync.spec.Prompts).toHaveLength(1);

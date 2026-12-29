@@ -355,3 +355,14 @@ This enables custom server extensions to access telephony runtime features (e.g.
 3. **Graceful Shutdown**: Implement `Shutdown()` to close persistent WebSocket connections, flush message queues, and release database pools.
 4. **Resilient Health Checks**: Ensure `HealthCheck()` returns within milliseconds; do not perform blocking network calls inside health checks.
 5. **Avoid String Magic for Services**: When consuming services from `context.services`, verify availability with `HasService()` or check if `GetService()` returns `undefined`.
+
+---
+
+## Related Guides & Package References
+
+- [Dynamic Package Loading Guide](DYNAMIC_PACKAGE_LOADING_GUIDE.md) — How extension packages are discovered and imported
+- [Diagnostic Bundles Guide](DIAGNOSTIC_BUNDLES_GUIDE.md) — Capturing diagnostics from server extensions
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — Registering custom routes via `ApiRoute()`
+- [`packages/ServerExtensionsCore/README.md`](../packages/ServerExtensionsCore/README.md) — Base extension contracts and lifecycle
+- [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — Server runtime rules and routing conventions
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — MJServer configuration options

@@ -8,7 +8,9 @@
  * @module @memberjunction/ai-mcp-client/MCPClientManager
  */
 
+import * as crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -17,7 +19,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual, BaseSingleton } from '@memberjunction/global';
+import { UUIDsEqual, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
     MJMCPServerEntity,
@@ -95,6 +97,12 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     /** Active connections */
     private readonly connections: Map<string, MCPActiveConnection> = new Map();
 
+    /** Per-connection serialized operation queue preventing concurrent connect/replace races */
+    private readonly connectionQueues: Map<string, Promise<void>> = new Map();
+
+    /** Tracks the base (default) SubstrateActorTarget from persisted config per active connection */
+    private readonly connectionDefaultTargets: Map<string, string | undefined> = new Map();
+
     /** Rate limiters per connection */
     private readonly rateLimiters: RateLimiterRegistry = new RateLimiterRegistry();
 
@@ -137,7 +145,11 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         // Initialize event listener maps
         const eventTypes: MCPClientEventType[] = [
             'connected', 'disconnected', 'toolCalled', 'toolCallCompleted',
-            'toolsSynced', 'connectionError', 'rateLimitExceeded'
+            'toolsSynced', 'connectionError', 'rateLimitExceeded',
+            'authorizationRequired',
+            'authorizationCompleted',
+            'tokenRefreshed',
+            'tokenRefreshFailed'
         ];
         for (const eventType of eventTypes) {
             this.eventListeners.set(eventType, new Set());
@@ -240,79 +252,63 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         connectionId: string,
         options: MCPConnectOptions
     ): Promise<MCPActiveConnection> {
+        if (!IsValidUUID(connectionId)) {
+            throw new Error('Connection ID must be a UUID');
+        }
+        return this.enqueueConnectionOperation(connectionId, () => this.connectSerialized(connectionId, options));
+    }
+
+    /** Serializes connect/replacement operations for a given connectionId so competing callers never leak transports. */
+    private enqueueConnectionOperation<T>(connectionId: string, operation: () => Promise<T>): Promise<T> {
+        const previous = this.connectionQueues.get(connectionId) ?? Promise.resolve();
+        const resultPromise = previous.catch(() => undefined).then(operation);
+        const tail = resultPromise.then(
+            () => undefined,
+            () => undefined
+        );
+        this.connectionQueues.set(connectionId, tail);
+        void tail.finally(() => {
+            if (this.connectionQueues.get(connectionId) === tail) {
+                this.connectionQueues.delete(connectionId);
+            }
+        });
+        return resultPromise;
+    }
+
+    private async connectSerialized(
+        connectionId: string,
+        options: MCPConnectOptions
+    ): Promise<MCPActiveConnection> {
         const { contextUser, forceReconnect = false, skipAutoSync = false } = options;
 
-        // Check for existing connection
-        if (this.connections.has(connectionId) && !forceReconnect) {
-            return this.connections.get(connectionId)!;
+        const hasExplicitRuntimeTarget = options.SubstrateActorTarget !== undefined;
+        const explicitRuntimeTarget = options.SubstrateActorTarget?.trim() || undefined;
+        const existingConnection = this.connections.get(connectionId);
+        const existingDefaultTarget = this.connectionDefaultTargets.get(connectionId);
+        const desiredTargetForExisting = hasExplicitRuntimeTarget ? explicitRuntimeTarget : existingDefaultTarget;
+        const substrateTargetChanged =
+            existingConnection !== undefined &&
+            existingConnection.connectionConfig.SubstrateActorTarget !== desiredTargetForExisting;
+
+        // Reuse existing connection only when neither forced nor changing the effective Substrate target
+        if (existingConnection && !forceReconnect && !substrateTargetChanged) {
+            return existingConnection;
         }
 
-        // Disconnect existing if forcing reconnect
-        if (this.connections.has(connectionId) && forceReconnect) {
-            await this.disconnect(connectionId, { contextUser, force: true });
+        // Disconnect existing if forcing reconnect or switching effective Substrate actor target
+        if (existingConnection && (forceReconnect || substrateTargetChanged)) {
+            await this.disconnectInternal(connectionId, { contextUser, force: true });
         }
 
-        // Held outside the try so the catch can release them if the connect never completes
+        // Held outside the try so the catch can release them if registration fails after connect
         let pendingTransport: Transport | undefined;
         let pendingClient: Client | undefined;
         try {
-            // Load connection configuration
-            const connectionConfig = await this.loadConnectionConfig(connectionId, contextUser);
-            if (!connectionConfig) {
-                throw new Error(`Connection not found: ${connectionId}`);
-            }
+            const opened = await this.openClientConnection(connectionId, options);
+            pendingTransport = opened.transport;
+            pendingClient = opened.client;
 
-            // Check permissions
-            if (!options.skipPermissionCheck) {
-                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
-                if (!hasPermission) {
-                    throw new Error(`Permission denied for connection: ${connectionId}`);
-                }
-            }
-
-            // Load server configuration
-            const serverConfig = await this.loadServerConfig(connectionConfig.MCPServerID, contextUser);
-            if (!serverConfig) {
-                throw new Error(`Server not found for connection: ${connectionId}`);
-            }
-
-            // Get credentials if needed
-            let credentials: MCPCredentialData | undefined;
-            const authType = serverConfig.DefaultAuthType as MCPAuthType;
-
-            if (authType === 'OAuth2') {
-                // Handle OAuth2 authentication
-                credentials = await this.getOAuth2Credentials(connectionId, serverConfig, contextUser);
-            } else if (connectionConfig.CredentialID && authType !== 'None') {
-                try {
-                    credentials = await this.getCredentials(connectionConfig.CredentialID, contextUser);
-                } catch (error) {
-                    // Log warning but proceed without credentials if auth isn't strictly required
-                    LogStatus(`[MCPClient] Warning: Could not load credentials for connection ${connectionId}. Proceeding without authentication.`);
-                }
-            }
-
-            // Create transport
-            const transport = await this.createTransport(
-                serverConfig,
-                connectionConfig,
-                credentials
-            );
-            pendingTransport = transport;
-
-            // Create MCP client
-            const client = new Client({
-                name: MCPClientManager.CLIENT_NAME,
-                version: MCPClientManager.CLIENT_VERSION
-            });
-
-            pendingClient = client;
-
-            // Connect
-            await client.connect(transport);
-
-            // Get server capabilities
-            const capabilities = this.mapServerCapabilities(client.getServerCapabilities());
+            const { serverConfig, connectionConfig, baseDefaultTarget, client, transport, capabilities } = opened;
 
             // Create active connection record
             const activeConnection: MCPActiveConnection = {
@@ -328,6 +324,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
             // Store connection
             this.connections.set(connectionId, activeConnection);
+            this.connectionDefaultTargets.set(connectionId, baseDefaultTarget);
 
             // Set up rate limiter
             this.rateLimiters.getOrCreate(connectionId, {
@@ -363,51 +360,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             // A failed connect would otherwise orphan the stdio child process / open SSE-HTTP stream
             await this.releaseUnregisteredTransport(connectionId, pendingClient, pendingTransport);
 
-            // Check for OAuth-specific errors and emit appropriate events
-            if (error instanceof OAuthAuthorizationRequiredError) {
-                // Emit authorizationRequired event before re-throwing
-                this.emitEvent({
-                    type: 'authorizationRequired',
-                    connectionId,
-                    timestamp: new Date(),
-                    data: {
-                        authorizationUrl: error.authorizationUrl,
-                        stateParameter: error.stateParameter,
-                        expiresAt: error.expiresAt.toISOString()
-                    }
-                });
-                // Don't update connection status to Error for auth required - it's expected flow
-                throw error;
-            }
-
-            if (error instanceof OAuthReauthorizationRequiredError) {
-                // Emit tokenRefreshFailed event when re-authorization is needed
-                this.emitEvent({
-                    type: 'tokenRefreshFailed',
-                    connectionId,
-                    timestamp: new Date(),
-                    data: {
-                        reason: error.reason,
-                        requiresReauthorization: true,
-                        authorizationUrl: error.authorizationUrl,
-                        stateParameter: error.stateParameter
-                    }
-                });
-                // Don't update connection status to Error for reauth required - it's expected flow
-                throw error;
-            }
-
-            // Update connection status to Error for other errors
-            await this.updateConnectionStatus(connectionId, 'Error', contextUser, error);
-
-            // Emit error event
-            this.emitEvent({
-                type: 'connectionError',
-                connectionId,
-                timestamp: new Date(),
-                data: { error: error instanceof Error ? error.message : String(error) }
-            });
-
+            await this.recordConnectFailure(connectionId, error, contextUser);
             throw error;
         }
     }
@@ -419,6 +372,15 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * @param options - Disconnect options
      */
     public async disconnect(
+        connectionId: string,
+        options: MCPDisconnectOptions
+    ): Promise<void> {
+        return this.enqueueConnectionOperation(connectionId, () =>
+            this.disconnectInternal(connectionId, options)
+        );
+    }
+
+    private async disconnectInternal(
         connectionId: string,
         options: MCPDisconnectOptions
     ): Promise<void> {
@@ -434,6 +396,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
             // Remove from active connections
             this.connections.delete(connectionId);
+            this.connectionDefaultTargets.delete(connectionId);
 
             // Clean up rate limiter
             this.rateLimiters.remove(connectionId);
@@ -454,6 +417,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             if (options.force) {
                 // Force remove even on error
                 this.connections.delete(connectionId);
+            this.connectionDefaultTargets.delete(connectionId);
                 this.rateLimiters.remove(connectionId);
             }
             throw error;
@@ -1065,7 +1029,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         // Try to find existing category
         const existingResult = await rv.RunView<MJActionCategoryEntity>({
             EntityName: 'MJ: Action Categories',
-            ExtraFilter: `Name='${name}' AND ${parentFilter}`,
+            ExtraFilter: `Name='${EscapeSQLString(name)}' AND ${parentFilter}`,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -1126,7 +1090,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             // Check if an action with this name already exists in the category
             const existingResult = await rv.RunView<MJActionEntity>({
                 EntityName: 'MJ: Actions',
-                ExtraFilter: `Name='${tool.ToolName.replace(/'/g, "''")}' AND CategoryID='${categoryId}'`,
+                ExtraFilter: `Name='${EscapeSQLString(tool.ToolName)}' AND CategoryID='${categoryId}'`,
                 ResultType: 'entity_object'
             }, contextUser);
 
@@ -1480,7 +1444,98 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     }
 
     /**
-     * Tests a connection to an MCP server
+     * Opens and handshakes an MCP client/transport pair without registering it in `this.connections`.
+     * Releases any created transport if an error occurs before returning.
+     */
+    private async openClientConnection(
+        connectionId: string,
+        options: MCPConnectOptions
+    ): Promise<{
+        client: Client;
+        transport: Transport;
+        serverConfig: MCPServerConfig;
+        connectionConfig: MCPConnectionConfig;
+        baseDefaultTarget: string | undefined;
+        capabilities: MCPServerCapabilities | undefined;
+    }> {
+        const { contextUser } = options;
+        const hasExplicitRuntimeTarget = options.SubstrateActorTarget !== undefined;
+        const explicitRuntimeTarget = options.SubstrateActorTarget?.trim() || undefined;
+
+        let pendingTransport: Transport | undefined;
+        let pendingClient: Client | undefined;
+        try {
+            const loadedConfig = await this.loadConnectionConfig(connectionId, contextUser);
+            if (!loadedConfig) {
+                throw new Error(`Connection not found: ${connectionId}`);
+            }
+            const baseDefaultTarget = loadedConfig.SubstrateActorTarget?.trim() || undefined;
+            const effectiveTarget = hasExplicitRuntimeTarget ? explicitRuntimeTarget : baseDefaultTarget;
+            const connectionConfig: MCPConnectionConfig = {
+                ...loadedConfig,
+                SubstrateActorTarget: effectiveTarget
+            };
+
+            if (!options.skipPermissionCheck) {
+                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
+                if (!hasPermission) {
+                    throw new Error(`Permission denied for connection: ${connectionId}`);
+                }
+            }
+
+            const serverConfig = await this.loadServerConfig(connectionConfig.MCPServerID, contextUser);
+            if (!serverConfig) {
+                throw new Error(`Server not found for connection: ${connectionId}`);
+            }
+
+            let credentials: MCPCredentialData | undefined;
+            const authType = serverConfig.DefaultAuthType as MCPAuthType;
+
+            if (authType === 'OAuth2') {
+                credentials = await this.getOAuth2Credentials(connectionId, serverConfig, contextUser);
+            } else if (connectionConfig.CredentialID && authType !== 'None') {
+                try {
+                    credentials = await this.getCredentials(connectionConfig.CredentialID, contextUser);
+                } catch {
+                    LogStatus(`[MCPClient] Warning: Could not load credentials for connection ${connectionId}. Proceeding without authentication.`);
+                }
+            }
+
+            const transport = await this.createTransport(
+                serverConfig,
+                connectionConfig,
+                credentials
+            );
+            pendingTransport = transport;
+
+            const client = new Client({
+                name: MCPClientManager.CLIENT_NAME,
+                version: MCPClientManager.CLIENT_VERSION
+            });
+            pendingClient = client;
+
+            await client.connect(transport);
+            const capabilities = this.mapServerCapabilities(client.getServerCapabilities());
+
+            return {
+                client,
+                transport,
+                serverConfig,
+                connectionConfig,
+                baseDefaultTarget,
+                capabilities
+            };
+        } catch (error) {
+            await this.releaseUnregisteredTransport(connectionId, pendingClient, pendingTransport);
+            throw error;
+        }
+    }
+
+    /**
+     * Tests a connection to an MCP server.
+     * Serializes against per-connection lifecycle operations; reuses an active connection without
+     * disconnecting it, or probes via an isolated ephemeral client/transport when disconnected.
+     * A probe saves its outcome on the connection record, and a failed one emits the same events as a failed connect.
      *
      * @param connectionId - The connection ID to test
      * @param options - Client options
@@ -1493,35 +1548,47 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         const startTime = Date.now();
 
         try {
-            // Try to connect
-            const wasConnected = this.IsConnected(connectionId);
-            if (!wasConnected) {
-                await this.connect(connectionId, { ...options, skipAutoSync: true });
+            if (!IsValidUUID(connectionId)) {
+                throw new Error('Connection ID must be a UUID');
             }
 
-            const connection = this.connections.get(connectionId);
-            if (!connection) {
-                throw new Error('Failed to establish connection');
-            }
+            return await this.enqueueConnectionOperation(connectionId, async () => {
+                const existingConnection = this.connections.get(connectionId);
+                if (existingConnection) {
+                    const client = existingConnection.client as Client;
+                    const serverInfo = client.getServerVersion();
+                    return {
+                        success: true,
+                        serverName: serverInfo?.name,
+                        serverVersion: serverInfo?.version,
+                        capabilities: existingConnection.capabilities,
+                        latencyMs: Date.now() - startTime
+                    };
+                }
 
-            const client = connection.client as Client;
-            const serverInfo = client.getServerVersion();
+                let probeClient: Client | undefined;
+                let probeTransport: Transport | undefined;
+                try {
+                    const opened = await this.openClientConnection(connectionId, { ...options, skipAutoSync: true });
+                    probeClient = opened.client;
+                    probeTransport = opened.transport;
+                    await this.recordTestSuccess(connectionId, options.contextUser, options.provider);
 
-            const result: MCPTestConnectionResult = {
-                success: true,
-                serverName: serverInfo?.name,
-                serverVersion: serverInfo?.version,
-                capabilities: connection.capabilities,
-                latencyMs: Date.now() - startTime
-            };
-
-            // Disconnect if we connected just for the test
-            if (!wasConnected) {
-                await this.disconnect(connectionId, options);
-            }
-
-            return result;
-
+                    const serverInfo = probeClient.getServerVersion();
+                    return {
+                        success: true,
+                        serverName: serverInfo?.name,
+                        serverVersion: serverInfo?.version,
+                        capabilities: opened.capabilities,
+                        latencyMs: Date.now() - startTime
+                    };
+                } catch (error) {
+                    await this.recordConnectFailure(connectionId, error, options.contextUser, options.provider);
+                    throw error;
+                } finally {
+                    await this.releaseUnregisteredTransport(connectionId, probeClient, probeTransport);
+                }
+            });
         } catch (error) {
             return {
                 success: false,
@@ -1694,6 +1761,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * Loads connection configuration from database
      */
     private async loadConnectionConfig(connectionId: string, contextUser: UserInfo): Promise<MCPConnectionConfig | null> {
+        if (!IsValidUUID(connectionId)) {
+            return null;
+        }
         try {
             const rv = new RunView();
             const result = await rv.RunView<MCPConnectionConfig>({
@@ -1767,7 +1837,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             const rv = new RunView();
             const result = await rv.RunView<{ ID: string }>({
                 EntityName: MCPClientManager.ENTITY_MCP_TOOLS,
-                ExtraFilter: `MCPServerID = '${serverId}' AND ToolName = '${toolName}'`,
+                ExtraFilter: `MCPServerID = '${serverId}' AND ToolName = '${EscapeSQLString(toolName)}'`,
                 ResultType: 'simple',
                 Fields: ['ID']
             }, contextUser);
@@ -1805,11 +1875,91 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 subsystem: 'MCPClient'
             });
 
-            return resolved.values as MCPCredentialData;
+            const rawValues = resolved.values as Record<string, string | undefined>;
+            if (rawValues.appId && rawValues.installationId && rawValues.privateKey) {
+                const mintedToken = await this.mintGitHubAppInstallationToken(
+                    rawValues.appId,
+                    rawValues.installationId,
+                    rawValues.privateKey,
+                    rawValues.apiBaseUrl
+                );
+                return {
+                    ...rawValues,
+                    apiKey: mintedToken,
+                } as MCPCredentialData;
+            }
+
+            if (!rawValues.apiKey && (rawValues.token || rawValues.accessToken || rawValues.personalAccessToken)) {
+                return {
+                    ...rawValues,
+                    apiKey: rawValues.token || rawValues.accessToken || rawValues.personalAccessToken,
+                } as MCPCredentialData;
+            }
+
+            return rawValues as MCPCredentialData;
         } catch (error) {
             LogError(`[MCPClient] Failed to get credentials: ${error}`);
             throw error;
         }
+    }
+
+    /**
+     * Mints a short-lived 1-hour GitHub App installation access token for MCP server authentication.
+     */
+    private async mintGitHubAppInstallationToken(
+        appId: string,
+        installationId: string,
+        privateKey: string,
+        apiBaseUrl?: string
+    ): Promise<string> {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                iat: nowSeconds - 60,
+                exp: nowSeconds + 540,
+                iss: appId.trim(),
+            })
+        ).toString('base64url');
+
+        const normalizedPem = privateKey.includes('\\n')
+            ? privateKey.replace(/\\n/g, '\n').trim()
+            : privateKey.trim();
+
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(`${header}.${payload}`);
+        signer.end();
+        const signature = signer.sign(normalizedPem, 'base64url');
+        const jwt = `${header}.${payload}.${signature}`;
+
+        const rawBase = apiBaseUrl ?? 'https://api.github.com';
+        let baseEnd = rawBase.length;
+        while (baseEnd > 0 && rawBase.charCodeAt(baseEnd - 1) === 47) {
+            baseEnd--;
+        }
+        const base = baseEnd === rawBase.length ? rawBase : rawBase.slice(0, baseEnd);
+        const response = await fetch(
+            `${base}/app/installations/${encodeURIComponent(installationId.trim())}/access_tokens`,
+            {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/vnd.github+json',
+                    Authorization: `Bearer ${jwt}`,
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'User-Agent': 'MemberJunction-MCPClient/1.0',
+                },
+            }
+        );
+
+        if (!response.ok) {
+            const text = await response.text();
+            throw new Error(`Failed to mint GitHub App installation token for MCP (${response.status}): ${text}`);
+        }
+        const body = (await response.json()) as { token?: string };
+        if (!body.token) {
+            throw new Error('GitHub App installation token response for MCP did not include a token.');
+        }
+        return body.token;
     }
 
     /**
@@ -1971,7 +2121,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 return this.createSSETransport(serverConfig, connectionConfig, authType, credentials);
 
             case 'Stdio':
-                return this.createStdioTransport(serverConfig, connectionConfig);
+                return this.createStdioTransport(serverConfig, connectionConfig, credentials);
 
             case 'WebSocket':
                 return this.createWebSocketTransport(serverConfig, connectionConfig, authType, credentials);
@@ -1994,10 +2144,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('ServerURL is required for StreamableHTTP transport');
         }
 
-        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName) ?? {};
+        const substrateActorTarget = connectionConfig.SubstrateActorTarget?.trim();
+        if (substrateActorTarget) {
+            headers['ate-target-actor'] = substrateActorTarget;
+        }
 
         return new StreamableHTTPClientTransport(new URL(serverConfig.ServerURL), {
-            requestInit: headers ? { headers } : undefined
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined
         });
     }
 
@@ -2014,10 +2168,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('ServerURL is required for SSE transport');
         }
 
-        const headers = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const authHeaders = this.buildAuthHeaders(authType, credentials, connectionConfig.CustomHeaderName);
+        const headers: Record<string, string> = { ...(authHeaders ?? {}) };
+        if (connectionConfig.SubstrateActorTarget?.trim()) {
+            headers['ate-target-actor'] = connectionConfig.SubstrateActorTarget.trim();
+        }
 
         return new SSEClientTransport(new URL(serverConfig.ServerURL), {
-            requestInit: headers ? { headers } : undefined
+            requestInit: Object.keys(headers).length > 0 ? { headers } : undefined
         });
     }
 
@@ -2026,8 +2184,12 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      */
     private createStdioTransport(
         serverConfig: MCPServerConfig,
-        connectionConfig: MCPConnectionConfig
+        connectionConfig: MCPConnectionConfig,
+        credentials?: MCPCredentialData
     ): Transport {
+        if (connectionConfig.SubstrateActorTarget?.trim()) {
+            throw new Error('SubstrateActorTarget routing is only supported for StreamableHTTP and SSE transports (not Stdio)');
+        }
         if (!serverConfig.Command) {
             throw new Error('Command is required for Stdio transport');
         }
@@ -2048,6 +2210,21 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 env = { ...env, ...customEnv };
             } catch {
                 LogError('[MCPClient] Failed to parse environment vars');
+            }
+        }
+
+        if (credentials?.apiKey) {
+            const isGitHubServer =
+                /github/i.test(serverConfig.Name) ||
+                /github/i.test(serverConfig.Command ?? '') ||
+                /github/i.test(serverConfig.CommandArgs ?? '');
+            if (isGitHubServer) {
+                if (!env.GITHUB_PERSONAL_ACCESS_TOKEN) {
+                    env.GITHUB_PERSONAL_ACCESS_TOKEN = credentials.apiKey;
+                }
+                if (!env.GITHUB_TOKEN) {
+                    env.GITHUB_TOKEN = credentials.apiKey;
+                }
             }
         }
 
@@ -2228,6 +2405,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         permission: 'execute' | 'modify' | 'viewCredentials',
         provider?: IMetadataProvider
     ): Promise<boolean> {
+        if (!IsValidUUID(connectionId)) {
+            return false;
+        }
         try {
             // Admins always have access
             const hasAdminRole = contextUser.UserRoles?.some(
@@ -2284,6 +2464,83 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         } catch (error) {
             LogError(`[MCPClient] Permission check failed: ${error}`);
             return false;
+        }
+    }
+
+    /**
+     * Emits the event for a failed connect or test. An error that is not an OAuth authorization request is also
+     * saved on the connection record.
+     */
+    private async recordConnectFailure(
+        connectionId: string,
+        error: unknown,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        const timestamp = new Date();
+        if (error instanceof OAuthAuthorizationRequiredError) {
+            this.emitEvent({
+                type: 'authorizationRequired',
+                connectionId,
+                timestamp,
+                data: {
+                    authorizationUrl: error.authorizationUrl,
+                    stateParameter: error.stateParameter,
+                    expiresAt: error.expiresAt.toISOString()
+                }
+            });
+            return;
+        }
+        if (error instanceof OAuthReauthorizationRequiredError) {
+            this.emitEvent({
+                type: 'tokenRefreshFailed',
+                connectionId,
+                timestamp,
+                data: {
+                    reason: error.reason,
+                    requiresReauthorization: true,
+                    authorizationUrl: error.authorizationUrl,
+                    stateParameter: error.stateParameter
+                }
+            });
+            return;
+        }
+        await this.updateConnectionStatus(connectionId, 'Error', contextUser, error, provider);
+        this.emitEvent({
+            type: 'connectionError',
+            connectionId,
+            timestamp: new Date(),
+            data: { error: error instanceof Error ? error.message : String(error) }
+        });
+    }
+
+    /**
+     * Saves a passed test on the connection record: the time, no error, and status Active when it was Error.
+     */
+    private async recordTestSuccess(
+        connectionId: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const md = provider ?? new Metadata();
+            const entity = await md.GetEntityObject<MJMCPServerConnectionEntity>(
+                MCPClientManager.ENTITY_MCP_CONNECTIONS,
+                contextUser
+            );
+            if (!(await entity.Load(connectionId))) {
+                return;
+            }
+            if (entity.Status === 'Error') {
+                entity.Status = 'Active';
+            }
+            entity.LastConnectedAt = new Date();
+            entity.LastErrorMessage = null;
+            if (!(await entity.Save())) {
+                LogError(`[MCPClient] Failed to save test result: ${entity.LatestResult?.CompleteMessage}`);
+            }
+        } catch (e) {
+            LogError(`[MCPClient] Failed to save test result: ${e}`);
         }
     }
 

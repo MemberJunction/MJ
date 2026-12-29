@@ -8,9 +8,9 @@
 
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject } from '@angular/core';
 import { Subject } from 'rxjs';
-import { CompositeKey, Metadata, RunView, LogError } from '@memberjunction/core';
-import { ResourceData, MJVectorDatabaseEntity, MJVectorIndexEntity, MJEntityDocumentEntity, MJCredentialEntity, KnowledgeHubMetadataEngine, MJSearchScopeEntity } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, Metadata, RunView, RunViewParams, RunViewResult, LogError } from '@memberjunction/core';
+import { ResourceData, MJVectorDatabaseEntity, MJVectorIndexEntity, MJEntityDocumentEntity, MJCredentialEntity, KnowledgeHubMetadataEngine, MJSearchScopeEntity, MJRedactionModeEntity } from '@memberjunction/core-entities';
+import { RegisterClass, UUIDsEqual, UUIDMap, IndexByUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
@@ -73,6 +73,12 @@ interface EmbeddingModelRecord {
     ID: string;
     Name: string;
 }
+
+/** Platform-wide PII redaction mode catalog record (`MJ: Redaction Modes`) */
+type RedactionModeRecord = Pick<
+    MJRedactionModeEntity,
+    'ID' | 'Name' | 'Description' | 'DriverClass' | 'IsReversible' | 'IconClass' | 'Status'
+>;
 
 /** Full-text searchable entity */
 interface FTSEntityRecord {
@@ -167,6 +173,9 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     // --- Credentials (for vector DB provider binding) ---
     public AvailableCredentials: { ID: string; Name: string }[] = [];
     public IsSavingCredential = false;
+
+    // --- PII Redaction Modes (platform catalog) ---
+    public RedactionModes: RedactionModeRecord[] = [];
 
     // --- Entity Documents (for persisting thresholds) ---
     private entityDocuments: MJEntityDocumentEntity[] = [];
@@ -269,10 +278,43 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     ];
 
     ngAfterViewInit(): void {
+        // A credential added elsewhere (Credentials dashboard, another tab) shows up in the
+        // pickers when the user comes back to this cached tab.
+        this.WatchEntities('MJ: Credentials');
+        this.applyQueryParams(this.GetQueryParams());
         this.loadConfiguration();
         this.emitAgentContext();
         this.registerAgentTools();
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const section = params['section'];
+        if (section && this.Sections.some(s => UUIDsEqual(s.ID, section)) && section !== this.ActiveSection) {
+            this.SelectSection(section);
+        }
+        const scope = params['scope'];
+        if (scope && scope !== this.ActiveScopeID) {
+            this.SelectScope(scope);
+        }
+        const scopeTab = params['scopeTab'] as typeof this.ActiveScopeTab | undefined;
+        if (scopeTab && scopeTab !== this.ActiveScopeTab) {
+            this.SelectScopeTab(scopeTab);
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const section = params['section'];
+        if (section && this.Sections.some(s => UUIDsEqual(s.ID, section))) {
+            this.ActiveSection = section;
+        }
+        if (params['scope']) {
+            this.ActiveScopeID = params['scope'];
+        }
+        const scopeTab = params['scopeTab'] as typeof this.ActiveScopeTab | undefined;
+        if (scopeTab && ['definition', 'providers', 'indexes', 'entities', 'storage', 'permissions'].includes(scopeTab)) {
+            this.ActiveScopeTab = scopeTab;
+        }
     }
 
     // ================================================================
@@ -526,6 +568,10 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
     public SelectSection(sectionId: string): void {
         this.ActiveSection = sectionId;
+        this.UpdateQueryParams({
+            section: sectionId !== 'pipeline' ? sectionId : null,
+            scope: sectionId === 'search-scopes' ? (this.ActiveScopeID ?? null) : null,
+        });
         if (sectionId === 'search-scopes' && this.SearchScopes.length === 0) {
             void this.LoadSearchScopes();
         }
@@ -574,7 +620,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
     /** Fetch the raw SearchExecutionLog rows. Returns null on RunView failure (already logged). */
     private async fetchSearchExecutionRows(): Promise<AnalyticsRow[] | null> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const result = await rv.RunView<AnalyticsRow>({
             EntityName: 'MJ: Search Execution Logs',
             Fields: ['ID', 'SearchScopeID', 'Status', 'ResultCount', 'TotalDurationMs', 'RerankerName', 'RerankerCostCents', 'FailureReason'],
@@ -613,23 +659,23 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
      * so the unscoped audit-only path still gets human-readable labels.
      */
     private async computeAnalyticsTopScopes(rows: AnalyticsRow[]): Promise<void> {
-        const byScope = new Map<string, { Count: number; LatencySum: number; ScopeID: string }>();
+        const byScope = new UUIDMap<{ Count: number; LatencySum: number; ScopeID: string }>();
         for (const r of rows) {
             const id = r.SearchScopeID ?? '__unscoped__';
-            const cur = byScope.get(id) ?? { Count: 0, LatencySum: 0, ScopeID: id };
+            const cur = byScope.Get(id) ?? { Count: 0, LatencySum: 0, ScopeID: id };
             cur.Count++;
             cur.LatencySum += r.TotalDurationMs ?? 0;
-            byScope.set(id, cur);
+            byScope.Set(id, cur);
         }
-        const scopeNameMap = new Map(this.SearchScopes.map(s => [s.ID, s.Name]));
-        if (this.SearchScopes.length === 0 && byScope.size > 0) {
+        const scopeNameMap = new UUIDMap(this.SearchScopes.map(s => [s.ID, s.Name] as const));
+        if (this.SearchScopes.length === 0 && byScope.Size > 0) {
             await this.LoadSearchScopes();
-            this.SearchScopes.forEach(s => scopeNameMap.set(s.ID, s.Name));
+            this.SearchScopes.forEach(s => scopeNameMap.Set(s.ID, s.Name));
         }
-        this.AnalyticsTopScopes = Array.from(byScope.values())
+        this.AnalyticsTopScopes = Array.from(byScope.Values())
             .map(g => ({
                 ScopeID: g.ScopeID,
-                Name: scopeNameMap.get(g.ScopeID) ?? (g.ScopeID === '__unscoped__' ? '— unscoped —' : `(${g.ScopeID.slice(0, 8)}…)`),
+                Name: scopeNameMap.Get(g.ScopeID) ?? (g.ScopeID === '__unscoped__' ? '— unscoped —' : `(${g.ScopeID.slice(0, 8)}…)`),
                 Count: g.Count,
                 AvgLatencyMs: Math.round(g.LatencySum / g.Count),
             }))
@@ -746,7 +792,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         users: Array<{ ID: string; Name: string; Email: string }>;
         roles: Array<{ ID: string; Name: string }>;
     } | null> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const result = await rv.RunViews([
             { EntityName: 'MJ: Search Scope Permissions', Fields: ['ID', 'SearchScopeID', 'UserID', 'RoleID', 'PermissionLevel'], OrderBy: '__mj_CreatedAt DESC', MaxRows: 5000, ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Search Scopes', Fields: ['ID', 'Name'], ResultType: 'simple', BypassCache: true },
@@ -780,22 +826,22 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         users: Array<{ ID: string; Name: string; Email: string }>;
         roles: Array<{ ID: string; Name: string }>;
     }): typeof this.PermissionsRows {
-        const scopeName = new Map(data.scopes.map(s => [s.ID, s.Name]));
-        const userByID = new Map(data.users.map(u => [u.ID, u]));
-        const roleName = new Map(data.roles.map(r => [r.ID, r.Name]));
+        const scopeName = new UUIDMap(data.scopes.map(s => [s.ID, s.Name] as const));
+        const userByID = IndexByUUID(data.users);
+        const roleName = new UUIDMap(data.roles.map(r => [r.ID, r.Name] as const));
         return data.perms
-            .filter(p => scopeName.has(p.SearchScopeID))
+            .filter(p => scopeName.Has(p.SearchScopeID))
             .map(p => {
-                const u = p.UserID ? userByID.get(p.UserID) : null;
+                const u = p.UserID ? userByID.Get(p.UserID) : null;
                 return {
                     ID: p.ID,
                     SearchScopeID: p.SearchScopeID,
-                    SearchScopeName: scopeName.get(p.SearchScopeID) ?? '(unknown)',
+                    SearchScopeName: scopeName.Get(p.SearchScopeID) ?? '(unknown)',
                     UserID: p.UserID,
                     UserName: u?.Name ?? null,
                     UserEmail: u?.Email ?? null,
                     RoleID: p.RoleID,
-                    RoleName: p.RoleID ? (roleName.get(p.RoleID) ?? '(unknown)') : null,
+                    RoleName: p.RoleID ? (roleName.Get(p.RoleID) ?? '(unknown)') : null,
                     PermissionLevel: p.PermissionLevel,
                 };
             });
@@ -807,7 +853,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         this.IsLoadingScopes = true;
         this.cdr.detectChanges();
         try {
-            const rv = new RunView();
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const result = await rv.RunView<MJSearchScopeEntity>({
                 EntityName: 'MJ: Search Scopes',
                 OrderBy: 'IsGlobal DESC, IsDefault DESC, Name ASC',
@@ -838,12 +884,14 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     public SelectScope(scopeID: string): void {
         this.ActiveScopeID = scopeID;
         this.ActiveScopeTab = 'definition';
+        this.UpdateQueryParams({ section: this.ActiveSection !== 'pipeline' ? this.ActiveSection : null, scope: scopeID || null, scopeTab: null });
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
 
     public SelectScopeTab(tab: 'definition' | 'providers' | 'indexes' | 'entities' | 'storage' | 'permissions'): void {
         this.ActiveScopeTab = tab;
+        this.UpdateQueryParams({ scopeTab: tab !== 'definition' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
@@ -1160,17 +1208,26 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
             this.loadVectorDBProvidersFromEngine(AIEngineBase.Instance.VectorDatabases);
             this.loadVectorIndexesFromEngine(AIEngineBase.Instance.VectorIndexes);
-            this.loadEntityDocumentsAndThresholds(engine.GetActiveEntityDocuments());
+            this.loadEntityDocumentsAndThresholds(engine.GetVectorBackedEntityDocuments());
 
-            // AI Models and Credentials come from different domains — fetch via RunView
+            // AI Models, Credentials, and Redaction Modes come from different domains — fetch in one batched RunViews call
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [modelsResult, credentialsResult] = await rv.RunViews([
+            const [modelsResult, credentialsResult, redactionModesResult] = await rv.RunViews([
                 { EntityName: 'MJ: AI Models', ResultType: 'simple' },
-                { EntityName: 'MJ: Credentials', ExtraFilter: 'IsActive = 1', Fields: ['ID', 'Name'], ResultType: 'simple' }
+                KnowledgeConfigResourceComponent.credentialsView,
+                {
+                    EntityName: 'MJ: Redaction Modes',
+                    Fields: ['ID', 'Name', 'Description', 'DriverClass', 'IsReversible', 'IconClass', 'DisplayOrder', 'Status'],
+                    ExtraFilter: "Status = 'Active'",
+                    OrderBy: 'DisplayOrder ASC, Name ASC',
+                    ResultType: 'simple'
+                }
             ]);
             this.loadEmbeddingModels(modelsResult.Success ? modelsResult.Results : []);
-            this.AvailableCredentials = (credentialsResult.Success ? credentialsResult.Results : [])
-                .map((c: Record<string, unknown>) => ({ ID: String(c['ID']), Name: String(c['Name']) }));
+            this.AvailableCredentials = KnowledgeConfigResourceComponent.toCredentialOptions(credentialsResult);
+            this.RedactionModes = redactionModesResult.Success
+                ? (redactionModesResult.Results as RedactionModeRecord[])
+                : [];
         } catch (error) {
             console.error('[KnowledgeConfig] Error loading configuration:', error);
         } finally {
@@ -1180,6 +1237,43 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
         // Load FTS entities in background (doesn't block main config)
         this.loadFTSEntities();
+    }
+
+    /** The active credentials the provider pickers offer. */
+    private static readonly credentialsView: RunViewParams = {
+        EntityName: 'MJ: Credentials', ExtraFilter: 'IsActive = 1', Fields: ['ID', 'Name'], ResultType: 'simple'
+    };
+
+    private static toCredentialOptions(result: RunViewResult<Record<string, unknown>>): { ID: string; Name: string }[] {
+        return (result.Success ? result.Results : []).map(c => ({ ID: String(c['ID']), Name: String(c['Name']) }));
+    }
+
+    /**
+     * A credential was saved or deleted while this tab was cached: reload the credential list the
+     * provider pickers read, and the names shown against each provider.
+     */
+    protected override async OnStaleOnReattach(): Promise<void> {
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const result = await rv.RunView<Record<string, unknown>>(KnowledgeConfigResourceComponent.credentialsView);
+            if (!result.Success) {
+                return;
+            }
+            this.AvailableCredentials = KnowledgeConfigResourceComponent.toCredentialOptions(result);
+            // A renamed credential shows its new name; a provider whose credential is no longer
+            // offered keeps the name it was loaded with.
+            const credentialNames = new UUIDMap(this.AvailableCredentials.map(c => [c.ID, c.Name] as const));
+            for (const provider of this.VectorDBProviders) {
+                const name = provider.CredentialID ? credentialNames.Get(provider.CredentialID) : undefined;
+                if (name !== undefined) {
+                    provider.CredentialName = name;
+                }
+            }
+        } catch (error) {
+            console.error('[KnowledgeConfig] Error reloading credentials:', error);
+        } finally {
+            this.RefreshView();
+        }
     }
 
     private async loadFTSEntities(): Promise<void> {

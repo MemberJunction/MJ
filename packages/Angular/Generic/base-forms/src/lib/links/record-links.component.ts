@@ -20,9 +20,13 @@ import {
     RunView,
     RunViewParams
 } from '@memberjunction/core';
+import { MJLruCache } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { FormNavigationEvent } from '../types/navigation-events';
-import { type RecordPreviewAnchorRect } from '../preview-popover/record-preview-popover.component';
+import {
+    type RecordPreviewAnchorRect,
+    type RecordPreviewUpdatedEvent
+} from '../preview-popover/record-preview-popover.component';
 
 /**
  * System telemetry/audit entities that should never appear in the business-facing Links panel.
@@ -92,6 +96,12 @@ export interface RecordLinkItem {
     Direction: 'outgoing' | 'incoming';
     /** Human-readable direction label ("On This Record" or "Linked To This") */
     DirectionLabel: 'On This Record' | 'Linked To This';
+    /** Field name on this record when Direction === 'outgoing' */
+    SourceFieldName?: string;
+    /** Companion EntityID discriminator field name on this record for outgoing polymorphic links */
+    SourceEntityIDFieldName?: string | null;
+    /** True when this outgoing link field is nullable and editable so the user can unlink it inline */
+    CanUnlink?: boolean;
 }
 
 /**
@@ -131,8 +141,15 @@ export interface RecordLinkCategoryChip {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class MjRecordLinksComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+    private static readonly DEP_CACHE_MAX_ENTRIES = 200;
     private static readonly DEP_CACHE_TTL_MS = 30_000;
-    private static readonly depCache = new Map<string, { LoadedAt: number; Deps: RecordDependency[] }>();
+    /** Bounded: one entry per opened record would otherwise accumulate for the whole session. */
+    private static readonly depCache = new MJLruCache<string, { LoadedAt: number; Deps: RecordDependency[] }>({
+        maxSize: MjRecordLinksComponent.DEP_CACHE_MAX_ENTRIES,
+        ttlMs: MjRecordLinksComponent.DEP_CACHE_TTL_MS
+    });
+    private static providerScopeIds = new WeakMap<object, number>();
+    private static nextProviderScopeId = 1;
 
     private cdr = inject(ChangeDetectorRef);
 
@@ -176,6 +193,9 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
     /** Whether the drawer is open when `Mode === 'drawer'`. */
     @Input() IsOpen = true;
 
+    /** Whether nullable outgoing links can be unlinked directly from the card list. */
+    @Input() AllowQuickUnlink = true;
+
     /** Emitted when the user clicks a linked record card to navigate to it. */
     @Output() Navigate = new EventEmitter<FormNavigationEvent>();
 
@@ -188,8 +208,14 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
     /** Emitted whenever the enriched links summary changes. */
     @Output() LinksSummaryChange = new EventEmitter<RecordLinksSummary>();
 
+    /** Emitted when an outgoing link is unlinked or a target record is updated via Quick Edit. */
+    @Output() RecordLinkModified = new EventEmitter<{ Action: 'unlinked' | 'updated'; Item: RecordLinkItem }>();
+
     /** Loading state */
     public IsLoading = false;
+
+    /** TrackKey of the outgoing link currently being unlinked */
+    public UnlinkingTrackKey: string | null = null;
 
     /** Error message if loading fails */
     public ErrorMessage: string | null = null;
@@ -224,7 +250,7 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
 
     /** Clear the static dependency cache (useful in unit tests). */
     public static ClearDependencyCache(): void {
-        MjRecordLinksComponent.depCache.clear();
+        MjRecordLinksComponent.depCache.Clear();
     }
 
     /**
@@ -359,15 +385,40 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
         };
     }
 
+    private static getProviderScopeId(provider: IMetadataProvider | null | undefined): number {
+        if (!provider || (typeof provider !== 'object' && typeof provider !== 'function')) {
+            return 0;
+        }
+        let scopeId = MjRecordLinksComponent.providerScopeIds.get(provider);
+        if (scopeId === undefined) {
+            scopeId = MjRecordLinksComponent.nextProviderScopeId++;
+            MjRecordLinksComponent.providerScopeIds.set(provider, scopeId);
+        }
+        return scopeId;
+    }
+
+    private static buildDependencyCacheKey(
+        entityName: string,
+        primaryKey: CompositeKey | undefined | null,
+        provider: IMetadataProvider | null | undefined
+    ): string {
+        const providerScope = MjRecordLinksComponent.getProviderScopeId(provider);
+        const pkStr = MjRecordLinksComponent.getPrimaryKeyStringStatic(primaryKey).trim().toLowerCase();
+        return `p${providerScope}::${entityName.trim().toLowerCase()}::${pkStr}`;
+    }
+
     private static async fetchDependenciesWithCache(
         record: BaseEntity,
         provider: IMetadataProvider,
         forceRefresh: boolean
     ): Promise<RecordDependency[]> {
-        const pkStr = MjRecordLinksComponent.getPrimaryKeyStringStatic(record.PrimaryKey);
-        const cacheKey = `${record.EntityInfo.Name}::${pkStr}`;
+        const cacheKey = MjRecordLinksComponent.buildDependencyCacheKey(
+            record.EntityInfo.Name,
+            record.PrimaryKey,
+            provider
+        );
         if (!forceRefresh) {
-            const cached = MjRecordLinksComponent.depCache.get(cacheKey);
+            const cached = MjRecordLinksComponent.depCache.Get(cacheKey);
             if (cached && Date.now() - cached.LoadedAt < MjRecordLinksComponent.DEP_CACHE_TTL_MS) {
                 return cached.Deps;
             }
@@ -376,7 +427,7 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
             IncludeSystemEntities: false
         });
         const safeDeps = deps ?? [];
-        MjRecordLinksComponent.depCache.set(cacheKey, {
+        MjRecordLinksComponent.depCache.Set(cacheKey, {
             LoadedAt: Date.now(),
             Deps: safeDeps
         });
@@ -468,7 +519,7 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
             if (entityWithPerm && (entityWithPerm.CanRead === false || entityWithPerm.IncludeInAPI === false)) {
                 continue;
             }
-            const pkFieldName = field.RelatedEntityFieldName || targetEntity?.FirstPrimaryKey?.Name || 'ID';
+            const pkFieldName = field.RelatedEntityFieldName || targetEntity?.FirstPrimaryKey?.Name || 'ID'; // first-pk-ok: a foreign key targets a single column
             const pk = new CompositeKey([new KeyValuePair(pkFieldName, fkValue)]);
             const dedupeKey = `fk:${relatedEntityName}:${field.Name}:${MjRecordLinksComponent.getPrimaryKeyStringStatic(pk)}`;
             if (seenKeys.has(dedupeKey)) {
@@ -722,6 +773,19 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
         this.cdr.markForCheck();
     }
 
+    /** Handle navigation emitted by `[mjRecordLink]` on a linked record card */
+    public OnItemNavigate(_item: RecordLinkItem, navEvent: FormNavigationEvent): void {
+        this.clearHoverTimers();
+        this.HoveredItem = null;
+        this.Navigate.emit(navEvent);
+    }
+
+    /** Handle inline Quick Edit save emitted by `[mjRecordLink]` on a linked record card */
+    public OnItemQuickEdited(item: RecordLinkItem, _event: RecordPreviewUpdatedEvent): void {
+        this.RecordLinkModified.emit({ Action: 'updated', Item: item });
+        void this.LoadLinks(true);
+    }
+
     /** Handle clicking a linked record card */
     public OnItemClick(item: RecordLinkItem, event?: MouseEvent): void {
         this.clearHoverTimers();
@@ -805,6 +869,81 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
         this.HoveredItem = null;
         this.Navigate.emit(navEvent);
         this.cdr.markForCheck();
+    }
+
+    public OnPreviewRecordUpdated(_event: RecordPreviewUpdatedEvent): void {
+        const currentHovered = this.HoveredItem;
+        if (currentHovered) {
+            this.RecordLinkModified.emit({ Action: 'updated', Item: currentHovered });
+        }
+        void this.LoadLinks(true);
+    }
+
+    /**
+     * Unlinks a nullable outgoing foreign-key or polymorphic-FK field on `this.Record`
+     * and saves the record if it was already saved.
+     */
+    public async OnUnlinkItem(item: RecordLinkItem, event: MouseEvent): Promise<void> {
+        event.preventDefault();
+        event.stopPropagation();
+        const record = this._record;
+        if (
+            !record ||
+            !this.AllowQuickUnlink ||
+            item.Direction !== 'outgoing' ||
+            !item.CanUnlink ||
+            !item.SourceFieldName ||
+            this.UnlinkingTrackKey
+        ) {
+            return;
+        }
+
+        this.clearHoverTimers();
+        if (this.HoveredItem?.TrackKey === item.TrackKey) {
+            this.HoveredItem = null;
+        }
+
+        this.UnlinkingTrackKey = item.TrackKey;
+        this.ErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            record.Set(item.SourceFieldName, null);
+            if (item.SourceEntityIDFieldName) {
+                const entityIdCol = item.SourceEntityIDFieldName;
+                const sharedByAnotherActiveField = (record.EntityInfo?.Fields ?? []).some(f => {
+                    if (f.Name === item.SourceFieldName) return false;
+                    if (f.EntityIDFieldName?.trim() !== entityIdCol) return false;
+                    const val = record.Get(f.Name);
+                    return val != null && String(val).trim() !== '';
+                });
+                const entityIdFieldInfo = record.EntityInfo?.Fields?.find(f => f.Name === entityIdCol);
+                if (!sharedByAnotherActiveField && entityIdFieldInfo?.AllowsNull) {
+                    record.Set(entityIdCol, null);
+                }
+            }
+
+            if (record.IsSaved && typeof record.Save === 'function') {
+                const saved = await record.Save();
+                if (!saved) {
+                    const latestMsg = (record as BaseEntity & { LatestResult?: { Message?: string } }).LatestResult?.Message;
+                    this.ErrorMessage = latestMsg || 'Unable to unlink record.';
+                    this.UnlinkingTrackKey = null;
+                    this.cdr.markForCheck();
+                    return;
+                }
+            }
+
+            this.AllItems = this.AllItems.filter(existing => existing.TrackKey !== item.TrackKey);
+            this.UnlinkingTrackKey = null;
+            this.emitCountAndSummary();
+            this.RecordLinkModified.emit({ Action: 'unlinked', Item: item });
+            this.cdr.markForCheck();
+        } catch (err: unknown) {
+            this.ErrorMessage = err instanceof Error ? err.message : 'Unable to unlink record.';
+            this.UnlinkingTrackKey = null;
+            this.cdr.markForCheck();
+        }
     }
 
     private clearHoverTimers(): void {
@@ -944,6 +1083,11 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
                 const statusLabel = this.resolveStatusLabel(matchedRow, relatedEntity);
                 const formattedDate = this.resolveFormattedDate(matchedRow);
                 const pkConcat = this.getPrimaryKeyString(out.PrimaryKey);
+                const canUnlink = Boolean(
+                    out.FieldInfo.AllowsNull &&
+                    !out.FieldInfo.ReadOnly &&
+                    out.FieldInfo.AllowUpdateAPI !== false
+                );
 
                 enrichedItems.push({
                     TrackKey: `out:${out.EntityName}:${out.FieldInfo.Name}:${pkConcat}:${index++}`,
@@ -958,7 +1102,10 @@ export class MjRecordLinksComponent extends BaseAngularComponent implements OnIn
                     IsSoftLink: out.IsSoftLink,
                     LinkTypeLabel: out.IsSoftLink ? 'Cross-App Link' : 'Direct Relationship',
                     Direction: 'outgoing',
-                    DirectionLabel: 'On This Record'
+                    DirectionLabel: 'On This Record',
+                    SourceFieldName: out.FieldInfo.Name,
+                    SourceEntityIDFieldName: out.FieldInfo.EntityIDFieldName?.trim() || null,
+                    CanUnlink: canUnlink
                 });
             }
 

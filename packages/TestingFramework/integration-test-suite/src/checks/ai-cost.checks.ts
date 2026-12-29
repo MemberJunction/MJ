@@ -14,7 +14,7 @@
  * pinned without an LLM call or a prompt-run fixture.
  *
  * ANTI-VACUITY: cost data is optional per deployment, so every data-dependent check counts its
- * subject rows and SKIPS-AS-PASS LOUDLY when there are none — while the always-runnable legs
+ * subject rows and records a SKIP when there are none — while the always-runnable legs
  * (driver-class resolution, pure math, stranger-id → null) assert unconditionally. The parity
  * check (AC4) reimplements `GetActiveModelCost`'s selection independently so it is a genuine
  * cross-check, not a restatement.
@@ -29,7 +29,7 @@ import {
     PerMillionTokensPriceUnitType,
     PerThousandTokensPriceUnitType
 } from '@memberjunction/ai-engine-base';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -50,7 +50,7 @@ const KNOWN_DRIVER_DIVISORS: Readonly<Record<string, number>> = {
     PerImage: 1
 };
 
-/** Loud, uniform skip-as-pass note. */
+/** Loud note for a partly-skipped check that still passes on the legs it did assert (AC4, AC12). */
 function skipNote(checkId: string, reason: string): void {
     console.warn(`  ⚠ ai-cost.${checkId} SKIPPED — ${reason}`);
 }
@@ -122,6 +122,35 @@ function resolvePriceCalculator(driverClass: string): BasePriceUnitType | null {
 /** Epoch millis of a nullable Date-ish field (0 when null, matching GetActiveModelCost). */
 function startMillis(value: Date | null): number {
     return value ? new Date(value).getTime() : 0;
+}
+
+/** Completed prompt runs in a window, as AC11 counts them. */
+interface PromptRunTotals {
+    Count: number;
+    Cost: number;
+}
+
+/** How often AC11 reads both sides before it gives up on finding a moment without a new prompt run. */
+const PARITY_ATTEMPTS = 5;
+
+/** The count and own cost of the prompt runs that match `filter`, read from the database. */
+async function readPromptRunTotals(ctx: IntegrationCheckContext, filter: string): Promise<PromptRunTotals> {
+    const res = await new RunView().RunView({
+        EntityName: 'MJ: AI Prompt Runs',
+        ExtraFilter: filter,
+        Aggregates: [
+            { expression: 'SUM(Cost)', alias: 'TotalCost' },
+            { expression: 'COUNT(*)', alias: 'TotalCount' }
+        ],
+        ResultType: 'count_only',
+        MaxRows: 1,
+        BypassCache: true
+    }, ctx.User);
+    Assert(res.Success, `AIPromptRun base view query failed: ${res.ErrorMessage}`);
+    return {
+        Count: aggregateValue(res.AggregateResults, 'TotalCount'),
+        Cost: aggregateValue(res.AggregateResults, 'TotalCost')
+    };
 }
 
 export const AiCostChecks: NamedCheck[] = [
@@ -262,8 +291,7 @@ export const AiCostChecks: NamedCheck[] = [
             const engine = await configuredAIEngine(ctx);
             const costs = engine.ModelCosts;
             if (costs.length === 0) {
-                skipNote('AC3', 'no MJ: AI Model Costs rows in this deployment — cost coherence is unexercised');
-                return;
+                SkipCheck('no MJ: AI Model Costs rows in this deployment — cost coherence is unexercised');
             }
             const problems: string[] = [];
             for (const cost of costs) {
@@ -355,8 +383,7 @@ export const AiCostChecks: NamedCheck[] = [
             const engine = await configuredAIEngine(ctx);
             const costs = engine.ModelCosts;
             if (costs.length === 0) {
-                skipNote('AC5', 'no cost rows — orphan/coverage audit is unexercised');
-                return;
+                SkipCheck('no cost rows — orphan/coverage audit is unexercised');
             }
             const pairings = new Set(engine.ModelVendors.map(mv => `${mv.ModelID.toLowerCase()}|${mv.VendorID.toLowerCase()}`));
             const now = Date.now();
@@ -427,8 +454,7 @@ export const AiCostChecks: NamedCheck[] = [
             Assert(result.Success, `prompt-run cost query failed: ${result.ErrorMessage}`);
             const rows = result.Results;
             if (rows.length === 0) {
-                skipNote('AC6', 'no costed MJ: AI Prompt Runs rows exist — historical cost fidelity is unexercised');
-                return;
+                SkipCheck('no costed MJ: AI Prompt Runs rows exist — historical cost fidelity is unexercised');
             }
             const problems: string[] = [];
             let missingCurrency = 0;
@@ -493,7 +519,7 @@ export const AiCostChecks: NamedCheck[] = [
                 // correctly uncosted — ShouldCalculateCost declines it — so it must not be counted.
                 ExtraFilter:
                     'CompletedAt IS NOT NULL AND Cost IS NULL AND (' +
-                    'ISNULL(TokensUsed, 0) > 0 OR ISNULL(InputUnitsUsed, 0) > 0 OR ISNULL(OutputUnitsUsed, 0) > 0)',
+                    'COALESCE(TokensUsed, 0) > 0 OR COALESCE(InputUnitsUsed, 0) > 0 OR COALESCE(OutputUnitsUsed, 0) > 0)',
                 Fields: ['ID', 'ModelID', 'VendorID', 'UsageTypeID', 'TokensUsed', 'InputUnitsUsed', 'OutputUnitsUsed'],
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 500,
@@ -581,8 +607,7 @@ export const AiCostChecks: NamedCheck[] = [
             Assert(probe.Success, `prompt-run completed probe failed: ${probe.ErrorMessage}`);
             const totalCompleted = aggregateValue(probe.AggregateResults, 'TotalCompleted');
             if (totalCompleted === 0) {
-                skipNote('AC8', 'no completed MJ: AI Prompt Runs rows exist — precision and basis invariants are unexercised');
-                return;
+                SkipCheck('no completed MJ: AI Prompt Runs rows exist — precision and basis invariants are unexercised');
             }
 
             // (b) Report unpriced ratio as coverage (log line, no assert — coverage is reported, not gated, in PR1).
@@ -640,37 +665,31 @@ export const AiCostChecks: NamedCheck[] = [
         Id: 'ai-cost.AC11',
         Name: 'AC11: prompt-run base own-cost equals the AIUsageHourly aggregate cost over the same window',
         Fn: async (ctx): Promise<void> => {
-            const rv = new RunView();
             const rq = new RunQuery();
             // Midnight-aligned bounds: AIUsageHourly returns whole hours overlapping [start, end), which for
             // aligned bounds is exactly [start, end) — so both sides select the same prompt runs.
             const start = '2020-01-01T00:00:00.000Z';
             const end = '2030-01-01T00:00:00.000Z';
+            // The query's own basis: completed runs by RunAt, parallel parents excluded (they carry no own cost by design).
+            const filter = `RunAt >= '${start}' AND RunAt < '${end}' AND CompletedAt IS NOT NULL AND (RunType <> 'ParallelParent' OR RunType IS NULL)`;
+            const readHourly = () => rq.RunQuery({ QueryName: 'AIUsageHourly', CategoryPath: '/MJ/AI/', Parameters: { start, end } }, ctx.User);
 
-            // (a) Own-cost side: RunView on MJ: AI Prompt Runs with Aggregates, on the query's own basis —
-            // completed runs by RunAt, parallel parents excluded (they carry no own cost by design).
-            const baseRes = await rv.RunView({
-                EntityName: 'MJ: AI Prompt Runs',
-                ExtraFilter: `RunAt >= '${start}' AND RunAt < '${end}' AND CompletedAt IS NOT NULL AND (RunType <> 'ParallelParent' OR RunType IS NULL)`,
-                Aggregates: [
-                    { expression: 'SUM(Cost)', alias: 'TotalCost' },
-                    { expression: 'COUNT(*)', alias: 'TotalCount' }
-                ],
-                ResultType: 'count_only',
-                MaxRows: 1
-            }, ctx.User);
-            Assert(baseRes.Success, `AIPromptRun base view query failed: ${baseRes.ErrorMessage}`);
-
-            const baseCount = aggregateValue(baseRes.AggregateResults, 'TotalCount');
-            const baseCost = aggregateValue(baseRes.AggregateResults, 'TotalCost');
-
-            // (b) Aggregate side: saved query AIUsageHourly over the same window
-            const hourlyRes = await rq.RunQuery({
-                QueryName: 'AIUsageHourly',
-                CategoryPath: '/MJ/AI/',
-                Parameters: { start, end }
-            }, ctx.User);
+            // The server can complete a prompt run between the two reads. Read the base totals on both sides of
+            // the query, and compare only when they agree. A real mismatch still fails on the first such read.
+            let base = await readPromptRunTotals(ctx, filter);
+            let hourlyRes = await readHourly();
+            let after = await readPromptRunTotals(ctx, filter);
+            for (let attempt = 1; attempt < PARITY_ATTEMPTS && (after.Count !== base.Count || after.Cost !== base.Cost); attempt++) {
+                base = after;
+                hourlyRes = await readHourly();
+                after = await readPromptRunTotals(ctx, filter);
+            }
             Assert(hourlyRes.Success, `AIUsageHourly query failed: ${hourlyRes.ErrorMessage}`);
+            Assert(
+                after.Count === base.Count && after.Cost === base.Cost,
+                `Prompt runs kept completing during all ${PARITY_ATTEMPTS} reads (${base.Count} → ${after.Count}), so the two sides can't be compared`
+            );
+            const { Count: baseCount, Cost: baseCost } = base;
 
             const hourlyRows = hourlyRes.Results ?? [];
             const hourlyTotal = hourlyRows.reduce(
@@ -683,8 +702,7 @@ export const AiCostChecks: NamedCheck[] = [
             const hourlyRuns = hourlyRows.reduce((sum: number, r: Record<string, unknown>) => sum + Number(r.Runs ?? 0), 0);
 
             if (baseCount === 0 && hourlyRuns === 0) {
-                skipNote('AC11', 'no completed prompt runs in test window — fact view / hourly parity is unexercised');
-                return;
+                SkipCheck('no completed prompt runs in test window — fact view / hourly parity is unexercised');
             }
 
             AssertEqual(hourlyRuns, baseCount, `AIUsageHourly Runs (${hourlyRuns}) must equal the completed non-parent prompt runs in the window (${baseCount})`);

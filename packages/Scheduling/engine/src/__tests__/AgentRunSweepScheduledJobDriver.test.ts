@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    RequiresSubclass: () => () => undefined,
 }));
 
 // DatabaseProviderBase is defined INSIDE the factory (vi.mock is hoisted). Tests import the same

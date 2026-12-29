@@ -333,6 +333,43 @@ describe('IdentityVerificationModel — entering the code', () => {
     expect(m.View.Status).toBe('verified');
     expect(m.View.Problem).toBe('');
   });
+
+  it('EnterCode receiving an SMS-verified result sets masked destination without confirming or falling back to typed email', async () => {
+    const service = new FakeService();
+    service.CodeAnswers = [
+      {
+        Success: true,
+        VerificationState: 'verified',
+        Channel: 'sms',
+        VerifiedPhoneLast4: '7890',
+        VerifiedAt: '2030-01-01T00:05:00Z',
+      },
+    ];
+    const { m } = await codeSent(service);
+    const res = await m.EnterCode({ code: '123456' });
+    expect(res.Success).toBe(true);
+    expect(m.View.Status).toBe('verified');
+    expect(m.View.VerifiedChannel).toBe('sms');
+    expect(m.View.Destination).toBe('***7890');
+  });
+
+  it('EnterCode receiving a verified email result with empty VerifiedEmail does not fabricate a confirmed address', async () => {
+    const service = new FakeService();
+    service.CodeAnswers = [
+      {
+        Success: true,
+        VerificationState: 'verified',
+        VerifiedEmail: '',
+        VerifiedAt: '2030-01-01T00:00:00Z',
+      },
+    ];
+    const { m } = await codeSent(service);
+    const res = await m.EnterCode({ code: '123456' });
+    expect(res.Success).toBe(true);
+    expect(m.View.Status).toBe('verified');
+    expect(m.View.VerifiedChannel).toBe('email');
+    expect(m.View.Destination).toBe('');
+  });
 });
 
 describe('IdentityVerificationModel — the server decides', () => {
@@ -343,6 +380,27 @@ describe('IdentityVerificationModel — the server decides', () => {
     expect(m.View).toMatchObject({ Status: 'verified', Destination: 'ada@corp.example' });
     expect(m.View.Email.Value).toBe('ada@corp.example');
     expect(m.View.Name.Value).toBe('Ada L.');
+  });
+
+  it('MarkVerified (SMS) sets masked destination and does not mark Email confirmed', () => {
+    const { m } = model();
+    m.Fill({ field: 'email', value: 'typed@example.com' }, 'agent');
+    expect(m.View.Email.Confirmed).toBe(false);
+    expect(
+      m.MarkVerified(
+        verifiedPayload({
+          VerifiedEmail: '',
+          VerifiedName: 'Pat Caller',
+          Channel: 'sms',
+          VerifiedPhoneLast4: '4567',
+        }),
+      ),
+    ).toBe(true);
+    expect(m.View.Status).toBe('verified');
+    expect(m.View.VerifiedChannel).toBe('sms');
+    expect(m.View.Destination).toBe('***4567');
+    expect(m.View.Email.Confirmed).toBe(false);
+    expect(m.View.Email.Value).toBe('typed@example.com');
   });
 
   it('keeps what the person entered when a recovered event carries no name', () => {

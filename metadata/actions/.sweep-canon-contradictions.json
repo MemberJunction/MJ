@@ -1,0 +1,151 @@
+[
+  {
+    "fields": {
+      "Name": "Sweep Canon Contradictions",
+      "Description": "Runs the vector-neighbor Canon contradiction sweep (Wave 5 Slice 5.6 / D37 / D63 / Findings 586, 602-605, 612-613, 1212, 1217) across one named active Canon graph or all active Canon graphs the caller has Use permission on. Enforces per-graph (canon.contradictionSweep.maxCostUSD) and run-level (canon.contradictionSweep.maxTotalCostUSD / MaxTotalCostUSD) spend caps, effective date overlap, content-fingerprint rejected-edge freshness, and persists an MJ: Audit Logs run record per graph.",
+      "DriverClass": "Sweep Canon Contradictions",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-code-compare",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to sweep. When omitted, sweeps all active Canon graphs the caller has Use permission on.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A78DFCDE-E422-4306-8632-F7AB2F69DE42"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.520Z",
+            "checksum": "0b0f568e9edef9937fa895f2d5f92897c65512f4847dc143acc07ffb0f133f6e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name for the contradiction judge prompt (defaults to 'Canon Extraction Strong' per D57/Finding 613).",
+            "IsRequired": false,
+            "DefaultValue": "Canon Extraction Strong"
+          },
+          "primaryKey": {
+            "ID": "B9B1311E-A681-4A7F-B54C-AFB33286AA41"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.530Z",
+            "checksum": "aa5454066a7c7be382621feac7eb5deb8ad440600dbde37668f7338f535b4b7c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxTotalCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional run-level maximum USD spend ceiling across all graphs swept in this invocation (defaults to Knowledge Hub setting canon.contradictionSweep.maxTotalCostUSD, 10.00).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5F8C2A19-3D4E-4B71-9E62-8A1C4D7F2B05"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.542Z",
+            "checksum": "22e6afc1a90519e5d06de9521f8aa6086c7990759d8afb3b88035b81dd65db5b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsSweptCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active graphs swept during this invocation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9D1BD9F0-DD71-49C6-91DB-754F5905E51E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.555Z",
+            "checksum": "632c31bc0be18e9aefc1dfbce1619324c6c51aeac8a94b98ad7905c5de56cff0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CandidatePairsJudged",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total candidate concept pairs judged across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6B62D094-F11F-4A57-9D39-AA81718CE500"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.575Z",
+            "checksum": "1fbbe9b9c4ed6abbe84fe29bf74a921b02568266f48e4026cb050ac5f74cb8c6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContradictionsFound",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total proposed Contradicts edges and human review requests raised across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C82DC41-7414-44E8-BCA5-EE953974A7E3"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.591Z",
+            "checksum": "663c63df469c2fdc77691e992996ab26fa32c143b190f254cf955892c62ecf8d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD judge spend across all swept graphs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CEA15A74-6D21-4525-BAC6-B89453B92AF7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:53.600Z",
+            "checksum": "080a736e6317014e3d0c98c710a4621bb5fd47bd551ab1b348848419d0dc5f0c"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E0B009B7-42D4-4C1D-8D1A-CC293F0FEFF6"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:53.509Z",
+      "checksum": "87fb4758d16790e4c9b90c343f4177b7cebff3470d28290a0644451c8473f705"
+    }
+  }
+]

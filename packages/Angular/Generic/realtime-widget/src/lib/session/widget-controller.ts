@@ -14,14 +14,15 @@
  */
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
-import { IsIdentityVerifiedEventPayload, type RealtimeChannelDescriptor } from '@memberjunction/ai-core-plus';
+import { IsIdentityVerifiedEventPayload, type RealtimeChannelDescriptor, type RealtimeHostNarrowing } from '@memberjunction/ai-core-plus';
 import {
   DescribeCallEnd,
   type BaseRealtimeChannelClient,
   type RealtimeConnectionState,
   type RealtimeContextActionResult,
   type RealtimeHostChannelDeclaration,
-  type RealtimeSessionRuntime
+  type RealtimeSessionRuntime,
+  type SessionEndReason
 } from '@memberjunction/realtime-runtime';
 import { ResolveAuthMode } from '../config';
 import type {
@@ -45,7 +46,7 @@ export type WidgetChannelClass = new () => BaseRealtimeChannelClient;
 /** The slice of the guest-session client the controller uses (the real one is `WidgetKeyClient`). */
 export interface WidgetGuestSessionSource {
   Mint(): Promise<WidgetGuestSession>;
-  Refresh(): Promise<WidgetGuestSession>;
+  Refresh(currentToken: string): Promise<WidgetGuestSession>;
 }
 
 export interface WidgetControllerDeps {
@@ -81,7 +82,8 @@ export const BUILT_IN_CHANNEL_KEYS: Readonly<Record<string, string>> = {
   Media: 'RealtimeMediaChannel',
   InteractiveComponent: 'RealtimeInteractiveComponentChannel',
   RemoteBrowser: 'RealtimeRemoteBrowserChannel',
-  ClientContext: 'ClientContextChannel'
+  ClientContext: 'ClientContextChannel',
+  Cards: 'CardsChannel'
 };
 
 /** Phases a connection state may move the widget FROM into `connecting` (never regressing below live). */
@@ -90,8 +92,15 @@ const PRE_LIVE_PHASES: ReadonlySet<WidgetPhase> = new Set<WidgetPhase>(['booting
 /** Phases a connection state must never move the widget OUT of: ended/failed stays ended/failed. */
 const TERMINAL_PHASES: ReadonlySet<WidgetPhase> = new Set<WidgetPhase>(['ended', 'error']);
 
-/** `setTimeout` takes a 32-bit delay; a deadline further out than this is re-armed in hops. */
-const MAX_TIMER_MS = 2_147_000_000;
+/**
+ * How the widget names a call's end when the widget did not end it itself. Keyed by every runtime reason so a new one
+ * fails to compile here instead of silently reading as `'remote'`.
+ */
+const RUNTIME_END_TO_WIDGET_END: Readonly<Record<SessionEndReason, WidgetEndReason>> = {
+  explicit: 'remote',
+  error: 'error',
+  deadline: 'deadline',
+};
 
 export const CONNECTION_LOST_MESSAGE = 'The connection was interrupted. Please try again.';
 
@@ -152,7 +161,6 @@ export class WidgetController {
   private guest: WidgetGuestSession | null = null;
   private guestSource: WidgetGuestSessionSource | null = null;
   private disposed = false;
-  private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by every start/end/dispose; a launch that finds it changed has been abandoned. */
   private launchGeneration = 0;
   private endReason: WidgetEndReason | null = null;
@@ -185,6 +193,10 @@ export class WidgetController {
     this.config = initialConfig;
     this.now = deps.now ?? (() => Date.now());
     this.perception = new PerceptionBridge(deps.runtime, (event) => this.emit(event));
+    // The widget closes the session on pagehide itself (deps.pageClose, which also records the 'page-close'
+    // end reason and covers an SPA removal); a second, concurrent close from the runtime would make the
+    // server run its close work twice.
+    deps.runtime.ClosesSessionOnPageHide = false;
     this.applyPageSettings();
     this.wireRuntimeStreams();
   }
@@ -314,6 +326,11 @@ export class WidgetController {
     this.endReason ??= 'user';
   }
 
+  /** Forwards a semantic overlay event (e.g. card link / action) onto the widget's outbound DOM event stream. */
+  public EmitOverlayEvent(event: WidgetOutboundEvent): void {
+    this.emit(event);
+  }
+
   /** `pagehide`. Returns whether a close was sent. */
   public OnPageHide(persisted: boolean): boolean {
     if (!persisted && this.deps.pageClose.IsArmed) {
@@ -329,7 +346,6 @@ export class WidgetController {
     }
     this.disposed = true;
     this.launchGeneration++;
-    this.clearDeadlineTimer();
     if (this.deps.pageClose.IsArmed) {
       this.deps.pageClose.OnHostTeardown();
     }
@@ -416,8 +432,6 @@ export class WidgetController {
     this.ownsRuntimeCall = false;
     this.sawOwnState = false;
     this.guest = null;
-    this.clearDeadlineTimer();
-    this.deps.runtime.SetSessionDeadline(null);
   }
 
   private isAbandoned(generation: number): boolean {
@@ -441,7 +455,7 @@ export class WidgetController {
 
   /** `host` and a bare `launcher`: the page (or the launcher) owns the principal; there is nothing to hold. */
   private prepareWithoutCredential(mode: WidgetAuthMode): PreparedSession {
-    const agentId = this.config.agentId ?? '';
+    const agentId = this.config.agentId ?? this.config.agentIds?.[0] ?? '';
     if (mode === 'host' && agentId.length === 0) {
       throw new LaunchFailure('No agent was specified. Set the agent-id attribute.', 'no-agent');
     }
@@ -474,9 +488,9 @@ export class WidgetController {
     return { agentId: guest.pinnedAgentId, applicationId: guest.applicationId, deadline, guestChannels: guest.enabledChannels };
   }
 
-  private async mintGuest(source: WidgetGuestSessionSource, op: 'Mint' | 'Refresh'): Promise<WidgetGuestSession> {
+  private async mintGuest(source: WidgetGuestSessionSource, op: 'Mint' | 'Refresh', currentToken?: string): Promise<WidgetGuestSession> {
     try {
-      return await source[op]();
+      return op === 'Refresh' ? await source.Refresh(currentToken ?? '') : await source.Mint();
     } catch (error) {
       if (error instanceof WidgetKeyError) {
         throw new LaunchFailure(error.message, 'auth-failed');
@@ -487,10 +501,10 @@ export class WidgetController {
 
   /** The provider's way to renew a guest token: ask the server's refresh path and hand back the new one. */
   private async renewGuestToken(): Promise<string> {
-    if (this.guestSource === null) {
+    if (this.guestSource === null || this.guest === null) {
       throw new Error(SESSION_EXPIRED_MESSAGE);
     }
-    const next = await this.mintGuest(this.guestSource, 'Refresh');
+    const next = await this.mintGuest(this.guestSource, 'Refresh', this.guest.token);
     this.guest = next;
     return next.token;
   }
@@ -498,7 +512,7 @@ export class WidgetController {
   /** `invite-token`, `token` and a launcher that also carries a credential. */
   private async prepareWithCredential(mode: WidgetAuthMode): Promise<PreparedSession> {
     const config = this.config;
-    const agentId = config.agentId ?? '';
+    const agentId = config.agentId ?? config.agentIds?.[0] ?? '';
     if (agentId.length === 0 && mode !== 'launcher') {
       throw new LaunchFailure('No agent was specified. Set the agent-id attribute.', 'no-agent');
     }
@@ -529,9 +543,6 @@ export class WidgetController {
     if (this.config.launcher) {
       runtime.Launcher = this.config.launcher;
     }
-    if (prepared.deadline) {
-      runtime.SetSessionDeadline(prepared.deadline);
-    }
     if (this.deps.loadChannelClasses) {
       runtime.ChannelClassLoader = this.deps.loadChannelClasses;
     }
@@ -544,13 +555,14 @@ export class WidgetController {
     // that one IS ours.
     this.started = true;
     this.ownsRuntimeCall = true;
+    const hostNarrowing = this.buildHostNarrowing();
     try {
       await runtime.StartRealtimeSession(
         prepared.agentId,
         this.config.conversationId,
         lastSessionId,
         this.config.agentName,
-        null,
+        this.config.preferredModelId,
         null,
         null,
         null,
@@ -558,7 +570,15 @@ export class WidgetController {
         null,
         prepared.applicationId,
         null,
-        { HostChannels: this.buildHostChannels(prepared.guestChannels) }
+        // The deadline travels with the start: the runtime arms it only once the call slot is ours, so a start refused
+        // on a busy shared runtime never leaves it to end another call, and the runtime clears it when this call ends.
+        {
+          HostChannels: this.buildHostChannels(prepared.guestChannels),
+          SessionDeadline: prepared.deadline,
+          ...(hostNarrowing ? { HostNarrowing: hostNarrowing } : {}),
+          ...(this.config.outputMode ? { OutputMode: this.config.outputMode } : {}),
+          ...(this.config.externalAudioTap ? { ExternalAudioTap: this.config.externalAudioTap } : {})
+        }
       );
     } catch (error) {
       throw new LaunchFailure(DescribeStartError(error instanceof Error ? error : null), this.config.launcher ? 'launcher-failed' : 'start-failed');
@@ -573,6 +593,26 @@ export class WidgetController {
       throw new LaunchFailure(START_DROPPED_MESSAGE, 'start-dropped');
     }
     this.openSeededChannels();
+  }
+
+  /** Builds authoritative {@link RealtimeHostNarrowing} when any narrowing prop was supplied. */
+  private buildHostNarrowing(): RealtimeHostNarrowing | undefined {
+    const narrowing: RealtimeHostNarrowing = {};
+    const only = this.config.allowedChannels;
+    const exclude = this.config.excludedChannels;
+    if ((only && only.length > 0) || (exclude && exclude.length > 0)) {
+      narrowing.Channels = {
+        ...(only && only.length > 0 ? { Only: [...only] } : {}),
+        ...(exclude && exclude.length > 0 ? { Exclude: [...exclude] } : {})
+      };
+    }
+    if (this.config.outputMode) {
+      narrowing.OutputMode = this.config.outputMode;
+    }
+    if (this.config.toolPolicy) {
+      narrowing.ToolPolicy = this.config.toolPolicy;
+    }
+    return Object.keys(narrowing).length > 0 ? narrowing : undefined;
   }
 
   /** The channels this widget declares to the session: what the page listed, what the guest instance enables, what the page registered. */
@@ -618,7 +658,6 @@ export class WidgetController {
     this.subs.add(runtime.SessionEnded$.subscribe((e) => this.onSessionEnded(e.sessionId, e.reason)));
     this.subs.add(runtime.SessionEvents$.subscribe((event) => this.onSessionEvent(event)));
     this.subs.add(runtime.ActiveChannels$.subscribe((channels) => this.syncChannelSubscriptions(channels)));
-    this.subs.add(runtime.SessionDeadline$.subscribe((deadline) => this.armDeadlineTimer(deadline)));
   }
 
   private onSessionStarted(sessionId: string, channels: string[]): void {
@@ -631,11 +670,10 @@ export class WidgetController {
     });
   }
 
-  private onSessionEnded(sessionId: string, runtimeReason: 'explicit' | 'error'): void {
+  private onSessionEnded(sessionId: string, runtimeReason: SessionEndReason): void {
     this.deps.pageClose.Disarm();
-    this.clearDeadlineTimer();
     this.surfaceOpenSubject.next(false);
-    const reason: WidgetEndReason = this.endReason ?? (runtimeReason === 'error' ? 'error' : 'remote');
+    const reason: WidgetEndReason = this.endReason ?? RUNTIME_END_TO_WIDGET_END[runtimeReason];
     this.emit({ name: 'mj-session-ended', detail: { sessionId, reason } });
   }
 
@@ -756,29 +794,6 @@ export class WidgetController {
           this.setPhase('ended');
         }
         break;
-    }
-  }
-
-  // ── Deadline ───────────────────────────────────────────────────────────────
-
-  /** Ends the call when the (server-confirmed) deadline passes, so the visitor sees why instead of a dead line. */
-  private armDeadlineTimer(deadline: Date | null): void {
-    this.clearDeadlineTimer();
-    if (deadline === null || this.disposed) {
-      return;
-    }
-    const remaining = deadline.getTime() - this.now();
-    if (remaining <= 0) {
-      void this.End('deadline');
-      return;
-    }
-    this.deadlineTimer = setTimeout(() => this.armDeadlineTimer(deadline), Math.min(remaining, MAX_TIMER_MS));
-  }
-
-  private clearDeadlineTimer(): void {
-    if (this.deadlineTimer !== null) {
-      clearTimeout(this.deadlineTimer);
-      this.deadlineTimer = null;
     }
   }
 

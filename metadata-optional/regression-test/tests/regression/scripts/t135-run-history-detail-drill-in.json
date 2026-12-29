@@ -1,0 +1,131 @@
+{
+  "TestId": "F8BCEC97-9262-406F-AF5B-96E6669E2DB5",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "6de85477",
+  "RecordedAt": "2026-12-26T23:38:26.647Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I will click 'Not now' to dismiss it so I can interact with the left-nav rail.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and the left-nav rail is visible. I will click 'Run History' (index 12) in the left-nav rail.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run History\nPast runs and their per-record results",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 255,
+            "XMax": 231,
+            "YMax": 322
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      }
+    },
+    {
+      "Instruction": "Run History loaded and shows 5 completed runs. I will click the first run row (index 15) to drill into its detail view.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "12/26/2026, 11:30:00 PM\nFeature Pipeline Version Steward\nMJ: Record Processes\nSchedule\nCompleted\n2 ok",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-run-history[1]/div[1]/mj-record-process-history[1]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 261,
+            "YMin": 261,
+            "XMax": 1259,
+            "YMax": 318
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?run={uuid}&section=run-history"
+      }
+    },
+    {
+      "Instruction": "The run detail view has finished loading and displays the heading 'Feature Pipeline Version Steward · 12/26/2026, 11:30:00 PM', a 'Back' button, and two per-record outcome rows showing 'Succeeded' wit",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?run={uuid}&section=run-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-run-history[1]/div[1]/mj-record-process-history[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 161,
+            "XMax": 351,
+            "YMax": 205
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?run={uuid}&section=run-history"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=run-history",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

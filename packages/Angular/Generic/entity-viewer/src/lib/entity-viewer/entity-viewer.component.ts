@@ -1,14 +1,43 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { ViewerAgent } from '../agent/view-agent';
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ElementRef, ViewChild, NgZone, ViewContainerRef, ComponentRef, reflectComponentType } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { Subject } from 'rxjs';
+import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { EntityInfo, EntityFieldInfo, RunView, LogError } from '@memberjunction/core';
+import { AggregateValue, EntityInfo, EntityFieldInfo, type IMetadataProvider, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { UUIDsEqual } from '@memberjunction/global';
-import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
-import { BuildCompositeKey, BuildPkString } from '../utils/record.util';
+import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { GeoDataEngine, MJUserViewEntityExtended, MJUserViewEntity_IGridAggregate as ViewGridAggregate, UserInfoEngine } from '@memberjunction/core-entities';
+import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
+import type { MapGeoResolver } from '@memberjunction/display-core/dom';
+import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type BulkFieldEditResult, type GridDensityMode, type GridMutationProvider, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
+import { BulkEditAuthPolicy, type BulkExecuteFieldRulesOutput } from '@memberjunction/viewing-core';
+import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
+import {
+  MJDataViewerComponent,
+  type DataViewerCellEditEventArgs,
+  type DataViewerDataRequest,
+  type DataViewerDrilldownNavigateEventArgs,
+  type DataViewerDrilldownRequest,
+  BuildRowKey,
+  type DataViewerEventMoveEventArgs,
+  type DataViewerEventResizeEventArgs,
+  type DataViewerKanbanMoveEventArgs,
+  type DataViewerLinkEventArgs,
+  type DataViewerNodeReparentEventArgs,
+  type DataViewerProgressChangeEventArgs,
+  type DataViewerQuickCreateEventArgs,
+  type DataViewerRelatedRecordEventArgs,
+  type DataViewerRowEventArgs,
+  type DataViewerTaskRescheduleEventArgs,
+  type DataViewerTaskResizeEventArgs,
+  type ViewTypeRowLike,
+} from '@memberjunction/ng-data-viewer';
+import type { ListManagementDialogConfig } from '@memberjunction/ng-list-management';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { IsPhoneViewport } from '@memberjunction/ng-ui-components';
 import {
   EntityViewerConfig,
   ResolveViewerConfig,
@@ -21,7 +50,44 @@ import {
   PaginationState,
   ViewGridState
 } from '../types';
-import { IViewTypeDescriptor, IViewRenderer, ViewTypeEngine, ViewDataRequest, ViewRelatedRecordNavigation } from '../view-types';
+import { IViewTypeDescriptor, IViewRenderer, ViewTypeEngine, ViewDataRequest, ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
+import { BuildViewPropertyChips, ViewPropertyChip } from './view-property-chips';
+import {
+  CreateViewerQueryCursorState,
+  PlanEntityViewerQuery,
+  RecordEntityViewerLoadOutcome,
+  ResetViewerQueryCursorState,
+  ResolveRendererRequiredFields,
+  ComputeFieldsSignature,
+  type ViewerQueryCursorState,
+} from './viewer-query-planner.util';
+import {
+  BuildCanonicalDisplayConfiguration,
+  ComputeSafeDisplayConfigSignature,
+  MergeFieldOverridesIntoGridState,
+  ProjectGridStateToFieldOverrides,
+  StripUniversalSearchText,
+  BuildEntityDatasetSchemaSafe,
+  ResolveDataViewerActiveViewType,
+  ShouldMountInDataViewer,
+  ToViewDataRequest,
+  ToViewDrilldownFilterRequest,
+  ToViewRelatedRecordNavigation,
+  type EntityViewerDataViewerMode,
+} from './entity-viewer-data-bridge.helper';
+import {
+  BuildCalendarPatch,
+  BuildCellEditPatch,
+  BuildGanttDatePatch,
+  BuildGanttLinkPatch,
+  BuildGanttProgressPatch,
+  BuildKanbanMovePatch,
+  BuildNodeReparentPatch,
+  BuildQuickCreateFieldValues,
+  DeleteEntityViewerRecords,
+  PersistEntityViewerPatch,
+  PersistEntityViewerQuickCreate,
+} from './entity-viewer-mutation.bridge';
 
 /**
  * A single entry in the view-type switcher, built from the {@link ViewTypeEngine} registry
@@ -130,7 +196,9 @@ export type ViewPersistenceTarget = 'record' | 'user-settings' | 'none';
   templateUrl: './entity-viewer.component.html',
   styleUrls: ['./entity-viewer.component.css'],
   host: {
-    'style': 'display: block; height: 100%;'
+    'style': 'display: block; height: 100%;',
+    'data-mj-ui-layer': 'L3A',
+    'data-mj-ui-name': 'mj-entity-viewer'
   }
 })
 export class EntityViewerComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit  {
@@ -160,7 +228,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _filterText: string | null = null;
   private _sortState: SortState | null = null;
   private _viewEntity: MJUserViewEntityExtended | null = null;
+  private _alternateBaseView: string | null = null;
   private _initialized = false;
+  private hasExplicitViewSelection = false;
 
   /**
    * When true, the next {@link LoadData} loads the full record set (up to
@@ -173,6 +243,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _reloadDeferred = false;
 
   /**
+   * Tracks the initial `ensureViewTypesLoaded()` promise started in `ngOnInit()` so the first
+   * `deferReload()` waits for view-type resolution before firing `LoadData()`. Ensures Chart/Pivot
+   * views start their very first `RunView` with `LoadAll: true` and full fields (zero double-fetch).
+   */
+  private _viewTypesResolutionPromise: Promise<void> | null = null;
+
+  /**
    * The entity to display records for
    */
   @Input()
@@ -182,6 +259,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   set Entity(value: EntityInfo | null) {
     const previousEntity = this._entity;
     this._entity = value;
+
+    const entityIdentityChanged =
+      previousEntity !== value &&
+      !(previousEntity && value && UUIDsEqual(previousEntity.ID, value.ID));
+    if (entityIdentityChanged) {
+      this.entityEpoch++;
+      this.rowMutationSeq.clear();
+    }
 
     const entityChanged = !!(this._initialized && value && previousEntity && !UUIDsEqual(value.ID, previousEntity.ID));
 
@@ -194,11 +279,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     //    entity's saved view / per-user default-view setting.
     //  - Sort state references old-entity fields and would produce an invalid ORDER BY.
     if (entityChanged) {
+      this.hasExplicitViewSelection = false;
       if (this._viewEntity && value && !UUIDsEqual(this._viewEntity.EntityID, value.ID)) {
         this._viewEntity = null;
       }
-      this.viewTypeConfigById.clear();
+      if (!this.hasExplicitViewTypeConfigsInput) {
+        this.viewTypeConfigById.Clear();
+      }
       this.InternalSortState = null;
+      this.IsMultiSelectMode = false;
+      this.DataViewerSelectedKeys = [];
       // The canonical grid state, when WE captured it from the renderer. It was the other entity's
       // column list, and `resolveCanonicalGridState()` prefers this field over the new entity's own
       // saved view — so leaving it set applies the old entity's columnSettings to the new one and
@@ -218,10 +308,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       this.clearDynamicRendererCache();
     }
 
-    // Recompute available view types for the new entity from the registry (if loaded). This also
-    // re-seeds the per-view-type config from the NEW entity's saved view / default-view setting
-    // (now that the stale map was cleared above). Falls back silently when the registry has no data.
-    this.refreshAvailableViewTypes();
+    // Before ngOnInit completes all sibling inputs ([ViewEntity], [ViewTypeID]) may still be binding:
+    // only seed configs now and defer view-type selection to ensureViewTypesLoaded() in ngOnInit so
+    // we never mount/flash a fallback Grid before a Chart/Pivot/Kanban ViewEntity binds.
+    // When already initialized and the entity changed, pass `forceReselect = true` so a newly-bound
+    // ViewEntity (e.g. switching from an Order Grid to a People Map Saved View) always resolves its
+    // saved ViewTypeID against the new entity's available view types instead of staying stuck on Grid.
+    if (this._initialized) {
+      this.refreshAvailableViewTypes(entityChanged);
+    } else {
+      this.seedViewTypeConfigsIfEmpty();
+    }
 
     if (this._initialized) {
 
@@ -254,7 +351,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         if (activeOption) {
           this.ActiveViewTypeKey = activeOption.key;
           this.ActiveDynamicOption = activeOption;
-          this.selectDynamicRenderer(activeOption);
+          this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
+          this.syncDataViewerState(activeOption);
+          if (!this.UseDataViewerHost) {
+            this.selectDynamicRenderer(activeOption);
+          }
         }
       }
     }
@@ -331,6 +432,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   set Config(value: Partial<EntityViewerConfig>) {
     this._config = value;
     this.applyConfig();
+    this.pushDynamicRendererInputs();
   }
 
   /**
@@ -342,9 +444,128 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
   set SelectedRecordID(value: string | null) {
     this._selectedRecordId = value;
+    if (this.IsMultiSelectMode || this.DataViewerSelectedKeys.length > 1) {
+      // Preserve multi-row selection when the host re-binds single-record SelectedRecordID.
+      this.pushDynamicRendererInputs();
+      return;
+    }
+    if (
+      value &&
+      this.DataViewerSelectedKeys.length === 1 &&
+      this.doesSelectedRecordIdMatchKey(value, this.DataViewerSelectedKeys[0]!)
+    ) {
+      this.pushDynamicRendererInputs();
+      return;
+    }
+    this.DataViewerSelectedKeys = value ? [value] : [];
     this.pushDynamicRendererInputs();
   }
   private _selectedRecordId: string | null = null;
+
+  /**
+   * Optional ephemeral draft structured filter overriding saved view filters without mutating the view.
+   * Pass `undefined` to use the saved view as-is; pass `null` to clear saved Rule-Builder filters.
+   */
+  @Input()
+  get OverrideFilterState(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined {
+    return this._overrideFilterState;
+  }
+  set OverrideFilterState(value: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined) {
+    if (value === this._overrideFilterState) {
+      return;
+    }
+    this._overrideFilterState = value;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
+  private _overrideFilterState: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined = undefined;
+
+  /**
+   * Optional ephemeral SQL WHERE clause preview (for AI Smart Filter preview) without mutating or saving the view.
+   */
+  @Input()
+  get OverrideWhereClause(): string | undefined {
+    return this._overrideWhereClause;
+  }
+  set OverrideWhereClause(value: string | undefined) {
+    if (value === this._overrideWhereClause) {
+      return;
+    }
+    this._overrideWhereClause = value;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
+  private _overrideWhereClause: string | undefined = undefined;
+  private _extraFilter: string | PlatformSQL | undefined = undefined;
+  private _replaceViewWhereClause: boolean = false;
+  private _suppressFilterDrilldownReset: boolean = false;
+
+  /**
+   * Optional additive SQL `ExtraFilter` predicate ANDed onto the active saved view's `WhereClause`
+   * (unlike {@link OverrideWhereClause}, which replaces the saved view's `WhereClause`).
+   */
+  @Input()
+  get ExtraFilter(): string | PlatformSQL | undefined {
+    return this._extraFilter;
+  }
+  set ExtraFilter(value: string | PlatformSQL | undefined) {
+    if (value === this._extraFilter) {
+      return;
+    }
+    this._extraFilter = value;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
+
+  /**
+   * When `true`, explicitly supersedes/clears the active saved view's `WhereClause` (even for
+   * Smart Filter or Custom SQL views) instead of ANDing draft filters onto the saved view.
+   */
+  @Input()
+  get ReplaceViewWhereClause(): boolean {
+    return this._replaceViewWhereClause;
+  }
+  set ReplaceViewWhereClause(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._replaceViewWhereClause) {
+      return;
+    }
+    this._replaceViewWhereClause = next;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
 
   /**
    * External filter text - allows parent to control filter
@@ -363,6 +584,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.DebouncedFilterText = newFilter;
 
     if (this._initialized) {
+      if (newFilter !== oldFilter && !this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
       // If server-side filtering and filter changed, reload from page 1
       // Keep existing records visible during refresh for better UX
       if (this.EffectiveConfig.serverSideFiltering && newFilter !== oldFilter && !this._records) {
@@ -418,32 +642,74 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   set ViewEntity(value: MJUserViewEntityExtended | null) {
     const previousViewId = this._viewEntity?.ID ?? null;
     const nextViewId = value?.ID ?? null;
-    const viewChanged = this._initialized && previousViewId !== nextViewId;
+    const sameView =
+      previousViewId !== null && nextViewId !== null
+        ? UUIDsEqual(previousViewId, nextViewId)
+        : previousViewId === nextViewId;
+    const identityChanged = !sameView;
+    const viewChanged = this._initialized && identityChanged;
+    const referenceChanged = this._viewEntity !== value;
+    const previousViewEntityId = this._viewEntity?.EntityID ?? null;
+    const nextViewEntityId = value?.EntityID ?? null;
     this._viewEntity = value;
+    if (
+      !this._entity &&
+      previousViewEntityId !== nextViewEntityId &&
+      !(previousViewEntityId && nextViewEntityId && UUIDsEqual(previousViewEntityId, nextViewEntityId))
+    ) {
+      this.entityEpoch++;
+      this.rowMutationSeq.clear();
+    }
 
-    // A changed view (including default↔saved and saved↔different) is a new data context: throw out
-    // the cached plug-in instances + per-view-type config so they rebuild/re-seed from the new view.
-    if (viewChanged) {
-      this.viewTypeConfigById.clear();
+    // A changed view (including during initial cold-load template binding when [Entity] ran
+    // before [ViewEntity], as well as runtime default↔saved and saved↔different switches) is a
+    // new data context: throw out cached plug-in instances + seeded per-view-type config so they
+    // rebuild/re-seed cleanly from the new view's `ViewTypeID` and `DisplayState.viewTypeConfigs`.
+    if (identityChanged) {
+      if (this._initialized) {
+        this._suppressFilterDrilldownReset = true;
+        Promise.resolve().then(() => {
+          this._suppressFilterDrilldownReset = false;
+        });
+      }
+      if (!this.hasExplicitViewTypeConfigsInput) {
+        this.viewTypeConfigById.Clear();
+      }
       this.clearDynamicRendererCache();
     }
 
     // Re-resolve available view types + the initial view type/config from the new view record
     // (self-contained: the viewer reads ViewTypeID + DisplayState.viewTypeConfigs off the record).
-    this.refreshAvailableViewTypes();
+    // Before ngOnInit, seed configs immediately so GetActiveViewTypeConfigs() is fresh while
+    // deferring actual renderer mount to ensureViewTypesLoaded() (prevents Grid -> Chart flash).
+    if (this._initialized) {
+      if (identityChanged) {
+        this.refreshAvailableViewTypes(true);
+      }
+    } else {
+      this.seedViewTypeConfigsIfEmpty();
+    }
 
-    // If the cache was thrown out but refreshAvailableViewTypes didn't re-select (active type still
+    // If the cache was thrown out at runtime but refreshAvailableViewTypes didn't re-select (active type still
     // valid), re-create the active view type fresh for the new view.
-    if (viewChanged && !this.dynamicRendererRef) {
+    if (this._initialized && identityChanged && !this.dynamicRendererRef) {
       const activeOption = this.AvailableViewTypes.find(o => o.key === this.ActiveViewTypeKey) ?? this.AvailableViewTypes[0];
       if (activeOption) {
         this.ActiveViewTypeKey = activeOption.key;
         this.ActiveDynamicOption = activeOption;
-        this.selectDynamicRenderer(activeOption);
+        this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
+        this.syncDataViewerState(activeOption);
+        if (!this.UseDataViewerHost) {
+          this.selectDynamicRenderer(activeOption);
+        }
       }
     }
 
-    if (this._initialized && this._entity && !this._records) {
+    if (this._initialized && (viewChanged || referenceChanged)) {
+      this.pushDynamicRendererInputs();
+    }
+
+    if (this._initialized && this._entity && !this._records && (viewChanged || referenceChanged)) {
       // Apply view's sort state if available, then defer the reload.
       // Deferring ensures all sibling input bindings (gridState, etc.) are
       // updated before we fire the RunView — prevents duplicate loads.
@@ -453,6 +719,90 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
+  /**
+   * ID of the persisted `MJ: User Views` record backing the current view, or `null` for a dynamic /
+   * unsaved view. Pushed to view-type plug-ins so saved-view affordances (e.g. Open in Excel) work.
+   */
+  public get EffectiveSavedViewID(): string | null {
+    const view = this._viewEntity;
+    if (!view || view.IsSaved === false) {
+      return null;
+    }
+    return view.ID?.trim() || null;
+  }
+
+  /**
+   * Optional semantic `Name` of a registered alternate base view on the entity (`MJ: Entity Alternate Base Views.Name`).
+   * When provided, takes precedence over `ViewEntity.AlternateBaseView` for all `RunView` / `RunViews` queries.
+   */
+  @Input()
+  get AlternateBaseView(): string | null {
+    return this._alternateBaseView;
+  }
+  set AlternateBaseView(value: string | null) {
+    const normalized = value?.trim() || null;
+    const previous = this._alternateBaseView;
+    this._alternateBaseView = normalized;
+
+    if (this._initialized && normalized !== previous) {
+      this.pushDynamicRendererInputs();
+      if (this._entity && !this._records) {
+        this.resetPaginationState(false);
+        this.deferReload();
+      }
+    }
+  }
+
+  /**
+   * Effective alternate base view semantic name: explicit `[AlternateBaseView]` input wins over
+   * `ViewEntity.AlternateBaseView`.
+   */
+  public get EffectiveAlternateBaseView(): string | null {
+    const raw = this._alternateBaseView ?? this.ViewEntity?.AlternateBaseView ?? null;
+    return raw?.trim() || null;
+  }
+
+  /**
+   * Values for the view's declared properties (`MJ: User Views.Properties`), keyed by property
+   * name. Used only when the view declares properties: the viewer then runs the view by its ID with
+   * these values, so the server applies the view's own filter and every property, including those
+   * only the server may set. The server refuses a value for a property that does not allow override.
+   */
+  @Input()
+  get Properties(): ViewPropertyValues | null {
+    return this._properties;
+  }
+  set Properties(value: ViewPropertyValues | null) {
+    const changed = ViewPropertyValuesKey(value ?? undefined) !== ViewPropertyValuesKey(this._properties ?? undefined);
+    this._properties = value;
+    if (changed && this._initialized && this._entity && !this._records && this.ViewHasProperties) {
+      this.resetPaginationState();
+      this.deferReload();
+    }
+  }
+  private _properties: ViewPropertyValues | null = null;
+
+  /** True when the current view declares properties, so its rows are loaded by running it by ID. */
+  public get ViewHasProperties(): boolean {
+    return (this._viewEntity?.PropertiesObject?.length ?? 0) > 0;
+  }
+
+  /**
+   * True when the active saved view uses runtime-compiled structured filters (related-entity hops,
+   * rolling dates, or list memberships) and must therefore execute by `ViewID` rather than
+   * passing its fail-closed placeholder `WhereClause` (`1 = 0`) as `ExtraFilter`.
+   */
+  public get ViewRequiresRuntimeFilterCompilation(): boolean {
+    return UserViewRequiresRuntimeFilterCompilation(this._viewEntity);
+  }
+
+  /** The read-only chips above the grid: one per view property, with the value this run gives it. */
+  public get PropertyChips(): ViewPropertyChip[] {
+    return this.ViewHasProperties ? BuildViewPropertyChips(this._viewEntity?.PropertiesObject, this._properties) : [];
+  }
+
+  /** The server's message when a view with properties could not be run (for example, a refused value). */
+  public ViewRunError: string | null = null;
   private _gridState: ViewGridState | null = null;
 
   /**
@@ -515,6 +865,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   @Output() RecordOpened = new EventEmitter<RecordOpenedEvent>();
 
+  /** A new server load, including pagination, invalidates the previous page's provenance. */
+  @Output() DataLoadStarted = new EventEmitter<void>();
+
+  /** A failed load clears the page. A successful empty page still emits DataLoaded. */
+  @Output() DataLoadError = new EventEmitter<Error>();
+
   /**
    * Emitted when data is loaded
    */
@@ -537,6 +893,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * forwards it untouched.
    */
   @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
 
   /**
    * NAVIGATION request bubbled up from a plug-in renderer to create a new record of the current
@@ -551,6 +908,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * panel; the container just forwards the request. See {@link IViewRenderer.configureRequested}.
    */
   @Output() ConfigureRequested = new EventEmitter<void>();
+  /** Fired when a nested detail panel or target-bound drilldown requests opening a View or Query in a full tab. */
+  @Input() AllowDrilldownNavigation?: boolean;
+  @Output() DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   /**
    * The initial/active view type to open in, by `MJ: View Types` row ID. Hosts that persist
@@ -563,7 +923,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this._initialViewTypeId = value;
     // If options are already loaded, apply immediately; otherwise refreshAvailableViewTypes will.
     if (value && this.AvailableViewTypes.length > 0) {
-      const opt = this.AvailableViewTypes.find(o => o.viewTypeId === value);
+      const opt = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, value));
       if (opt && opt.key !== this.ActiveViewTypeKey) {
         this.applyViewTypeSelection(opt, false);
       }
@@ -589,6 +949,23 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   public ViewTypesFromRegistry: boolean = false;
 
   /**
+   * True while the initial `ViewTypeEngine` + `UserInfoEngine` resolution is still in flight.
+   * Set synchronously in `ngOnInit()` before `ensureViewTypesLoaded()` so frame 1 keeps the
+   * dynamic renderer host hidden behind the loading state and never flashes Grid before a
+   * saved Chart/Kanban/Pivot view mounts.
+   */
+  public IsResolvingViewType: boolean = false;
+
+  /**
+   * True between `ensureViewTypesLoaded()` completing and the queued initial `LoadData()` starting.
+   * Keeps the loading container visible and dynamic host hidden across that single microtask so
+   * analytical renderers (Chart/Pivot) never flash an empty state before the first RunView begins.
+   */
+  public get IsInitialLoadPending(): boolean {
+    return this._reloadDeferred && this.isInitialLoad && !this._records && !!this.EffectiveEntity;
+  }
+
+  /**
    * The currently-active view type's stable key (descriptor Name). Null until the registry resolves.
    */
   public ActiveViewTypeKey: string | null = null;
@@ -604,15 +981,106 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return this.ActiveDynamicOption !== null;
   }
 
+  /**
+   * Controls when `<mj-entity-viewer>` delegates rendering to L2A `<mj-data-viewer>`:
+   * - `'always'` (default) & `'auto'`: mounts all 13 built-in modalities via `<mj-data-viewer>`;
+   *   only custom third-party `IViewRenderer` plugins fall back to `#dynamicViewHost`.
+   * - `'off'`: forces legacy `#dynamicViewHost` (for custom-plugin harnesses).
+   */
+  @Input() DataViewerMode: EntityViewerDataViewerMode = 'always';
+
+  /**
+   * Enriched `IMJDatasetSchema` passed to `<mj-data-viewer>`.
+   *
+   * Note (REQ-1 deviation): `<mj-entity-viewer>` intentionally retains `PlanEntityViewerQuery` +
+   * `RunView.FromMetadataProvider(provider).RunViews(...)` for data loading instead of routing
+   * through `EntityViewDataSource`, because saved-view execution relies on `ViewID`, `Properties`,
+   * `DraftFilter`, `ReplaceViewWhereClause`, batched `CountParams`, and cursor-cached totals
+   * not modeled by `ViewingDataLoadRequest`.
+   */
+  public EntitySchema: IMJDatasetSchema | null = null;
+  private cachedEntitySchemaKey = '';
+
+  /** Computed server-side aggregate values rendered by `<mj-aggregate-panel>` when configured in `GridState.aggregates`. */
+  public AggregateValues: Map<string, AggregateValue> = new Map();
+  public IsLoadingAggregates = false;
+
+  /** L3A Grid bulk action / record action modal states (Add to List, Bulk Edit, Delete Confirm). */
+  public ShowBulkEditDialog = false;
+  public ShowAddToListDialog = false;
+  public AddToListDialogConfig: ListManagementDialogConfig | null = null;
+  public ShowDeleteConfirmDialog = false;
+  public DeleteConfirmMessage = '';
+  private lastCanonicalDisplayConfigSignature = '';
+  /** Canonical `IDisplayConfiguration` synced with `MJ: User Views.DisplayState`. */
+  public CanonicalDisplayConfig: IDisplayConfiguration | null = null;
+  /** True when the active view type renders inside `<mj-data-viewer>` rather than `#dynamicViewHost`. */
+  public UseDataViewerHost = false;
+  /** Effective ViewType name passed to `<mj-data-viewer>`. */
+  public DataViewerActiveViewType: string = 'Grid';
+  /** Prefix for per-entity Grid Master-Detail row height preferences stored in `UserInfoEngine`. */
+  private static readonly DETAIL_ROW_HEIGHT_SETTING_PREFIX = 'MJ.Grid.DetailRowHeight.';
+  /** User-preferred expanded detail row height in pixels for the current entity (null = auto-fit). */
+  public PreferredDetailRowHeightPx: number | null = null;
+  /** Whether explicit checkbox multi-row selection mode is currently active on the Grid view (hidden at rest). */
+  public IsMultiSelectMode = false;
+  private loadedDetailHeightEntityKey = '';
+
+  /** Selected primary-key strings forwarded to `<mj-data-viewer>`. */
+  public DataViewerSelectedKeys: string[] = [];
+
+  /** Multi-provider geographic boundary resolver wired to `GeoDataEngine.Instance` for Map choropleth polygons. */
+  public readonly MapGeoResolver: MapGeoResolver = {
+    get Loaded(): boolean {
+      return GeoDataEngine.Instance.Loaded;
+    },
+    EnsureLoaded: (): Promise<void> =>
+      GeoDataEngine.Instance.Config(false, undefined, this.ProviderToUse),
+    ResolvePointToLocation: (lat: number, lng: number) =>
+      GeoDataEngine.Instance.ResolvePointToLocation(lat, lng),
+  };
+
+  /** Reference to the hosted L2A `<mj-data-viewer>` instance when active. */
+  @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;
+
+  /** Typed view over `FilteredRecords` passed into `<mj-data-viewer>`. */
+  public get DisplayRows(): DisplayRecord[] {
+    return this.FilteredRecords as DisplayRecord[];
+  }
+
+  /** True when the current user lacks Update permission on `EffectiveEntity`. */
+  public get IsDataViewerReadOnly(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) {
+      return true;
+    }
+    try {
+      return !entity.GetUserPermisions(user)?.CanUpdate;
+    } catch {
+      return true;
+    }
+  }
+
+  /** `MJ: View Types` metadata rows exposed for `<mj-data-viewer>` UUID resolution. */
+  public get ViewTypeRowsForDataViewer(): readonly ViewTypeRowLike[] {
+    try {
+      return ViewTypeEngine.Instance.ViewTypes ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Whether the view-type dropdown menu is currently open. */
   public ViewTypeDropdownOpen = false;
 
   /**
-   * Per-view-type configuration payloads, keyed by `MJ: View Types` row ID. Seeded from
-   * {@link viewTypeConfigsInput} and updated as plug-in renderers emit config changes;
-   * handed to each dynamic renderer on mount.
+   * Per-view-type configuration payloads, keyed case-insensitively by `MJ: View Types` row ID
+   * via `UUIDMap`. Seeded from {@link viewTypeConfigsInput} and updated as plug-in renderers emit
+   * config changes; handed to each dynamic renderer on mount.
    */
-  private viewTypeConfigById = new Map<string, Record<string, unknown>>();
+  private viewTypeConfigById = new UUIDMap<{ viewTypeId: string; config: Record<string, unknown> }>();
+  private hasExplicitViewTypeConfigsInput = false;
 
   /**
    * Per-view-type configuration provided by the host (e.g. Explorer reading
@@ -620,12 +1088,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * the `viewMode` / ViewTypeID inputs; this carries only the config payloads.
    */
   @Input()
-  set ViewTypeConfigs(value: Array<{ viewTypeId: string; config: Record<string, unknown> }> | null) {
-    this.viewTypeConfigById.clear();
-    for (const entry of value ?? []) {
-      if (entry?.viewTypeId) {
-        this.viewTypeConfigById.set(entry.viewTypeId, entry.config ?? {});
-      }
+  set ViewTypeConfigs(
+    value:
+      | Array<{ viewTypeId: string; config: Record<string, unknown> }>
+      | Record<string, Record<string, unknown>>
+      | null
+  ) {
+    this.hasExplicitViewTypeConfigsInput = value !== null && value !== undefined && typeof value === 'object';
+    this.viewTypeConfigById.Clear();
+    for (const entry of NormalizeViewTypeConfigs(value)) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, { viewTypeId: entry.viewTypeId, config: entry.config });
     }
     if (this.dynamicRendererRef && this.ActiveDynamicOption) {
       this.pushDynamicRendererInputs();
@@ -652,6 +1124,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * it has been persisted). Notification only.
    */
   @Output() AfterViewTypeChange = new EventEmitter<ViewTypeChangeEventArgs>();
+
+  /**
+   * Emitted whenever the active view type changes — including the initial registry reconciliation
+   * (where {@link AfterViewTypeChange} is intentionally suppressed because the user didn't initiate
+   * a switch). Hosts use this to sync fallback chrome (such as a fallback Export button for view
+   * types whose descriptor does not set `ProvidesOwnExport`).
+   */
+  @Output() ActiveViewTypeResolved = new EventEmitter<void>();
 
   /**
    * Emitted (cancelable) BEFORE a plug-in renderer's configuration change is applied/persisted.
@@ -682,13 +1162,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * entity change, or view (record / ViewID, including default↔saved) change. See
    * {@link clearDynamicRendererCache}.
    */
-  private dynamicRendererCache = new Map<string, { ref: ComponentRef<IViewRenderer>; inputs: Set<string> }>();
+  private dynamicRendererCache = new UUIDMap<{ ref: ComponentRef<IViewRenderer>; inputs: Set<string> }>();
 
   public InternalFilterText: string = '';
   public DebouncedFilterText: string = '';
   public IsLoading: boolean = false;
   public LoadingMessage: string = 'Loading...';
   public InternalRecords: Record<string, unknown>[] = [];
+  private readonly queryCursorState: ViewerQueryCursorState = CreateViewerQueryCursorState();
   public TotalRecordCount: number = 0;
   public FilteredRecordCount: number = 0;
 
@@ -708,13 +1189,28 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   };
 
   private destroy$ = new Subject<void>();
+  private isDestroyed = false;
+  private entityEpoch = 0;
+  private rowMutationSeq = new Map<string, number>();
+  private cachedSelectedRowsKey = '';
+  private cachedSelectedRowsSource: readonly DisplayRecord[] | null = null;
+  private cachedSelectedRows: DisplayRecord[] = [];
+  private cachedFilteredSource: Record<string, unknown>[] | null = null;
+  private cachedFilteredText = '';
+  private cachedFilteredEntityId = '';
+  private cachedFilteredResult: Record<string, unknown>[] = [];
+  private cachedAggSig = '';
+  private cachedCardAggregates: ViewGridAggregate[] = [];
+  private cachedColumnAggregates: ViewGridAggregate[] = [];
   private filterInput$ = new Subject<string>();
 
   /** Track if this is the first load (vs. load more) */
   private isInitialLoad: boolean = true;
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone, private elementRef: ElementRef<HTMLElement>) {
-  super();}
+    super();
+    RegisterAgentComponent(ViewerAgent(this, () => this.ProviderToUse?.CurrentUser ?? null));
+  }
 
   /** IntersectionObserver used to detect when this viewer is re-attached/re-shown (Explorer caches +
    *  reattaches resource components without firing Angular lifecycle hooks). See {@link ngAfterViewInit}. */
@@ -847,17 +1343,26 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return records;
     }
 
-    // Client-side filtering fallback
-    const filterText = this.DebouncedFilterText?.trim().toLowerCase();
-    this.HiddenFieldMatches.clear();
-
+    // Client-side filtering fallback (memoized on records ref + filter text + entity ID so child bindings stay referentially stable)
+    const filterText = this.DebouncedFilterText?.trim().toLowerCase() ?? '';
     if (!filterText || !this.Entity) {
+      if (this.HiddenFieldMatches.size > 0) {
+        this.HiddenFieldMatches.clear();
+        this.cachedFilteredSource = null;
+      }
       return records;
     }
+    if (
+      records === this.cachedFilteredSource &&
+      filterText === this.cachedFilteredText &&
+      UUIDsEqual(this.Entity.ID, this.cachedFilteredEntityId)
+    ) {
+      return this.cachedFilteredResult;
+    }
 
+    this.HiddenFieldMatches.clear();
     const visibleFields = this.getVisibleFieldNames();
-
-    return records.filter(record => {
+    const filtered = records.filter(record => {
       const matchResult = this.recordMatchesFilter(record, filterText, visibleFields);
       if (matchResult.matches && matchResult.matchedField && !matchResult.matchedInVisibleField) {
         const recordKey = BuildPkString(record, this.Entity!);
@@ -865,6 +1370,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       }
       return matchResult.matches;
     });
+    this.cachedFilteredSource = records;
+    this.cachedFilteredText = filterText;
+    this.cachedFilteredEntityId = this.Entity.ID;
+    this.cachedFilteredResult = filtered;
+    return filtered;
   }
 
   /**
@@ -997,9 +1507,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this._initialized = true;
 
     // Load the view-type registry and source the available-modes list from it.
-    // Fire-and-forget: until it resolves (or if it fails), the template uses the
-    // hardcoded fallback switcher, so behavior is unchanged on un-seeded systems.
-    void this.ensureViewTypesLoaded();
+    // Set IsResolvingViewType synchronously before the first template check so frame 1 shows
+    // the loading state instead of flashing a fallback Grid before Chart/Kanban/Pivot resolves.
+    this.IsResolvingViewType = true;
+    this._viewTypesResolutionPromise = this.ensureViewTypesLoaded();
 
     // If viewEntity was set before initialization, extract its sort state now.
     // The viewEntity setter skips this when _initialized is false.
@@ -1008,7 +1519,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
 
     // If entity was set before initialization, load data now.
-    // Use deferReload so all inputs are settled before the first RunView.
+    // Use deferReload so all inputs and initial view-type resolution settle before the first RunView.
     if (this._entity && !this._records) {
       this.deferReload();
     }
@@ -1021,18 +1532,22 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   private deferReload(): void {
     if (this._reloadDeferred) {
-      return; // already queued or in-flight
+      return; // already queued for this microtask
     }
     this._reloadDeferred = true;
     Promise.resolve().then(async () => {
-      try {
-        if (this._initialized && this._entity && !this._records) {
-          await this.LoadData();
-        }
-      } finally {
-        // Clear only after loadData fully completes (including the async RunView).
-        // This prevents any re-entry via deferReload() during the entire load cycle.
-        this._reloadDeferred = false;
+      // Await initial view-type resolution so the very first RunView already knows
+      // the active descriptor's RequiresAllRecords & field requirements (eliminates
+      // the Chart/Pivot paged-then-loadAll double-fetch waterfall).
+      if (this._viewTypesResolutionPromise) {
+        await this._viewTypesResolutionPromise;
+      }
+      // Clear BEFORE awaiting LoadData() so any view switch that arrives while the network
+      // RunView is in flight can still enqueue into LoadData()'s _loadSequence / _pendingReload
+      // machinery instead of being silently dropped.
+      this._reloadDeferred = false;
+      if (this._initialized && this._entity && !this._records) {
+        await this.LoadData();
       }
     });
   }
@@ -1044,8 +1559,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // (host undefined) and never created the renderer — leaving a stale ActiveDynamicOption with no
     // mounted ref (symptom: "171 records" header but an empty grid, pushInputs SKIPPED ref=null). Now
     // that the host exists, mount the active renderer if it hasn't been.
-    if (this.ActiveDynamicOption && !this.dynamicRendererRef && this.dynamicViewHost) {
-      this.selectDynamicRenderer(this.ActiveDynamicOption);
+    if (this.ActiveDynamicOption && !this.dynamicRendererRef && this.dynamicViewHost && !this.IsResolvingViewType) {
+      this.syncDataViewerState(this.ActiveDynamicOption);
+      if (!this.UseDataViewerHost) {
+        this.selectDynamicRenderer(this.ActiveDynamicOption);
+      }
     }
 
     // Detect re-attach: Explorer caches resource components and detaches/re-attaches their VIEW
@@ -1079,8 +1597,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const active = this.ActiveDynamicOption;
     if (active && !this.dynamicRendererRef && this.dynamicViewHost) {
       // Active view type selected but never mounted (host wasn't ready at selection time) — mount now.
-      this.selectDynamicRenderer(active);
-    } else if (active && this.dynamicRendererRef) {
+      this.syncDataViewerState(active);
+      if (!this.UseDataViewerHost) {
+        this.selectDynamicRenderer(active);
+      }
+    } else if (active && this.UseDataViewerHost) {
+      this.syncDataViewerState(active);
+      this.DataViewer?.Refresh();
+    } else if (active && this.dynamicRendererRef && !this.UseDataViewerHost) {
       // Re-assert visibility (force display:block) + re-push inputs so the mounted renderer re-renders.
       this.setRendererVisible(this.dynamicRendererRef, true);
       this.pushDynamicRendererInputs();
@@ -1089,6 +1613,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
     this._visibilityObserver?.disconnect();
     this._visibilityObserver = null;
     this.clearDynamicRendererCache();
@@ -1106,6 +1631,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * view has no sort defined (prevents stale sort from a previous view).
    */
   private applySortStateFromView(view: MJUserViewEntityExtended | null): void {
+    // Always clear any programmatic SortState (e.g. from Just Ask ApplySort on the previous view)
+    // so it never leaks into EffectiveSortState when switching to Default or another view.
+    this._sortState = null;
+
     if (!view) {
       this.InternalSortState = null;
       return;
@@ -1200,6 +1729,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       this.TotalRecordCount = 0;
       this.FilteredRecordCount = 0;
     }
+    ResetViewerQueryCursorState(this.queryCursorState, clearRecords);
     this.isInitialLoad = true;
   }
 
@@ -1211,98 +1741,239 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _loadSequence = 0;
   // Flag: a reload was requested while a load was already in progress
   private _pendingReload = false;
-  // Whether that pending reload keeps the user's page: only when every request behind it was
-  // RefreshInPlace (a change made elsewhere); any other reload starts again at page 1.
+  // Whether that pending reload preserves the active pagination state (explicit page
+  // navigation, page-size override, or in-place refresh) rather than resetting to page 1.
   private _pendingReloadKeepsPage = false;
 
-  /**
-   * Fetches the FULL result set for the current entity/view (up to {@link EXPORT_MAX_RECORDS}),
-   * honoring the active sort, business filter (WhereClause) and user search — used by the grid's
-   * export and add-all-to-list flows so they aren't capped at the on-screen page (bugs C1/E3). Bound
-   * as an arrow property so it can be pushed to a dynamically-mounted renderer's `exportDataProvider`
-   * input without losing `this`. If the true result count exceeds the cap, the user is warned that
-   * the set was capped (rather than silently truncated). Returns the currently-loaded page on failure.
-   */
-  public FetchAllRowsForExport = async (): Promise<Record<string, unknown>[]> => {
+  /** Fetch the full export shape. Preserve the grid's loaded-page fallback for export callers. */
+  public FetchAllRowsForExport = async (): Promise<ViewingRecord[]> => {
     const entity = this.EffectiveEntity;
-    if (!entity) {
-      return this.InternalRecords;
-    }
-    try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const config = this.EffectiveConfig;
-
-      // Mirror the OrderBy resolution used by LoadData so the export matches the on-screen ordering.
-      let orderBy: string | undefined;
-      const sortState = this.EffectiveSortState;
-      if (config.serverSideSorting && sortState?.field && sortState.direction) {
-        orderBy = `${sortState.field} ${sortState.direction.toUpperCase()}`;
-      } else if (this.ViewEntity?.OrderByClause) {
-        orderBy = this.ViewEntity.OrderByClause;
-      } else if (this.GridState?.sortSettings?.length) {
-        orderBy = this.GridState.sortSettings
-          .map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
-          .join(', ');
-      }
-
-      const result = await rv.RunView<Record<string, unknown>>({
-        EntityName: entity.Name,
-        ResultType: 'simple',
-        // No page window — load every matching row up to the safety cap, honoring the same
-        // business filter + user search as the paged load path.
-        MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS,
-        StartRow: 0,
-        OrderBy: orderBy,
-        ExtraFilter: this.ViewEntity?.WhereClause || undefined,
-        UserSearchString: config.serverSideFiltering && !this.ViewEntity?.SmartFilterEnabled
-          ? this.DebouncedFilterText || undefined
-          : undefined
-      });
-      if (result.Success) {
-        // Non-silent cap: if the entity has more matching rows than we're allowed to pull at once,
-        // tell the user the operation covered the first N — don't let it look like the full set.
-        if (result.TotalRowCount > EntityViewerComponent.EXPORT_MAX_RECORDS) {
-          MJNotificationService.Instance.CreateSimpleNotification(
-            `This operation is limited to the first ${EntityViewerComponent.EXPORT_MAX_RECORDS.toLocaleString()} of ` +
-            `${result.TotalRowCount.toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
-            'warning',
-            6000
-          );
-        }
+    if (entity) {
+      try {
+        const result = await this.fetchMatchingRows(entity);
+        this.warnIfCapped(result);
         return result.Results;
+      } catch {
+        // Export can still use the loaded page. List membership must never use this fallback.
       }
-    } catch {
-      // Fall through to the loaded page.
     }
     return this.InternalRecords;
   };
 
+  /** The built-in list dialog only needs each compact key and an optional readable display name. */
+  private readonly fetchAllRowsForList = async (project: boolean): Promise<ViewingRecord[]> => {
+    const entity = this.EffectiveEntity;
+    if (!entity) {
+      return [];
+    }
+    const provider = this.ProviderToUse;
+    const userID = provider.CurrentUser?.ID;
+    const view = this.ViewEntity;
+    const sequence = this._loadSequence;
+    const fields = this.listFields(entity);
+    const result = await this.fetchMatchingRows(entity, project ? fields : undefined);
+
+    // A late result must not open a dialog in a different provider, user or view.
+    if (provider !== this.ProviderToUse || !UUIDsEqual(userID, provider.CurrentUser?.ID) ||
+        entity !== this.EffectiveEntity || view !== this.ViewEntity || sequence !== this._loadSequence) {
+      return [];
+    }
+    const rows = result.Results;
+    const cap = EntityViewerComponent.EXPORT_MAX_RECORDS;
+    // A lower bound can also indicate a mid-scan error. Even a full page at the cap
+    // cannot tell us the size of the selection or whether the scan completed.
+    if (result.TotalRowCountIsLowerBound || rows.length < Math.min(result.TotalRowCount ?? 0, cap)) {
+      throw new Error('The provider returned only a partial list of matching records.');
+    }
+    const keys = entity.PrimaryKeys;
+    if (rows.some(row => keys.some(key => row[key.Name] == null || row[key.Name] === ''))) {
+      throw new Error('List results contain an incomplete primary key.');
+    }
+    if (rows.length > cap) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `This operation is limited to the first ${cap.toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
+        'warning', 6000
+      );
+      return rows.slice(0, cap);
+    }
+    this.warnIfCapped(result);
+    return rows;
+  };
+
+  private listFields(entity: EntityInfo): string[] {
+    const user = this.ProviderToUse.CurrentUser;
+    const keys = entity.PrimaryKeys;
+    if (!keys.length || keys.some(key => !entity.IsFieldReadableByUser(key.Name, user))) {
+      throw new Error('List membership requires a readable primary key.');
+    }
+    const fields = new Set(keys.map(key => key.Name));
+    const name = entity.NameField;
+    if (name && !name.IsBinaryFieldType && entity.IsFieldReadableByUser(name.Name, user)) {
+      fields.add(name.Name);
+    }
+    return [...fields];
+  }
+
+  /** Keep the same target, search, order and ceiling for both full-set operations. */
+  private async fetchMatchingRows(entity: EntityInfo, fields?: string[]): Promise<RunViewResult<ViewingRecord>> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const routing = this.resolveFilterRouting();
+    const result = await rv.RunView<ViewingRecord>({
+      ...this.BuildViewTargetParams(entity),
+      // Property and runtime-compiled views supply full Fields in the target. Override those last.
+      // BypassCache reaches the server through GraphQL. Avoid caching a wide copy of this one-off read.
+      ...(fields ? { Fields: fields, SkipTotalRowCount: true, BypassCache: true } : {}),
+      ResultType: 'simple',
+      // One extra row detects overflow in the same read. Exports and full-record listeners retain the exact total.
+      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS + (fields ? 1 : 0),
+      StartRow: 0,
+      OrderBy: this.resolveOrderBy(),
+      UserSearchString: this.EffectiveConfig.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
+        ? this.DebouncedFilterText || undefined
+        : undefined
+    });
+    if (!result.Success) {
+      throw new Error(result.ErrorMessage || 'Unable to load matching records.');
+    }
+    return result;
+  }
+
+  private warnIfCapped(result: RunViewResult<ViewingRecord>): void {
+    if ((result.TotalRowCount ?? 0) > EntityViewerComponent.EXPORT_MAX_RECORDS) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `This operation is limited to the first ${EntityViewerComponent.EXPORT_MAX_RECORDS.toLocaleString()} of ` +
+        `${(result.TotalRowCount ?? 0).toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
+        'warning',
+        6000
+      );
+    }
+  }
+
+  private resolveOrderBy(): string | undefined {
+    const sort = this.EffectiveSortState;
+    if (this.EffectiveConfig.serverSideSorting && sort?.field && sort.direction) {
+      return `${sort.field} ${sort.direction.toUpperCase()}`;
+    }
+    if (this.ViewEntity?.OrderByClause) {
+      return this.ViewEntity.OrderByClause;
+    }
+    return this.GridState?.sortSettings?.length
+      ? this.GridState.sortSettings.map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`).join(', ')
+      : undefined;
+  }
+
+  /**
+   * The params that aim a run at this view's rows. A view with properties runs by its ID, with
+   * {@link Properties}, so the server applies the view's own filter and every property, including
+   * those only it may set. Every other view keeps the dynamic run it has always had: the entity
+   * plus the view's WhereClause as ExtraFilter.
+   */
+  private resolveFilterRouting(): {
+    draftFiltersEmpty: boolean;
+    replaceViewWhereClause: boolean;
+    hasDraftChanges: boolean;
+    effectiveExtraFilter: string | PlatformSQL | undefined;
+  } {
+    const view = this._viewEntity;
+    const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
+    const draftFiltersEmpty =
+      this._overrideFilterState !== undefined &&
+      !(this._overrideFilterState?.filters && this._overrideFilterState.filters.length > 0);
+    const replaceViewWhereClause =
+      this._replaceViewWhereClause ||
+      this._overrideWhereClause !== undefined ||
+      (draftFiltersEmpty && !isPathB);
+    const hasDraftChanges = this._overrideFilterState !== undefined || replaceViewWhereClause;
+
+    const overrideClause = this._overrideWhereClause?.trim() || undefined;
+    const additiveClause: string | PlatformSQL | undefined =
+      typeof this._extraFilter === 'string'
+        ? (this._extraFilter.trim() || undefined)
+        : this._extraFilter && IsPlatformSQL(this._extraFilter)
+          ? this._extraFilter
+          : undefined;
+    let effectiveExtraFilter: string | PlatformSQL | undefined;
+    if (replaceViewWhereClause) {
+      if (overrideClause && additiveClause) {
+        if (IsPlatformSQL(additiveClause)) {
+          effectiveExtraFilter = {
+            default: `(${overrideClause}) AND (${additiveClause.default})`,
+            ...(additiveClause.sqlserver ? { sqlserver: `(${overrideClause}) AND (${additiveClause.sqlserver})` } : {}),
+            ...(additiveClause.postgresql ? { postgresql: `(${overrideClause}) AND (${additiveClause.postgresql})` } : {}),
+          };
+        } else {
+          effectiveExtraFilter = `(${overrideClause}) AND (${additiveClause})`;
+        }
+      } else {
+        effectiveExtraFilter = overrideClause ?? additiveClause;
+      }
+    } else {
+      effectiveExtraFilter = additiveClause;
+    }
+
+    return {
+      draftFiltersEmpty,
+      replaceViewWhereClause,
+      hasDraftChanges,
+      effectiveExtraFilter,
+    };
+  }
+
+  public BuildViewTargetParams(entity: EntityInfo): RunViewParams {
+    const view = this._viewEntity;
+    const altBaseView = this.EffectiveAlternateBaseView || undefined;
+    const routing = this.resolveFilterRouting();
+
+    const plan = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      User: this.ProviderToUse?.CurrentUser ?? null,
+      ViewEntity: view,
+      Properties: this._properties,
+      AlternateBaseView: altBaseView,
+      DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
+      ExtraFilter: routing.effectiveExtraFilter,
+      ReplaceViewWhereClause: routing.replaceViewWhereClause,
+      HasDraftChanges: routing.hasDraftChanges,
+    });
+    const planned = plan.DataParams;
+    const needsFullFields = Boolean(planned.ViewID && (this.ViewHasProperties || this.ViewRequiresRuntimeFilterCompilation));
+    return {
+      EntityName: entity.Name,
+      ...(planned.ViewID ? { ViewID: planned.ViewID, ViewEntity: planned.ViewEntity } : {}),
+      ...(planned.Properties ? { Properties: planned.Properties } : {}),
+      ...(planned.Filter ? { Filter: planned.Filter } : {}),
+      ...(planned.ExtraFilter ? { ExtraFilter: planned.ExtraFilter } : {}),
+      ...(planned.AlternateBaseView ? { AlternateBaseView: planned.AlternateBaseView } : {}),
+      // A stored view returns only its saved columns; ask for what the dynamic run returns, so
+      // every view type and the export get the same columns either way.
+      ...(needsFullFields ? { Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name) } : {}),
+    };
+  }
+
   /**
    * Load data for the current entity with server-side filtering/sorting/pagination
    */
-  public async LoadData(): Promise<void> {
+  public async LoadData(options?: { keepPage?: boolean }): Promise<void> {
+    // Even a cleared entity invalidates an outstanding request for its old page.
+    const loadId = ++this._loadSequence;
     const entity = this.EffectiveEntity;
     if (!entity) {
-      this.InternalRecords = [];
-      this.TotalRecordCount = 0;
-      this.FilteredRecordCount = 0;
+      this.clearFailedLoad('No entity selected.');
       return;
     }
-
-    // Increment sequence to track this load request
-    const loadId = ++this._loadSequence;
 
     // If a load is already in progress, set a flag so we reload once the current
     // load completes. We can't use deferReload() here because the microtask would
     // fire while isLoading is still true, causing an infinite loop.
     if (this.IsLoading) {
       this._pendingReload = true;
-      this._pendingReloadKeepsPage = false;
+      this._pendingReloadKeepsPage = options?.keepPage === true;
       return;
     }
 
     this.IsLoading = true;
     this.Pagination.isLoading = true;
+    this.DataLoadStarted.emit();
     this.LoadingMessage = `Loading ${entity.Name}...`;
     this.cdr.detectChanges();
 
@@ -1312,107 +1983,158 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build OrderBy clause
-      // Priority: 1) External/internal sort state  2) View's OrderByClause
-      //           3) GridState.sortSettings (saved user defaults)  4) undefined
-      let orderBy: string | undefined;
-      const sortState = this.EffectiveSortState;
-      if (config.serverSideSorting && sortState?.field && sortState.direction) {
-        orderBy = `${sortState.field} ${sortState.direction.toUpperCase()}`;
-      } else if (this.ViewEntity?.OrderByClause) {
-        orderBy = this.ViewEntity.OrderByClause;
-      } else if (this.GridState?.sortSettings?.length) {
-        orderBy = this.GridState.sortSettings
-          .map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
-          .join(', ');
-      }
-
-      // When a plug-in renderer has asked the container to load the full set (via a generic
-      // ViewDataRequest with loadAll:true), load all records up to the safety cap and skip
-      // pagination. Otherwise use standard page-based pagination. This is fully view-type-agnostic
-      // — the container never inspects which plug-in is mounted.
-      const maxRows = this._loadAllRecords ? EntityViewerComponent.LOAD_ALL_MAX_RECORDS : config.pageSize;
-      const startRow = this._loadAllRecords ? 0 : this.Pagination.currentPage * config.pageSize;
-
-      // Build ExtraFilter from view's WhereClause if available
-      // The view's WhereClause is the "business filter" - UserSearchString is additive
-      const extraFilter = this.ViewEntity?.WhereClause || undefined;
-      const userSearchString = config.serverSideFiltering && !this.ViewEntity?.SmartFilterEnabled
+      const orderBy = this.resolveOrderBy();
+      const view = this._viewEntity;
+      const routing = this.resolveFilterRouting();
+      const userSearchString = config.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
         ? this.DebouncedFilterText || undefined
         : undefined;
+      const resolvedGridState = this.resolveCanonicalGridState(
+        this.ActiveDynamicOption ? this.resolveStoredConfigForOption(this.ActiveDynamicOption) : {}
+      );
+      const activeRendererConfig = this.ActiveDynamicOption
+        ? this.effectiveRendererConfig(this.ActiveDynamicOption)
+        : undefined;
 
-      // Page of rows + a count_only query (IgnoreMaxRows so UserViewMaxRows=1000 cannot
-      // cap the total). One RunViews round trip. TotalRowCount on the paged call is the
-      // page length whenever the server skipped COUNT.
-      const [result, countResult] = await rv.RunViews<Record<string, unknown>>([
-        {
-          EntityName: entity.Name,
-          ResultType: 'simple',
-          MaxRows: maxRows,
-          StartRow: startRow,
-          OrderBy: orderBy,
-          ExtraFilter: extraFilter,
-          UserSearchString: userSearchString,
-        },
-        {
-          EntityName: entity.Name,
-          ResultType: 'count_only',
-          ExtraFilter: extraFilter,
-          UserSearchString: userSearchString,
-          IgnoreMaxRows: true,
-        },
-      ]);
+      const effectiveLoadAll = this._loadAllRecords || this.ActiveDynamicOption?.descriptor?.RequiresAllRecords === true;
+      const planned = PlanEntityViewerQuery({
+        EntityInfo: entity,
+        User: this.ProviderToUse?.CurrentUser ?? null,
+        ViewEntity: view,
+        Properties: this._properties,
+        AlternateBaseView: this.EffectiveAlternateBaseView || null,
+        GridState: resolvedGridState,
+        ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+        ActiveViewTypeConfig: activeRendererConfig,
+        DisplayConfig: this.CanonicalDisplayConfig ?? null,
+        ActiveViewTypeKey: this.ActiveViewTypeKey || null,
+        DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
+        ExtraFilter: routing.effectiveExtraFilter,
+        ReplaceViewWhereClause: routing.replaceViewWhereClause,
+        HasDraftChanges: routing.hasDraftChanges,
+        UserSearchString: userSearchString,
+        OrderBy: orderBy,
+        PageIndex: this.Pagination.currentPage,
+        PageSize: this.Pagination.pageSize || config.pageSize,
+        LoadAll: effectiveLoadAll,
+        LoadAllMaxRows: EntityViewerComponent.LOAD_ALL_MAX_RECORDS,
+        State: this.queryCursorState,
+      });
+
+      const isGridActive = this.UseDataViewerHost && this.DataViewerActiveViewType === 'Grid';
+      const activeAggExpressions = isGridActive
+        ? (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false && Boolean(a.expression?.trim()))
+        : [];
+      if (activeAggExpressions.length > 0) {
+        planned.DataParams.Aggregates = activeAggExpressions.map((a) => ({
+          expression: a.expression,
+          alias: a.id || a.expression,
+        }));
+        this.IsLoadingAggregates = true;
+      } else {
+        this.AggregateValues = new Map();
+        this.IsLoadingAggregates = false;
+      }
+
+      const batchParams = planned.CountParams
+        ? [planned.DataParams, planned.CountParams]
+        : [planned.DataParams];
+      const runViewResults = await rv.RunViews<EntityViewerComponent['InternalRecords'][number]>(batchParams);
+      const result = runViewResults[0];
+      const countResult = runViewResults.length > 1 ? runViewResults[1] : undefined;
 
       // Check if this load is still the current one (detect stale responses)
-      if (loadId !== this._loadSequence) {
+      if (loadId !== this._loadSequence || this.isDestroyed) {
         return;
       }
 
+      this.ViewRunError = !result.Success && planned.DataParams.ViewID ? result.ErrorMessage || 'The view could not be run.' : null;
       if (result.Success) {
+        const total = countResult?.Success && countResult.TotalRowCount != null
+          ? countResult.TotalRowCount
+          : planned.Plan.ReusedCachedCount && this.queryCursorState.CachedTotalRowCount != null
+            ? this.queryCursorState.CachedTotalRowCount
+            : result.TotalRowCount ?? 0;
+        RecordEntityViewerLoadOutcome(this.queryCursorState, {
+          EntityInfo: entity,
+          Planned: planned,
+          OrderBy: orderBy,
+          PageIndex: this.Pagination.currentPage,
+          LoadAll: effectiveLoadAll,
+          Records: result.Results,
+          TotalRowCount: total,
+        });
+        if (!effectiveLoadAll && this.queueLastPageIfPastEnd(total)) {
+          return;
+        }
 
         // Always replace records (page-based navigation, not accumulation)
         this.InternalRecords = result.Results;
-
-        const total = countResult?.Success && countResult.TotalRowCount != null
-          ? countResult.TotalRowCount
-          : result.TotalRowCount;
         this.TotalRecordCount = total;
         this.FilteredRecordCount = this.InternalRecords.length;
+        if (result.AggregateResults && result.AggregateResults.length > 0) {
+          const nextAggs = new Map<string, AggregateValue>();
+          for (const aggRes of result.AggregateResults) {
+            const key = aggRes.alias || aggRes.expression;
+            if (key) {
+              nextAggs.set(key, aggRes.value ?? null);
+            }
+          }
+          this.AggregateValues = nextAggs;
+        }
+        this.IsLoadingAggregates = false;
 
         // Update pagination state
         this.Pagination.totalRecords = total;
         this.Pagination.hasMore = false; // No longer used with page-based paging
 
-        this.DataLoaded.emit({
-          totalRowCount: total,
-          loadedRowCount: this.InternalRecords.length,
-          loadTime: Date.now() - startTime,
-          records: this.InternalRecords
-        });
-
-        this.FilteredCountChanged.emit({
-          filteredCount: this.InternalRecords.length,
-          totalCount: total
-        });
-      } else {
-        if (this.isInitialLoad) {
-          this.InternalRecords = [];
+        // If an in-place refresh landed past the end because rows were filtered/deleted/bulk-edited out,
+        // clamp to the last valid page and reload that page instead of emitting an empty flash.
+        let clampingEmptyPage = false;
+        if (this.Pagination.currentPage > 0 && this.InternalRecords.length === 0 && total > 0) {
+          const maxPage = Math.max(0, Math.ceil(total / Math.max(1, this.Pagination.pageSize)) - 1);
+          if (this.Pagination.currentPage > maxPage) {
+            this.Pagination.currentPage = maxPage;
+            this._pendingReload = true;
+            this._pendingReloadKeepsPage = true;
+            clampingEmptyPage = true;
+          }
         }
-        this.TotalRecordCount = 0;
-        this.FilteredRecordCount = 0;
+
+        if (!clampingEmptyPage) {
+          this.DataLoaded.emit({
+            totalRowCount: total,
+            loadedRowCount: this.InternalRecords.length,
+            loadTime: Date.now() - startTime,
+            records: this.InternalRecords
+          });
+
+          this.FilteredCountChanged.emit({
+            filteredCount: this.InternalRecords.length,
+            totalCount: total
+          });
+        }
+      } else {
+        this.clearFailedLoad(result.ErrorMessage || 'The view could not be run.');
+        if (result.ErrorMessage) {
+          LogError(`[EntityViewer] Failed to load data for "${entity.Name}": ${result.ErrorMessage}`);
+          MJNotificationService.Instance?.CreateSimpleNotification(result.ErrorMessage, 'error', 5000);
+        }
       }
     } catch (error) {
-      if (this.isInitialLoad) {
-        this.InternalRecords = [];
-      }
-      this.TotalRecordCount = 0;
-      this.FilteredRecordCount = 0;
+      if (loadId !== this._loadSequence || this.isDestroyed) return;
+      const errMsg = error instanceof Error ? error.message : String(error);
+      this.ViewRunError = this.ViewHasProperties ? errMsg : null;
+      this.clearFailedLoad(errMsg);
+      LogError(`[EntityViewer] Exception loading data for "${entity.Name}": ${errMsg}`);
     } finally {
       // Use ngZone.run() to ensure state changes trigger change detection.
       // With es2022 native async/await + zone.js 0.16, the await resumes
       // outside Angular's zone, so detectChanges() alone may not flush properly.
       this.ngZone.run(() => {
+        if (this.isDestroyed) return;
         this.IsLoading = false;
+        this.IsLoadingAggregates = false;
         this.Pagination.isLoading = false;
         this.isInitialLoad = false;
         this.pushDynamicRendererInputs();   // keep a mounted plug-in renderer in sync with new data
@@ -1421,7 +2143,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
       // If a reload was requested while we were loading, trigger it now.
       // isLoading is false at this point so loadData() won't re-enter the pending path.
-      if (this._pendingReload) {
+      if (!this.isDestroyed && this._pendingReload) {
         const keepPage = this._pendingReloadKeepsPage;
         this._pendingReload = false;
         this._pendingReloadKeepsPage = false;
@@ -1431,20 +2153,58 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
+  private clearFailedLoad(message: string): void {
+    this.InternalRecords = [];
+    this.TotalRecordCount = 0;
+    this.FilteredRecordCount = 0;
+    this.Pagination.totalRecords = 0;
+    this.DataLoadError.emit(new Error(message));
+  }
+
+  /**
+   * When the current page is past the end of a non-empty result, moves to the last page and queues its load.
+   * Returns true when a load was queued.
+   */
+  private queueLastPageIfPastEnd(total: number): boolean {
+    const pageSize = this.Pagination.pageSize;
+    if (total <= 0 || pageSize <= 0) {
+      return false;
+    }
+    const lastPage = Math.ceil(total / pageSize) - 1;
+    if (this.Pagination.currentPage <= lastPage) {
+      return false;
+    }
+    this.Pagination.currentPage = lastPage;
+    this._pendingReload = true;
+    this._pendingReloadKeepsPage = true;
+    return true;
+  }
+
   /**
    * Handle page change from PaginationComponent
    */
   public OnPageChange(event: PageChangeEvent): void {
     this.Pagination.currentPage = event.PageNumber - 1; // Convert 1-based to 0-based
+    if (event.PageSize != null && Number.isFinite(event.PageSize) && event.PageSize > 0) {
+      const nextSize = Math.floor(event.PageSize);
+      if (nextSize !== this.Pagination.pageSize) {
+        this.Pagination.pageSize = nextSize;
+        this.queryCursorState.PageTailKeys.clear();
+      }
+    }
     this.isInitialLoad = true; // Treat page navigation as a fresh load for loading state
-    this.LoadData();
+    this.LoadData({ keepPage: true });
   }
 
   /**
-   * Refresh data (re-load from server, starting at page 1)
-   * Keeps existing records visible during refresh for better UX
+   * Refresh data from server. Resets to page 1 by default; pass `{ PreservePage: true }`
+   * (or call {@link RefreshInPlace}) to reload the current page in place (e.g. after Bulk Edit).
    */
-  public Refresh(): void {
+  public Refresh(options?: { PreservePage?: boolean }): void {
+    if (options?.PreservePage) {
+      this.RefreshInPlace();
+      return;
+    }
     if (!this.Records) {
       this.resetPaginationState(false);
       this.LoadData();
@@ -1538,7 +2298,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return null;
     }
     const size = Math.floor(pageSize);
-    this.Pagination.pageSize = size;
+    if (size !== this.Pagination.pageSize) {
+      this.Pagination.pageSize = size;
+      this.queryCursorState.PageTailKeys.clear();
+    }
     this.OnPageChange({ PageNumber: 1, PageSize: size } as PageChangeEvent);
     return size;
   }
@@ -1604,26 +2367,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return renderer.GetExportColumns();
   }
 
-  /**
-   * Whether the ACTIVE view type provides its own export UI. Today only the Grid does (it has an
-   * in-toolbar Export button); Cards, Map and Timeline do not. Hosts use this to decide whether to
-   * render a FALLBACK export affordance for the view types that lack one — so those keep export,
-   * without a duplicate button on the grid.
-   *
-   * This reads the view type's DESCRIPTOR ({@link IViewTypeDescriptor.ProvidesOwnExport}), which is
-   * resolved synchronously the moment the active view type changes — NOT the mounted renderer
-   * instance, which lags a change-detection tick behind (reading the instance made the flag stale on
-   * the grid, so the fallback button wrongly appeared there).
-   */
+  /** Wait for resolution, then let the active descriptor decide if the workspace should offer Export. */
   public get ActiveViewTypeHasOwnExport(): boolean {
     const opt = this.ActiveDynamicOption;
-    if (!opt) {
-      return false;
-    }
-    // Primary signal: the descriptor's declarative capability flag. Belt-and-suspenders: also match
-    // the grid's stable DriverClass key, in case a descriptor was resolved via the hardcoded fallback
-    // path (un-seeded MJ: View Types) as a shape that didn't carry the flag.
-    return opt.descriptor?.ProvidesOwnExport === true || opt.key === 'GridViewType';
+    return !opt || opt.descriptor?.ProvidesOwnExport === true;
   }
 
   // ========================================
@@ -1636,15 +2383,36 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * switcher empty until the registry is available.
    */
   private async ensureViewTypesLoaded(): Promise<void> {
+    this.IsResolvingViewType = true;
     try {
       const provider = this.ProviderToUse;
-      await ViewTypeEngine.Instance.Config(false, provider?.CurrentUser, provider ?? undefined);
+      await Promise.all([
+        ViewTypeEngine.Instance.Config(false, provider?.CurrentUser, provider ?? undefined),
+        UserInfoEngine.Instance.Config(false).catch(() => undefined),
+      ]);
       // Let plug-in descriptors (e.g. Cluster) preload availability data before predicates run.
       await ViewTypeEngine.Instance.EnsureAvailabilityData(provider ?? undefined);
-      this.refreshAvailableViewTypes();
+      this.ngZone.run(() => {
+        this.IsResolvingViewType = false;
+        this.loadedDetailHeightEntityKey = '';
+        this.loadPreferredDetailRowHeight();
+        this.refreshAvailableViewTypes(true);
+      });
     } catch {
       // Engine unavailable / not seeded — leave the switcher empty.
-      this.ViewTypesFromRegistry = false;
+      this.ngZone.run(() => {
+        this.ViewTypesFromRegistry = false;
+        this.IsResolvingViewType = false;
+        this.cdr.markForCheck();
+      });
+    } finally {
+      this._viewTypesResolutionPromise = null;
+      if (this.IsResolvingViewType) {
+        this.ngZone.run(() => {
+          this.IsResolvingViewType = false;
+          this.cdr.markForCheck();
+        });
+      }
     }
   }
 
@@ -1653,7 +2421,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * available view type is a dynamic-mounted plug-in. Reconciles the active selection when the
    * previously-active type is no longer available (e.g. the entity changed).
    */
-  private refreshAvailableViewTypes(): void {
+  private refreshAvailableViewTypes(forceReselect: boolean = false): void {
     const entity = this.EffectiveEntity;
     if (!entity) {
       this.AvailableViewTypes = [];
@@ -1688,17 +2456,33 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.ViewTypesFromRegistry = options.length > 0;
 
     // Keep the active key valid: if the previously-active type is no longer available
-    // (entity changed), select — in priority order — the resolved initial ViewTypeID
-    // (explicit input → loaded view record → per-user default-view setting), then the first
-    // available type.
-    if (options.length > 0 && !options.some(o => o.key === this.ActiveViewTypeKey)) {
+    // (entity changed) or the view context changed (`forceReselect`), select — in priority order —
+    // the resolved initial ViewTypeID (explicit input → loaded view record → per-user default-view
+    // setting), then the first available type.
+    if (options.length > 0 && (forceReselect || !options.some(o => o.key === this.ActiveViewTypeKey))) {
       const desiredId = this.resolveInitialViewTypeId();
-      const desired = desiredId ? options.find(o => o.viewTypeId === desiredId) : undefined;
-      const fallback = desired ?? options[0];
+      const desired = desiredId ? options.find(o => UUIDsEqual(o.viewTypeId, desiredId)) : undefined;
+      const fallback = desired ?? this.resolveDefaultFallbackViewType(options);
       this.applyViewTypeSelection(fallback, false);
     }
 
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Resolves the fallback view type when neither an explicit `ViewTypeID`, a saved `UserView`
+   * view type, nor a persisted per-user default is present. On phone viewports (`<= 768px`),
+   * prefers `CardsViewType` so phone browsing starts in Card view while still allowing users
+   * to switch back to Grid at any time.
+   */
+  private resolveDefaultFallbackViewType(options: ViewModeOption[]): ViewModeOption {
+    if (!this.hasExplicitViewSelection && IsPhoneViewport()) {
+      const cardsOption = options.find(o => o.key === 'CardsViewType');
+      if (cardsOption) {
+        return cardsOption;
+      }
+    }
+    return options[0];
   }
 
   /**
@@ -1717,6 +2501,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   SelectViewType(option: ViewModeOption): void {
     this.ViewTypeDropdownOpen = false;
+    this.hasExplicitViewSelection = true;
     this.applyViewTypeSelection(option, true);
   }
 
@@ -1733,9 +2518,189 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (!viewTypeId) {
       return;
     }
-    const option = this.AvailableViewTypes.find(o => o.viewTypeId === viewTypeId);
+    const option = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, viewTypeId));
     if (option && option.key !== this.ActiveViewTypeKey) {
+      this.hasExplicitViewSelection = true;
       this.applyViewTypeSelection(option, true);
+    }
+  }
+
+  /**
+   * Selects a view type by driver class or user-facing label (case-insensitive, e.g., `'Grid'`,
+   * `'GridViewType'`, `'Kanban'`, `'Chart'`, `'Pivot'`, `'Cards'`, `'Calendar'`, `'Timeline'`),
+   * optionally merging a configuration patch (such as `groupByField`, `categoryField`, or `rowFields`)
+   * before activating.
+   *
+   * Pass `{ persist: false }` for draft previews (e.g. Just Ask) so the viewer switches visually
+   * without firing a premature partial `view.Save()` before the user explicitly saves.
+   */
+  public SelectViewTypeByName(
+    nameOrDriverClass: string | null | undefined,
+    configPatch?: Record<string, unknown>,
+    options?: { persist?: boolean }
+  ): boolean {
+    const normalized = nameOrDriverClass?.trim().toLowerCase();
+    if (!normalized) {
+      return false;
+    }
+    const option = this.AvailableViewTypes.find(o => {
+      const key = o.key.toLowerCase();
+      const label = o.label.toLowerCase();
+      const shortKey = key.replace(/viewtype$/, '');
+      return (
+        key === normalized ||
+        label === normalized ||
+        shortKey === normalized ||
+        label.includes(normalized) ||
+        shortKey.includes(normalized)
+      );
+    });
+    if (!option) {
+      return false;
+    }
+    if (configPatch && Object.keys(configPatch).length > 0) {
+      const existing = this.resolveStoredConfigForOption(option);
+      this.viewTypeConfigById.Set(option.viewTypeId, { viewTypeId: option.viewTypeId, config: { ...existing, ...configPatch } });
+      this.deleteAliasEntriesFromConfigMap(option.viewTypeId);
+    }
+    const shouldPersist = options?.persist !== false;
+    if (option.key !== this.ActiveViewTypeKey) {
+      this.hasExplicitViewSelection = true;
+      this.applyViewTypeSelection(option, true, shouldPersist);
+    } else if (configPatch && Object.keys(configPatch).length > 0) {
+      this.pushDynamicRendererInputs();
+      if (shouldPersist && this.AutoSaveView) {
+        void this.persistViewTypeConfig(option.viewTypeId);
+      }
+      this.cdr.markForCheck();
+    }
+    return true;
+  }
+
+  /**
+   * Returns a snapshot of the viewer's live per-view-type configurations (e.g. Kanban `groupByField`,
+   * Chart `categoryField`, Pivot `rowFields`) so explicit Save flows in `ViewWorkspaceComponent`
+   * persist them alongside `ViewTypeID` inside `DisplayStateObject.viewTypeConfigs`.
+   */
+  public GetActiveViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
+    return this.serializeViewTypeConfigs().map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: { ...entry.config },
+    }));
+  }
+
+  /**
+   * Persists the viewer's current default view-type selection and per-type configs to `UserInfoEngine`
+   * (used when saving per-user default view settings without a named `MJ: User Views` record).
+   * When optional overrides are supplied (e.g. from View Config Studio's "Save Default Layout"),
+   * applies the new view type and canonicalized configs onto the live viewer before persisting.
+   */
+  public SaveDefaultViewTypeSettings(
+    overrideViewTypeId?: string | null,
+    overrideConfigs?: ReadonlyArray<{ viewTypeId: string; config: Record<string, unknown> }>
+  ): void {
+    const optionById = IndexByUUID(this.AvailableViewTypes, o => o.viewTypeId);
+    if (overrideConfigs && overrideConfigs.length > 0) {
+      const optionByAlias = new Map<string, ViewModeOption>();
+      for (const opt of this.AvailableViewTypes) {
+        for (const alias of this.resolveAliasKeysForViewType(opt.viewTypeId)) {
+          if (!optionByAlias.has(alias)) {
+            optionByAlias.set(alias, opt);
+          }
+        }
+      }
+      for (const entry of overrideConfigs) {
+        if (!entry?.viewTypeId) {
+          continue;
+        }
+        const matchedOption =
+          optionById.Get(entry.viewTypeId) ?? optionByAlias.get(entry.viewTypeId.trim().toLowerCase());
+        const canonicalId = matchedOption ? matchedOption.viewTypeId : entry.viewTypeId;
+        const existing = matchedOption
+          ? this.resolveStoredConfigForOption(matchedOption)
+          : (this.viewTypeConfigById.Get(canonicalId)?.config ?? {});
+        this.viewTypeConfigById.Set(canonicalId, {
+          viewTypeId: canonicalId,
+          config: { ...existing, ...(entry.config ?? {}) },
+        });
+        this.deleteAliasEntriesFromConfigMap(canonicalId);
+      }
+    }
+
+    let resolvedOverrideId: string | null | undefined = overrideViewTypeId;
+    if (overrideViewTypeId) {
+      const option = optionById.Get(overrideViewTypeId);
+      if (option) {
+        resolvedOverrideId = option.viewTypeId;
+        if (option.key !== this.ActiveViewTypeKey) {
+          this.applyViewTypeSelection(option, true, false);
+        } else {
+          this.pushDynamicRendererInputs();
+        }
+      } else {
+        this.pushDynamicRendererInputs();
+      }
+      this.cdr.markForCheck();
+    } else if (overrideConfigs && overrideConfigs.length > 0) {
+      this.pushDynamicRendererInputs();
+      this.cdr.markForCheck();
+    }
+
+    this.saveDefaultViewSetting(true, resolvedOverrideId);
+  }
+
+  /**
+   * Discards unsaved in-memory per-view-type configs (such as Chart/Pivot drill-down tabs or splitter
+   * changes) and re-seeds them from the persisted `ViewEntity` or default-view setting.
+   */
+  public RevertViewTypeConfigs(): void {
+    this.viewTypeConfigById.Clear();
+    this.seedViewTypeConfigsIfEmpty();
+    this.pushDynamicRendererInputs();
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Closes open analytical drill-down tabs on every mounted/cached renderer when active filters
+   * change, while strictly preserving `drilldownSplitSize` preferences.
+   */
+  public ResetActiveDrilldownTabs(): void {
+    this.resetDrilldownTabsOnFilterChange();
+  }
+
+  private resetDrilldownTabsOnFilterChange(): void {
+    let updatedDefaultConfigs = false;
+    for (const entry of Array.from(this.viewTypeConfigById.Values())) {
+      const cfg = entry.config;
+      const hasTabs =
+        (Array.isArray(cfg['drilldownTabs']) && cfg['drilldownTabs'].length > 0) ||
+        cfg['activeDrilldownTabId'] != null ||
+        cfg['drilldownCategory'] != null ||
+        cfg['drilldown'] != null;
+      if (hasTabs) {
+        const nextCfg: Record<string, unknown> = {
+          ...cfg,
+          drilldownTabs: [],
+          activeDrilldownTabId: null,
+        };
+        if ('drilldownCategory' in nextCfg) {
+          nextCfg['drilldownCategory'] = null;
+        }
+        if ('drilldown' in nextCfg) {
+          nextCfg['drilldown'] = null;
+        }
+        // Preserve `drilldownSplitSize` untouched.
+        this.viewTypeConfigById.Set(entry.viewTypeId, { viewTypeId: entry.viewTypeId, config: nextCfg });
+        updatedDefaultConfigs = true;
+      }
+    }
+
+    for (const entry of this.dynamicRendererCache.Values()) {
+      entry.ref.instance.ResetDrilldownTabs?.();
+    }
+
+    if (updatedDefaultConfigs && this.AutoSaveView && this.persistenceTarget() === 'user-settings') {
+      this.saveDefaultViewSetting(true);
     }
   }
 
@@ -1750,15 +2715,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /**
    * Applies a view-type selection. `emit` is true for user-initiated switches (fires the
-   * cancelable {@link BeforeViewTypeChange}, persists when {@link AutoSaveView} is on, then fires
-   * {@link AfterViewTypeChange}) and false for internal reconciliation (no events, no persist).
+   * cancelable {@link BeforeViewTypeChange}, persists when {@link AutoSaveView} and `persist` are on,
+   * then fires {@link AfterViewTypeChange}) and false for internal reconciliation (no events, no persist).
    *
    * Every view type is a dynamic-mounted plug-in: this tears down the previous renderer and mounts
    * the selected descriptor's `RendererComponent`. The container resets its generic load mode (a
    * fresh plug-in that needs the full set will re-request it via `dataRequest({loadAll:true})`) and
    * reloads page-based data when the active type changes.
    */
-  private applyViewTypeSelection(option: ViewModeOption, emit: boolean): void {
+  private applyViewTypeSelection(option: ViewModeOption, emit: boolean, persist: boolean = true): void {
     const previousViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? null;
 
     if (emit) {
@@ -1774,23 +2739,61 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       }
     }
 
+    const prevFieldsSig = this.queryCursorState.LastFieldsSignature;
+    const prevLoadAll = this._loadAllRecords;
+    const nextLoadAll = option.descriptor.RequiresAllRecords === true;
     const typeChanged = this.ActiveViewTypeKey !== option.key;
     this.ActiveViewTypeKey = option.key;
     this.ActiveDynamicOption = option;
-    this.selectDynamicRenderer(option);
+    // Set _loadAllRecords BEFORE mounting the renderer so descriptors that declare
+    // RequiresAllRecords (Chart, Pivot) suppress a duplicate dataRequest({ loadAll: true })
+    // reload and execute their very first RunView with LoadAll: true.
+    this._loadAllRecords = nextLoadAll;
+    this.syncDataViewerState(option);
+    if (!this.UseDataViewerHost) {
+      this.selectDynamicRenderer(option);
+    }
 
-    // On a real type switch, drop any prior load-all mode and reload page-based data so the newly
-    // mounted plug-in starts from the standard paginated set. A plug-in needing everything (e.g. a
-    // map) re-asks via dataRequest on its own init. Skip the reload for the initial reconciliation
-    // (no prior type) — the regular entity/view data-load path already handles the first load.
-    if (typeChanged && previousViewTypeId !== null && this._loadAllRecords && !this._records) {
-      this._loadAllRecords = false;
-      this.resetPaginationState(false);
-      this.LoadData();
+    const entity = this.EffectiveEntity;
+    const nextFieldsSig = entity
+      ? ComputeFieldsSignature(
+          ResolveRendererRequiredFields({
+            EntityInfo: entity,
+            GridState: this.resolveCanonicalGridState(this.effectiveRendererConfig(option)),
+            ViewEntity: this._viewEntity,
+            ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+            ActiveViewTypeConfig: this.effectiveRendererConfig(option),
+            DisplayConfig: this.CanonicalDisplayConfig ?? null,
+            ActiveViewTypeKey: option.key,
+          })
+        )
+      : null;
+
+    const fieldsChanged = Boolean(prevFieldsSig && nextFieldsSig && prevFieldsSig !== nextFieldsSig);
+    const loadAllChanged = prevLoadAll !== this._loadAllRecords;
+
+    // On a real type switch, reload when load-all mode changed (e.g. Grid <-> Chart/Pivot)
+    // OR when the newly selected renderer requires a different set of fields than already loaded.
+    // Use deferReload() so view-entity switches collapse with the ViewEntity setter's own deferReload().
+    const switchedToGridMissingAggregates =
+      typeChanged &&
+      this.UseDataViewerHost &&
+      this.DataViewerActiveViewType === 'Grid' &&
+      this.AggregateValues.size === 0 &&
+      (this.ActiveCardAggregates.length > 0 || this.ActiveColumnAggregates.length > 0);
+    if (typeChanged && previousViewTypeId !== null && !this._records && (loadAllChanged || fieldsChanged || switchedToGridMissingAggregates)) {
+      if (loadAllChanged || fieldsChanged) {
+        this.resetPaginationState(false);
+      }
+      this.deferReload();
+    }
+
+    if (typeChanged) {
+      this.ActiveViewTypeResolved.emit();
     }
 
     if (emit) {
-      if (this.AutoSaveView) {
+      if (this.AutoSaveView && persist) {
         void this.persistActiveViewType(option);
       }
       this.AfterViewTypeChange.emit({
@@ -1829,23 +2832,77 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ve.ViewTypeID = option.viewTypeId;
       await this.saveViewEntity(ve);
     } else if (target === 'user-settings') {
-      this.saveDefaultViewSetting();
+      this.saveDefaultViewSetting(true);
     }
   }
 
-  /** Persist a per-view-type config change to the resolved target. */
+  /** Persist a per-view-type config change to the resolved target, collapsing any name/key alias into the canonical UUID entry. */
   private async persistViewTypeConfig(viewTypeId: string): Promise<void> {
+    this.deleteAliasEntriesFromConfigMap(viewTypeId);
     const target = this.persistenceTarget();
     if (target === 'record') {
       const ve = this._viewEntity!;
       const displayState = ve.DisplayStateObject ?? { defaultMode: 'grid' };
-      const configs = (displayState.viewTypeConfigs ?? []).filter(c => c.viewTypeId !== viewTypeId);
-      configs.push({ viewTypeId, config: this.viewTypeConfigById.get(viewTypeId) ?? {} });
+      const aliases = this.resolveAliasKeysForViewType(viewTypeId);
+      const existing = NormalizeViewTypeConfigs(displayState.viewTypeConfigs);
+      const configs = existing.filter(c => !this.matchesViewTypeIdOrAlias(c.viewTypeId, viewTypeId, aliases));
+      configs.push({ viewTypeId, config: this.viewTypeConfigById.Get(viewTypeId)?.config ?? {} });
       displayState.viewTypeConfigs = configs;
       ve.DisplayStateObject = displayState;
       await this.saveViewEntity(ve);
     } else if (target === 'user-settings') {
-      this.saveDefaultViewSetting();
+      this.saveDefaultViewSetting(true);
+    }
+  }
+
+  /**
+   * Returns all lowercased name/key aliases for the view type identified by `viewTypeId`
+   * (its option `key`, `label`, `descriptor.Name`, `descriptor.DisplayName`, and short name without `ViewType`).
+   */
+  private resolveAliasKeysForViewType(viewTypeId: string): Set<string> {
+    const aliases = new Set<string>();
+    const option = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, viewTypeId));
+    if (!option) {
+      return aliases;
+    }
+    const candidates = [
+      option.key,
+      option.label,
+      option.descriptor?.Name,
+      option.descriptor?.DisplayName,
+      option.key?.replace(/ViewType$/i, ''),
+      option.descriptor?.Name?.replace(/ViewType$/i, ''),
+    ];
+    for (const raw of candidates) {
+      const normalized = raw?.trim().toLowerCase();
+      if (normalized) {
+        aliases.add(normalized);
+      }
+    }
+    return aliases;
+  }
+
+  private matchesViewTypeIdOrAlias(
+    candidateId: string,
+    canonicalViewTypeId: string,
+    aliases: ReadonlySet<string>
+  ): boolean {
+    if (UUIDsEqual(candidateId, canonicalViewTypeId)) {
+      return true;
+    }
+    const normalized = candidateId.trim().toLowerCase();
+    return normalized.length > 0 && aliases.has(normalized);
+  }
+
+  private deleteAliasEntriesFromConfigMap(viewTypeId: string): void {
+    const aliases = this.resolveAliasKeysForViewType(viewTypeId);
+    if (aliases.size === 0) {
+      return;
+    }
+    for (const entry of Array.from(this.viewTypeConfigById.Values())) {
+      if (!UUIDsEqual(entry.viewTypeId, viewTypeId) && aliases.has(entry.viewTypeId.trim().toLowerCase())) {
+        this.viewTypeConfigById.Delete(entry.viewTypeId);
+      }
     }
   }
 
@@ -1863,22 +2920,34 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return entity ? `mj.entityViewer.${entity.ID.toLowerCase()}.view` : null;
   }
 
-  /** Persist the per-user default-view state (active view type + per-type configs) to User Settings. */
-  private saveDefaultViewSetting(): void {
+  /**
+   * Persist the per-user default-view state (active view type + per-type configs) to User Settings.
+   * Pass `immediate = true` for explicit user choices (view type, chart type, drilldown tabs, splitter
+   * resize-end) so an immediate browser refresh never loses changes waiting in a debounce queue.
+   */
+  private saveDefaultViewSetting(immediate = false, overrideViewTypeId?: string | null): void {
     const key = this.defaultViewSettingKey();
     if (!key) {
       return;
     }
     const payload = {
-      viewTypeId: this.ActiveViewTypeOption?.viewTypeId ?? null,
+      viewTypeId: overrideViewTypeId ?? this.ActiveViewTypeOption?.viewTypeId ?? null,
       viewTypeConfigs: this.serializeViewTypeConfigs(),
     };
-    UserInfoEngine.Instance.SetSettingDebounced(key, JSON.stringify(payload));
+    const serialized = JSON.stringify(payload);
+    if (immediate && typeof UserInfoEngine.Instance.SetSetting === 'function') {
+      void UserInfoEngine.Instance.SetSetting(key, serialized);
+    } else {
+      UserInfoEngine.Instance.SetSettingDebounced(key, serialized);
+    }
   }
 
   /** Convert the in-memory per-view-type config map to the persisted array shape. */
   private serializeViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
-    return Array.from(this.viewTypeConfigById.entries()).map(([viewTypeId, config]) => ({ viewTypeId, config }));
+    return Array.from(this.viewTypeConfigById.Values()).map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: entry.config,
+    }));
   }
 
   /**
@@ -1894,6 +2963,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     if (this._viewEntity?.ViewTypeID) {
       return this._viewEntity.ViewTypeID;
+    }
+    const legacyMode = this._viewEntity?.DisplayStateObject?.defaultMode?.trim().toLowerCase();
+    if (legacyMode && this.AvailableViewTypes.length > 0) {
+      const matched = this.AvailableViewTypes.find(
+        o =>
+          o.label.trim().toLowerCase() === legacyMode ||
+          o.key.trim().toLowerCase().startsWith(legacyMode)
+      );
+      if (matched) {
+        return matched.viewTypeId;
+      }
     }
     return this.readDefaultViewSetting()?.viewTypeId ?? null;
   }
@@ -1917,7 +2997,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   /** Read the per-user default-view setting for the current entity (or null). */
-  private readDefaultViewSetting(): { viewTypeId: string | null; viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }> } | null {
+  private readDefaultViewSetting(): { viewTypeId: string | null; viewTypeConfigs?: unknown } | null {
     const key = this.defaultViewSettingKey();
     if (!key) {
       return null;
@@ -1940,16 +3020,41 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * Only seeds when the map is empty, so an explicit input always wins.
    */
   private seedViewTypeConfigsIfEmpty(): void {
-    if (this.viewTypeConfigById.size > 0) {
+    if (this.viewTypeConfigById.Size > 0) {
       return;
     }
-    const fromRecord = this._viewEntity?.DisplayStateObject?.viewTypeConfigs;
-    const source = fromRecord ?? this.readDefaultViewSetting()?.viewTypeConfigs ?? [];
-    for (const entry of source) {
-      if (entry?.viewTypeId) {
-        this.viewTypeConfigById.set(entry.viewTypeId, entry.config ?? {});
+    const rawSource = this._viewEntity
+      ? this._viewEntity.DisplayStateObject?.viewTypeConfigs
+      : this.readDefaultViewSetting()?.viewTypeConfigs;
+    for (const entry of NormalizeViewTypeConfigs(rawSource)) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, { viewTypeId: entry.viewTypeId, config: entry.config });
+    }
+  }
+
+  /**
+   * Resolves the stored per-view-type config for `option`, matching canonical `viewTypeId` UUID
+   * first and falling back to legacy keyed-object keys (descriptor Name, DisplayName, or label).
+   */
+  private resolveStoredConfigForOption(option: ViewModeOption): Record<string, unknown> {
+    const direct = this.viewTypeConfigById.Get(option.viewTypeId);
+    if (direct) {
+      return direct.config;
+    }
+    const aliasKeys = [
+      option.key,
+      option.descriptor?.Name,
+      option.descriptor?.DisplayName,
+      option.label,
+      option.key?.replace(/ViewType$/i, ''),
+    ];
+    for (const alias of aliasKeys) {
+      if (!alias) continue;
+      const found = this.viewTypeConfigById.Get(alias);
+      if (found) {
+        return found.config;
       }
     }
+    return {};
   }
 
   // ========================================
@@ -1969,11 +3074,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
     // Hide every cached instance; the active one is shown below. Hidden instances stay mounted so
     // their state survives a round-trip (e.g. switch Grid → Cluster → Grid without re-clustering).
-    for (const entry of this.dynamicRendererCache.values()) {
+    for (const entry of this.dynamicRendererCache.Values()) {
       this.setRendererVisible(entry.ref, false);
     }
 
-    let entry = this.dynamicRendererCache.get(option.viewTypeId);
+    let entry = this.dynamicRendererCache.Get(option.viewTypeId);
     if (!entry) {
       entry = this.createDynamicRenderer(option);
     }
@@ -2005,26 +3110,40 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // with `?.`. Only navigation (record open / related-record / create) bubbles to the outer app;
     // config and dataRequest are generic plug-in↔container coordination.
     const inst = ref.instance;
-    inst.recordSelected?.pipe(takeUntil(this.destroy$)).subscribe((r: unknown) => this.onDynamicRecordSelected(r));
-    inst.recordOpened?.pipe(takeUntil(this.destroy$)).subscribe((r: unknown) => this.onDynamicRecordOpened(r));
-    inst.configChanged
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((cfg: unknown) => this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>));
-    inst.openRelatedRecordRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((nav: ViewRelatedRecordNavigation) => this.OpenRelatedRecordRequested.emit(nav));
-    inst.createRecordRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe(() => this.CreateRecordRequested.emit());
-    inst.dataRequest
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((req: ViewDataRequest) => this.onDynamicDataRequest(req));
-    inst.configureRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe(() => this.ConfigureRequested.emit());
+    // Hidden renderers stay mounted. Once a renderer is destroyed, neither
+    // its records nor its outputs should live on until the viewer closes.
+    const outputs = new Subscription();
+    const viewTypeId = option.viewTypeId;
+    ref.onDestroy(() => {
+      outputs.unsubscribe();
+      // Angular can remove the host independently of a context switch.
+      if (this.dynamicRendererCache.Get(viewTypeId)?.ref === ref) {
+        this.dynamicRendererCache.Delete(viewTypeId);
+      }
+      if (this.dynamicRendererRef === ref) {
+        this.dynamicRendererRef = null;
+        this.dynamicInputNames = new Set<string>();
+      }
+    });
+    outputs.add(inst.recordSelected?.subscribe(r => this.onDynamicRecordSelected(r)));
+    outputs.add(inst.recordOpened?.subscribe(r => this.onDynamicRecordOpened(r)));
+    outputs.add(inst.configChanged?.subscribe(cfg =>
+      this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>)));
+    // PascalCase is canonical; the camelCase name is the deprecated contract member still honored for
+    // external plug-ins. A renderer aliasing one emitter under both names is subscribed exactly once.
+    const relatedRecordEmitter = inst.OpenRelatedRecordRequested;
+    const legacyRelatedRecordEmitter = inst.openRelatedRecordRequested;
+    outputs.add(relatedRecordEmitter?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    if (legacyRelatedRecordEmitter && legacyRelatedRecordEmitter !== relatedRecordEmitter) {
+      outputs.add(legacyRelatedRecordEmitter.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    }
+    outputs.add(inst.DrilldownToGridRequested?.subscribe(req => this.DrilldownToGridRequested.emit(req)));
+    outputs.add(inst.createRecordRequested?.subscribe(() => this.CreateRecordRequested.emit()));
+    outputs.add(inst.dataRequest?.subscribe(req => this.onDynamicDataRequest(req)));
+    outputs.add(inst.configureRequested?.subscribe(() => this.ConfigureRequested.emit()));
 
     const created = { ref, inputs };
-    this.dynamicRendererCache.set(option.viewTypeId, created);
+    this.dynamicRendererCache.Set(option.viewTypeId, created);
     return created;
   }
 
@@ -2052,10 +3171,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * on a plain view-type switch within the same context — that path reuses cached instances.
    */
   private clearDynamicRendererCache(): void {
-    for (const entry of this.dynamicRendererCache.values()) {
+    for (const entry of this.dynamicRendererCache.Values()) {
       entry.ref.destroy();
     }
-    this.dynamicRendererCache.clear();
+    this.dynamicRendererCache.Clear();
     this.dynamicRendererRef = null;
     this.dynamicInputNames = new Set<string>();
     this.dynamicViewHost?.clear();
@@ -2067,16 +3186,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * all of them, so each `setInput` is wrapped in try/catch (Angular throws on undeclared inputs).
    */
   private pushDynamicRendererInputs(): void {
-    const ref = this.dynamicRendererRef;
     const option = this.ActiveDynamicOption;
+    if (this.UseDataViewerHost && option) {
+      this.syncDataViewerState(option);
+      return;
+    }
+    const ref = this.dynamicRendererRef;
     if (!ref || !option) {
       return;
     }
+    // Push SavedViewID BEFORE entity/config so plug-in renderers (e.g. Chart/Pivot) know whether
+    // they belong to a saved view before entity-change hooks check default-view UserInfoEngine settings.
+    this.setDynamicInput(ref, 'SavedViewID', this.EffectiveSavedViewID);
     this.setDynamicInput(ref, 'entity', this.EffectiveEntity);
     this.setDynamicInput(ref, 'provider', this.ProviderToUse);
     this.setDynamicInput(ref, 'Provider', this.Provider);
     this.setDynamicInput(ref, 'records', this.FilteredRecords);
     this.setDynamicInput(ref, 'exportDataProvider', this.FetchAllRowsForExport);
+    this.setDynamicInput(ref, 'ListDataProvider', this.fetchAllRowsForList);
     this.setDynamicInput(ref, 'selectedRecordId', this.SelectedRecordID);
     this.setDynamicInput(ref, 'filterText', this.DebouncedFilterText);
     this.setDynamicInput(ref, 'config', this.effectiveRendererConfig(option));
@@ -2084,6 +3211,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.setDynamicInput(ref, 'page', this.Pagination.currentPage + 1);
     this.setDynamicInput(ref, 'pageSize', this.Pagination.pageSize);
     this.setDynamicInput(ref, 'isLoading', this.IsLoading);
+    this.setDynamicInput(ref, 'alternateBaseView', this.EffectiveAlternateBaseView);
   }
 
   // ========================================
@@ -2100,13 +3228,45 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * their per-view-type config verbatim.
    */
   private effectiveRendererConfig(option: ViewModeOption): Record<string, unknown> {
-    const base = this.viewTypeConfigById.get(option.viewTypeId) ?? {};
+    const base = this.resolveStoredConfigForOption(option);
     const seeded = this.seedEmbeddedGridChrome(base);
     if (!option.descriptor.UsesCanonicalGridState) {
       return seeded;
     }
     const gridState = this.resolveCanonicalGridState(seeded);
-    return gridState ? { ...seeded, gridState } : seeded;
+    const targetParams = this.EffectiveEntity ? this.BuildViewTargetParams(this.EffectiveEntity) : undefined;
+    const headerShowsRecycleBin =
+      this.ShowRecycleBin &&
+      (this.EffectiveConfig.showFilter || this.EffectiveConfig.showViewModeToggle || this.EffectiveConfig.showRecordCount);
+    const effectiveGridShowRecycleBin =
+      this.EffectiveConfig.gridShowRecycleBin != null
+        ? this.EffectiveConfig.gridShowRecycleBin
+        : headerShowsRecycleBin
+          ? false
+          : undefined;
+    const gridInteractionOverrides: Record<string, unknown> = {
+      rowHeight:
+        this.EffectiveConfig.gridDensity != null
+          ? this.EffectiveConfig.gridRowHeight
+          : (seeded['rowHeight'] as number | undefined) ?? this.EffectiveConfig.gridRowHeight,
+      ...(this.EffectiveConfig.gridDensity != null ? { density: this.EffectiveConfig.gridDensity } : {}),
+      ...(this.EffectiveConfig.gridShowDensitySelector != null
+        ? { showDensitySelector: this.EffectiveConfig.gridShowDensitySelector }
+        : {}),
+      allowCellFocus: this.EffectiveConfig.gridAllowCellFocus,
+      enableInlineEdit: this.EffectiveConfig.gridEnableInlineEdit,
+      showBulkActionBar: this.EffectiveConfig.gridShowBulkActionBar,
+      ...(this.EffectiveConfig.gridShowToolbar != null ? { showToolbar: this.EffectiveConfig.gridShowToolbar } : {}),
+      ...(this.EffectiveConfig.gridShowNewButton != null ? { showNewButton: this.EffectiveConfig.gridShowNewButton } : {}),
+      ...(this.EffectiveConfig.gridShowRefreshButton != null ? { showRefreshButton: this.EffectiveConfig.gridShowRefreshButton } : {}),
+      ...(this.EffectiveConfig.gridShowAddToListButton != null ? { showAddToListButton: this.EffectiveConfig.gridShowAddToListButton } : {}),
+      ...(this.EffectiveConfig.gridSelectionMode != null ? { selectionMode: this.EffectiveConfig.gridSelectionMode } : {}),
+      ...(effectiveGridShowRecycleBin !== undefined ? { showRecycleBin: effectiveGridShowRecycleBin } : {}),
+      ...(targetParams ? { params: targetParams } : {}),
+    };
+    return gridState
+      ? { ...seeded, ...gridInteractionOverrides, gridState }
+      : { ...seeded, ...gridInteractionOverrides };
   }
 
   /**
@@ -2162,9 +3322,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * unaffected. Pushing a fresh `config` object reference triggers the renderer's input-change path.
    */
   private refreshCanonicalGridStateRenderer(): void {
-    const ref = this.dynamicRendererRef;
     const option = this.ActiveDynamicOption;
-    if (!ref || !option?.descriptor.UsesCanonicalGridState) {
+    if (!option?.descriptor.UsesCanonicalGridState) {
+      return;
+    }
+    if (this.UseDataViewerHost) {
+      this.syncDataViewerState(option);
+      return;
+    }
+    const ref = this.dynamicRendererRef;
+    if (!ref) {
       return;
     }
     this.setDynamicInput(ref, 'config', this.effectiveRendererConfig(option));
@@ -2220,7 +3387,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (before.Cancel) {
       return;
     }
-    this.viewTypeConfigById.set(viewTypeId, config);
+    this.viewTypeConfigById.Set(viewTypeId, { viewTypeId, config });
+    this.deleteAliasEntriesFromConfigMap(viewTypeId);
 
     // For a canonical-grid-state view type (e.g. the grid), the columns/sort the renderer just
     // changed belong in the canonical `UserView.GridState` store — the same place the config panel,
@@ -2228,7 +3396,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // fresh, and (for a saved view record) persist to the GridState column instead of the opaque
     // per-view-type blob. The per-user default-view case has no record, so it keeps the existing
     // user-settings persistence (which already captures the full config including gridState).
-    const usesCanonicalGridState = this.AvailableViewTypes.find(o => o.viewTypeId === viewTypeId)
+    const usesCanonicalGridState = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, viewTypeId))
       ?.descriptor.UsesCanonicalGridState === true;
     if (usesCanonicalGridState) {
       const newGridState = config['gridState'] as ViewGridState | undefined;
@@ -2265,13 +3433,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (req.loadAll === true && !this._loadAllRecords) {
       this._loadAllRecords = true;
       this.resetPaginationState(false);
-      this.LoadData();
+      if (!this._reloadDeferred) {
+        this.LoadData();
+      }
       return;
     }
     if (req.loadAll === false && this._loadAllRecords) {
       this._loadAllRecords = false;
       this.resetPaginationState(false);
-      this.LoadData();
+      if (!this._reloadDeferred) {
+        this.LoadData();
+      }
       return;
     }
 
@@ -2281,8 +3453,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const newSort: SortState | null = first ? { field: first.field, direction: first.direction } : null;
       const oldSort = this.InternalSortState;
       this.InternalSortState = newSort;
-      const sortChanged = !oldSort || !newSort ||
-        oldSort.field !== newSort.field || oldSort.direction !== newSort.direction;
+      const sortChanged =
+        (oldSort?.field ?? null) !== (newSort?.field ?? null) ||
+        (oldSort?.direction ?? null) !== (newSort?.direction ?? null);
       if (this.EffectiveConfig.serverSideSorting && sortChanged) {
         this.resetPaginationState(false);
         this.LoadData();
@@ -2318,5 +3491,853 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.InternalFilterText = '';
     this.filterInput$.next('');
     this.cdr.detectChanges();
+  }
+
+  // ========================================
+  // L2A `<mj-data-viewer>` Bridge
+  // ========================================
+
+  /** Rebuilds `EntitySchema`, canonical `IDisplayConfiguration`, and `UseDataViewerHost` for `<mj-data-viewer>`. */
+  private syncDataViewerState(option: ViewModeOption | null): void {
+    const entity = this.EffectiveEntity;
+    if (!entity) {
+      this.EntitySchema = null;
+      this.cachedEntitySchemaKey = '';
+      this.CanonicalDisplayConfig = null;
+      this.lastCanonicalDisplayConfigSignature = '';
+      this.PreferredDetailRowHeightPx = null;
+      this.loadedDetailHeightEntityKey = '';
+      this.UseDataViewerHost = false;
+      return;
+    }
+    this.loadPreferredDetailRowHeight();
+
+    const provider = this.ProviderToUse;
+    const storedConfig = option ? this.resolveStoredConfigForOption(option) : {};
+    const existingDisplayState = this._viewEntity?.DisplayStateObject as unknown as IDisplayConfiguration | null | undefined;
+    const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
+    const serializedConfigs = this.serializeViewTypeConfigs();
+    const canonicalGridState = this.resolveCanonicalGridState(storedConfig);
+    const projectedGridCols = ProjectGridStateToFieldOverrides(
+      canonicalGridState,
+      sanitizedExisting?.universalSettings?.fieldOverrides,
+    );
+    if (option) {
+      // Strip transient runtime RunViewParams (e.g., live ViewEntity instances carrying RxJS subscriptions)
+      // before placing config into canonical DisplayState so serialization never hits circular references.
+      const { params: _transientRunViewParams, ...serializableConfig } = this.effectiveRendererConfig(option);
+      void _transientRunViewParams;
+      const enrichedConfig: Record<string, unknown> = {
+        ...serializableConfig,
+        ...(option.descriptor.UsesCanonicalGridState && projectedGridCols.PinnedLeftFields.length > 0
+          ? { pinnedLeftFields: projectedGridCols.PinnedLeftFields }
+          : {}),
+        ...(option.descriptor.UsesCanonicalGridState && projectedGridCols.PinnedRightFields.length > 0
+          ? { pinnedRightFields: projectedGridCols.PinnedRightFields }
+          : {}),
+      };
+      const idx = serializedConfigs.findIndex((entry) => UUIDsEqual(entry.viewTypeId, option.viewTypeId));
+      if (idx >= 0) {
+        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: enrichedConfig };
+      } else {
+        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: enrichedConfig });
+      }
+    }
+    const existingUniversal = sanitizedExisting?.universalSettings ?? null;
+    const mergedUniversal =
+      projectedGridCols.FieldOverrides.length > 0
+        ? { ...(existingUniversal ?? {}), fieldOverrides: projectedGridCols.FieldOverrides }
+        : existingUniversal;
+    // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
+    // the rows before passing them to <mj-data-viewer>, so forwarding searchText double-filters them.
+    const nextCanonical = BuildCanonicalDisplayConfiguration({
+      ViewTypeConfigs: serializedConfigs,
+      EnabledViewTypeIds: sanitizedExisting?.enabledViewTypeIds,
+      SortState: this.InternalSortState,
+      ExistingUniversal: mergedUniversal,
+    });
+    const nextConfigSig = ComputeSafeDisplayConfigSignature(nextCanonical);
+    if (nextConfigSig !== this.lastCanonicalDisplayConfigSignature) {
+      this.CanonicalDisplayConfig = nextCanonical;
+      this.lastCanonicalDisplayConfigSignature = nextConfigSig;
+    }
+    const nextSchemaKey = `${entity.ID}::${provider?.CurrentUser?.ID ?? ''}`;
+    if (!this.EntitySchema || nextSchemaKey !== this.cachedEntitySchemaKey) {
+      this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
+      this.cachedEntitySchemaKey = nextSchemaKey;
+    }
+
+    this.UseDataViewerHost = ShouldMountInDataViewer(option, storedConfig, this.DataViewerMode);
+    if (this.UseDataViewerHost) {
+      this.DataViewerActiveViewType = ResolveDataViewerActiveViewType(
+        option,
+        this.CanonicalDisplayConfig,
+        this.ViewTypeRowsForDataViewer,
+      );
+      if (this.DataViewerActiveViewType !== 'Grid' && this.IsMultiSelectMode) {
+        this.IsMultiSelectMode = false;
+        this.DataViewerSelectedKeys = [];
+      }
+      if (option?.descriptor.RequiresAllRecords === true || this.DataViewerActiveViewType === 'Gantt') {
+        this._loadAllRecords = true;
+      }
+    }
+  }
+
+  /** Cycle-safe JSON signature delegating to ancestor-stack serializer {@link ComputeSafeDisplayConfigSignature}. */
+  private computeSafeDisplayConfigSignature(config: IDisplayConfiguration): string {
+    return ComputeSafeDisplayConfigSignature(config);
+  }
+
+  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
+  private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
+    const sanitized = StripUniversalSearchText(config) ?? { viewTypeConfigs: [] };
+    this.CanonicalDisplayConfig = sanitized;
+    this.lastCanonicalDisplayConfigSignature = ComputeSafeDisplayConfigSignature(sanitized);
+    for (const entry of sanitized.viewTypeConfigs ?? []) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, {
+        viewTypeId: entry.viewTypeId,
+        config: entry.config,
+      });
+    }
+    const target = this.persistenceTarget();
+    if (target === 'record' && this._viewEntity) {
+      const existing = (this._viewEntity.DisplayStateObject ?? { defaultMode: 'grid' }) as unknown as Record<string, unknown>;
+      const merged: Record<string, unknown> = {
+        ...existing,
+        ...(sanitized.enabledViewTypeIds ? { enabledViewTypeIds: sanitized.enabledViewTypeIds } : {}),
+        ...(sanitized.viewTypeConfigs ? { viewTypeConfigs: sanitized.viewTypeConfigs } : {}),
+      };
+      if (sanitized.universalSettings) {
+        merged['universalSettings'] = sanitized.universalSettings;
+      } else {
+        delete merged['universalSettings'];
+      }
+      this._viewEntity.DisplayStateObject = merged as unknown as MJUserViewEntityExtended['DisplayStateObject'];
+      await this.saveViewEntity(this._viewEntity);
+      return true;
+    }
+    if (target === 'user-settings') {
+      this.saveDefaultViewSetting(true);
+      return true;
+    }
+    return false;
+  }
+
+  /** Handles canonical `IDisplayConfiguration` updates emitted by `<mj-data-viewer>`. */
+  public OnDataViewerDisplayConfigChange(config: IDisplayConfiguration): void {
+    const sanitized = StripUniversalSearchText(config) ?? config;
+    const nextSig = ComputeSafeDisplayConfigSignature(sanitized);
+    if (nextSig === this.lastCanonicalDisplayConfigSignature) {
+      return;
+    }
+    const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    const mergedGridState =
+      this.DataViewerActiveViewType === 'Grid' && sanitized.universalSettings?.fieldOverrides?.length
+        ? MergeFieldOverridesIntoGridState(
+            this.resolveCanonicalGridState({}),
+            sanitized.universalSettings.fieldOverrides,
+            this.EffectiveEntity,
+          )
+        : null;
+    const emittedPayload: Record<string, unknown> = {
+      ...(sanitized as unknown as Record<string, unknown>),
+      ...(mergedGridState ? { gridState: mergedGridState } : {}),
+    };
+    const before: ViewTypeConfigChangeEventArgs = {
+      ViewTypeID: activeViewTypeId,
+      Config: emittedPayload,
+      Cancel: false,
+    };
+    this.BeforeViewTypeConfigChange.emit(before);
+    if (before.Cancel) {
+      return;
+    }
+    if (mergedGridState) {
+      this._gridState = mergedGridState;
+      this._gridStateFromRenderer = true;
+    }
+    this.CanonicalDisplayConfig = sanitized;
+    this.lastCanonicalDisplayConfigSignature = nextSig;
+    for (const entry of sanitized.viewTypeConfigs ?? []) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, {
+        viewTypeId: entry.viewTypeId,
+        config: entry.config,
+      });
+    }
+    // If live Display & Drill-Downs edits introduced newly referenced hidden parent fields
+    // (e.g. a Dashboard detail panel with sourceForeignKeyField 'PersonID'), refresh in place
+    // so the current page immediately projects those fields.
+    const activeEntity = this.EffectiveEntity;
+    if (activeEntity && !this._records && this.queryCursorState.LastFieldsSignature) {
+      const nextRequired = ResolveRendererRequiredFields({
+        EntityInfo: activeEntity,
+        GridState: this.resolveCanonicalGridState(
+          this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : {}
+        ),
+        ViewEntity: this._viewEntity,
+        ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+        ActiveViewTypeConfig: this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : undefined,
+        DisplayConfig: sanitized,
+        ActiveViewTypeKey: this.ActiveViewTypeKey || null,
+      });
+      const nextFieldsSig = ComputeFieldsSignature(nextRequired);
+      if (nextFieldsSig !== this.queryCursorState.LastFieldsSignature) {
+        this.RefreshInPlace();
+      }
+    }
+    if (this.AutoSaveView) {
+      void this.persistCanonicalDisplayConfig(sanitized);
+    }
+    this.AfterViewTypeConfigChange.emit({
+      ViewTypeID: activeViewTypeId,
+      Config: emittedPayload,
+      Cancel: false,
+    });
+  }
+
+  /** Handles `<mj-data-viewer>` `AfterRowSelect` by forwarding `RecordSelected`. */
+  public OnDataViewerRowSelect(args: DataViewerRowEventArgs): void {
+    if (this.IsMultiSelectMode) {
+      return;
+    }
+    this.onDynamicRecordSelected(args.Row);
+  }
+
+  /** Handles `<mj-data-viewer>` `AfterRowOpen` by forwarding `RecordOpened`. */
+  public OnDataViewerRowOpen(args: DataViewerRowEventArgs): void {
+    this.onDynamicRecordOpened(args.Row);
+  }
+
+  /** Handles `<mj-data-viewer>` `BeforeRelatedRecordOpen` by forwarding `OpenRelatedRecordRequested`. */
+  public OnDataViewerRelatedRecordOpen(args: DataViewerRelatedRecordEventArgs): void {
+    this.OpenRelatedRecordRequested.emit(ToViewRelatedRecordNavigation(args));
+  }
+
+  /** Handles `<mj-data-viewer>` `DrilldownRequested` by forwarding `DrilldownToGridRequested`. */
+  public OnDataViewerDrilldownRequested(req: DataViewerDrilldownRequest): void {
+    this.DrilldownToGridRequested.emit(ToViewDrilldownFilterRequest(req));
+  }
+
+  /** Handles `<mj-data-viewer>` `DataRequest` by forwarding into the viewer's data-loading path. */
+  public OnDataViewerDataRequest(req: DataViewerDataRequest): void {
+    this.onDynamicDataRequest(ToViewDataRequest(req));
+  }
+
+  /** Handles `<mj-data-viewer>` `SelectionChange`. */
+  public OnDataViewerSelectionChange(keys: string[]): void {
+    this.DataViewerSelectedKeys = [...keys];
+  }
+
+  /** Builds the normalized `UserInfoEngine` setting key for per-entity Master-Detail row height. */
+  public BuildDetailRowHeightSettingKey(entityName: string): string {
+    const replaced = entityName.trim().replace(/[^a-zA-Z0-9._-]+/g, '_');
+    let start = 0;
+    let end = replaced.length;
+    while (start < end && replaced.charCodeAt(start) === 95) start++;
+    while (end > start && replaced.charCodeAt(end - 1) === 95) end--;
+    const normalized = replaced.slice(start, end);
+    return `${EntityViewerComponent.DETAIL_ROW_HEIGHT_SETTING_PREFIX}${normalized || 'Default'}`;
+  }
+
+  /** Loads the current entity's persisted detail row height from `UserInfoEngine.Instance` (never `localStorage`). */
+  private loadPreferredDetailRowHeight(): void {
+    const entityName = this.EffectiveEntity?.Name?.trim() ?? '';
+    if (!entityName) {
+      this.PreferredDetailRowHeightPx = null;
+      this.loadedDetailHeightEntityKey = '';
+      return;
+    }
+    const settingKey = this.BuildDetailRowHeightSettingKey(entityName);
+    if (settingKey === this.loadedDetailHeightEntityKey) {
+      return;
+    }
+    this.loadedDetailHeightEntityKey = settingKey;
+    try {
+      const raw = UserInfoEngine.Instance?.GetSetting(settingKey);
+      const parsed = raw ? Number(raw.trim()) : NaN;
+      this.PreferredDetailRowHeightPx = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+    } catch {
+      this.PreferredDetailRowHeightPx = null;
+    }
+  }
+
+  /** Persists or clears the user's chosen Master-Detail row height per entity via `UserInfoEngine.Instance`. */
+  public OnDataViewerDetailRowHeightChanged(heightPx: number | null): void {
+    const normalized = typeof heightPx === 'number' && Number.isFinite(heightPx) && heightPx > 0 ? Math.round(heightPx) : null;
+    this.PreferredDetailRowHeightPx = normalized;
+    const entityName = this.EffectiveEntity?.Name?.trim() ?? '';
+    if (!entityName) {
+      return;
+    }
+    const settingKey = this.BuildDetailRowHeightSettingKey(entityName);
+    this.loadedDetailHeightEntityKey = settingKey;
+    const engine = UserInfoEngine.Instance;
+    if (!engine) {
+      return;
+    }
+    if (normalized !== null) {
+      if (typeof engine.SetSetting === 'function') {
+        void engine.SetSetting(settingKey, String(normalized)).catch(() => undefined);
+      }
+    } else if (typeof engine.DeleteSetting === 'function') {
+      void engine.DeleteSetting(settingKey).catch(() => undefined);
+    } else if (typeof engine.SetSetting === 'function') {
+      void engine.SetSetting(settingKey, '').catch(() => undefined);
+    }
+  }
+
+  // ── L3A Feature Parity: Pagination, Aggregates, Density, Bulk Actions & Mutation Persistence ──
+
+  /** True when the Grid view is active inside `<mj-data-viewer>` and server-side pagination should render. */
+  public get ShowDataViewerPager(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this._records) return false;
+    const gridCfg = this.getActiveDataViewerViewConfig();
+    if (gridCfg['showPager'] === false) return false;
+    return this.TotalRecordCount > this.CurrentPageSize || this.CurrentPageNumber > 1;
+  }
+
+  private refreshAggregateCachesIfNeeded(): void {
+    const isGrid = this.UseDataViewerHost && this.DataViewerActiveViewType === 'Grid';
+    if (!isGrid) {
+      if (this.cachedAggSig !== 'inactive') {
+        this.cachedAggSig = 'inactive';
+        this.cachedCardAggregates = [];
+        this.cachedColumnAggregates = [];
+      }
+      return;
+    }
+    const gridState = this.resolveCanonicalGridState({});
+    const exprs = (gridState?.aggregates?.expressions ?? []).filter(
+      (a) => a.enabled !== false && Boolean(a.expression?.trim()),
+    );
+    const sig = exprs
+      .map(
+        (a) =>
+          `${a.id ?? ''}:${a.expression}:${a.displayType ?? 'card'}:${a.label ?? ''}:${JSON.stringify(a.format ?? null)}:${JSON.stringify(a.conditionalStyles ?? null)}`,
+      )
+      .join('|');
+    if (sig !== this.cachedAggSig) {
+      this.cachedAggSig = sig;
+      this.cachedCardAggregates = exprs.filter((a) => a.displayType !== 'column');
+      this.cachedColumnAggregates = exprs.filter((a) => a.displayType === 'column');
+    }
+  }
+
+  /** Enabled card-style aggregates from canonical `GridState.aggregates` rendered in `<mj-aggregate-panel>` (Grid view only). */
+  public get ActiveCardAggregates(): ViewGridAggregate[] {
+    this.refreshAggregateCachesIfNeeded();
+    return this.cachedCardAggregates;
+  }
+
+  /** Enabled column-style (footer) aggregates rendered in the Grid footer summary strip (Grid view only). */
+  public get ActiveColumnAggregates(): ViewGridAggregate[] {
+    this.refreshAggregateCachesIfNeeded();
+    return this.cachedColumnAggregates;
+  }
+
+  /** Formats a column-type footer aggregate value safely (never throws on invalid currencyCode; handles booleans & ISO dates). */
+  public FormatColumnAggregateValue(agg: ViewGridAggregate): string {
+    const key = agg.id || agg.expression;
+    const val = this.AggregateValues.get(key);
+    if (val === null || val === undefined) return '—';
+    if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+    const fmt = agg.format;
+    const prefix = fmt?.prefix ?? '';
+    const suffix = fmt?.suffix ?? '';
+    if (val instanceof Date) {
+      if (Number.isNaN(val.getTime())) return String(val);
+      const isUtcMidnight =
+        val.getUTCHours() === 0 &&
+        val.getUTCMinutes() === 0 &&
+        val.getUTCSeconds() === 0 &&
+        val.getUTCMilliseconds() === 0;
+      return isUtcMidnight
+        ? val.toLocaleDateString(undefined, { timeZone: 'UTC' })
+        : val.toLocaleDateString();
+    }
+    if (typeof val === 'string') {
+      const bareDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim());
+      if (bareDateMatch) {
+        const y = Number(bareDateMatch[1]);
+        const m = Number(bareDateMatch[2]);
+        const d = Number(bareDateMatch[3]);
+        const localCal = new Date(y, m - 1, d);
+        if (localCal.getFullYear() === y && localCal.getMonth() === m - 1 && localCal.getDate() === d) {
+          return localCal.toLocaleDateString();
+        }
+        return `${prefix}${val}${suffix}`;
+      }
+      if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?(?:Z|\+00:00)$/i.test(val.trim())) {
+        const utcDate = new Date(val.trim());
+        if (!Number.isNaN(utcDate.getTime())) {
+          return utcDate.toLocaleDateString(undefined, { timeZone: 'UTC' });
+        }
+      }
+      if (/^\d{4}-\d{2}-\d{2}T/.test(val.trim())) {
+        const parsed = new Date(val.trim());
+        if (!Number.isNaN(parsed.getTime())) {
+          return parsed.toLocaleDateString();
+        }
+      }
+    }
+    if (typeof val === 'number') {
+      const options: Intl.NumberFormatOptions = {
+        minimumFractionDigits: fmt?.decimals ?? 0,
+        maximumFractionDigits: fmt?.decimals ?? 2,
+        useGrouping: fmt?.thousandsSeparator !== false,
+      };
+      if (fmt?.currencyCode) {
+        options.style = 'currency';
+        options.currency = fmt.currencyCode;
+      }
+      try {
+        return `${prefix}${new Intl.NumberFormat(undefined, options).format(val)}${suffix}`;
+      } catch {
+        return `${prefix}${val.toLocaleString()}${suffix}`;
+      }
+    }
+    return `${prefix}${String(val)}${suffix}`;
+  }
+
+  /** Position of the aggregate panel (`'right'` or `'bottom'`). */
+  public get AggregatePanelPosition(): 'right' | 'bottom' {
+    const gridState = this.resolveCanonicalGridState({});
+    return gridState?.aggregates?.display?.cardPosition === 'right' ? 'right' : 'bottom';
+  }
+
+  /** Collects exact canonical key forms for a row once (never widens composite-PK rows to a partial first-PK match). */
+  private collectRowMatchKeysLower(row: DisplayRecord, entity: EntityInfo): string[] {
+    const keys: string[] = [];
+    if (this.EntitySchema) {
+      const dvKey = BuildRowKey(row, this.EntitySchema);
+      if (dvKey) keys.push(dvKey.toLowerCase());
+    }
+    const pk = BuildPkString(row as ViewingRecord, entity);
+    if (pk) keys.push(pk.toLowerCase());
+    if (entity.PrimaryKeys.length === 1) {
+      const pkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1 above
+      if (pkName) {
+        const raw = row[pkName];
+        if (raw !== undefined && raw !== null && String(raw).length > 0) {
+          keys.push(String(raw).toLowerCase());
+        }
+      }
+    }
+    return keys;
+  }
+
+  /** Matches a row against a data-viewer key (single-PK or composite-PK). */
+  private doesRowMatchKey(row: DisplayRecord, targetLower: string, entity: EntityInfo): boolean {
+    return this.collectRowMatchKeysLower(row, entity).includes(targetLower);
+  }
+
+  /** Referentially stable selected record objects matching `DataViewerSelectedKeys` (O(rows), invalidated on row-array change). */
+  public get SelectedDisplayRecords(): DisplayRecord[] {
+    const entity = this.EffectiveEntity;
+    const rows = this.DisplayRows;
+    if (!entity || this.DataViewerSelectedKeys.length === 0 || rows.length === 0) {
+      if (this.cachedSelectedRows.length > 0 || this.cachedSelectedRowsSource !== null) {
+        this.cachedSelectedRows = [];
+        this.cachedSelectedRowsKey = '';
+        this.cachedSelectedRowsSource = null;
+      }
+      return this.cachedSelectedRows;
+    }
+    const cacheKey = `${entity.ID}::${this.DataViewerSelectedKeys.join(' ')}`;
+    if (rows === this.cachedSelectedRowsSource && cacheKey === this.cachedSelectedRowsKey) {
+      return this.cachedSelectedRows;
+    }
+    const selectedSet = new Set(this.DataViewerSelectedKeys.map((k) => k.toLowerCase()));
+    const matched: DisplayRecord[] = [];
+    for (const row of rows) {
+      const rowKeys = this.collectRowMatchKeysLower(row, entity);
+      if (rowKeys.some((k) => selectedSet.has(k))) {
+        matched.push(row);
+      }
+    }
+    this.cachedSelectedRowsKey = cacheKey;
+    this.cachedSelectedRowsSource = rows;
+    this.cachedSelectedRows = matched;
+    return this.cachedSelectedRows;
+  }
+
+  public get CanUpdateEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    return Boolean(entity && user && entity.GetUserPermisions(user).CanUpdate);
+  }
+
+  public get CanBulkEditEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return false;
+    const auths = this.ProviderToUse?.Authorizations;
+    if (
+      Array.isArray(auths) &&
+      auths.some(
+        (a) =>
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Quick.toLowerCase() ||
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Root.toLowerCase(),
+      )
+    ) {
+      return BulkEditAuthPolicy.ResolveCapabilities(entity, user, this.ProviderToUse).CanQuickEdit;
+    }
+    return this.CanUpdateEntity;
+  }
+
+  public get CanDeleteEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    return Boolean(entity && user && entity.GetUserPermisions(user).CanDelete);
+  }
+
+  private doesSelectedRecordIdMatchKey(selectedRecordId: string, existingKey: string): boolean {
+    const a = selectedRecordId.trim().toLowerCase();
+    const b = existingKey.trim().toLowerCase();
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // Compare single-PK concatenated format ("ID|<val>") against raw key ("<val>").
+    const pipeA = a.indexOf('|');
+    if (pipeA > 0 && a.indexOf('||') === -1 && a.slice(pipeA + 1) === b) {
+      return true;
+    }
+    const pipeB = b.indexOf('|');
+    if (pipeB > 0 && b.indexOf('||') === -1 && b.slice(pipeB + 1) === a) {
+      return true;
+    }
+    return false;
+  }
+
+  public get AllowGridMultiSelect(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this.EffectiveConfig.gridShowBulkActionBar === false) return false;
+    const cfg = this.getActiveDataViewerViewConfig();
+    if (cfg['allowMultiSelect'] === false) return false;
+    const selMode = cfg['selectionMode'];
+    if (selMode === 'none' || selMode === 'single') return false;
+    return true;
+  }
+
+  public get ShowL3GridTopBar(): boolean {
+    return this.AllowGridMultiSelect || this.ShowL3GridDensitySelector;
+  }
+
+  public ToggleGridMultiSelectMode(): void {
+    if (!this.AllowGridMultiSelect) return;
+    this.SetGridMultiSelectMode(!this.IsMultiSelectMode);
+  }
+
+  public SetGridMultiSelectMode(active: boolean): void {
+    const next = this.AllowGridMultiSelect ? Boolean(active) : false;
+    if (next === this.IsMultiSelectMode) return;
+    this.IsMultiSelectMode = next;
+    if (!next) {
+      this.DataViewerSelectedKeys = [];
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnDataViewerMultiSelectActiveChanged(active: boolean): void {
+    this.SetGridMultiSelectMode(active);
+  }
+
+  public get ShowL3GridBulkActionBar(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this.EffectiveConfig.gridShowBulkActionBar === false) return false;
+    return this.DataViewerSelectedKeys.length > 0 && (this.IsMultiSelectMode || this.DataViewerSelectedKeys.length > 1);
+  }
+
+  public get ShowL3GridDensitySelector(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    return Boolean(this.EffectiveConfig.gridShowDensitySelector);
+  }
+
+  public get ActiveGridDensity(): GridDensityMode {
+    const cfg = this.getActiveDataViewerViewConfig();
+    const raw = cfg['density'] as GridDensityMode | undefined;
+    return raw ?? this.EffectiveConfig.gridDensity ?? 'comfortable';
+  }
+
+  public get MutationProvider(): (GridMutationProvider & IMetadataProvider) | null {
+    return (this.ProviderToUse as (GridMutationProvider & IMetadataProvider) | null) ?? null;
+  }
+
+  public SetGridDensity(density: GridDensityMode): void {
+    const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    this.AfterViewTypeConfigChange.emit({
+      ViewTypeID: activeViewTypeId,
+      Config: { density },
+      Cancel: false,
+    });
+  }
+
+  public OnBulkEditRequested(): void {
+    if (!this.CanBulkEditEntity || this.SelectedDisplayRecords.length === 0) return;
+    this.ShowBulkEditDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): void {
+    this.ShowBulkEditDialog = false;
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
+    if (updatedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Updated ${updatedCount} record${updatedCount === 1 ? '' : 's'}.`,
+        'success',
+        3000,
+      );
+      this.DataViewerSelectedKeys = [];
+      this.IsMultiSelectMode = false;
+      this.RefreshInPlace();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkAddToListRequested(): void {
+    const entity = this.EffectiveEntity;
+    if (!entity) return;
+    const selected = this.SelectedDisplayRecords;
+    const keys: string[] = [];
+    const displayNames: string[] = [];
+    const nameField = entity.NameField?.Name;
+    for (const r of selected) {
+      // ListDetail.RecordID must cast to the single PK type. Only composite keys need the field names.
+      const key = BuildCompositeKey(r, entity).ToCompactURLSegment();
+      if (!key) continue;
+      keys.push(key);
+      const rawName = nameField ? r[nameField] : undefined;
+      displayNames.push(rawName != null && String(rawName).trim().length > 0 ? String(rawName) : key);
+    }
+    if (keys.length === 0) return;
+    this.AddToListDialogConfig = {
+      mode: 'add',
+      entityId: entity.ID,
+      entityName: entity.Name,
+      recordIds: keys,
+      recordDisplayNames: displayNames,
+    };
+    this.ShowAddToListDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnAddToListClosed(): void {
+    this.ShowAddToListDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkDeleteRequested(): void {
+    const count = this.SelectedDisplayRecords.length;
+    if (!this.CanDeleteEntity || count === 0) return;
+    this.DeleteConfirmMessage = `Delete ${count} selected ${this.EffectiveEntity?.Name ?? 'record'}${count === 1 ? '' : 's'}? This action cannot be undone.`;
+    this.ShowDeleteConfirmDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public async OnBulkDeleteConfirmed(): Promise<void> {
+    this.ShowDeleteConfirmDialog = false;
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider) return;
+    const targets = this.SelectedDisplayRecords;
+    const outcome = await DeleteEntityViewerRecords({
+      Entity: entity,
+      Records: targets,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+    if (outcome.DeletedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Deleted ${outcome.DeletedCount} record${outcome.DeletedCount === 1 ? '' : 's'}.`,
+        'success',
+        3000,
+      );
+      this.DataViewerSelectedKeys = [];
+      this.IsMultiSelectMode = false;
+      this.RefreshInPlace();
+    }
+    if (outcome.FailedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to delete ${outcome.FailedCount} record(s).`,
+        'error',
+        5000,
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnClearDataViewerSelection(): void {
+    this.DataViewerSelectedKeys = [];
+    this.cdr.markForCheck();
+  }
+
+  // ── L3A Mutation Persistence Handlers (Grid, Kanban, Calendar, Gantt, Hierarchy) ──
+
+  public async OnDataViewerCellEdit(args: DataViewerCellEditEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.RowKey, BuildCellEditPatch(args), args.Row);
+  }
+
+  public async OnDataViewerCardMove(args: DataViewerKanbanMoveEventArgs): Promise<void> {
+    const patch = BuildKanbanMovePatch(args, this.getActiveDataViewerViewConfig());
+    await this.applyAndPersistMutation(args.CardID, patch);
+  }
+
+  public async OnDataViewerEventMove(args: DataViewerEventMoveEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.EventKey, BuildCalendarPatch(args));
+  }
+
+  public async OnDataViewerEventResize(args: DataViewerEventResizeEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.EventKey, BuildCalendarPatch(args));
+  }
+
+  public async OnDataViewerTaskReschedule(args: DataViewerTaskRescheduleEventArgs): Promise<void> {
+    const patch = BuildGanttDatePatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerTaskResize(args: DataViewerTaskResizeEventArgs): Promise<void> {
+    const patch = BuildGanttDatePatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerProgressChange(args: DataViewerProgressChangeEventArgs): Promise<void> {
+    const patch = BuildGanttProgressPatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerLinkCreate(args: DataViewerLinkEventArgs): Promise<void> {
+    const targetRec = this.findDisplayRowByKey(args.TargetTaskID);
+    if (!targetRec) return;
+    const patch = BuildGanttLinkPatch(args, targetRec, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TargetTaskID, patch, targetRec);
+  }
+
+  public async OnDataViewerNodeReparent(args: DataViewerNodeReparentEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.NodeID, BuildNodeReparentPatch(args));
+  }
+
+  public async OnDataViewerQuickCreate(args: DataViewerQuickCreateEventArgs): Promise<void> {
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider) return;
+    const epoch = this.entityEpoch;
+    const values = BuildQuickCreateFieldValues(args, entity, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    const outcome = await PersistEntityViewerQuickCreate({
+      Entity: entity,
+      Values: values,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+    if (this.isDestroyed) return;
+    if (!outcome.Success) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to create ${entity.Name} record.`,
+        'error',
+        5000,
+      );
+      return;
+    }
+    if (epoch !== this.entityEpoch) return;
+    this.Refresh();
+  }
+
+  private getActiveDataViewerViewConfig(): Record<string, unknown> {
+    const activeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    const entry = this.CanonicalDisplayConfig?.viewTypeConfigs?.find(
+      (e) => UUIDsEqual(e.viewTypeId, activeId) || e.viewTypeId.toLowerCase() === this.DataViewerActiveViewType.toLowerCase(),
+    );
+    return (entry?.config ?? {}) as Record<string, unknown>;
+  }
+
+  private findDisplayRowByKey(rowKey: string): DisplayRecord | null {
+    const entity = this.EffectiveEntity;
+    if (!entity || !rowKey) return null;
+    const target = rowKey.toLowerCase();
+    for (const row of this.DisplayRows) {
+      if (this.doesRowMatchKey(row, target, entity)) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  private async applyAndPersistMutation(
+    rowKey: string,
+    patch: Readonly<Record<string, unknown>>,
+    explicitRecord?: DisplayRecord | null,
+  ): Promise<void> {
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider || Object.keys(patch).length === 0) return;
+    const originalRecord = explicitRecord ?? this.findDisplayRowByKey(rowKey);
+    if (!originalRecord) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Could not locate ${entity.Name} record to save changes.`,
+        'error',
+        5000,
+      );
+      return;
+    }
+
+    const epoch = this.entityEpoch;
+    const rowSeqKey = rowKey.toLowerCase();
+    const mutationSeq = (this.rowMutationSeq.get(rowSeqKey) ?? 0) + 1;
+    this.rowMutationSeq.set(rowSeqKey, mutationSeq);
+    const snapshot = { ...originalRecord };
+    const outcome = await PersistEntityViewerPatch({
+      Entity: entity,
+      Record: snapshot,
+      Patch: patch,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+    if (this.isDestroyed) return;
+    const isCurrentEntity = epoch === this.entityEpoch;
+    const isLatestForRow = isCurrentEntity && this.rowMutationSeq.get(rowSeqKey) === mutationSeq;
+
+    if (!outcome.Success) {
+      if (isLatestForRow) {
+        // Restore prior record snapshot cleanly without clobbering any newer mutation on the same row
+        this.replaceRecordInInternalList(entity, rowKey, snapshot);
+      }
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to save ${entity.Name} change.`,
+        'error',
+        5000,
+      );
+      if (isCurrentEntity) {
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+
+    if (!isCurrentEntity) return;
+    if (outcome.UpdatedRecord && isLatestForRow) {
+      this.replaceRecordInInternalList(entity, rowKey, outcome.UpdatedRecord);
+      this.cdr.markForCheck();
+    }
+  }
+
+  private replaceRecordInInternalList(entity: EntityInfo, rowKey: string, replacement: DisplayRecord): void {
+    const target = rowKey.toLowerCase();
+    const list = this._records ?? this.InternalRecords;
+    let changed = false;
+    const next = list.map((rec) => {
+      const recObj = rec as unknown as DisplayRecord;
+      if (this.doesRowMatchKey(recObj, target, entity)) {
+        changed = true;
+        return { ...recObj, ...replacement } as unknown as (typeof list)[number];
+      }
+      return rec;
+    });
+    if (changed) {
+      if (this._records) {
+        this._records = next;
+      } else {
+        this.InternalRecords = next;
+      }
+      this.cachedSelectedRowsKey = '';
+    }
   }
 }

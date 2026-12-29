@@ -1,13 +1,17 @@
 import {
     BaseEngine,
+    CompositeKey,
     EntityInfo,
+    EntityPermissionType,
     IMetadataProvider,
     LogError,
     LogStatus,
     Metadata,
-    UserInfo
+    StampRecordAsSystem,
+    UserInfo,
+    WellKnownUserSource
 } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { IsValueEncrypted, UUIDsEqual } from "@memberjunction/global";
 
 import {
     MJAuditLogEntity,
@@ -22,14 +26,19 @@ import {
     CredentialResolutionOptions,
     ResolvedCredential,
     StoreCredentialOptions,
+    UpdateCredentialOptions,
     CredentialValidationResult,
-    CredentialAccessDetails
+    CredentialAccessDetails,
+    UserDelegatedOAuthCredentialValues,
+    StoreUserDelegatedCredentialOptions
 } from "./types";
 import {
     CredentialExpirationConfig,
     CredentialExpirationEvaluation,
     CredentialExpiredError,
     CredentialNotFoundError,
+    CredentialOwnerMismatchError,
+    CredentialValuesUnreadableError,
     DEFAULT_EXPIRATION_CONFIG,
     EvaluateExpiration
 } from "./expiration";
@@ -72,6 +81,9 @@ const CREDENTIAL_ACCESS_AUDIT_LOG_TYPE_ID = '9375C9F9-1A58-44D6-9B09-8C6AF071438
  * openai.setApiKey(cred.values.apiKey);
  * ```
  */
+/** Name prefix that marks a per-user delegated OAuth (3LO) credential. */
+const USER_DELEGATED_CREDENTIAL_PREFIX = 'UserOAuth3LO:';
+
 export class CredentialEngine extends BaseEngine<CredentialEngine> {
     // Cached entity data
     private _credentials: MJCredentialEntity[] = [];
@@ -170,8 +182,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     /**
      * Returns all active credentials loaded from the database.
      */
+    /**
+     * Shared (application-level) credentials. Per-user delegated OAuth credentials
+     * (`UserOAuth3LO:*`) are excluded: their decrypted `Values` belong to one user and are
+     * reachable only through {@link GetUserDelegatedCredential} or
+     * {@link GetCredential} with that user as `contextUser`, both of which enforce ownership.
+     */
     public get Credentials(): MJCredentialEntity[] {
-        return this._credentials;
+        return this._credentials.filter(c => !this.isUserDelegatedCredential(c));
     }
 
     /**
@@ -267,6 +285,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         if (!credType) return undefined;
 
         return this._credentials.find(c =>
+            !this.isUserDelegatedCredential(c) &&
             UUIDsEqual(c.CredentialTypeID, credType.ID) && c.IsDefault && c.IsActive &&
             this.GetExpirationStatus(c).usable
         );
@@ -286,7 +305,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * if you need to know whether the result is still usable.
      */
     public GetCredentialById(credentialId: string): MJCredentialEntity | undefined {
-        return this._credentials.find(c => UUIDsEqual(c.ID, credentialId));
+        const cred = this.findCredentialById(credentialId);
+        return cred && !this.isUserDelegatedCredential(cred) ? cred : undefined;
     }
 
     /** @deprecated Use {@link GetCredentialById}. */
@@ -305,6 +325,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         if (!credType) return undefined;
 
         return this._credentials.find(c =>
+            !this.isUserDelegatedCredential(c) &&
             UUIDsEqual(c.CredentialTypeID, credType.ID) &&
             c.Name.trim().toLowerCase() === credentialName.trim().toLowerCase() &&
             c.IsActive &&
@@ -384,7 +405,19 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                     this.warnIfExpiringOrExpired(credential, expiration);
 
                     // Values field is already decrypted by BaseEntity via field-level encryption
-                    values = this.parseCredentialValues(credential.Values) as T;
+                    const parsedValues = this.parseCredentialValues(credential);
+                    // Enforce strict OwnerUserID isolation for user-delegated (3LO) credentials
+                    if (parsedValues.ownerUserId) {
+                        const requestingUserId = options.contextUser?.ID ?? null;
+                        if (!requestingUserId || !UUIDsEqual(parsedValues.ownerUserId, requestingUserId)) {
+                            throw new CredentialOwnerMismatchError(
+                                credential.Name,
+                                parsedValues.ownerUserId,
+                                requestingUserId
+                            );
+                        }
+                    }
+                    values = parsedValues as T;
                     source = 'database';
                 } else {
                     throw new CredentialNotFoundError(credentialName);
@@ -503,7 +536,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         this.validateValues(valuesWithDefaults, credType.FieldSchema, credType.ID);
 
         // Create credential entity via metadata
-        const md = this.ProviderToUse;
+        const md = options.provider ?? this.ProviderToUse;
         const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
         credEntity.NewRecord();
         credEntity.CredentialTypeID = credType.ID;
@@ -528,11 +561,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             {
                 operation: 'Create',
                 success: true
-            }
+            },
+            md
         );
 
-        // Refresh cache
-        await this.RefreshItem('_credentials');
+        // With a caller's provider the entity-event subscription updates the cache.
+        if (!options.provider) {
+            await this.RefreshItem('_credentials');
+        }
 
         return credEntity;
     }
@@ -554,11 +590,13 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * @param credentialId - ID of the credential to update
      * @param values - New credential values
      * @param contextUser - Required user context
+     * @param options - Optional provider and new name
      */
     public async UpdateCredential(
         credentialId: string,
         values: Record<string, string>,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: UpdateCredentialOptions
     ): Promise<void> {
         this.TryThrowIfNotLoaded();
 
@@ -567,7 +605,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         // this row before we commit would otherwise rewrite Values from its stale
         // snapshot and silently revert this update.
         await this.enqueueCredentialWrite(credentialId, async () => {
-            const md = this.ProviderToUse;
+            const md = options?.provider ?? this.ProviderToUse;
             const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
             const loaded = await credEntity.Load(credentialId);
             if (!loaded) {
@@ -589,6 +627,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 // No credential type found, just use provided values
                 credEntity.Values = JSON.stringify(values);
             }
+            if (options?.name) {
+                credEntity.Name = options.name;
+            }
 
             const saved = await credEntity.Save();
             if (!saved) {
@@ -599,10 +640,12 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             await this.logAccess(credEntity, contextUser, {
                 operation: 'Update',
                 success: true
-            });
+            }, md);
 
-            // Refresh cache
-            await this.RefreshItem('_credentials');
+            // With a caller's provider the entity-event subscription updates the cache.
+            if (!options?.provider) {
+                await this.RefreshItem('_credentials');
+            }
         });
     }
 
@@ -649,7 +692,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             };
         }
 
-        const values = this.parseCredentialValues(credential.Values);
+        const values = this.parseCredentialValues(credential);
 
         // Call validation endpoint
         const result = await this.callValidationEndpoint(credType.ValidationEndpoint, values);
@@ -677,6 +720,211 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     // ====================================
+    // Per-User Delegated OAuth (3LO) Isolation
+    // ====================================
+
+    /**
+     * Builds the canonical, isolated credential name for a user-delegated OAuth 2.0 (`3LO`) token.
+     */
+    public BuildUserDelegatedCredentialName(providerName: string, ownerUserId: string): string {
+        return `${USER_DELEGATED_CREDENTIAL_PREFIX}${providerName.trim()}:${ownerUserId.trim().toLowerCase()}`;
+    }
+
+    /**
+     * Stores or rotates a per-user delegated OAuth 2.0 (`3LO`) credential with strict `ownerUserId`
+     * isolation bound inside the encrypted `Values` payload.
+     */
+    public async StoreUserDelegatedCredential(
+        options: StoreUserDelegatedCredentialOptions,
+        contextUser: UserInfo
+    ): Promise<MJCredentialEntity> {
+        this.TryThrowIfNotLoaded();
+
+        if (!contextUser?.ID || !UUIDsEqual(options.ownerUserId, contextUser.ID)) {
+            throw new CredentialOwnerMismatchError(
+                this.BuildUserDelegatedCredentialName(options.providerName, options.ownerUserId),
+                options.ownerUserId,
+                contextUser?.ID ?? null
+            );
+        }
+
+        const credentialName = this.BuildUserDelegatedCredentialName(options.providerName, options.ownerUserId);
+        const payload = this.buildUserDelegatedPayload(options);
+
+        // One chain per credential name covers the create path too: two first-time stores for the
+        // same (provider, user) would otherwise both miss the cache and insert duplicate rows.
+        return this.enqueueCredentialWrite(credentialName, async () => {
+            const existing = this.findCredentialByExactName(credentialName);
+            if (existing) {
+                this.assertDelegatedOwner(existing, credentialName, contextUser);
+                return this.updateUserDelegatedCredential(existing, payload, options, contextUser);
+            }
+            return this.createUserDelegatedCredential(credentialName, payload, options, contextUser);
+        });
+    }
+
+    private buildUserDelegatedPayload(options: StoreUserDelegatedCredentialOptions): UserDelegatedOAuthCredentialValues {
+        return {
+            ownerUserId: options.ownerUserId,
+            principalEmail: options.principalEmail.trim().toLowerCase(),
+            providerName: options.providerName.trim(),
+            accessToken: options.accessToken,
+            refreshToken: options.refreshToken ?? '',
+            tokenType: options.tokenType ?? 'Bearer',
+            scope: options.scope ?? '',
+            tenantId: options.tenantId ?? '',
+            issuedAt: new Date().toISOString(),
+        };
+    }
+
+    /**
+     * The stored `ownerUserId` must match the caller before a delegated row is mutated. The name is
+     * keyed by owner, so a mismatch means the row was edited out of band; refuse rather than overwrite.
+     */
+    private assertDelegatedOwner(existing: MJCredentialEntity, credentialName: string, contextUser: UserInfo): void {
+        const parsed = this.parseCredentialValues(existing);
+        if (parsed.ownerUserId && !UUIDsEqual(parsed.ownerUserId, contextUser.ID)) {
+            throw new CredentialOwnerMismatchError(credentialName, parsed.ownerUserId, contextUser.ID);
+        }
+    }
+
+    private async updateUserDelegatedCredential(
+        existing: MJCredentialEntity,
+        payload: UserDelegatedOAuthCredentialValues,
+        options: StoreUserDelegatedCredentialOptions,
+        contextUser: UserInfo
+    ): Promise<MJCredentialEntity> {
+        const md = this.ProviderToUse;
+        const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
+        const loaded = await credEntity.Load(existing.ID);
+        if (!loaded) {
+            throw new Error(`Credential not found: ${existing.ID}`);
+        }
+        credEntity.Values = JSON.stringify(payload);
+        credEntity.IsActive = true;
+        credEntity.ExpiresAt = options.expiresAt ?? null;
+        const saved = await credEntity.Save();
+        if (!saved) {
+            throw new Error('Failed to update user-delegated credential');
+        }
+        await this.logAccess(credEntity, contextUser, {
+            operation: 'Update',
+            subsystem: 'UserDelegatedOAuth3LO',
+            success: true,
+        });
+        await this.RefreshItem('_credentials');
+        return this.findCredentialById(existing.ID) ?? credEntity;
+    }
+
+    private async createUserDelegatedCredential(
+        credentialName: string,
+        payload: UserDelegatedOAuthCredentialValues,
+        options: StoreUserDelegatedCredentialOptions,
+        contextUser: UserInfo
+    ): Promise<MJCredentialEntity> {
+        const requestedTypeName = options.credentialTypeName ?? 'OAuth2 Client Credentials';
+        const fallbackType = this.GetCredentialTypeByName(requestedTypeName) ?? this._credentialTypes[0];
+        if (!fallbackType) {
+            throw new Error(`No credential type available to store user-delegated credential for ${options.providerName}`);
+        }
+        const md = this.ProviderToUse;
+        const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
+        credEntity.NewRecord();
+        credEntity.CredentialTypeID = fallbackType.ID;
+        credEntity.Name = credentialName;
+        credEntity.Description = `Per-user 3LO OAuth credential for ${options.principalEmail} on ${options.providerName}`;
+        credEntity.Values = JSON.stringify(payload);
+        credEntity.IsDefault = false;
+        credEntity.IsActive = true;
+        credEntity.CategoryID = options.categoryId ?? null;
+        credEntity.ExpiresAt = options.expiresAt ?? null;
+        const saved = await credEntity.Save();
+        if (!saved) {
+            throw new Error('Failed to save user-delegated credential');
+        }
+        await this.logAccess(credEntity, contextUser, {
+            operation: 'Create',
+            subsystem: 'UserDelegatedOAuth3LO',
+            success: true,
+        });
+        await this.RefreshItem('_credentials');
+        return credEntity;
+    }
+
+    /**
+     * Resolves a user-delegated OAuth 2.0 (`3LO`) credential for `contextUser`, enforcing that
+     * `ownerUserId` in the encrypted payload matches `contextUser.ID`.
+     */
+    public async GetUserDelegatedCredential(
+        providerName: string,
+        contextUser: UserInfo
+    ): Promise<ResolvedCredential<UserDelegatedOAuthCredentialValues> | null> {
+        this.TryThrowIfNotLoaded();
+        if (!contextUser?.ID) {
+            return null;
+        }
+        const credentialName = this.BuildUserDelegatedCredentialName(providerName, contextUser.ID);
+        const match = this._credentials.find(
+            (c) => c.Name.trim().toLowerCase() === credentialName.toLowerCase() && c.IsActive
+        );
+        if (!match) {
+            return null;
+        }
+        return this.GetCredential<UserDelegatedOAuthCredentialValues>(credentialName, {
+            credentialId: match.ID,
+            contextUser,
+            subsystem: 'UserDelegatedOAuth3LO',
+        });
+    }
+
+    /**
+     * Deactivates and clears the encrypted token values for a user's delegated OAuth (`3LO`) credential.
+     */
+    public async RevokeUserDelegatedCredential(
+        providerName: string,
+        contextUser: UserInfo
+    ): Promise<boolean> {
+        this.TryThrowIfNotLoaded();
+        if (!contextUser?.ID) {
+            return false;
+        }
+        const credentialName = this.BuildUserDelegatedCredentialName(providerName, contextUser.ID);
+        const match = this._credentials.find(
+            (c) => c.Name.trim().toLowerCase() === credentialName.toLowerCase() && c.IsActive
+        );
+        if (!match) {
+            return false;
+        }
+
+        // Verify ownership before revoking
+        const parsed = this.parseCredentialValues(match);
+        if (parsed.ownerUserId && !UUIDsEqual(parsed.ownerUserId, contextUser.ID)) {
+            throw new CredentialOwnerMismatchError(credentialName, parsed.ownerUserId, contextUser.ID);
+        }
+
+        // Same chain key as StoreUserDelegatedCredential so a store and a revoke for one user never interleave.
+        await this.enqueueCredentialWrite(credentialName, async () => {
+            const md = this.ProviderToUse;
+            const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
+            const loaded = await credEntity.Load(match.ID);
+            if (!loaded) return;
+            credEntity.IsActive = false;
+            credEntity.Values = JSON.stringify({
+                ownerUserId: contextUser.ID,
+                revokedAt: new Date().toISOString(),
+            });
+            await credEntity.Save();
+            await this.logAccess(credEntity, contextUser, {
+                operation: 'Delete',
+                subsystem: 'UserDelegatedOAuth3LO',
+                success: true,
+            });
+            await this.RefreshItem('_credentials');
+        });
+        return true;
+    }
+
+    // ====================================
     // Private Helper Methods
     // ====================================
 
@@ -700,7 +948,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     ): MJCredentialEntity | null {
         // Try by ID first
         if (options.credentialId) {
-            return this.GetCredentialById(options.credentialId) || null;
+            // Internal finder: delegated credentials are resolvable here because GetCredential
+            // enforces ownerUserId against options.contextUser before releasing the values.
+            return this.findCredentialById(options.credentialId) || null;
         }
 
         // Try by name (using the main credentialName param or the override)
@@ -719,21 +969,53 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * Parses JSON credential values, handling already-parsed objects.
+     * True for per-user delegated OAuth (3LO) credentials, whose name is built by
+     * {@link BuildUserDelegatedCredentialName}.
      */
-    private parseCredentialValues(valuesField: string): Record<string, string> {
+    private isUserDelegatedCredential(credential: MJCredentialEntity): boolean {
+        return credential.Name.trim().toLowerCase().startsWith(USER_DELEGATED_CREDENTIAL_PREFIX.toLowerCase());
+    }
+
+    /** Cache lookup by id with no ownership filtering; callers must enforce ownership themselves. */
+    private findCredentialById(credentialId: string): MJCredentialEntity | undefined {
+        return this._credentials.find(c => UUIDsEqual(c.ID, credentialId));
+    }
+
+    private findCredentialByExactName(credentialName: string): MJCredentialEntity | undefined {
+        const target = credentialName.trim().toLowerCase();
+        return this._credentials.find(c => c.Name.trim().toLowerCase() === target);
+    }
+
+    /**
+     * Parses a credential's JSON values, handling already-parsed objects.
+     *
+     * An unreadable field throws rather than reading as `{}`: empty values would let a caller
+     * proceed without its secret, skip the `ownerUserId` check, and merge or overwrite the
+     * stored values on a later update.
+     *
+     * @throws CredentialValuesUnreadableError when `Values` is not a JSON object
+     */
+    private parseCredentialValues(credential: MJCredentialEntity): Record<string, string> {
+        const valuesField = credential.Values;
         if (!valuesField) return {};
 
-        try {
-            // Handle case where it's already an object
-            if (typeof valuesField === 'object') {
-                return valuesField as Record<string, string>;
-            }
-            return JSON.parse(valuesField);
-        } catch (e) {
-            LogError(`Failed to parse credential values: ${e}`);
-            return {};
+        // Handle case where it's already an object
+        if (typeof valuesField === 'object') {
+            return valuesField as Record<string, string>;
         }
+        const stillEncrypted = IsValueEncrypted(valuesField);
+        let parsed: Record<string, string> | null = null;
+        if (!stillEncrypted) {
+            try {
+                parsed = JSON.parse(valuesField);
+            } catch {
+                // reported below without the parser's message, which quotes the start of the value
+            }
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new CredentialValuesUnreadableError(credential.Name, credential.ID, stillEncrypted);
+        }
+        return parsed;
     }
 
     /**
@@ -865,36 +1147,42 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     private _credentialWriteChains: Map<string, Promise<void>> = new Map();
 
     /**
+     * Minimum time, in ms, between two `LastUsedAt` (or two `LastValidatedAt`) saves of one
+     * credential from this process. 0 saves on every use.
+     *
+     * Each touch is an entity save, so it costs a database round trip, a Record Change and a cache
+     * invalidation. Credentials are read on hot paths (a server resolving an API key per request),
+     * so touching on every read multiplies all three. The timestamps are informational; a minute of
+     * staleness is the trade, the same one `APIKeyEngine` makes for API keys.
+     */
+    public TimestampTouchIntervalMs = 60_000;
+
+    /** When this process last started a touch, keyed `credentialId|column` (lower-cased). */
+    private _lastTimestampTouchAt: Map<string, number> = new Map();
+
+    /** Set once a missing right to create audit rows is logged; it would otherwise repeat on every read. */
+    private _auditRefusalLogged = false;
+
+    /**
      * Serializes writes to a single credential row within this process.
      *
-     * Why: BaseEntity.Save() writes every updatable column from the entity's
-     * in-memory snapshot. The fire-and-forget LastUsedAt/LastValidatedAt touches
-     * load the row, and if a legitimate updateCredential() commits between that
-     * load and the touch's save, the touch rewrites Values from its stale
-     * decrypted snapshot — silently reverting the update (last writer wins, both
-     * paths report success). Chaining every write to the same credential through
-     * one promise makes each operation load only after the previous one
-     * committed, so a full-row save always writes a current snapshot.
+     * Why: each operation loads the row and then saves it, so two that overlap work from the same
+     * starting values. Chaining them makes each one load only after the previous one committed.
+     * A save normally sends only the columns that changed, so a timestamp touch does not carry
+     * `Values` back; with `databaseSettings.deltaUpdates: false` a save sends every column, and
+     * this ordering is then what stops a touch from reverting a concurrent updateCredential().
      *
      * Scope, precisely: this serializes the writes that go THROUGH THIS ENGINE —
-     * updateCredential and the two timestamp touches. It is not a lock on the row.
-     * Code that loads and saves the `MJ: Credentials` entity directly is outside
-     * the chain and can still interleave with a touch; `IntegrationDiscoveryResolver`
-     * writes `Values` that way in two places today. A new in-process writer of this
-     * entity should call updateCredential rather than saving the entity itself, or
-     * route through enqueueCredentialWrite, so it inherits this ordering.
-     *
-     * And two separate processes can still clobber each other's columns regardless —
-     * that is a property of MJ's write-all-columns spUpdate semantics affecting every
-     * entity, tracked by the sparse-update work in issue #2552.
+     * updateCredential and the two timestamp touches. It is not a lock on the row: code that saves
+     * the `MJ: Credentials` entity directly, and other server processes, are outside the chain.
      *
      * The returned promise settles with the operation's own outcome; a rejected
      * operation does not break the chain for subsequent writers.
      */
-    private enqueueCredentialWrite(credentialId: string, operation: () => Promise<void>): Promise<void> {
-        const key = credentialId.trim().toLowerCase();
+    private enqueueCredentialWrite<T = void>(credentialKey: string, operation: () => Promise<T>): Promise<T> {
+        const key = credentialKey.trim().toLowerCase();
         const prev = this._credentialWriteChains.get(key) ?? Promise.resolve();
-        const next = prev.then(operation, operation);
+        const next: Promise<T> = prev.then(operation, operation);
         // The chain link swallows the rejection (it surfaces to this call's
         // caller via `next`) so an un-awaited chain never emits an unhandled
         // rejection, and cleans the map up once it drains.
@@ -911,48 +1199,56 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * Updates the LastUsedAt timestamp on a credential.
+     * Updates the LastUsedAt timestamp on a credential, at most once per
+     * {@link TimestampTouchIntervalMs}.
      */
     private async updateLastUsedAt(credentialId: string, contextUser: UserInfo): Promise<void> {
-        await this.enqueueCredentialWrite(credentialId, () =>
-            this.touchCredentialTimestamp(credentialId, 'LastUsedAt', contextUser));
+        await this.touchThrottled(credentialId, 'LastUsedAt', contextUser);
     }
 
     /**
-     * Updates the LastValidatedAt timestamp on a credential.
+     * Updates the LastValidatedAt timestamp on a credential, at most once per
+     * {@link TimestampTouchIntervalMs}.
      */
     private async updateLastValidatedAt(credentialId: string, contextUser: UserInfo): Promise<void> {
-        await this.enqueueCredentialWrite(credentialId, () =>
-            this.touchCredentialTimestamp(credentialId, 'LastValidatedAt', contextUser));
+        await this.touchThrottled(credentialId, 'LastValidatedAt', contextUser);
     }
 
     /**
-     * Sets a timestamp column via a normal entity save. Must only run inside
-     * {@link enqueueCredentialWrite} — unserialized, the full-row save this
-     * performs is exactly the stale-snapshot clobber described there.
+     * Runs a timestamp touch unless this process started one for the same credential and column
+     * within {@link TimestampTouchIntervalMs}. The slot is claimed before the save and kept whatever
+     * its outcome: a burst of reads schedules one touch, and a save that keeps failing is attempted
+     * once per interval rather than on every read (#7920).
+     */
+    private async touchThrottled(credentialId: string, column: 'LastUsedAt' | 'LastValidatedAt', contextUser: UserInfo): Promise<void> {
+        const key = `${credentialId.trim().toLowerCase()}|${column}`;
+        const now = Date.now();
+        const last = this._lastTimestampTouchAt.get(key);
+        if (this.TimestampTouchIntervalMs > 0 && last !== undefined && now - last < this.TimestampTouchIntervalMs) {
+            return;
+        }
+        this._lastTimestampTouchAt.set(key, now);
+        await this.enqueueCredentialWrite(credentialId, () =>
+            this.touchCredentialTimestamp(credentialId, column, contextUser));
+    }
+
+    /**
+     * Sets a timestamp column. Saved as the MJ system user: most callers may not update credential
+     * rows (the stock `UI` role may not even read them), and the timestamp records that the server
+     * used the credential, not an edit the caller makes. {@link StampRecordAsSystem} logs a failure and does not throw.
      */
     private async touchCredentialTimestamp(
         credentialId: string,
         column: 'LastUsedAt' | 'LastValidatedAt',
         contextUser: UserInfo
     ): Promise<void> {
-        try {
-            const md = this.ProviderToUse;
-            const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
-            const loaded = await credEntity.Load(credentialId);
-            if (!loaded) {
-                return; // Row deleted since the read that triggered this touch — nothing to do
-            }
-            if (column === 'LastUsedAt') {
-                credEntity.LastUsedAt = new Date();
-            } else {
-                credEntity.LastValidatedAt = new Date();
-            }
-            await credEntity.Save();
-        } catch (e) {
-            // Non-fatal - just log
-            LogError(e);
-        }
+        await StampRecordAsSystem<MJCredentialEntity>({
+            EntityName: 'MJ: Credentials',
+            Key: CompositeKey.FromID(credentialId),
+            Provider: this.ProviderToUse,
+            Caller: contextUser,
+            Apply: credential => { credential[column] = new Date(); },
+        });
     }
 
     /**
@@ -975,12 +1271,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * Logs credential access to the AuditLog entity.
+     * Logs credential access to the AuditLog entity. Written as the MJ system user, so the audit
+     * trail does not depend on the caller's own right to create audit rows; `UserID` names the caller.
      */
     private async logAccess(
         credential: MJCredentialEntity | null,
         contextUser: UserInfo | undefined,
-        details: CredentialAccessDetails
+        details: CredentialAccessDetails,
+        provider?: IMetadataProvider
     ): Promise<void> {
         try {
             // Skip logging if no context user (can't create audit log without user)
@@ -988,8 +1286,17 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 return;
             }
 
-            const md = this.ProviderToUse;
-            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', contextUser);
+            const md = provider ?? this.ProviderToUse;
+            const writer = await WellKnownUserSource.Instance.GetSystemUserOr(md, contextUser);
+            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', writer);
+            if (!auditLog.CheckPermissions(EntityPermissionType.Create, false)) {
+                // Checked first because a refused Save() reports the user's name and email.
+                if (!this._auditRefusalLogged) {
+                    this._auditRefusalLogged = true;
+                    LogError("Failed to log credential access: the writing user may not create 'MJ: Audit Logs' rows. Logged once per process.");
+                }
+                return;
+            }
             auditLog.NewRecord();
 
             auditLog.UserID = contextUser.ID;
@@ -1011,7 +1318,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 auditLog.RecordID = credential.ID;
             }
 
-            await auditLog.Save();
+            if (!await auditLog.Save()) {
+                LogError(`Failed to log credential access: ${auditLog.LatestResult?.CompleteMessage ?? 'no result message'}`);
+            }
         } catch (e) {
             // Non-fatal - don't let audit logging failure break credential access
             LogError(`Failed to log credential access: ${e}`);

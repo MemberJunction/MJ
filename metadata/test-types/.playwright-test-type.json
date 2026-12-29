@@ -1,0 +1,11 @@
+{
+  "fields": {
+    "Name": "Playwright",
+    "Description": "Runs existing Playwright *.spec.ts / *.spec.mjs test suites via safe subprocess execution (no shell interpolation), substituting optional {{world.*}} variables from a world-manifest.json and parsing structured JSON reporter output into MJ: Test Runs.",
+    "DriverClass": "PlaywrightTestDriver",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "528959DC-1CD8-4022-977A-06075ACAF03D"
+  }
+}

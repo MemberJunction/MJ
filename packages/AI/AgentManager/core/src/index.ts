@@ -8,6 +8,7 @@
 export * from './old/agent-definition.interface';
 
 export * from './agent-spec-sync';
+export * from './agent-spec-diagnostics';
 export * from './flow-step-validation';
 
 // Export agent implementations

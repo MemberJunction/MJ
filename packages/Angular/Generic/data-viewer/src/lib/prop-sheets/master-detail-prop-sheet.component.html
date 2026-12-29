@@ -1,0 +1,656 @@
+<div class="mj-md-sheet" data-testid="master-detail-prop-sheet">
+  @if (ShowDiscoveryBanner) {
+    <div
+      class="mj-md-discovery-banner"
+      role="region"
+      aria-label="New feature: Expandable Rows and Drill-Downs"
+      data-testid="master-detail-discovery-banner">
+      <div class="mj-md-discovery-copy">
+        <span class="mj-md-discovery-badge">New</span>
+        <strong>Connect any View, Query, or Form Panel</strong>
+        <span class="mj-md-muted">Expand rows or chart slices to drill into live Views, parameterized Queries, or Form Panels.</span>
+      </div>
+      <button
+        type="button"
+        mjButton
+        variant="outline"
+        size="sm"
+        class="mj-md-action-btn"
+        data-testid="dismiss-discovery-banner-btn"
+        (click)="OnDismissDiscoveryBanner()">
+        Got it
+      </button>
+    </div>
+  }
+
+  <!-- 1. Row Grain Pill -->
+  @if (GrainAnalysis) {
+    <div class="mj-md-grain-pill" data-testid="md-grain-pill">
+      <div class="mj-md-grain-main">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <span>{{ GrainAnalysis.SummaryLabel }}</span>
+        <span class="mj-md-grain-tag">{{ FormatGrainBadge(GrainAnalysis.Grain) }}</span>
+      </div>
+      <span class="mj-md-grain-count">{{ TotalRecommendationCount }} recommended drill-downs</span>
+    </div>
+  }
+
+  <!-- Grid Master-Detail Enable + Layout + Max Depth controls -->
+  @if (!DrilldownTargetMode && ShowEnableToggle) {
+    <div class="mj-md-section">
+      <label class="mj-md-toggle-row">
+        <span class="mj-md-toggle-label">
+          <input
+            type="checkbox"
+            data-testid="md-enabled-checkbox"
+            [checked]="IsMasterDetailEnabled"
+            (change)="OnToggleEnabledEvent($event)" />
+          <span>Enable Expandable Detail Rows</span>
+        </span>
+      </label>
+
+      @if (IsMasterDetailEnabled) {
+        <div class="mj-md-field-grid">
+          <div class="mj-md-field">
+            <label for="md-layout-select">Panel Layout</label>
+            <select
+              id="md-layout-select"
+              class="mj-md-select"
+              [ngModel]="EffectiveLayout"
+              (ngModelChange)="OnLayoutChange($event)">
+              <option value="stacked">Stacked</option>
+              <option value="tabbed">Tabbed</option>
+            </select>
+          </div>
+          <div class="mj-md-field">
+            <label for="md-maxdepth-input">Max Nesting Depth (1–{{ MaxDepthLimit }})</label>
+            <input
+              id="md-maxdepth-input"
+              type="number"
+              class="mj-md-input"
+              min="1"
+              [max]="MaxDepthLimit"
+              [ngModel]="EffectiveMaxDepth"
+              (ngModelChange)="OnMaxDepthChange($event)" />
+          </div>
+        </div>
+      }
+    </div>
+  }
+
+  @if (DrilldownTargetMode || IsMasterDetailEnabled) {
+    <!-- 2. 1-Click Recommended Drill-Downs -->
+    @if (TopRecommendedViews.length > 0 || TopRecommendedQueries.length > 0 || TopRecommendedContributions.length > 0) {
+      <div class="mj-md-section" data-testid="md-recommendations">
+        <div class="mj-md-section-header">
+          <h5 class="mj-md-section-title">Recommended Drill-Downs</h5>
+          <span class="mj-md-muted">1-click auto-wired</span>
+        </div>
+        <div class="mj-md-rec-list">
+          @if (DrilldownTargetMode || ShowExistingPanels) {
+            @for (rec of TopRecommendedViews; track rec.Key) {
+            <button
+              type="button"
+              class="mj-md-rec-btn"
+              [attr.data-testid]="'md-rec-view-' + rec.Key"
+              (click)="OnAddRecommendedView(rec)">
+              <span class="mj-md-rec-info">
+                <span class="mj-md-rec-name">{{ rec.DisplayLabel }}</span>
+                <span class="mj-md-rec-reason">{{ rec.MatchReason }}</span>
+              </span>
+              <span class="mj-md-badge mj-md-badge--view">View · {{ rec.KindBadge }}</span>
+            </button>
+            }
+          }
+          @for (rec of TopRecommendedQueries; track rec.Key) {
+            <button
+              type="button"
+              class="mj-md-rec-btn"
+              [attr.data-testid]="'md-rec-query-' + rec.QueryID"
+              (click)="OnAddRecommendedQuery(rec)">
+              <span class="mj-md-rec-info">
+                <span class="mj-md-rec-name">{{ rec.QueryName }}</span>
+                <span class="mj-md-rec-reason">{{ rec.MatchReason }}</span>
+              </span>
+              <span class="mj-md-badge mj-md-badge--query">Query · {{ rec.ViewTypeName }}</span>
+            </button>
+          }
+          @if (!DrilldownTargetMode && ShowExistingPanels) {
+            @for (rec of TopRecommendedContributions; track rec.Key) {
+              <button
+                type="button"
+                class="mj-md-rec-btn"
+                [attr.data-testid]="'md-rec-contrib-' + rec.Descriptor.ContributionKey"
+                (click)="OnAddRecommendedContribution(rec)">
+                <span class="mj-md-rec-info">
+                  <span class="mj-md-rec-name">{{ rec.Descriptor.Title }}</span>
+                  <span class="mj-md-rec-reason">Anchored by {{ rec.AnchorEntityName }} ({{ rec.AnchorKeyField }})</span>
+                </span>
+                <span class="mj-md-badge mj-md-badge--panel">Panel · {{ rec.Descriptor.CategoryBadge }}</span>
+              </button>
+            }
+          }
+        </div>
+      </div>
+    }
+
+    <!-- 3. Unified Add Panel Picker -->
+    <div class="mj-md-section">
+      <div class="mj-md-section-header">
+        <h5 class="mj-md-section-title">{{ DrilldownTargetMode ? 'Connect Target' : 'Add Detail Panel' }}</h5>
+      </div>
+      <div class="mj-md-add-strip">
+        @if (DrilldownTargetMode || ShowExistingPanels) {
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            class="mj-md-action-btn"
+            data-testid="md-open-view-picker-btn"
+            (click)="TogglePicker('related-view')">
+            <i class="fa-solid fa-table" aria-hidden="true"></i>
+            <span>Related View</span>
+          </button>
+        }
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          class="mj-md-action-btn"
+          data-testid="md-open-query-picker-btn"
+          (click)="TogglePicker('related-query')">
+          <i class="fa-solid fa-database" aria-hidden="true"></i>
+          <span>Related Query</span>
+        </button>
+        @if (!DrilldownTargetMode && ShowExistingPanels) {
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            class="mj-md-action-btn"
+            data-testid="md-add-overview-btn"
+            (click)="OnAddRecordOverview()">
+            <i class="fa-solid fa-id-card" aria-hidden="true"></i>
+            <span>Record Overview</span>
+          </button>
+          @if (AllFormContributions.length > 0) {
+            <button
+              type="button"
+              mjButton
+              variant="outline"
+              size="sm"
+              class="mj-md-action-btn"
+              data-testid="md-open-contrib-picker-btn"
+              (click)="TogglePicker('form-contribution')">
+              <i class="fa-solid fa-puzzle-piece" aria-hidden="true"></i>
+              <span>Form Panel</span>
+            </button>
+          }
+          @if (HasMatchedDashboards) {
+            <button
+              type="button"
+              class="mj-md-action-btn"
+              data-testid="md-open-dashboard-picker-btn"
+              (click)="TogglePicker('dashboard')">
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span>Record Dashboard</span>
+            </button>
+          }
+          @if (SelfReferencingFields.length > 0) {
+            <button
+              type="button"
+              mjButton
+              variant="outline"
+              size="sm"
+              class="mj-md-action-btn"
+              data-testid="md-add-self-hierarchy-btn"
+              (click)="OnAddSelfHierarchy()">
+              <i class="fa-solid fa-sitemap" aria-hidden="true"></i>
+              <span>Self-Hierarchy</span>
+            </button>
+          }
+        }
+      </div>
+
+      <!-- Inline Picker: Related View -->
+      @if (ActivePicker === 'related-view') {
+        <div class="mj-md-picker-panel" data-testid="md-view-picker">
+          <input
+            type="search"
+            class="mj-md-input"
+            placeholder="Search related entities..."
+            [ngModel]="PickerSearch"
+            (ngModelChange)="PickerSearch = $event" />
+          <div class="mj-md-picker-list">
+            @for (opt of FilteredRelatedViews; track opt.Key) {
+              <button type="button" class="mj-md-rec-btn" (click)="OnAddRecommendedView(opt)">
+                <span class="mj-md-rec-info">
+                  <span class="mj-md-rec-name">{{ opt.DisplayLabel }}</span>
+                  <span class="mj-md-rec-reason">{{ opt.MatchReason }}</span>
+                </span>
+                <span class="mj-md-badge mj-md-badge--view">{{ opt.KindBadge }}</span>
+              </button>
+            }
+            @if (FilteredRelatedViews.length === 0) {
+              <span class="mj-md-muted">No matching related views found.</span>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Inline Picker: Related Query (Approved default + UserInfoEngine opt-in Draft/Pending toggle!) -->
+      @if (ActivePicker === 'related-query') {
+        <div class="mj-md-picker-panel" data-testid="md-query-picker">
+          <div class="mj-md-inline-row">
+            <input
+              type="search"
+              class="mj-md-input mj-md-input-grow"
+              placeholder="Search accessible queries..."
+              [ngModel]="PickerSearch"
+              (ngModelChange)="PickerSearch = $event" />
+            <label class="mj-md-toggle-label mj-md-toggle-label--compact">
+              <input
+                type="checkbox"
+                data-testid="md-include-draft-queries-toggle"
+                [checked]="IncludeNonApprovedQueries"
+                (change)="OnToggleIncludeNonApprovedEvent($event)" />
+              <span>Include Draft/Pending Queries</span>
+            </label>
+          </div>
+          <div class="mj-md-picker-list">
+            @for (q of FilteredAccessibleQueries; track q.QueryID) {
+              <button
+                type="button"
+                class="mj-md-rec-btn"
+                [attr.data-testid]="'md-pick-query-' + q.QueryID"
+                (click)="OnSelectAccessibleQuery(q)">
+                <span class="mj-md-rec-info">
+                  <span class="mj-md-rec-name">{{ q.QueryName }}</span>
+                  <span class="mj-md-rec-reason">
+                    {{ q.CategoryName || 'Uncategorized' }} · {{ q.Parameters.length }} param(s)
+                    @if (q.Status !== 'Approved') { · {{ q.Status }} }
+                  </span>
+                </span>
+                <span class="mj-md-badge mj-md-badge--query">{{ q.ViewTypeName }}</span>
+              </button>
+            }
+            @if (FilteredAccessibleQueries.length === 0) {
+              <span class="mj-md-muted">No accessible queries match the current filter.</span>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Inline Picker: Form Contributions -->
+      @if (ActivePicker === 'form-contribution') {
+        <div class="mj-md-picker-panel" data-testid="md-contrib-picker">
+          <div class="mj-md-picker-list">
+            @for (fc of AllFormContributions; track fc.Key) {
+              <button type="button" class="mj-md-rec-btn" (click)="OnAddRecommendedContribution(fc)">
+                <span class="mj-md-rec-info">
+                  <span class="mj-md-rec-name">{{ fc.Descriptor.Title }}</span>
+                  <span class="mj-md-rec-reason">Anchor: {{ fc.AnchorEntityName }} ({{ fc.AnchorKeyField }})</span>
+                </span>
+                <span class="mj-md-badge mj-md-badge--panel">{{ fc.Descriptor.CategoryBadge }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Inline Picker: Entity-Bound Record Dashboards -->
+      @if (ActivePicker === 'dashboard') {
+        <div class="mj-md-picker-panel" data-testid="md-dashboard-picker">
+          <input
+            type="search"
+            class="mj-md-input"
+            data-testid="md-dashboard-search"
+            placeholder="Search record dashboards..."
+            [ngModel]="PickerSearch"
+            (ngModelChange)="PickerSearch = $event" />
+          <div class="mj-md-picker-list">
+            @if (FilteredDirectDashboards.length > 0) {
+              <div class="mj-md-picker-group-label">Direct Record Dashboards</div>
+              @for (d of FilteredDirectDashboards; track d.DashboardID) {
+                <button
+                  type="button"
+                  class="mj-md-rec-btn"
+                  [attr.data-testid]="'md-pick-dashboard-' + d.DashboardID"
+                  (click)="OnAddMatchedDashboard(d)">
+                  <span class="mj-md-rec-info">
+                    <span class="mj-md-rec-name">{{ d.DashboardName }}</span>
+                    <span class="mj-md-rec-reason">{{ d.Description || ('Bound to ' + d.BoundEntityName) }}</span>
+                  </span>
+                  <span class="mj-md-badge mj-md-badge--view">Direct PK</span>
+                </button>
+              }
+            }
+            @if (FilteredForeignKeyDashboards.length > 0) {
+              <div class="mj-md-picker-group-label">Related Entity Dashboards (via Foreign Keys)</div>
+              @for (d of FilteredForeignKeyDashboards; track d.DashboardID + '::' + (d.SourceForeignKeyField || '')) {
+                <button
+                  type="button"
+                  class="mj-md-rec-btn"
+                  [attr.data-testid]="'md-pick-fk-dashboard-' + d.DashboardID + '-' + (d.SourceForeignKeyField || '')"
+                  (click)="OnAddMatchedDashboard(d)">
+                  <span class="mj-md-rec-info">
+                    <span class="mj-md-rec-name">{{ d.DashboardName }}</span>
+                    <span class="mj-md-rec-reason">via {{ d.SourceForeignKeyDisplayName || d.SourceForeignKeyField }} → {{ d.BoundEntityName }}</span>
+                  </span>
+                  <span class="mj-md-badge mj-md-badge--panel">FK · {{ d.SourceForeignKeyField }}</span>
+                </button>
+              }
+            }
+            @if (FilteredDirectDashboards.length === 0 && FilteredForeignKeyDashboards.length === 0) {
+              <span class="mj-md-muted">No matching entity-bound dashboards found.</span>
+            }
+          </div>
+        </div>
+      }
+    </div>
+
+    <!-- 4. Configured Panels & Visual Binding Pill Mapper -->
+    @for (panel of ActivePanels; track panel.id; let idx = $index) {
+      @if (DrilldownTargetMode || ShowExistingPanels || panel.type === 'related-query') {
+      <div class="mj-md-panel-card" [attr.data-testid]="'md-panel-card-' + panel.id">
+        <div class="mj-md-panel-head">
+          <span class="mj-md-panel-head-title">
+            <span>{{ panel.title || panel.id }}</span>
+            <span class="mj-md-badge">{{ panel.type }}</span>
+          </span>
+          <div class="mj-md-inline-row">
+            @if (panel.type === 'related-query' || panel.type === 'related-view') {
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                class="mj-md-action-btn"
+                data-testid="md-test-row1-btn"
+                (click)="OnTestPanelOnRow1(panel)">
+                <i class="fa-solid fa-flask" aria-hidden="true"></i>
+                <span>Test on Row 1</span>
+              </button>
+            }
+            <button
+              type="button"
+              mjButton
+              variant="danger"
+              size="sm"
+              class="mj-md-action-btn"
+              aria-label="Remove panel"
+              title="Remove panel"
+              [attr.data-testid]="'md-remove-panel-' + panel.id"
+              (click)="OnRemovePanel(idx)">
+              <i class="fa-solid fa-trash" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="mj-md-field-grid">
+          <div class="mj-md-field">
+            <label>Title</label>
+            <input
+              type="text"
+              class="mj-md-input"
+              [ngModel]="panel.title || ''"
+              (ngModelChange)="OnUpdatePanelField(idx, 'title', $event)" />
+          </div>
+
+          @if (panel.type === 'related-view') {
+            <div class="mj-md-field">
+              <label>Display Modality</label>
+              <select
+                class="mj-md-select"
+                [ngModel]="panel.viewType || 'Grid'"
+                (ngModelChange)="OnUpdatePanelField(idx, 'viewType', $event)">
+                <option value="inherit">Inherit from Saved View</option>
+                @for (vt of NestedViewTypes; track vt) {
+                  <option [value]="vt">{{ vt }}</option>
+                }
+              </select>
+            </div>
+            <div class="mj-md-field">
+              <label>Saved View (Optional)</label>
+              <select
+                class="mj-md-select"
+                [ngModel]="panel.savedViewId || ''"
+                (ngModelChange)="OnUpdatePanelField(idx, 'savedViewId', $event || undefined)">
+                <option value="">Default Entity View</option>
+                @for (sv of GetSavedViewsForEntityName(panel.relatedEntityName); track sv.ID) {
+                  <option [value]="sv.ID">{{ sv.Name }} ({{ sv.ViewTypeName }})</option>
+                }
+              </select>
+            </div>
+          }
+
+          @if (panel.type === 'related-query') {
+            <div class="mj-md-field">
+              <label>Display Modality</label>
+              <select
+                class="mj-md-select"
+                [ngModel]="panel.viewType || 'inherit'"
+                (ngModelChange)="OnUpdatePanelField(idx, 'viewType', $event)">
+                <option value="inherit">Inherit Query Default</option>
+                @for (vt of NestedViewTypes; track vt) {
+                  <option [value]="vt">{{ vt }}</option>
+                }
+              </select>
+            </div>
+          }
+
+          @if ((panel.type === 'form-contribution' || panel.type === 'record-overview') && GrainAnchors.length > 0) {
+            <div class="mj-md-field">
+              <label>Entity Anchor</label>
+              <select
+                class="mj-md-select"
+                [ngModel]="FormatAnchorValue(panel.entityAnchor)"
+                (ngModelChange)="OnUpdateEntityAnchor(idx, $event)">
+                <option value="">Default Source Entity</option>
+                @for (a of GrainAnchors; track a.EntityName + '::' + a.KeyField) {
+                  <option [value]="a.EntityName + '::' + a.KeyField">{{ a.EntityName }} ({{ a.KeyField }})</option>
+                }
+              </select>
+            </div>
+          }
+        </div>
+
+        <!-- G2/G3 Query -> View Scope Advisory -->
+        @if (panel.type === 'related-view' && IsAggregatedOrComputedGrain) {
+          <div class="mj-md-advisory" role="note" data-testid="md-scope-advisory">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            <span>
+              Source query is aggregated/computed: internal WHERE/HAVING predicates are not automatically mirrored on an Entity View. Pair with a matching Saved View or connect a child Query for exact counts.
+            </span>
+          </div>
+        }
+
+        <!-- Visual Binding Pill Mapper: Related Query -->
+        @if (panel.type === 'related-query') {
+          <div class="mj-md-binding-list" data-testid="md-query-binding-mapper">
+            <div class="mj-md-section-header">
+              <span class="mj-md-section-title">Parameter Bindings</span>
+              <button type="button" mjButton variant="outline" size="sm" class="mj-md-action-btn" (click)="OnAddQueryParamBinding(idx)">+ Add Binding</button>
+            </div>
+            @for (b of panel.parameterBindings; track $index; let bIdx = $index) {
+              <div class="mj-md-binding-row">
+                <select
+                  class="mj-md-select"
+                  aria-label="Binding source"
+                  [ngModel]="b.source"
+                  (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { source: $event })">
+                  <option value="row-field">Row Field</option>
+                  <option value="parent-param">Parent Param</option>
+                  <option value="static">Static</option>
+                </select>
+
+                @if (b.source === 'row-field') {
+                  <select
+                    class="mj-md-select"
+                    aria-label="Parent row field"
+                    [ngModel]="b.parentField || ''"
+                    (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { parentField: $event })">
+                    <option value="">Select field...</option>
+                    @for (f of SourceFieldNames; track f) {
+                      <option [value]="f">{{ f }}</option>
+                    }
+                  </select>
+                } @else if (b.source === 'parent-param') {
+                  <input
+                    type="text"
+                    class="mj-md-input"
+                    placeholder="Parent @param"
+                    [ngModel]="b.parentParam || ''"
+                    (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { parentParam: $event })" />
+                } @else {
+                  <input
+                    type="text"
+                    class="mj-md-input"
+                    placeholder="Literal value"
+                    [ngModel]="b.staticValue ?? ''"
+                    (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { staticValue: $event })" />
+                }
+
+                <select
+                  class="mj-md-select"
+                  aria-label="Transform"
+                  [ngModel]="b.transform || 'identity'"
+                  (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { transform: $event })">
+                  @for (tr of Transforms; track tr.Value) {
+                    <option [value]="tr.Value">{{ tr.Label }}</option>
+                  }
+                </select>
+
+                <input
+                  type="text"
+                  class="mj-md-input"
+                  placeholder="@TargetParam"
+                  [ngModel]="b.parameterName"
+                  (ngModelChange)="OnUpdateQueryBinding(idx, bIdx, { parameterName: $event })" />
+
+                <button
+                  type="button"
+                  mjButton
+                  variant="danger"
+                  size="sm"
+                  class="mj-md-action-btn"
+                  aria-label="Remove binding"
+                  (click)="OnRemoveQueryBinding(idx, bIdx)">
+                  ×
+                </button>
+              </div>
+            }
+          </div>
+        }
+
+        <!-- Visual Binding Pill Mapper: Related View filterBindings -->
+        @if (panel.type === 'related-view' && ((panel.filterBindings && panel.filterBindings.length > 0) || IsAggregatedOrComputedGrain)) {
+          <div class="mj-md-binding-list" data-testid="md-view-binding-mapper">
+            <div class="mj-md-section-header">
+              <span class="mj-md-section-title">Filter Bindings</span>
+              <button type="button" mjButton variant="outline" size="sm" class="mj-md-action-btn" (click)="OnAddViewFilterBinding(idx)">+ Add Filter</button>
+            </div>
+            @for (fb of panel.filterBindings ?? []; track $index; let fIdx = $index) {
+              <div class="mj-md-binding-row">
+                <select
+                  class="mj-md-select"
+                  aria-label="Filter source"
+                  [ngModel]="fb.source"
+                  (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { source: $event })">
+                  <option value="row-field">Row Field</option>
+                  <option value="parent-param">Parent Param</option>
+                  <option value="static">Static</option>
+                </select>
+
+                @if (fb.source === 'row-field') {
+                  <select
+                    class="mj-md-select"
+                    aria-label="Parent row field"
+                    [ngModel]="fb.parentField || ''"
+                    (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { parentField: $event })">
+                    <option value="">Select field...</option>
+                    @for (f of SourceFieldNames; track f) {
+                      <option [value]="f">{{ f }}</option>
+                    }
+                  </select>
+                } @else if (fb.source === 'parent-param') {
+                  <input
+                    type="text"
+                    class="mj-md-input"
+                    placeholder="Parent @param"
+                    [ngModel]="fb.parentParam || ''"
+                    (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { parentParam: $event })" />
+                } @else {
+                  <input
+                    type="text"
+                    class="mj-md-input"
+                    placeholder="Literal value"
+                    [ngModel]="fb.staticValue ?? ''"
+                    (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { staticValue: $event })" />
+                }
+
+                <select
+                  class="mj-md-select"
+                  aria-label="Operator"
+                  [ngModel]="fb.op"
+                  (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { op: $event })">
+                  @for (op of FilterOps; track op.Value) {
+                    <option [value]="op.Value">{{ op.Label }}</option>
+                  }
+                </select>
+
+                <input
+                  type="text"
+                  class="mj-md-input"
+                  placeholder="Target Column"
+                  [ngModel]="fb.targetField"
+                  (ngModelChange)="OnUpdateViewFilterBinding(idx, fIdx, { targetField: $event })" />
+
+                <button
+                  type="button"
+                  mjButton
+                  variant="danger"
+                  size="sm"
+                  class="mj-md-action-btn"
+                  aria-label="Remove filter binding"
+                  (click)="OnRemoveViewFilterBinding(idx, fIdx)">
+                  ×
+                </button>
+              </div>
+            }
+          </div>
+        }
+
+        @if (panel.type === 'dashboard') {
+          <div class="mj-md-inline-row" data-testid="md-dashboard-panel-meta">
+            <span class="mj-md-muted">
+              {{ panel.sourceForeignKeyField ? (panel.boundEntityName + ' via ' + panel.sourceForeignKeyField) : (panel.boundEntityName + ' · Primary Key') }}
+            </span>
+            <label class="mj-md-toggle-label mj-md-toggle-label--compact">
+              <input
+                type="checkbox"
+                [checked]="panel.showOpenFullButton !== false"
+                (change)="OnToggleDashboardOpenFullEvent(idx, $event)" />
+              <span>Show Open Full Dashboard</span>
+            </label>
+          </div>
+        }
+
+        <!-- 5. Test on Row 1 Synchronous Preview -->
+        @if (GetRow1Preview(panel.id); as preview) {
+          <div
+            class="mj-md-preview-box"
+            [class.is-error]="!preview.Ok"
+            data-testid="md-test-row1-output">
+            <strong>{{ preview.Summary }}</strong>
+            <div>{{ preview.Detail }}</div>
+          </div>
+        }
+      </div>
+      }
+    }
+  }
+</div>

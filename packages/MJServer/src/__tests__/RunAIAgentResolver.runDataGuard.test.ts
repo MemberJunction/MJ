@@ -39,14 +39,31 @@ vi.mock('@memberjunction/api-keys', async (importOriginal) => ({
     GetAPIKeyEngine: () => ({ Authorize: hoisted.authorize }),
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class {
-        RunAgentInConversation(...args: unknown[]) {
-            return hoisted.runAgentInConversation(...args);
-        }
-    },
-    ArtifactToolManager: class {},
-}));
+vi.mock('@memberjunction/ai-agents', async () => {
+    const actual = await vi.importActual<typeof import('../../../AI/Agents/src/ClientToolRequestManager.js')>(
+        '../../../AI/Agents/src/ClientToolRequestManager.js'
+    );
+    return {
+        AgentRunner: class {
+            async CreateAgentReplyDetail() {
+                return { ID: 'reply-1', __mj_CreatedAt: new Date() };
+            }
+            RunAgentInConversation(...args: unknown[]) {
+                return hoisted.runAgentInConversation(...args);
+            }
+        },
+        ArtifactToolManager: class {},
+        CanAgentOwnSubAgentConsults: vi.fn(() => false),
+        LoadOpenSubAgentConsults: vi.fn(async () => []),
+        ResolveClientToolOwnerKey: actual.ResolveClientToolOwnerKey,
+        ClientToolOwnersMatch: actual.ClientToolOwnersMatch,
+        ClientToolRequestManager: {
+            Instance: {
+                GetSessionOwner: vi.fn(() => undefined),
+            },
+        },
+    };
+});
 
 // Only the widget lookup is stubbed; ElevateUserPayload is the real one, so the widget-guest test runs
 // against the elevated system-user payload the resolver really builds.
@@ -72,7 +89,10 @@ const CLIENT_DATA = JSON.stringify({
 
 const USER = { ID: 'user-1', Email: 'browser.user@example.com' };
 const SYSTEM_USER = { ID: 'system-user', Email: 'system@example.com' };
-const GUEST = { ID: 'guest-1', Email: 'anonymous@magic-link.local', IsMagicLinkAnonymous: true };
+// A widget guest always carries its per-visitor scope id (mj_sid) as its MagicLinkScope.ResourceID, and its
+// conversation is stamped with the same value as ExternalID: that stamp is what tells one guest from another
+// under the shared Anonymous user (MJ#6032), so the fake conversation below carries it.
+const GUEST = { ID: 'guest-1', Email: 'anonymous@magic-link.local', IsMagicLinkAnonymous: true, AnonymousVisitorID: 'sid-1', MagicLinkScope: { ResourceID: 'sid-1' } };
 
 type Fn = ReturnType<typeof vi.fn>;
 
@@ -100,7 +120,7 @@ function makeResolver(): { resolver: RunAIAgentResolver; seams: ResolverSeams } 
 
 function makeContext(userPayload: Partial<UserPayload>): AppContext {
     const provider = {
-        GetEntityObject: vi.fn().mockResolvedValue({ ConversationID: 'conv-1', Load: vi.fn().mockResolvedValue(true) }),
+        GetEntityObject: vi.fn().mockResolvedValue({ ConversationID: 'conv-1', UserID: GUEST.ID, ExternalID: 'sid-1', Load: vi.fn().mockResolvedValue(true) }),
     };
     return {
         userPayload: { sessionId: 'session-1', email: USER.Email, userRecord: USER, ...userPayload } as UserPayload,

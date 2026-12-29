@@ -55,7 +55,7 @@ vi.mock('../generated/generated.js', () => ({
 vi.mock('@memberjunction/ai-agents', () => ({ readRealtimeRecordingFile: vi.fn() }));
 vi.mock('@memberjunction/graphql-dataprovider', () => ({ FieldMapper: class { MapFields(o: object) { return o; } } }));
 vi.mock('../config.js', () => ({ configInfo: {} }));
-vi.mock('../rest/MediaAccessKeys.js', () => ({ MediaAccessKeyManager: { Instance: {} } }));
+vi.mock('../rest/MediaAccessKeys.js', () => ({ MediaAccessKeyManager: { Instance: {} }, ExtractMediaAccessSessionContext: () => undefined }));
 vi.mock('../rest/UploadTokenManager.js', () => ({ UploadTokenManager: { Instance: { Consume: mocks.consumeUploadToken } } }));
 vi.mock('@memberjunction/storage', async () => {
     const actual = await vi.importActual<typeof import('@memberjunction/storage')>('@memberjunction/storage');
@@ -143,6 +143,8 @@ function answerView(params: RunViewParams, user: UserInfo | undefined): RunViewR
                 return ok(FILES.filter(f => namedIn(params, f.ProviderID) && namedIn(params, `'${(f.ProviderKey || f.Name).toLowerCase()}'`)));
             }
             return ok(FILES.filter(f => namedIn(params, f.ID) && (READABLE_FILES[user?.ID ?? ''] ?? []).includes(f.ID)).map(f => ({ ID: f.ID })));
+        case 'MJ: File Entity Record Links':
+            return ok([]);
         default:
             return { Success: false, Results: [], ErrorMessage: 'unknown entity' } as RunViewResult<object>;
     }
@@ -182,6 +184,7 @@ function fakeFileEntity(): object {
 }
 
 const fakeProvider = {
+    EntityByName: () => undefined,
     RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => answerView(params, user)),
     RunViews: vi.fn(async (params: RunViewParams[], user?: UserInfo) => params.map(p => answerView(p, user))),
     GetEntityObject: vi.fn(async (entityName: string) => fakeEntity(entityName)),

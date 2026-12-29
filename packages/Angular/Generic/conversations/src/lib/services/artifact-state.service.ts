@@ -1,8 +1,9 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable, combineLatest } from 'rxjs';
 import { map, shareReplay } from 'rxjs/operators';
-import { MJArtifactEntity, MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { MJArtifactEntity, MJArtifactVersionEntity, MJCollectionArtifactEntity } from '@memberjunction/core-entities';
 import { Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { ArtifactPermissionService } from './artifact-permission.service';
 
 /**
@@ -18,6 +19,9 @@ export class ArtifactStateService {
   private _artifacts$ = new BehaviorSubject<Map<string, MJArtifactEntity>>(new Map());
   private _isPanelOpen$ = new BehaviorSubject<boolean>(false);
   private _panelMode$ = new BehaviorSubject<'view' | 'edit'>('view');
+  private openRequestSeq = 0;
+  private cacheEpoch = 0;
+  private deletedArtifactIds = new Set<string>();
 
   // Public observable streams
   public readonly ActiveArtifactId$ = this._activeArtifactId$.asObservable();
@@ -128,6 +132,11 @@ export class ArtifactStateService {
    * @param versionNumber Optional specific version number
    */
   OpenArtifact(id: string, versionNumber?: number): void {
+    this.openRequestSeq++;
+    this.applyOpenArtifact(id, versionNumber);
+  }
+
+  private applyOpenArtifact(id: string, versionNumber?: number): void {
     this._activeArtifactId$.next(id);
     this._activeVersionNumber$.next(versionNumber || null);
     this._isPanelOpen$.next(true);
@@ -143,14 +152,22 @@ export class ArtifactStateService {
    * @param versionId The artifact version ID
    */
   async OpenArtifactByVersionId(versionId: string): Promise<void> {
+    const requestSeq = ++this.openRequestSeq;
     try {
       const md = this.Provider;
       const version = await md.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions');
       const loaded = await version.Load(versionId);
 
+      if (requestSeq !== this.openRequestSeq) {
+        return;
+      }
+
       if (loaded) {
+        if (this.deletedArtifactIds.has(NormalizeUUID(version.ArtifactID))) {
+          return;
+        }
         // Open the artifact with the specific version number
-        this.OpenArtifact(version.ArtifactID, version.VersionNumber);
+        this.applyOpenArtifact(version.ArtifactID, version.VersionNumber);
       } else {
         console.error('Failed to load artifact version:', versionId);
       }
@@ -168,6 +185,7 @@ export class ArtifactStateService {
    * Closes the artifact panel
    */
   CloseArtifact(): void {
+    this.openRequestSeq++;
     this._activeArtifactId$.next(null);
     this._activeVersionNumber$.next(null);
     this._isPanelOpen$.next(false);
@@ -238,6 +256,7 @@ export class ArtifactStateService {
    * Clears all cached artifacts
    */
   ClearCache(): void {
+    this.cacheEpoch++;
     this._artifacts$.next(new Map());
   }
 
@@ -253,18 +272,56 @@ export class ArtifactStateService {
    * @returns Array of artifacts
    */
   async LoadArtifactsForCollection(collectionId: string, currentUser: UserInfo): Promise<MJArtifactEntity[]> {
+    const epoch = this.cacheEpoch;
     try {
       const rv = RunView.FromMetadataProvider(this.Provider);
-      // Load artifacts through the collection join - use subquery to get artifact IDs from versions
+      // Resolve version IDs from collection links, then artifact IDs from versions (no protected subqueries)
+      const colLinksRes = await rv.RunView<{ ArtifactVersionID?: string | null }>(
+        {
+          EntityName: 'MJ: Collection Artifacts',
+          ExtraFilter: `CollectionID='${collectionId}'`,
+          Fields: ['ArtifactVersionID'],
+          ResultType: 'simple'
+        },
+        currentUser
+      );
+      const versionIds = Array.from(
+        new Set(
+          (colLinksRes.Success && colLinksRes.Results ? colLinksRes.Results : [])
+            .map((r) => (r.ArtifactVersionID ?? '').trim())
+            .filter((id) => id.length > 0)
+        )
+      );
+      if (versionIds.length === 0) {
+        return [];
+      }
+
+      const quotedVersionIds = versionIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+      const versionsRes = await rv.RunView<{ ArtifactID?: string | null }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ID IN (${quotedVersionIds})`,
+          Fields: ['ArtifactID'],
+          ResultType: 'simple'
+        },
+        currentUser
+      );
+      const artifactIds = Array.from(
+        new Set(
+          (versionsRes.Success && versionsRes.Results ? versionsRes.Results : [])
+            .map((r) => (r.ArtifactID ?? '').trim())
+            .filter((id) => id.length > 0)
+        )
+      );
+      if (artifactIds.length === 0) {
+        return [];
+      }
+
+      const quotedArtifactIds = artifactIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
       const artifactsResult = await rv.RunView<MJArtifactEntity>(
         {
           EntityName: 'MJ: Artifacts',
-          ExtraFilter: `ID IN (
-            SELECT DISTINCT av.ArtifactID
-            FROM [__mj].[vwArtifactVersions] av
-            INNER JOIN [__mj].[vwCollectionArtifacts] ca ON ca.ArtifactVersionID = av.ID
-            WHERE ca.CollectionID = '${collectionId}'
-          )`,
+          ExtraFilter: `ID IN (${quotedArtifactIds})`,
           OrderBy: '__mj_CreatedAt DESC',
           ResultType: 'entity_object'
         },
@@ -272,8 +329,14 @@ export class ArtifactStateService {
       );
 
       if (artifactsResult.Success && artifactsResult.Results) {
-        artifactsResult.Results.forEach(artifact => this.CacheArtifact(artifact));
-        return artifactsResult.Results;
+        if (epoch === this.cacheEpoch) {
+          artifactsResult.Results.forEach(artifact => {
+            if (!this.deletedArtifactIds.has(NormalizeUUID(artifact.ID))) {
+              this.CacheArtifact(artifact);
+            }
+          });
+        }
+        return artifactsResult.Results.filter(a => !this.deletedArtifactIds.has(NormalizeUUID(a.ID)));
       }
       return [];
     } catch (error) {
@@ -299,6 +362,7 @@ export class ArtifactStateService {
     currentUser: UserInfo,
     bypassCache: boolean = false
   ): Promise<Array<{ version: MJArtifactVersionEntity; artifact: MJArtifactEntity }>> {
+    const epoch = this.cacheEpoch;
     try {
       const rv = RunView.FromMetadataProvider(this.Provider);
 
@@ -360,8 +424,12 @@ export class ArtifactStateService {
 
         if (artifactResult.Success && artifactResult.Results) {
           artifactResult.Results.forEach(a => {
-            artifactMap.set(a.ID, a);
-            this.CacheArtifact(a); // Cache parent artifacts
+            if (!this.deletedArtifactIds.has(NormalizeUUID(a.ID))) {
+              artifactMap.set(a.ID, a);
+              if (epoch === this.cacheEpoch) {
+                this.CacheArtifact(a); // Cache parent artifacts
+              }
+            }
           });
         }
       }
@@ -395,13 +463,19 @@ export class ArtifactStateService {
    * @returns The artifact entity or null
    */
   async LoadArtifact(id: string, currentUser: UserInfo): Promise<MJArtifactEntity | null> {
+    const epoch = this.cacheEpoch;
     try {
       const md = this.Provider;
       const artifact = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
       const loaded = await artifact.Load(id);
 
       if (loaded) {
-        this.CacheArtifact(artifact);
+        if (this.deletedArtifactIds.has(NormalizeUUID(artifact.ID))) {
+          return null;
+        }
+        if (epoch === this.cacheEpoch) {
+          this.CacheArtifact(artifact);
+        }
         return artifact;
       }
       return null;
@@ -430,6 +504,7 @@ export class ArtifactStateService {
 
     const saved = await artifact.Save();
     if (saved) {
+      this.deletedArtifactIds.delete(NormalizeUUID(artifact.ID));
       this.CacheArtifact(artifact);
       return artifact;
     } else {
@@ -503,8 +578,11 @@ export class ArtifactStateService {
 
     const deleted = await artifact.Delete();
     if (deleted) {
+      this.cacheEpoch++;
+      this.openRequestSeq++;
+      this.deletedArtifactIds.add(NormalizeUUID(id));
       this.RemoveCachedArtifact(id);
-      if (this._activeArtifactId$.value === id) {
+      if (UUIDsEqual(this._activeArtifactId$.value, id)) {
         this.CloseArtifact();
       }
       return true;
@@ -543,6 +621,7 @@ export class ArtifactStateService {
           ExtraFilter: `ArtifactID='${artifactId}'`,
           OrderBy: 'VersionNumber DESC',
           MaxRows: 1,
+          SkipTotalRowCount: true,
           ResultType: 'entity_object'
         },
         currentUser
@@ -586,13 +665,32 @@ export class ArtifactStateService {
     }
 
     const rv = RunView.FromMetadataProvider(this.Provider);
-    // Find all versions of this artifact in the collection
-    const result = await rv.RunView<any>(
+    // Resolve version IDs for this artifact first (no protected subquery)
+    const versionsRes = await rv.RunView<{ ID?: string | null }>(
+      {
+        EntityName: 'MJ: Artifact Versions',
+        ExtraFilter: `ArtifactID='${artifactId}'`,
+        Fields: ['ID'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+    const versionIds = Array.from(
+      new Set(
+        (versionsRes.Success && versionsRes.Results ? versionsRes.Results : [])
+          .map((r) => (r.ID ?? '').trim())
+          .filter((id) => id.length > 0)
+      )
+    );
+    if (versionIds.length === 0) {
+      throw new Error('Collection artifact link not found');
+    }
+
+    const quotedVersionIds = versionIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    const result = await rv.RunView<MJCollectionArtifactEntity>(
       {
         EntityName: 'MJ: Collection Artifacts',
-        ExtraFilter: `CollectionID='${collectionId}' AND ArtifactVersionID IN (
-          SELECT ID FROM [__mj].[vwArtifactVersions] WHERE ArtifactID='${artifactId}'
-        )`,
+        ExtraFilter: `CollectionID='${collectionId}' AND ArtifactVersionID IN (${quotedVersionIds})`,
         ResultType: 'entity_object'
       },
       currentUser

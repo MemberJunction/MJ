@@ -1,22 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { of } from 'rxjs';
 import { renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
 import { NotificationBadgeComponent } from './notification-badge.component';
-import { NotificationService } from '../../services/notification.service';
 import type { BadgeConfig } from '../../models/notification.model';
 
 /**
- * DOM spec for <mj-notification-badge>. The component injects NotificationService
- * (only used to lazily load config when none is passed), but the template renders
- * straight off the badgeConfig @Input — so a stub service satisfies DI while the
- * input drives every branch. Covers show-gating, the four badge-type branches, the
- * count > 0 requirement, the priority/animate modifier classes, and the 99+ format.
+ * DOM spec for <mj-notification-badge>. Covers show-gating, the four badge-type branches,
+ * the count > 0 requirement, the priority/animate modifier classes, and the 99+ format.
  */
 describe('NotificationBadgeComponent (DOM)', () => {
   const render = (badgeConfig?: BadgeConfig) =>
     renderComponentFixture(NotificationBadgeComponent, {
       declarations: [NotificationBadgeComponent],
-      providers: [{ provide: NotificationService, useValue: { getBadgeConfig$: () => of(null) } }],
       inputs: { badgeConfig },
     });
 

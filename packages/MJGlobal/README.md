@@ -363,7 +363,9 @@ if (result.success) {
 }
 ```
 
-Supports comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`), logical operators (`&&`, `||`, `!`), `typeof`, dot-notation property access including optional chaining (`payload?.customer?.tier`), bracket-notation access with a **literal** index/key, safe string/array methods (`.includes()`, `.startsWith()`, `.some()`, `.every()`, etc.), and the safe globals exported as `SAFE_EXPRESSION_GLOBALS` — `Math`, `Number`, `String`, `Boolean`, `Array`, `Object`, `JSON`, `Date`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` — callable as namespace methods (`Math.abs(x)`, `Object.keys(x)`) or bare functions (`Number(x)`). Regex literals, `in`/`instanceof`, and methods outside the safe list are not supported.
+Supports comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`), logical operators (`&&`, `||`, `!`), `typeof`, dot-notation property access including optional chaining (`payload?.customer?.tier`), bracket-notation access with a **literal** index/key, safe string/array methods (`.includes()`, `.startsWith()`, `.split()`, `.some()`, `.every()`, etc.), and the approved globals in `APPROVED_EXPRESSION_GLOBALS` — `Math`, `Number`, `String`, `Boolean`, `Array`, `Object`, `JSON`, `Date`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` — callable as namespace methods (`Math.abs(x)`, `Object.keys(x)`) or bare functions (`Number(x)`). Regex literals, `in`/`instanceof`, and methods outside the safe list are not supported.
+
+Identifiers are allowlisted too. A free name must be a key of the evaluation context, a parameter of an enclosing arrow function, `undefined`/`NaN`/`Infinity`, or an approved global **in call position** — `Math.PI`, `items.map(Number)` and `fetch` are refused. The callback of `.some()`/`.every()`/`.find()`/`.filter()`/`.map()`/`.reduce()` must be an inline arrow function. Context keys must be plain identifiers. `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)` runs the same screen without compiling; `FieldTransformEngine` uses it for field-rule and integration formulas, with `value` and `fields` as the allowed names.
 
 ### SQLExpressionValidator
 
@@ -555,6 +557,7 @@ A collection of utility functions for common string and JSON operations.
 | `CopyScalarsAndArrays<T>(input, resolveCircular?)` | Deep-copies scalar and array properties, optionally handling circular references |
 | `convertCamelCaseToHaveSpaces(s)` | `"AIAgentRun"` becomes `"AI Agent Run"` |
 | `stripWhitespace(s)` | Removes all whitespace from a string |
+| `UnwrapPhraseQuotes(term)` | Drops one pair of straight or curly double quotes wrapping a search term (`"a b"` becomes `a b`), for substring searches that have no phrase syntax |
 | `generatePluralName(singular, options?)` | Handles irregular and regular English pluralization |
 | `getIrregularPlural(word)` | Looks up irregular plural forms |
 | `adjustCasing(word, options?)` | Capitalizes first letter, entire word, or leaves as-is |
@@ -749,6 +752,7 @@ import { FieldTransformEngine } from '@memberjunction/global';
 const e = new FieldTransformEngine();
 e.ExecutePipeline('19.99', {}, [{ Type: 'coerce', Config: { TargetType: 'number' } }]).Value; // 19.99
 e.Evaluate("fields.First + ' ' + fields.Last", undefined, { First: 'Ada', Last: 'Lovelace' });  // 'Ada Lovelace'
+e.GetReferencedFields("fields.First + ' ' + fields['Last']");  // ['First', 'Last'], the fields a record must carry
 ```
 
 **2. `FieldRulesEvaluator` — rules → a per-field diff (no mutation)**
@@ -780,15 +784,51 @@ const changes = await new FieldRulesEvaluator().ComputeChanges(
 
 ### Safety
 
-- `Condition` expressions use the **safe** evaluator (blocklisted patterns, no statements).
-- `formula` / `custom` value expressions compile with `new Function` (the same model as the established
-  integration `custom` transform) — author them from privileged users/agents, not untrusted input.
+- `Condition` expressions use the **safe** evaluator (allowlisted constructs and identifiers, no statements).
+- `formula` / `custom` value expressions pass the same allowlist screen
+  (`SafeExpressionEvaluator.ScreenExpression`, with `value` and `fields` as the only free names) before
+  they compile with `new Function`. A rejected expression fails like a compile error, through the step's
+  `OnError` policy.
 - The engine performs **no I/O**; `lookup` reaches a database only through the resolver you inject.
 
 ### See also
 
 - **`EntityFieldRules`** in [`@memberjunction/core`](../MJCore/README.md#entity-field-rules) — the metadata-aware layer for updating entities (validation, coercion, lookups, apply).
 - **`FieldMappingEngine`** in [`@memberjunction/integration`](../Integration/engine/README.md#field-mapping--the-shared-transform-engine) — external-system field mapping built on this engine.
+
+## Public Edge DTOs
+
+Framework-agnostic data-transfer contracts exported from `@memberjunction/global` for public-facing forms, landing pages, embeds, and unauthenticated ingestion surfaces without pulling in Express, Node built-ins, or UI frameworks:
+
+| Export | Kind | Purpose |
+|---|---|---|
+| `PublicClientIdentity` | Interface | Trusted-proxy client IP, CIDR hop depth, edge geo (`CountryCode`, `Region`, `City`), User-Agent, and locale metadata. |
+| `PublicTrackingContext` | Interface | Attribution metadata (UTM parameters, click IDs, allowlisted cookies/hidden fields, referrer, and visitor key). |
+| `PublicSubmissionEnvelope<TPayload>` | Interface | Canonical typed submission wrapper carrying `Payload`, `TrackingContext`, `TurnstileToken`, and signed honeypot verification fields (`Honeypot`). |
+| `PublicRateLimitPolicy` / `PublicRateLimitDecision` | Interfaces | Sliding-window rate-limit policy (`WindowMs`, `MaxRequests`, `BurstMax`, `KeyStrategy`) and evaluation outcome (`Allowed`, `Remaining`, `ResetAtEpochMs`, `RetryAfterSeconds`, `Backend`). |
+| `NormalizePublicRateLimitPolicy` | Function | Clamps and validates a partial `PublicRateLimitPolicy` against positive defaults (`DEFAULT_PUBLIC_RATE_LIMIT_WINDOW_MS`, `DEFAULT_PUBLIC_RATE_LIMIT_MAX_REQUESTS`). |
+| `FilterAllowlistedRecord` | Function | Projects a string dictionary onto an explicit key allowlist so arbitrary cookies or query parameters are never forwarded into tracking payloads. |
+
+```ts
+import {
+    NormalizePublicRateLimitPolicy,
+    FilterAllowlistedRecord,
+    type PublicSubmissionEnvelope,
+    type PublicTrackingContext,
+} from '@memberjunction/global';
+
+const policy = NormalizePublicRateLimitPolicy({ MaxRequests: 30, WindowMs: 60_000, BurstMax: 5 });
+const tracking: PublicTrackingContext = {
+    EndpointKey: 'pk_live_contact',
+    UtmSource: 'newsletter',
+    CapturedCookies: FilterAllowlistedRecord({ _mj_vid: 'v_123', session: 'ignored' }, ['_mj_vid']),
+};
+const envelope: PublicSubmissionEnvelope<{ Email: string }> = {
+    EndpointKey: 'pk_live_contact',
+    Payload: { Email: 'visitor@example.com' },
+    TrackingContext: tracking,
+};
+```
 
 ## Related Packages
 

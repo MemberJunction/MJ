@@ -28,6 +28,7 @@ function row(overrides: Partial<ScopedNotificationConfigRow>): ScopedNotificatio
     InApp: null,
     Email: null,
     SMS: null,
+    Messaging: null,
     IsLocked: false,
     Priority: 0,
     Status: 'Active',
@@ -39,6 +40,16 @@ const resolver = new ScopedNotificationConfigResolver();
 const recipient = { userId: USER, roleIds: [ROLE_UI, ROLE_DEV] };
 
 describe('ScopedNotificationConfigResolver', () => {
+  it('decides the Messaging channel (chat app direct messages) like the other channels', () => {
+    const rows = [row({ Messaging: 'Allow' }), row({ PrimaryScopeRecordID: ROLE_UI, Messaging: 'Deny', IsLocked: true })];
+    expect(resolver.Resolve(rows, TYPE, undefined, recipient).messaging).toEqual({ value: 'Deny', lockedOff: true });
+  });
+
+  it('decides the Push channel (mobile/web push) like the other channels', () => {
+    const rows = [row({ Push: 'Allow' }), row({ PrimaryScopeRecordID: ROLE_UI, Push: 'Deny', IsLocked: true })];
+    expect(resolver.Resolve(rows, TYPE, undefined, recipient).push).toEqual({ value: 'Deny', lockedOff: true });
+  });
+
   it('says nothing when no row is in scope, so the type default stands', () => {
     const r = resolver.Resolve([row({ NotificationTypeID: OTHER_TYPE, Email: 'Deny' })], TYPE, undefined, recipient);
     expect(r.email).toEqual({ value: null, lockedOff: false });
@@ -98,6 +109,25 @@ describe('ScopedNotificationConfigResolver', () => {
   it('reports a locked Deny even when a more specific Allow would otherwise win', () => {
     const rows = [row({ Email: 'Deny', IsLocked: true }), row({ PrimaryScopeRecordID: USER, Email: 'Allow' })];
     expect(resolver.Resolve(rows, TYPE, undefined, recipient).email).toEqual({ value: 'Allow', lockedOff: true });
+  });
+});
+
+describe('malformed SecondaryScopes and the specificity weights (#5492)', () => {
+  it('skips a row whose SecondaryScopes is not a JSON object instead of applying it to everyone', () => {
+    const rows = [row({ SecondaryScopes: '{not json', Email: 'Deny', IsLocked: true }), row({ SecondaryScopes: '["origin"]', InApp: 'Deny' })];
+    const r = resolver.Resolve(rows, TYPE, undefined, recipient);
+    expect(r.rows).toHaveLength(0);
+    expect(r.email).toEqual({ value: null, lockedOff: false });
+    expect(r.inApp.value).toBeNull();
+  });
+
+  it('weighs a secondary-scope match (+4) above a primary-record match (+2)', () => {
+    // With equal weights these two would tie and the Deny would win; +4 > +2 makes the secondary row more specific.
+    const rows = [
+      row({ PrimaryScopeRecordID: USER, Email: 'Deny' }),
+      row({ SecondaryScopes: JSON.stringify({ origin: 'System' }), Email: 'Allow' }),
+    ];
+    expect(resolver.Resolve(rows, TYPE, { secondaryScopes: { origin: 'System' } }, recipient).email.value).toBe('Allow');
   });
 });
 

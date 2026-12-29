@@ -96,6 +96,8 @@ class TestAssemblyAIClient extends AssemblyAIRealtimeClient {
     public Fake = new FakeAgentSocket();
     public Playback = new FakePlayback();
     public Capture = new FakeMicCapture();
+    /** When set, the mic capture is handed over only once this settles. */
+    public PendingCapture: Promise<IPcmMicCapture> | null = null;
     public LastUrl: string | null = null;
     /** Rates the driver handed to the audio seams. */
     public PlaybackRate: number | null = null;
@@ -118,7 +120,7 @@ class TestAssemblyAIClient extends AssemblyAIRealtimeClient {
     ): Promise<IPcmMicCapture> {
         this.CaptureRate = sampleRate;
         this.OnPcmChunk = onPcmChunk;
-        return this.Capture;
+        return this.PendingCapture ?? this.Capture;
     }
     protected override createPlayback(sampleRate: number): IRealtimePcmPlayback {
         this.PlaybackRate = sampleRate;
@@ -235,6 +237,41 @@ describe('AssemblyAIRealtimeClient', () => {
             await expect(promise).rejects.toThrow('closed during connect');
         });
 
+        it('should reject Connect when Disconnect runs before the socket opens', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            const rejected = expect(promise).rejects.toThrow('disconnected during connect');
+            await client.Disconnect();
+            await rejected;
+        }, 1000);
+
+        it('should reject Connect when Disconnect runs before session.ready', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            const rejected = expect(promise).rejects.toThrow('disconnected during connect');
+            client.Fake.Open();
+            await flushAsync();
+            await client.Disconnect();
+            await rejected;
+        }, 1000);
+
+        it('should stop a mic capture that arrives after Disconnect and stay closed', async () => {
+            const { states } = collect(client);
+            let releaseCapture!: (capture: IPcmMicCapture) => void;
+            client.PendingCapture = new Promise((resolve) => {
+                releaseCapture = resolve;
+            });
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            client.Fake.Open();
+            await flushAsync();
+            client.Fake.EmitServer({ type: 'session.ready', session_id: 'sess_1' });
+            await flushAsync();
+            await client.Disconnect();
+
+            releaseCapture(client.Capture);
+            await promise;
+            expect(client.Capture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+        });
+
         it('should ignore non-JSON inbound frames', async () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
@@ -325,6 +362,15 @@ describe('AssemblyAIRealtimeClient', () => {
             });
             expect(client.IsBusy).toBe(true);
             expect(states).toEqual([]); // narration waits for the first model output
+        });
+
+        it('RequestSpokenTurn sends the same reply.create but keeps the reply a NORMAL turn (MJ#4591)', () => {
+            const { transcripts } = collect(client);
+            client.RequestSpokenTurn('Greet the participant.');
+            expect(client.Fake.SentFrames().at(-1)).toEqual({ type: 'reply.create', instructions: 'Greet the participant.' });
+            expect(client.IsBusy).toBe(true);
+            client.Emit({ type: 'transcript.agent', text: 'Hello, welcome.', reply_id: 'r1' });
+            expect(transcripts).toEqual([{ Role: 'Assistant', Text: 'Hello, welcome.', IsFinal: true, Kind: 'normal' }]);
         });
 
         it('should tag the NEXT agent transcript as narration, then reset to normal (stamp-at-send)', () => {

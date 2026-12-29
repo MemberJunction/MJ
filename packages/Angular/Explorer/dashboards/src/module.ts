@@ -1,7 +1,7 @@
 import { NgModule } from '@angular/core';
 
 // Feature modules — each declares and exports its own components
-import { CoreDashboardsModule } from './core-dashboards.module';
+import { CoreDashboardsModule, LoadHomeDefaultWidgets } from './core-dashboards.module';
 import { AIDashboardsModule } from './ai-dashboards.module';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 import { ActionsDashboardsModule } from './actions-dashboards.module';
@@ -9,6 +9,7 @@ import { TestingDashboardsModule } from './testing-dashboards.module';
 import { SchedulingDashboardsModule } from './scheduling-dashboards.module';
 import { RubricsDashboardsModule } from './rubrics-dashboards.module';
 import { CommunicationDashboardsModule } from './communication-dashboards.module';
+import { AgentRelayDashboardsModule } from './agent-relay-dashboards.module';
 import { CredentialsDashboardsModule } from './credentials-dashboards.module';
 import { DataExplorerDashboardsModule } from './data-explorer-dashboards.module';
 import { PredictiveStudioDashboardsModule } from './predictive-studio-dashboards.module';
@@ -19,6 +20,10 @@ import { ComponentStudioDashboardsModule } from './component-studio-dashboards.m
 import { ArchivingDashboardsModule } from './archiving-dashboards.module';
 import { WorkQueueDashboardsModule } from './work-queue-dashboards.module';
 import { DatabaseDesignerDashboardsModule } from './DatabaseDesigner/database-designer-dashboards.module';
+import { VideoStudioDashboardsModule } from './video-studio-dashboards.module';
+import { PagesDashboardsModule } from './pages-dashboards.module';
+import { WebStudioDashboardsModule } from './web-studio-dashboards.module';
+import { InboxDashboardsModule } from './inbox-dashboards.module';
 // Existing standalone modules
 import { MCPModule } from './MCP';
 import { IntegrationModule } from './Integration/integration.module';
@@ -51,6 +56,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SchedulingDashboardsModule,
     RubricsDashboardsModule,
     CommunicationDashboardsModule,
+    AgentRelayDashboardsModule,
     CredentialsDashboardsModule,
     DataExplorerDashboardsModule,
     PredictiveStudioDashboardsModule,
@@ -61,6 +67,10 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     ArchivingDashboardsModule,
     WorkQueueDashboardsModule,
     DatabaseDesignerDashboardsModule,
+    VideoStudioDashboardsModule,
+    PagesDashboardsModule,
+    WebStudioDashboardsModule,
+    InboxDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)
@@ -83,6 +93,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SchedulingDashboardsModule,
     RubricsDashboardsModule,
     CommunicationDashboardsModule,
+    AgentRelayDashboardsModule,
     CredentialsDashboardsModule,
     DataExplorerDashboardsModule,
     PredictiveStudioDashboardsModule,
@@ -93,6 +104,10 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     ArchivingDashboardsModule,
     WorkQueueDashboardsModule,
     DatabaseDesignerDashboardsModule,
+    VideoStudioDashboardsModule,
+    PagesDashboardsModule,
+    WebStudioDashboardsModule,
+    InboxDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)
@@ -101,4 +116,8 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SharedPipesModule
   ]
 })
-export class DashboardsModule { }
+export class DashboardsModule {
+  constructor() {
+    LoadHomeDefaultWidgets();
+  }
+}

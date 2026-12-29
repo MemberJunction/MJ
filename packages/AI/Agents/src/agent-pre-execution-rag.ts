@@ -16,13 +16,18 @@
  *   4. Call `SearchEngine.Search()` with `ScopeIDs: [scopeId]`, honoring per-agent overrides
  *      (MaxResults, MinScore, FusionWeightsOverride), the agent's multi-tenant context
  *      (PrimaryScopeRecordID, SecondaryScopes) and the run's audience (`SearchParams.Audience`).
+ *      The engine fuses every lane the scope runs — vector, full-text, entity and the Semantic Graph
+ *      lane (`GraphSearchProvider`, available once MJAPI registers the graph expansion service; a global
+ *      scope runs it, a bounded scope runs it when it lists that provider). The audience reaches the graph
+ *      lane as `ScopeConstraints.AudienceReaders`, so its traversal never passes through a node a reader
+ *      cannot see; with no active graph the lane returns nothing.
  *   5. Cross-scope RRF when multiple scopes produced results.
  *   6. Format results as a `<retrieved_context>` system message and return.
  *
  * @module @memberjunction/ai-agents
  */
 
-import { IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
+import { AgentExecutionContext, IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -34,6 +39,20 @@ import {
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
+
+function isEngineBoundToSameDatabase(engine: unknown, provider: IMetadataProvider | undefined): boolean {
+    if (!provider) return true;
+    const holder = engine as {
+        readonly ProviderToUse?: IMetadataProvider | null;
+        readonly Base?: { readonly ProviderToUse?: IMetadataProvider | null };
+    } | null | undefined;
+    const bound = holder?.ProviderToUse ?? holder?.Base?.ProviderToUse ?? null;
+    if (!bound) return !provider.InstanceConnectionString?.trim();
+    if (bound === provider) return true;
+    const boundConn = bound.InstanceConnectionString?.trim();
+    const reqConn = provider.InstanceConnectionString?.trim();
+    return Boolean(boundConn && reqConn && boundConn === reqConn);
+}
 import {
     SearchEngine,
     SearchResultItem,
@@ -88,6 +107,8 @@ export interface AgentPreExecutionRAGParams {
      * listed twice, is checked once. Empty or omitted: no audience.
      */
     audienceReaders?: UserInfo[];  // case-violation-ok-legacy-back-compat: named to match the rest of AgentPreExecutionRAGParams, which predate the rule
+    /** Executing database provider; skips RAG fail-closed on a secondary database (Opus R15-H2). */
+    provider?: IMetadataProvider;  // case-violation-ok-legacy-back-compat: matches camelCase convention on AgentPreExecutionRAGParams
     /**
      * Phase 2C: when true, consume SearchEngine.streamSearch() instead of
      * the synchronous Search() per scope. The final aggregate is identical
@@ -143,6 +164,38 @@ export class AgentPreExecutionRAG {
      */
     public async Execute(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
         if (!params.agent?.ID) return null;
+        const ctxManager = AgentExecutionContext?.Instance;
+        const activeAgentId = ctxManager?.ActiveAgentID ?? null;
+        if (ctxManager && (!activeAgentId || !UUIDsEqual(activeAgentId, params.agent.ID))) {
+            return ctxManager.Run(
+                {
+                    AgentID: params.agent.ID,
+                    AgentName: params.agent.Name ?? null,
+                    ContextUser: params.contextUser ?? null,
+                },
+                () => this.executeInsideAgentContext(params),
+            );
+        }
+        return this.executeInsideAgentContext(params);
+    }
+
+    private async executeInsideAgentContext(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
+        // Opus R15-H2: SearchEngineBase / SearchEngine bind to the primary DB singleton; skip fail-closed on a secondary DB.
+        if (
+            params.provider &&
+            (!isEngineBoundToSameDatabase(AIEngine.Instance, params.provider) ||
+                !isEngineBoundToSameDatabase(SearchEngineBase.Instance, params.provider))
+        ) {
+            return null;
+        }
+        if (typeof SearchEngineBase.Instance.HasActiveAgentScopes === 'function') {
+            const hasScopes = await SearchEngineBase.Instance.HasActiveAgentScopes(
+                params.agent.ID,
+                'PreExecution',
+                params.contextUser
+            );
+            if (!hasScopes) return null;
+        }
         await SearchEngineBase.Instance.Config(false, params.contextUser);
 
         // 1. Load active PreExecution/Both scope rows for this agent (sorted by priority)
@@ -565,7 +618,9 @@ export class AgentPreExecutionRAG {
             source: r.SourceType,
             tags: r.Tags,
             matchedAt: r.MatchedAt?.toISOString?.() ?? null,
-            scopeID: r.ProviderId
+            scopeID: r.OriginatingScopeID ?? r.ProviderId,
+            ...(r.OriginatingScopeName !== undefined ? { scopeName: r.OriginatingScopeName } : {}),
+            ...(r.OriginatingScopes !== undefined ? { originatingScopes: r.OriginatingScopes } : {}),
         }));
 
         return {
@@ -637,7 +692,7 @@ export class AgentPreExecutionRAG {
                 scopeDescription: scope.Description ?? ''
             };
 
-            const rendered = await TemplateEngineServer.Instance.RenderTemplate(tmpl.template, content, data);
+            const rendered = await TemplateEngineServer.Instance.RenderTemplate(tmpl.template, content, data, undefined, undefined, { ContextUser: params.contextUser });
             if (rendered?.Success && rendered.Output) {
                 return rendered.Output.trim();
             }
@@ -684,6 +739,7 @@ export class AgentPreExecutionRAG {
             ExtraFilter: `TemplateID='${templateID}'`,
             OrderBy: 'Priority DESC, __mj_CreatedAt ASC',
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object'
         }, contextUser);
         const content = cResult.Success && cResult.Results.length > 0 ? cResult.Results[0] : null;

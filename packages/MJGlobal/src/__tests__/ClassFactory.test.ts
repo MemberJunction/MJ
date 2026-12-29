@@ -738,6 +738,34 @@ describe('ClassFactory', () => {
   // Explicit resolution failure (B35): CreateInstance never returned null for an unknown
   // key, so `if (instance)` was a broken failure test at every call site.
   // ────────────────────────────────────────────────────────────────────────────────────
+  describe('DescribeMissingRegistration', () => {
+    it('names the base class and requested key and lists the registered keys, sorted and de-duplicated', () => {
+      factory.Register(Animal, Dog, 'Dog');
+      factory.Register(Animal, Cat, 'Cat');
+      factory.Register(Animal, GoldenRetriever, 'Dog', 5);
+      const text = factory.DescribeMissingRegistration(Animal, 'Horse');
+      expect(text).toBe(
+        "ClassFactory: no registration found for base class 'Animal' with key 'Horse'. " +
+          "Registered keys for 'Animal': 'Cat', 'Dog'."
+      );
+    });
+
+    it('reports (none) when nothing is registered for the base class and (null) for a missing key', () => {
+      expect(factory.DescribeMissingRegistration(Vehicle, null)).toBe(
+        "ClassFactory: no registration found for base class 'Vehicle' with key '(null)'. " +
+          "Registered keys for 'Vehicle': (none)."
+      );
+    });
+
+    it('is the prefix of the CreateInstance resolution-failure reason', () => {
+      factory.Register(Animal, Dog, 'Dog');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const result = factory.TryCreateInstance<Animal>(Animal, 'Horse');
+      warn.mockRestore();
+      expect(result.Reason?.startsWith(factory.DescribeMissingRegistration(Animal, 'Horse') + ' RequiresSubclass=false.')).toBe(true);
+    });
+  });
+
   describe('resolution failure reporting', () => {
     /** A base that CAN stand alone — the BaseEntity-style legitimate fallback. */
     class StandaloneBase {
@@ -968,6 +996,49 @@ describe('ClassFactory', () => {
       const result = factory.TryCreateInstance<BothMarked>(BothMarked, 'missing');
       expect(result.Resolved).toBe(false);
       expect(result.Instance).toBeNull();
+    });
+  });
+
+  describe('GetRegistration cache key isolation and GetRegistrationAsync race', () => {
+    it('does not collide between null/undefined and empty-string keys in _registrationCache', () => {
+      factory.Register(Animal, Dog, 'alpha', 0, true);
+
+      // Lookup null first, then empty string: empty string must not hit the null cache entry.
+      expect(factory.GetRegistration(Animal, null)?.SubClass).toBe(Dog);
+      expect(factory.GetRegistration(Animal, '')).toBeNull();
+      expect(factory.GetRegistration(Animal, '   ')).toBeNull();
+
+      // Lookup empty string first, then null: cached null miss for '' must not poison null lookup.
+      const freshFactory = new ClassFactory();
+      freshFactory.Register(Animal, Cat, 'beta', 0, true);
+      expect(freshFactory.GetRegistration(Animal, '')).toBeNull();
+      expect(freshFactory.GetRegistration(Animal, null)?.SubClass).toBe(Cat);
+      expect(freshFactory.GetRegistration(Animal, undefined)?.SubClass).toBe(Cat);
+    });
+
+    it('re-checks GetRegistration in GetRegistrationAsync even when a racing lazy loader returns false', async () => {
+      let callCount = 0;
+      factory.RegisterLazyLoader(async (_baseClassName, key) => {
+        callCount++;
+        if (callCount === 1) {
+          // First caller performs the registration and returns true.
+          await Promise.resolve();
+          factory.Register(Animal, Dog, key, 0, true);
+          return true;
+        }
+        // Second concurrent caller sees an already-loaded/coalesced module and returns false.
+        await Promise.resolve();
+        await Promise.resolve();
+        return false;
+      });
+
+      const [first, second] = await Promise.all([
+        factory.GetRegistrationAsync(Animal, 'lazy-dog'),
+        factory.GetRegistrationAsync(Animal, 'lazy-dog'),
+      ]);
+
+      expect(first?.SubClass).toBe(Dog);
+      expect(second?.SubClass).toBe(Dog);
     });
   });
 });

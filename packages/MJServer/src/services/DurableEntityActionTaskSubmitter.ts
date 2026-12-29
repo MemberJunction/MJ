@@ -15,8 +15,8 @@ import type {
     DurableEntityActionSubmission,
     DurableEntityActionSubmitter,
 } from '@memberjunction/actions-base';
-import { LogError } from '@memberjunction/core';
-import { TaskNode, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
+import { type IEntityDataProvider, type IMetadataProvider, LogError } from '@memberjunction/core';
+import { BuildTaskSecurityEnvelope, TaskNode, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import { MJEnvironmentEntityExtended } from '@memberjunction/core-entities';
 import { TaskGraphService, type ProviderFactory } from '@memberjunction/task-graph';
 
@@ -59,20 +59,46 @@ export class DurableEntityActionTaskSubmitter implements DurableEntityActionSubm
                 durable: true,
             };
 
-            const provider = await this.providerFactory.CreateProvider();
-            const result = await new TaskGraphService().Submit(spec, {
-                EnvironmentID: this.environmentID,
-                ContextUser: request.ContextUser,
-                Provider: provider,
-            });
+            const mintedProvider = isMetadataProvider(request.Provider)
+                ? null
+                : await this.providerFactory.CreateProvider();
+            const provider: IMetadataProvider = mintedProvider ?? (request.Provider as IMetadataProvider);
+            try {
+                // The binding's own action runs for any user whose save fires it, so it needs no
+                // authorization of the saving user; every other action in the graph still does.
+                const securityEnvelope = request.ContextUser.TenantContext
+                    ? BuildTaskSecurityEnvelope({ CallerTenantContext: request.ContextUser.TenantContext })
+                    : undefined;
+                const result = await new TaskGraphService().Submit(spec, {
+                    EnvironmentID: this.environmentID,
+                    ContextUser: request.ContextUser,
+                    Provider: provider,
+                    EntityActionID: request.EntityActionID,
+                    SecurityEnvelope: securityEnvelope,
+                });
 
-            return result.Success
-                ? { Success: true, ParentTaskID: result.ParentTaskID }
-                : { Success: false, ErrorMessage: result.ErrorMessage };
+                return result.Success
+                    ? { Success: true, ParentTaskID: result.ParentTaskID }
+                    : { Success: false, ErrorMessage: result.ErrorMessage };
+            } finally {
+                if (mintedProvider) {
+                    try {
+                        await this.providerFactory.ReleaseProvider?.(mintedProvider);
+                    } catch {
+                        // Best-effort cleanup
+                    }
+                }
+            }
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             LogError(`[DurableEntityActionTaskSubmitter] Submission failed for binding ${request.EntityActionID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
     }
+}
+
+function isMetadataProvider(
+    provider: IMetadataProvider | IEntityDataProvider | undefined,
+): provider is IMetadataProvider {
+    return !!provider && 'GetEntityObject' in provider && typeof provider.GetEntityObject === 'function';
 }

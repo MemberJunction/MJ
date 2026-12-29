@@ -1,0 +1,74 @@
+/**
+ * Thin Angular-layer facade delegating whiteboard-widget-protocol to `@memberjunction/whiteboard-core` (L0).
+ * Preserves `@memberjunction/ng-whiteboard` public TypeScript surface with zero duplicated engine logic.
+ */
+
+import {
+  WHITEBOARD_WIDGET_READY_MARKER as Core_WHITEBOARD_WIDGET_READY_MARKER,
+  WHITEBOARD_WIDGET_ACTIONS_MARKER as Core_WHITEBOARD_WIDGET_ACTIONS_MARKER,
+  WHITEBOARD_WIDGET_STATE_MARKER as Core_WHITEBOARD_WIDGET_STATE_MARKER,
+  WHITEBOARD_WIDGET_REPLY_MARKER as Core_WHITEBOARD_WIDGET_REPLY_MARKER,
+  WHITEBOARD_WIDGET_COMMAND_MARKER as Core_WHITEBOARD_WIDGET_COMMAND_MARKER,
+  WHITEBOARD_WIDGET_REPLY_MAX_CHARS as Core_WHITEBOARD_WIDGET_REPLY_MAX_CHARS,
+  WHITEBOARD_WIDGET_OUTLINE_MAX_CHARS as Core_WHITEBOARD_WIDGET_OUTLINE_MAX_CHARS,
+  WHITEBOARD_WIDGET_STATE_MAX_CHARS as Core_WHITEBOARD_WIDGET_STATE_MAX_CHARS,
+  WHITEBOARD_WIDGET_MAX_ACTIONS as Core_WHITEBOARD_WIDGET_MAX_ACTIONS,
+  WHITEBOARD_WIDGET_MAX_STEPS as Core_WHITEBOARD_WIDGET_MAX_STEPS,
+  WHITEBOARD_WIDGET_ACTION_DESCRIPTION_MAX_CHARS as Core_WHITEBOARD_WIDGET_ACTION_DESCRIPTION_MAX_CHARS,
+  WHITEBOARD_WIDGET_ACTION_NAME_PATTERN as Core_WHITEBOARD_WIDGET_ACTION_NAME_PATTERN,
+  WHITEBOARD_WIDGET_DEADLINES_MS as Core_WHITEBOARD_WIDGET_DEADLINES_MS,
+  WHITEBOARD_WIDGET_AGENT_WINDOW_MS as Core_WHITEBOARD_WIDGET_AGENT_WINDOW_MS,
+  IsWhiteboardWidgetErrorCode as Core_IsWhiteboardWidgetErrorCode,
+  BuildWidgetCommandMessage as Core_BuildWidgetCommandMessage,
+  EvaluateWidgetChannelMessage as Core_EvaluateWidgetChannelMessage,
+  type WhiteboardWidgetCommandOp as Core_WhiteboardWidgetCommandOp,
+  type WhiteboardWidgetStepOp as Core_WhiteboardWidgetStepOp,
+  type WhiteboardWidgetErrorCode as Core_WhiteboardWidgetErrorCode,
+  type WhiteboardWidgetActionInfo as Core_WhiteboardWidgetActionInfo,
+  type WhiteboardWidgetTarget as Core_WhiteboardWidgetTarget,
+  type WhiteboardWidgetCommandMessage as Core_WhiteboardWidgetCommandMessage,
+  type WhiteboardWidgetChannelMessage as Core_WhiteboardWidgetChannelMessage,
+  type WhiteboardWidgetReply as Core_WhiteboardWidgetReply,
+  type WhiteboardWidgetChannelDropReason as Core_WhiteboardWidgetChannelDropReason,
+  type WhiteboardWidgetChannelOutcome as Core_WhiteboardWidgetChannelOutcome,
+  type WhiteboardWidgetStep as Core_WhiteboardWidgetStep,
+  type WhiteboardWidgetAnswered as Core_WhiteboardWidgetAnswered,
+  type WhiteboardWidgetInspectResult as Core_WhiteboardWidgetInspectResult,
+  type WhiteboardWidgetStepOutcome as Core_WhiteboardWidgetStepOutcome,
+  type WhiteboardWidgetOperateResult as Core_WhiteboardWidgetOperateResult,
+  type WhiteboardWidgetCallResult as Core_WhiteboardWidgetCallResult,
+} from '@memberjunction/whiteboard-core';
+
+export const WHITEBOARD_WIDGET_READY_MARKER = Core_WHITEBOARD_WIDGET_READY_MARKER;
+export const WHITEBOARD_WIDGET_ACTIONS_MARKER = Core_WHITEBOARD_WIDGET_ACTIONS_MARKER;
+export const WHITEBOARD_WIDGET_STATE_MARKER = Core_WHITEBOARD_WIDGET_STATE_MARKER;
+export const WHITEBOARD_WIDGET_REPLY_MARKER = Core_WHITEBOARD_WIDGET_REPLY_MARKER;
+export const WHITEBOARD_WIDGET_COMMAND_MARKER = Core_WHITEBOARD_WIDGET_COMMAND_MARKER;
+export const WHITEBOARD_WIDGET_REPLY_MAX_CHARS = Core_WHITEBOARD_WIDGET_REPLY_MAX_CHARS;
+export const WHITEBOARD_WIDGET_OUTLINE_MAX_CHARS = Core_WHITEBOARD_WIDGET_OUTLINE_MAX_CHARS;
+export const WHITEBOARD_WIDGET_STATE_MAX_CHARS = Core_WHITEBOARD_WIDGET_STATE_MAX_CHARS;
+export const WHITEBOARD_WIDGET_MAX_ACTIONS = Core_WHITEBOARD_WIDGET_MAX_ACTIONS;
+export const WHITEBOARD_WIDGET_MAX_STEPS = Core_WHITEBOARD_WIDGET_MAX_STEPS;
+export const WHITEBOARD_WIDGET_ACTION_DESCRIPTION_MAX_CHARS = Core_WHITEBOARD_WIDGET_ACTION_DESCRIPTION_MAX_CHARS;
+export const WHITEBOARD_WIDGET_ACTION_NAME_PATTERN = Core_WHITEBOARD_WIDGET_ACTION_NAME_PATTERN;
+export const WHITEBOARD_WIDGET_DEADLINES_MS = Core_WHITEBOARD_WIDGET_DEADLINES_MS;
+export const WHITEBOARD_WIDGET_AGENT_WINDOW_MS = Core_WHITEBOARD_WIDGET_AGENT_WINDOW_MS;
+export const IsWhiteboardWidgetErrorCode = Core_IsWhiteboardWidgetErrorCode;
+export const BuildWidgetCommandMessage = Core_BuildWidgetCommandMessage;
+export const EvaluateWidgetChannelMessage = Core_EvaluateWidgetChannelMessage;
+export type WhiteboardWidgetCommandOp = Core_WhiteboardWidgetCommandOp;
+export type WhiteboardWidgetStepOp = Core_WhiteboardWidgetStepOp;
+export type WhiteboardWidgetErrorCode = Core_WhiteboardWidgetErrorCode;
+export type WhiteboardWidgetActionInfo = Core_WhiteboardWidgetActionInfo;
+export type WhiteboardWidgetTarget = Core_WhiteboardWidgetTarget;
+export type WhiteboardWidgetCommandMessage = Core_WhiteboardWidgetCommandMessage;
+export type WhiteboardWidgetChannelMessage = Core_WhiteboardWidgetChannelMessage;
+export type WhiteboardWidgetReply = Core_WhiteboardWidgetReply;
+export type WhiteboardWidgetChannelDropReason = Core_WhiteboardWidgetChannelDropReason;
+export type WhiteboardWidgetChannelOutcome = Core_WhiteboardWidgetChannelOutcome;
+export type WhiteboardWidgetStep = Core_WhiteboardWidgetStep;
+export type WhiteboardWidgetAnswered = Core_WhiteboardWidgetAnswered;
+export type WhiteboardWidgetInspectResult = Core_WhiteboardWidgetInspectResult;
+export type WhiteboardWidgetStepOutcome = Core_WhiteboardWidgetStepOutcome;
+export type WhiteboardWidgetOperateResult = Core_WhiteboardWidgetOperateResult;
+export type WhiteboardWidgetCallResult = Core_WhiteboardWidgetCallResult;

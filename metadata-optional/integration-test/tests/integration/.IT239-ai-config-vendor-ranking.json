@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT239 - AI Configuration Vendor Ranking and CLI Failover",
+    "Description": "Verifies AI Configuration ranked vendor preference (VendorPreferenceOrder, VendorPreferenceMode, OverridePinnedVendors), ParentID configuration inheritance, production opt-in safety gate for keyless CLI harness drivers, and seamless immediate CLI unavailability/quota failover to Cloud API persisted to MJ: AI Prompt Runs using $0 deterministic mock BaseLLM drivers.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 5 deterministic vendor ranking and CLI failover checks (VRF1-VRF5) pass cleanly against the live database without live LLM calls."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "ai-config-vendor-ranking"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "4649B686-81C0-4892-9DBE-0FE387CD74F3"
+  }
+}

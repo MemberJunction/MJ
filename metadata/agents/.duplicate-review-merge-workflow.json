@@ -1,0 +1,232 @@
+[
+  {
+    "fields": {
+      "Name": "Data Governance: Duplicate Review and Governed Merge Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
+      "Description": "First-class MJ Flow workflow orchestrating duplicate detection review and governed record merging. Partitions pending MJ: Duplicate Run Detail Matches by similarity thresholds, optionally executes compiled transactional MergeRecords for verified high-confidence pairs, routes ambiguous candidates to an extensible steward review hook, and finalizes outcomes while keeping DuplicateRecordDetector scoring and FK-rewiring MergeRecords strictly compiled.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-code-merge"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Evaluate Duplicate Run Matches",
+            "Description": "Loads pending MJ: Duplicate Run Detail Matches for DuplicateRunID under ContextUser and partitions candidates into high-confidence auto-merge, steward-review, and ignored buckets.",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Data Governance: Evaluate Duplicate Run Matches",
+            "ActionInputMapping": {
+              "DuplicateRunID": "payload.DuplicateRunID",
+              "AutoMergeThreshold": "payload.AutoMergeThreshold",
+              "ReviewThreshold": "payload.ReviewThreshold",
+              "AllowAutoMerge": "payload.AllowAutoMerge"
+            },
+            "ActionOutputMapping": {
+              "EvaluationCompleted": "EvaluationCompleted",
+              "EvaluationBlocked": "EvaluationBlocked",
+              "TotalCandidateCount": "TotalCandidateCount",
+              "HighConfidenceCount": "HighConfidenceCount",
+              "StewardReviewCount": "StewardReviewCount",
+              "IgnoredCount": "IgnoredCount"
+            },
+            "Status": "Active",
+            "PositionX": 60,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "51912355-52FD-4CD2-A9B9-DF8CD19F2C33"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Auto-Merge High Confidence Matches&AgentID=@parent:AgentID",
+                  "Condition": "payload.EvaluationBlocked !== true && payload.AllowAutoMerge === true && payload.HighConfidenceCount > 0",
+                  "Priority": 100,
+                  "Description": "Execute compiled transactional merges for verified high-confidence candidates when AllowAutoMerge is explicitly enabled."
+                },
+                "primaryKey": {
+                  "ID": "DDB85832-D25A-429B-9813-5E8A9C9BDA00"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Route Steward Duplicate Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.EvaluationBlocked !== true && (payload.AllowAutoMerge !== true || payload.HighConfidenceCount <= 0) && payload.StewardReviewCount > 0",
+                  "Priority": 75,
+                  "Description": "Route medium-confidence or uncertain candidates straight to steward review when auto-merge is skipped."
+                },
+                "primaryKey": {
+                  "ID": "C3BFF3CF-3459-4DCA-A3A7-0B6765BA83CE"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Duplicate Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.EvaluationBlocked !== true && (payload.AllowAutoMerge !== true || payload.HighConfidenceCount <= 0) && payload.StewardReviewCount <= 0",
+                  "Priority": 50,
+                  "Description": "Finalize immediately when no candidates require automatic merging or steward review."
+                },
+                "primaryKey": {
+                  "ID": "DCE79DE3-A293-4780-B555-1071E3C0173F"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Auto-Merge High Confidence Matches",
+            "Description": "Executes compiled DatabaseProviderBase.MergeRecords for verified high-confidence duplicate pairs with per-pair lock-contention isolation and DryRun support.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Data Governance: Auto-Merge High Confidence Matches",
+            "ActionInputMapping": {
+              "DuplicateRunID": "payload.DuplicateRunID",
+              "AutoMergeThreshold": "payload.AutoMergeThreshold",
+              "ReviewThreshold": "payload.ReviewThreshold",
+              "AllowAutoMerge": "payload.AllowAutoMerge",
+              "StewardReviewCount": "payload.StewardReviewCount",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "AutoMergeCompleted": "AutoMergeCompleted",
+              "AutoMergeBlocked": "AutoMergeBlocked",
+              "AutoMergePartialFailure": "AutoMergePartialFailure",
+              "AutoMergedCount": "AutoMergedCount",
+              "FailedMergeCount": "FailedMergeCount",
+              "StewardReviewCount": "StewardReviewCount"
+            },
+            "Status": "Active",
+            "PositionX": 370,
+            "PositionY": 40,
+            "Width": 250,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "3D89BB10-6352-463A-93A5-D1B2596956B4"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Route Steward Duplicate Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.AutoMergeBlocked !== true && payload.StewardReviewCount > 0",
+                  "Priority": 100,
+                  "Description": "Proceed to steward review routing when medium-confidence candidates remain."
+                },
+                "primaryKey": {
+                  "ID": "15FE2898-4814-4FF8-92A3-F3203E676F8D"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Duplicate Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.AutoMergeBlocked !== true && payload.StewardReviewCount <= 0",
+                  "Priority": 50,
+                  "Description": "Proceed straight to finalization when no steward review candidates remain."
+                },
+                "primaryKey": {
+                  "ID": "6E73D6EE-049E-4548-AE85-C49D24725E1D"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Route Steward Duplicate Review",
+            "Description": "Extensible steward review routing hook (override via priority-2 subclass or swap in Workflow Studio for a Human approval step with side-by-side record diff).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Data Governance: Route Steward Duplicate Review",
+            "ActionInputMapping": {
+              "DuplicateRunID": "payload.DuplicateRunID",
+              "StewardReviewCount": "payload.StewardReviewCount",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "StewardReviewCompleted": "StewardReviewCompleted",
+              "StewardReviewBlocked": "StewardReviewBlocked",
+              "StewardReviewPartialFailure": "StewardReviewPartialFailure",
+              "StewardQueuedCount": "StewardQueuedCount"
+            },
+            "Status": "Active",
+            "PositionX": 680,
+            "PositionY": 140,
+            "Width": 250,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "1306BDBE-7489-4FA9-BCBE-131F6337BC6E"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Duplicate Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.StewardReviewBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to finalization unless steward review routing halted on a hard block."
+                },
+                "primaryKey": {
+                  "ID": "3017DEA8-9214-4508-8065-592FBBB62D50"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Finalize Duplicate Review",
+            "Description": "Aggregates automatic merges, failed merges, and steward-queued matches into the final duplicate review outcome.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Data Governance: Finalize Duplicate Review",
+            "ActionInputMapping": {
+              "DuplicateRunID": "payload.DuplicateRunID",
+              "AutoMergedCount": "payload.AutoMergedCount",
+              "FailedMergeCount": "payload.FailedMergeCount",
+              "StewardQueuedCount": "payload.StewardQueuedCount",
+              "AutoMergePartialFailure": "payload.AutoMergePartialFailure",
+              "StewardReviewPartialFailure": "payload.StewardReviewPartialFailure"
+            },
+            "ActionOutputMapping": {
+              "ReviewFinalized": "ReviewFinalized",
+              "OverallSuccess": "OverallSuccess"
+            },
+            "Status": "Active",
+            "PositionX": 990,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "9DCB4441-78F4-4DF2-98E1-EF4BF3FC2F6E"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "63B46B48-46B4-4C77-A9A8-90858281DCFC"
+    }
+  }
+]

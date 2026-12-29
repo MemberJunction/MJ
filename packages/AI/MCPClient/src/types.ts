@@ -98,6 +98,8 @@ export interface MCPConnectionConfig {
     CredentialID?: string;
     /** Custom header name for API key auth */
     CustomHeaderName?: string;
+    /** Optional Agent Substrate actor target (`<atespace>/<actorName>`) injected as `ate-target-actor` header */
+    SubstrateActorTarget?: string;
     /** Company ID for multi-tenancy */
     CompanyID: string;
     /** Connection status */
@@ -512,6 +514,11 @@ export interface MCPConnectOptions extends MCPClientOptions {
     forceReconnect?: boolean;
     /** Skip auto-sync of tools */
     skipAutoSync?: boolean;
+    /**
+     * Optional runtime Agent Substrate actor target (`<atespace>/<actorName>`) injected as the
+     * `ate-target-actor` header on HTTP/SSE transports without requiring a schema column.
+     */
+    SubstrateActorTarget?: string;
 }
 
 /**

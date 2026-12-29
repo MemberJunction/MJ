@@ -237,6 +237,7 @@ export interface RealtimeSessionClientPolicy {
 const EXCLUSION_REASONS: readonly RealtimeChannelExclusionReason[] = [
     'inactive-registry-row',
     'excluded-by-config',
+    'excluded-by-host',
     'opt-in-not-included',
     'unknown-channel',
 ];

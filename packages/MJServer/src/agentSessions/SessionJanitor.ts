@@ -19,6 +19,8 @@ import {
 } from '@memberjunction/ai-agents';
 import { GetCurrentHostInstance, GetHostInstanceID, HostInstanceIdentity } from './HostInstance.js';
 import { SessionManager, SessionCloseReason } from './SessionManager.js';
+import type { SessionJanitorSettings } from '../backgroundSweepConfigUnits.js';
+import { ExpiryCloseReason, ExpiryReason } from './sessionDeadline.js';
 
 /** Entity name for session rows (kept in sync with {@link SessionManager}). */
 const SESSION_ENTITY = 'MJ: AI Agent Sessions';
@@ -196,6 +198,24 @@ interface RecoveryVisit {
 }
 
 /**
+ * The close reason for a row the staleness sweep's SQL already judged stale (`LastActiveAt < cutoff`).
+ * {@link ExpiryCloseReason} returns null for such a row only when `LastActiveAt` will not parse (or the
+ * threshold is non-finite); skipping it would leave it `Active` forever, so it closes as `'Idle'` and the
+ * fallback is logged with the session ID.
+ */
+function staleRowCloseReason(session: MJAIAgentSessionEntity, nowMs: number, thresholdMs: number): ExpiryReason {
+    const reason = ExpiryCloseReason(session, nowMs, thresholdMs);
+    if (reason !== null) {
+        return reason;
+    }
+    LogError(
+        `[SessionJanitor] Staleness sweep: session ${session.ID} has LastActiveAt ${String(session.LastActiveAt)}; ` +
+            'LastActiveAt unparseable; closing as Idle',
+    );
+    return 'Idle';
+}
+
+/**
  * `BaseSingleton` background reconciler that keeps the durable `AIAgentSession` state from drifting
  * away from volatile process reality. A crash/redeploy vaporizes a host's in-memory sockets but
  * leaves its session rows reading `Active`/`Idle` forever; the janitor force-closes those orphans.
@@ -212,9 +232,12 @@ interface RecoveryVisit {
  *    `closeThresholdMinutes`, regardless of host. Catches sessions whose owner died without a clean
  *    reboot (OOM, scaled-down pod).
  * 3. **Max-duration sweep ({@link RunMaxDurationSweep})** — run on every periodic tick after the
- *    staleness sweep. Closes any session past its stored hard deadline (the public voice cost cap).
+ *    staleness sweep. Closes any session past its stored hard deadline (the public voice cost cap), and
+ *    any deadline-carrying session whose idle moment has passed; it stamps that row `'Idle'` when the idle
+ *    moment came before the deadline.
  *
- * The close sweeps stamp `CloseReason = 'Janitor'`. A shutdown-time path — {@link RunShutdownDrain},
+ * Startup recovery stamps `CloseReason = 'Janitor'`; the staleness and max-duration sweeps stamp `'Idle'` or
+ * `'TimeLimit'`, whichever expiry moment passed first ({@link ExpiryCloseReason}). A shutdown-time path — {@link RunShutdownDrain},
  * invoked from {@link Shutdown} during the graceful ShutdownRegistry drain — closes this exact host
  * instance's own live sessions with `CloseReason = 'Shutdown'`.
  *
@@ -239,6 +262,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
     private _config: SessionJanitorConfig = DEFAULT_CONFIG;
     private _sweepTimer: ReturnType<typeof setInterval> | null = null;
     private _sweepRunning = false;
+    private _sweepPass: Promise<void> | null = null;
     /**
      * The in-flight recording recovery pass, or null. Separate from {@link _sweepRunning}: slow recovery
      * must never block the close sweeps. Kept as a promise so {@link Shutdown} can wait for it.
@@ -315,7 +339,43 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         this._stopped = false;
         this.ensureRegistered();
         await this.RunStartupRecovery(provider, systemUser);
+        if (this._stopped) {
+            return;
+        }
         this.scheduleSweep();
+    }
+
+    /**
+     * Starts the janitor the way the host's `agentSessions.janitor` settings ask: applies the interval
+     * and close threshold, then {@link Start} when enabled, or {@link StartRecoveryOnly} when not.
+     * Throws (before doing any work) on an invalid interval or threshold; see {@link Configure}.
+     */
+    public async StartWithSettings(settings: SessionJanitorSettings, provider: DatabaseProviderBase, systemUser: UserInfo): Promise<void> {
+        this.Configure({ sweepIntervalMs: settings.sweepIntervalMs, closeThresholdMinutes: settings.closeThresholdMinutes });
+        if (settings.enabled) {
+            await this.Start(provider, systemUser);
+        } else {
+            await this.StartRecoveryOnly(provider, systemUser);
+        }
+    }
+
+    /**
+     * {@link Start} without the periodic tick, for hosts that turned the janitor off: run own-host
+     * startup recovery once and register for the graceful-shutdown drain, but schedule nothing, so an
+     * idle process issues no periodic queries. Stale-session, max-duration and recording-recovery
+     * sweeps then do not run in this process. Stops a tick an earlier {@link Start} scheduled.
+     */
+    public async StartRecoveryOnly(provider: DatabaseProviderBase, systemUser: UserInfo): Promise<void> {
+        this.Stop();
+        this._provider = provider;
+        this._systemUser = systemUser;
+        this.ensureRegistered();
+        await this.RunStartupRecovery(provider, systemUser);
+    }
+
+    /** Whether the periodic tick is currently scheduled (diagnostics and tests). */
+    public get IsSweepScheduled(): boolean {
+        return this._sweepTimer !== null;
     }
 
     /**
@@ -335,7 +395,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
      * {@link IShutdownable}: stop the timer, then drain this host's own live sessions so a
      * graceful stop never strands `Active`/`Idle` rows for the next boot's janitor to mop up, then wait
      * (at most {@link RECOVERY_SHUTDOWN_WAIT_MS}) for an in-flight recording recovery pass.
-     * Drained sessions are stamped `CloseReason = 'Shutdown'` (vs. `'Janitor'` for crash orphans),
+     * Drained sessions are stamped `CloseReason = 'Shutdown'` (vs. `'Janitor'` for crash orphans from an earlier boot),
      * so the dashboards can tell a clean redeploy from a reconciled crash. Never throws; the drain
      * is skipped when {@link Start} was never called (no captured provider/user).
      */
@@ -348,7 +408,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
                 LogError(`SessionJanitor shutdown drain failed: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
-        await this.waitForRecoveryPass();
+        await Promise.all([this.waitForSweepPass(), this.waitForRecoveryPass()]);
     }
 
     /**
@@ -360,7 +420,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
     public async RunShutdownDrain(provider: IMetadataProvider, systemUser: UserInfo): Promise<number> {
         const current = GetHostInstanceID().replace(/'/g, "''");
         const filter = `Status IN ('Active','Idle') AND HostInstanceID = '${current}'`;
-        const closed = await this.sweepAndClose(filter, provider, systemUser, 'Shutdown');
+        const closed = await this.sweepAndClose(filter, provider, systemUser, () => 'Shutdown');
         if (closed > 0) {
             LogStatus(`[SessionJanitor] Shutdown drain closed ${closed} live session(s) owned by this host instance`);
         }
@@ -389,8 +449,9 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
             `AND HostInstanceID LIKE '${prefix}%' ` +
             `AND HostInstanceID <> '${current}'`;
         // The LIKE narrows the read; the exact check decides, since LIKE reads a `_` in a host name as any character.
-        const isPriorBoot = (session: MJAIAgentSessionEntity): boolean => hostInstance.IsPriorBoot(session.HostInstanceID);
-        const closed = await this.sweepAndClose(filter, provider, systemUser, 'Janitor', isPriorBoot);
+        const reasonFor = (session: MJAIAgentSessionEntity): SessionCloseReason | null =>
+            hostInstance.IsPriorBoot(session.HostInstanceID) ? 'Janitor' : null;
+        const closed = await this.sweepAndClose(filter, provider, systemUser, reasonFor);
         if (closed > 0) {
             LogStatus(
                 `[SessionJanitor] Startup recovery closed ${closed} orphaned session(s) from an earlier boot of this instance ` +
@@ -402,12 +463,18 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
 
     /**
      * Force-close any `Active`/`Idle` session whose `LastActiveAt` is older than the configured
-     * close threshold, regardless of host. Idempotent and concurrency-safe. Returns the count closed.
+     * close threshold, regardless of host. Stamped `'Idle'`, or `'TimeLimit'` when the row's authored deadline
+     * passed before its idle moment ({@link ExpiryCloseReason}). A row the SQL judged stale is never skipped:
+     * when its `LastActiveAt` will not parse it closes as `'Idle'` with a `LogError` ({@link staleRowCloseReason}).
+     * Idempotent and concurrency-safe. Returns the count closed.
      */
     public async RunStalenessSweep(provider: IMetadataProvider, systemUser: UserInfo): Promise<number> {
-        const cutoffIso = new Date(Date.now() - this._config.closeThresholdMinutes * 60_000).toISOString();
+        // One clock read feeds both the SQL cutoff and the per-row decision, so they cannot disagree.
+        const nowMs = Date.now();
+        const thresholdMs = this._config.closeThresholdMinutes * 60_000;
+        const cutoffIso = new Date(nowMs - thresholdMs).toISOString();
         const filter = `Status IN ('Active','Idle') AND LastActiveAt < '${cutoffIso}'`;
-        const closed = await this.sweepAndClose(filter, provider, systemUser, 'Janitor');
+        const closed = await this.sweepAndClose(filter, provider, systemUser, s => staleRowCloseReason(s, nowMs, thresholdMs));
         if (closed > 0) {
             LogStatus(`[SessionJanitor] Staleness sweep closed ${closed} stale session(s) (>${this._config.closeThresholdMinutes}m idle)`);
         }
@@ -422,20 +489,18 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
      *
      * Only sessions that CARRY a deadline are loaded (a cheap `Config_ LIKE` pre-filter), then the exact
      * ISO deadline is parsed and compared in JS (`Config_` is JSON, not a queryable column). Stamped
-     * `CloseReason = 'Janitor'`, idempotent + concurrency-safe like the other sweeps. Returns the count closed.
+     * `'TimeLimit'`, or `'Idle'` when the row's idle moment passed before its deadline ({@link ExpiryCloseReason});
+     * idempotent + concurrency-safe like the other sweeps. Returns the count closed.
      */
     public async RunMaxDurationSweep(provider: IMetadataProvider, systemUser: UserInfo): Promise<number> {
         const nowMs = Date.now();
         // Only consider sessions that carry a deadline marker — keeps this sweep cheap (it never touches
         // the far-more-common uncapped sessions) while the JS check below enforces the exact deadline.
         const filter = `Status IN ('Active','Idle') AND Config LIKE '%maxSessionDeadlineIso%'`;
-        const isExpired = (session: MJAIAgentSessionEntity): boolean => {
-            const deadlineMs = this.parseSessionDeadlineMs(session.Config_);
-            return deadlineMs != null && deadlineMs <= nowMs;
-        };
-        const closed = await this.sweepAndClose(filter, provider, systemUser, 'Janitor', isExpired);
+        const thresholdMs = this._config.closeThresholdMinutes * 60_000;
+        const closed = await this.sweepAndClose(filter, provider, systemUser, s => ExpiryCloseReason(s, nowMs, thresholdMs));
         if (closed > 0) {
-            LogStatus(`[SessionJanitor] Max-duration sweep closed ${closed} session(s) past their hard duration cap`);
+            LogStatus(`[SessionJanitor] Max-duration sweep closed ${closed} capped session(s) past their deadline or idle threshold`);
         }
         return closed;
     }
@@ -647,9 +712,9 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
 
     /**
      * Gives a status-less session with ledger shards back a `Pending` status so it can be claimed (the
-     * claim only takes Pending/Partial/stale Assembling). The status is lost when a `BaseEntity.Save` of
-     * the session (e.g. its close) loaded the row before a shard or terminal proc wrote it and saved
-     * after: `spUpdate` rewrites every column, so it puts back the stale NULL status and counts.
+     * claim only takes Pending/Partial/stale Assembling). That is how statuses were lost before #6010
+     * made the ledger columns not updatable through an entity save (a stale `Save` of the session, e.g. its
+     * close, put back the NULL status and counts). The restore stays for rows hit before then.
      *
      * The terminal proc is the existing way to set a NULL status to `Pending`. It is stamped with the
      * counts the session still stores, or 0 for a NULL count (the proc accepts any count over NULL), and
@@ -705,23 +770,6 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         }
     }
 
-    /** Parses the absolute deadline (ms) from a session's `Config_` JSON, or null when absent/malformed. */
-    private parseSessionDeadlineMs(configJson: string | null | undefined): number | null {
-        if (!configJson) {
-            return null;
-        }
-        try {
-            const parsed = JSON.parse(configJson) as { maxSessionDeadlineIso?: string };
-            if (typeof parsed.maxSessionDeadlineIso !== 'string') {
-                return null;
-            }
-            const ms = Date.parse(parsed.maxSessionDeadlineIso);
-            return Number.isNaN(ms) ? null : ms;
-        } catch {
-            return null;
-        }
-    }
-
     // ----- internals -------------------------------------------------------------------------
 
     /** Register for graceful shutdown exactly once. */
@@ -734,7 +782,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
 
     /** Schedule the periodic sweep tick (close sweeps + recording recovery), exactly once. Timer is unref'd so it never blocks exit. */
     private scheduleSweep(): void {
-        if (this._sweepTimer) {
+        if (this._stopped || this._sweepTimer) {
             return;
         }
         this._sweepTimer = setInterval(() => void this.periodicSweep(), this._config.sweepIntervalMs);
@@ -751,22 +799,34 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
      * is still running; because every session's attempt is bounded by
      * `recordingRecoveryAttemptTimeoutMinutes`, a hung storage call delays later passes, never stops them.
      */
-    private async periodicSweep(): Promise<void> {
-        if (this._sweepRunning || !this._provider || !this._systemUser) {
-            return;
+    private periodicSweep(): Promise<void> {
+        if (this._stopped || this._sweepRunning || !this._provider || !this._systemUser) {
+            return Promise.resolve();
         }
         this._sweepRunning = true;
-        try {
-            await this.RunStalenessSweep(this._provider, this._systemUser);
-            // Hard wall-clock cap (public web-widget voice). Runs alongside the idle sweep so a capped
-            // session is finalized within one sweep interval of its deadline even if it's still "active".
-            await this.RunMaxDurationSweep(this._provider, this._systemUser);
-        } catch (err) {
-            LogError(`SessionJanitor periodic sweep failed: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-            this._sweepRunning = false;
-        }
-        this.startRecoveryPass(this._provider, this._systemUser);
+        const provider = this._provider;
+        const systemUser = this._systemUser;
+        const pass = (async (): Promise<void> => {
+            try {
+                await this.RunStalenessSweep(provider, systemUser);
+                if (this._stopped) {
+                    return;
+                }
+                // Hard wall-clock cap (public web-widget voice). Runs alongside the idle sweep so a capped
+                // session is finalized within one sweep interval of its deadline even if it's still "active".
+                await this.RunMaxDurationSweep(provider, systemUser);
+            } catch (err) {
+                LogError(`SessionJanitor periodic sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+                this._sweepRunning = false;
+                if (this._sweepPass === pass) {
+                    this._sweepPass = null;
+                }
+            }
+            this.startRecoveryPass(provider, systemUser);
+        })();
+        this._sweepPass = pass;
+        return pass;
     }
 
     /**
@@ -810,6 +870,31 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
             .finally(() => {
                 this._recoveryPass = null;
             });
+    }
+
+    /**
+     * Waits for an in-flight periodic close sweep, if any, for at most {@link RECOVERY_SHUTDOWN_WAIT_MS}.
+     */
+    private async waitForSweepPass(): Promise<void> {
+        const pass = this._sweepPass;
+        if (!pass) {
+            return;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<'timeout'>(resolve => {
+            timer = setTimeout(() => resolve('timeout'), RECOVERY_SHUTDOWN_WAIT_MS);
+        });
+        try {
+            const outcome = await Promise.race([pass.then(() => 'finished' as const), timedOut]);
+            if (outcome === 'timeout') {
+                LogError(
+                    `SessionJanitor shutdown (host instance ${GetHostInstanceID()}): periodic sweep still running after ` +
+                    `${RECOVERY_SHUTDOWN_WAIT_MS} ms; shutting down without it.`,
+                );
+            }
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /**
@@ -993,7 +1078,9 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
 
     /**
      * Page through every session matching `filter` with keyset (`AfterKey`) pagination and close each
-     * via {@link SessionManager.CloseSession}, stamping `closeReason` on every row it transitions.
+     * via {@link SessionManager.CloseSession}, stamping the reason `reasonFor` returns for that row.
+     * A `null` reason skips the row (the SQL filter only narrows; `reasonFor` decides), and skipped rows
+     * are dropped before the channel batch load so it covers only rows that will close.
      * Returns the number successfully closed. A `Closed`-by-now row (raced by another instance) is a
      * harmless no-op that keeps its original reason.
      */
@@ -1001,30 +1088,34 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         filter: string,
         provider: IMetadataProvider,
         systemUser: UserInfo,
-        closeReason: SessionCloseReason,
-        shouldClose?: (session: MJAIAgentSessionEntity) => boolean,
+        reasonFor: (session: MJAIAgentSessionEntity) => SessionCloseReason | null,
     ): Promise<number> {
         let closedCount = 0;
         await this.forEachSessionPage(filter, provider, systemUser, async fetched => {
-            // Optional in-JS narrowing (e.g. exact deadline check the SQL pre-filter can't express).
-            const page = shouldClose ? fetched.filter(shouldClose) : fetched;
-            if (page.length === 0) {
+            const toClose: Array<{ session: MJAIAgentSessionEntity; reason: SessionCloseReason }> = [];
+            for (const session of fetched) {
+                const reason = reasonFor(session);
+                if (reason !== null) {
+                    toClose.push({ session, reason });
+                }
+            }
+            if (toClose.length === 0) {
                 return;
             }
             // Batch-load every channel for this whole page of sessions in ONE query, then hand each
             // session its own slice to CloseSession — avoids the N+1 channel read (one RunView per
             // closing session) that tripped the sequential / multiple-same-entity telemetry.
             const channelsBySession = await this.sessionManager.LoadActiveChannelsBySession(
-                page.map(s => s.ID),
+                toClose.map(c => c.session.ID),
                 systemUser,
                 provider,
             );
-            for (const session of page) {
+            for (const { session, reason } of toClose) {
                 const closed = await this.sessionManager.CloseSession(
                     session.ID,
                     systemUser,
                     provider,
-                    closeReason,
+                    reason,
                     channelsBySession.get(session.ID.toLowerCase()) ?? [],
                 );
                 if (closed) {
@@ -1088,8 +1179,12 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         const params: RunViewParams = {
             EntityName: SESSION_ENTITY,
             ExtraFilter: filter,
+            // Page one must use the same ordering as the subsequent seek.
+            OrderBy: 'ID ASC',
             AfterKey: afterKey,
             MaxRows: SWEEP_PAGE_SIZE,
+            BypassCache: true,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
         };
         const rv = RunView.FromMetadataProvider(provider);

@@ -16,21 +16,23 @@
  *
  * @module @memberjunction/ai-core-plus
  */
-import type { MJAIAgentStepEntity } from '@memberjunction/core-entities';
+import type { TaskGraphIsolationLevel } from '@memberjunction/core';
+import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RewriteDecisionReferences } from './decision-conditions';
 import { ReadFlowDecisionStepConfiguration } from './flow-decision-step';
-import { DetectCycle, type TaskGraphEdge, type TaskGraphNode } from './graph-algorithms';
+import { DetectCycle, type TaskGraphEdge, type TaskGraphNode } from '@memberjunction/graph';
 import {
     TaskNode,
     type TaskGraphDependency,
+    type TaskGraphNodeConfigMap,
     type TaskGraphSpec,
     type TaskGraphSpecNode,
     type NodeExecutionPolicy,
     type NodeLayout,
     type TaskNodeBase,
 } from './task-graph-spec';
-import type { ForEachOperation } from '../foreach-operation';
+import type { ForEachEnqueueOperation, ForEachOperation, LoopBodyActionStep } from '../foreach-operation';
 import type { WhileOperation } from '../while-operation';
 
 /**
@@ -77,7 +79,29 @@ export type FlowCompilerPath = {
 };
 
 /** Everything the compiler cannot derive from the graph itself. */
+/** Stored in AIAgent.TypeConfiguration. Path IDs are remapped on AgentSpecSync insert. */
+export type IFlowAgentTypeConfiguration = Pick<TaskGraphSpec,
+    'failurePolicy' | 'failureSemantics' | 'traversalMode' | 'workflowBudget' | 'limitsOverride' | 'dispatch' | 'queueTopic'> & {
+    paths?: Record<string, Pick<TaskGraphDependency, 'exclusiveGroup' | 'sequence' | 'dependencyType'>>;
+};
+
+export type FlowStepSettings = {
+    message?: string;
+    presetName?: string;
+    templateParameters?: Record<string, string>;
+    prompt?: ForEachOperation['prompt'];
+    subAgent?: ForEachOperation['subAgent'];
+    isFinallyStep?: boolean;
+    joinMode?: TaskNodeBase['joinMode'];
+    compensation?: TaskGraphNodeConfigMap['Action']['compensation'];
+    /** The standalone step editor can request rollback without writing the parent agent row. */
+    failurePolicy?: TaskGraphSpec['failurePolicy'];
+    policy?: NodeExecutionPolicy;
+    subGraph?: true | TaskGraphNodeConfigMap['Agent']['subGraph'];
+};
+
 export type FlowCompilerOptions = {
+    TypeConfiguration?: IFlowAgentTypeConfiguration;
     /** Name for the compiled graph — the agent's name. */
     WorkflowName: string;
     /** Why this graph exists, carried to the parent task's description. */
@@ -98,6 +122,8 @@ export type FlowCompilerOptions = {
     TraversalMode?: 'sequential' | 'parallel';
     /** Fan-in rule in parallel mode. `'all'` (AND-join) is the default. */
     JoinMode?: 'all' | 'any';
+    /** Execution isolation level carried from the owning Flow agent onto the compiled graph. */
+    Isolation?: MJAIAgentEntity['Isolation'] | TaskGraphIsolationLevel;
 };
 
 /** Why a flow could not be compiled, in workflow vocabulary (D18 — never graph/DAG/node). */
@@ -145,7 +171,14 @@ export function CompileFlowToTaskGraph(
     // Non-Active steps are excluded ENTIRELY — no node, and no dependency from any path touching
     // them in either direction. Never emit-with-dropped-edges: a node whose edges were dropped has
     // no prerequisites left, which makes it immediately eligible and it would run at wave one.
-    const active = steps.filter((s) => s.Status === 'Active');
+    const config = options.TypeConfiguration ?? {};
+    const enabled = steps.filter((s) => s.Status === 'Active');
+    const cleanup = enabled.filter((s) => parseJSONObject(s.Configuration)['isFinallyStep'] === true);
+    const cleanupIDs = new Set(cleanup.map((s) => s.ID));
+    const active = enabled.filter((s) => !cleanupIDs.has(s.ID));
+    if (paths.some((p) => cleanupIDs.has(p.OriginStepID) || cleanupIDs.has(p.DestinationStepID))) {
+        errors.push({ Code: 'UnsupportedStepType', Message: 'Finally actions run after all forward steps and cannot have paths.' });
+    }
     for (const s of steps) if (s.Status !== 'Active') excluded.push({ StepID: s.ID, Reason: 'NotActive' });
 
     const activeIDs = new Set(active.map((s) => s.ID));
@@ -200,6 +233,12 @@ export function CompileFlowToTaskGraph(
     errors.push(...decisionKeys.Errors);
     const routedPaths = compiledPaths.map((p) => withDecisionStepIDs(p, decisionKeys.StepIDByKey, compiledSteps, errors));
     const dependenciesByDestination = buildDependencies(routedPaths, options);
+    const finallyTasks: TaskGraphSpecNode<'Action'>[] = [];
+    for (const step of cleanup) {
+        const node = emitNode(step, [], options, errors);
+        if (node?.kind === 'Action') finallyTasks.push(node as TaskGraphSpecNode<'Action'>);
+        else errors.push({ Code: 'UnsupportedStepType', Message: 'Only actions may run as finally steps.', StepID: step.ID });
+    }
 
     const tasks: TaskGraphSpecNode[] = [];
     for (const step of compiledSteps) {
@@ -218,11 +257,26 @@ export function CompileFlowToTaskGraph(
             // A flow's failure handling IS its outgoing edges: after a failed step the walker
             // evaluates its paths with the failure in context, and a satisfied one is a recovery
             // path. The dispatcher's default is the opposite, so every compiled flow says so.
-            failureSemantics: 'edges',
+            ...(finallyTasks.length ? { finallyTasks } : {}),
+            failureSemantics: config.failureSemantics ?? 'edges',
+            failurePolicy: compiledSteps.some(requestsRollback) ? 'CompensateCompleted' : config.failurePolicy,
+            traversalMode: config.traversalMode ?? options.TraversalMode,
+            workflowBudget: config.workflowBudget,
+            limitsOverride: config.limitsOverride,
+            dispatch: config.dispatch,
+            queueTopic: config.queueTopic,
+            ...(options.Isolation ? { isolation: options.Isolation } : {}),
         },
         Errors: [],
         Excluded: excluded,
     };
+}
+
+function requestsRollback(step: FlowCompilerStep): boolean {
+    if (step.StepType !== 'Action') return false;
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    return settings.failurePolicy === 'CompensateCompleted' &&
+        !!(settings.compensation?.compensationActionId || settings.compensation?.compensationActionName);
 }
 
 /** The step columns the Decision key check reads. `MJAIAgentStepEntity` satisfies it as-is. */
@@ -346,7 +400,7 @@ function buildDependencies(
     paths: readonly FlowCompilerPath[],
     options: FlowCompilerOptions,
 ): Map<string, TaskGraphDependency[]> {
-    const sequential = (options.TraversalMode ?? 'sequential') === 'sequential';
+    const sequential = (options.TypeConfiguration?.traversalMode ?? options.TraversalMode ?? 'sequential') === 'sequential';
 
     const byOrigin = new Map<string, FlowCompilerPath[]>();
     for (const p of paths) {
@@ -374,9 +428,14 @@ function buildDependencies(
             // Joins stay Prerequisite even on the sequential path: it is the Skipped-satisfies rule
             // that makes them safe. Rewriting them to Optional would be wrong — an Optional edge
             // does not gate at all today.
-            dependencyType: !sequential && options.JoinMode === 'any' ? 'Optional' : undefined,
+
         };
-        if (exclusiveOrigins.has(p.OriginStepID)) {
+        const authored = options.TypeConfiguration?.paths?.[p.ID.toLowerCase()];
+        if (authored) {
+            dep.exclusiveGroup = authored.exclusiveGroup;
+            dep.sequence = authored.sequence;
+            dep.dependencyType = authored.dependencyType;
+        } else if (exclusiveOrigins.has(p.OriginStepID)) {
             dep.exclusiveGroup = p.OriginStepID;
             dep.sequence = sequenceByPathID.get(p.ID) ?? 0;
         }
@@ -393,7 +452,9 @@ function emitNode(
     options: FlowCompilerOptions,
     errors: FlowCompileError[],
 ): TaskGraphSpecNode | null {
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
     const base: TaskNodeBase = {
+        joinMode: settings.joinMode ?? (options.JoinMode === 'any' ? 'Any' : undefined),
         tempId: step.ID,
         name: step.Name,
         description: step.Description ?? '',
@@ -417,7 +478,11 @@ function emitNode(
             const agentName = options.ResolveAgentName(step.SubAgentID);
             if (!agentName) return unresolved('an agent', step.SubAgentID);
             // The step's description IS the sub-agent's task, matching the runtime.
-            return TaskNode.Agent(base, { agentName, message: step.Description ?? '' });
+            return TaskNode.Agent(base, {
+                agentName, ...agentSettings(step), message: settings.message ?? step.Description ?? '',
+                ...(settings.presetName !== undefined ? { presetName: settings.presetName } : {}),
+                ...(settings.templateParameters ? { templateParameters: settings.templateParameters } : {}),
+            });
         }
         case 'Action': {
             if (!step.ActionID) return unresolved('an action', '(none set)');
@@ -425,6 +490,7 @@ function emitNode(
             if (!actionName) return unresolved('an action', step.ActionID);
             return TaskNode.Action(base, {
                 actionName,
+                ...(settings.compensation ? { compensation: settings.compensation } : {}),
                 inputMapping: step.ActionInputMapping ?? undefined,
                 outputMapping: step.ActionOutputMapping ?? undefined,
             });
@@ -433,7 +499,7 @@ function emitNode(
             if (!step.PromptID) return unresolved('a prompt', '(none set)');
             const promptName = options.ResolvePromptName(step.PromptID);
             if (!promptName) return unresolved('a prompt', step.PromptID);
-            return TaskNode.Prompt(base, { promptName });
+            return TaskNode.Prompt(base, { promptName, ...(settings.templateParameters ? { templateParameters: settings.templateParameters } : {}) });
         }
         case 'Human': {
             // A person's step. It compiles with no assignee resolved here on purpose: who should be
@@ -454,6 +520,41 @@ function emitNode(
                     typeof config['expiresInHours'] === 'number' && config['expiresInHours'] > 0
                         ? config['expiresInHours']
                         : undefined,
+                // Which human-task provider raises the step. Absent = the built-in inbox.
+                ...(typeof config['provider'] === 'string' && config['provider'].trim()
+                    ? { provider: config['provider'].trim() }
+                    : {}),
+                ...(isPlainObject(config['providerConfiguration'])
+                    ? { providerConfiguration: config['providerConfiguration'] }
+                    : {}),
+            });
+        }
+        case 'External': {
+            // Completed by a signal from outside the graph (or via an Enqueue WorkQueue round-trip).
+            const config = parseJSONObject(step.Configuration);
+            if (config['stepKind'] === 'Enqueue' || isPlainObject(config['enqueue'])) {
+                const rawEnqueue = isPlainObject(config['enqueue']) ? config['enqueue'] : config;
+                return TaskNode.Enqueue(base, parseEnqueueConfig(rawEnqueue));
+            }
+            return TaskNode.External(base, {
+                domain: typeof config['domain'] === 'string' && config['domain'].trim() ? config['domain'].trim() : 'external',
+                ...(typeof config['ref'] === 'string' ? { ref: config['ref'] } : {}),
+                ...(typeof config['correlationKey'] === 'string' && config['correlationKey'].trim()
+                    ? { correlationKey: config['correlationKey'].trim() }
+                    : {}),
+                ...(typeof config['expiresInHours'] === 'number' && config['expiresInHours'] > 0
+                    ? { expiresInHours: config['expiresInHours'] }
+                    : {}),
+            });
+        }
+        case 'Wait': {
+            // Waits for a moment in time. Whatever the configuration holds is passed through, and the
+            // validator refuses it at submit — with the step's name — when it is not exactly one of
+            // `until` / `durationSeconds`, rather than this compiler guessing.
+            const config = parseJSONObject(step.Configuration);
+            return TaskNode.Wait(base, {
+                ...(typeof config['until'] === 'string' ? { until: config['until'] } : {}),
+                ...(typeof config['durationSeconds'] === 'number' ? { durationSeconds: config['durationSeconds'] } : {}),
             });
         }
         case 'ForEach':
@@ -508,8 +609,16 @@ function emitDecisionNode(
  * Carried for round-trip fidelity. Behaviour comes from the spec's `failureSemantics`, not from
  * `OnErrorBehavior` — a flow's real error handling is its recovery-path edges.
  */
+function agentSettings(step: FlowCompilerStep): Pick<TaskGraphNodeConfigMap['Agent'], 'subGraph'> {
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    if (!settings.subGraph || !step.SubAgentID) return {};
+    const pin = settings.subGraph === true ? undefined : settings.subGraph.definitionSha256;
+    return { subGraph: { flowAgentId: step.SubAgentID, ...(pin ? { definitionSha256: pin } : {}) } };
+}
+
 function emitPolicy(step: FlowCompilerStep): NodeExecutionPolicy | undefined {
-    const policy: NodeExecutionPolicy = {};
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    const policy: NodeExecutionPolicy = { ...settings.policy };
     if (step.TimeoutSeconds != null) policy.timeoutSeconds = step.TimeoutSeconds;
     if (step.RetryCount != null) policy.retryCount = step.RetryCount;
     if (step.OnErrorBehavior === 'continue' || step.OnErrorBehavior === 'fail') policy.onError = step.OnErrorBehavior;
@@ -528,7 +637,9 @@ function emitLayout(step: FlowCompilerStep): NodeLayout | undefined {
 
 /** The `Configuration` JSON a loop step stores, parsed defensively. */
 type LoopConfigJSON = {
+    onExhausted?: WhileOperation['onExhausted'];
     collectionPath?: string;
+    items?: ForEachOperation['items'];
     itemVariable?: string;
     indexVariable?: string;
     maxIterations?: number;
@@ -574,14 +685,34 @@ function parseLoopConfig(step: FlowCompilerStep, errors: FlowCompileError[]): Lo
     }
 }
 
-/** Loop body → the operation's `action` / `subAgent` arm, shared by ForEach and While. */
+/** Loop body -> the operation's `action` / `steps` / `subAgent` / `prompt` / `enqueue` arm, shared by ForEach and While. */
 function buildLoopBody(
     step: FlowCompilerStep,
     options: FlowCompilerOptions,
     errors: FlowCompileError[],
-): Pick<ForEachOperation, 'action' | 'subAgent' | 'prompt'> {
+): Pick<ForEachOperation, 'action' | 'steps' | 'subAgent' | 'prompt' | 'enqueue'> {
+    const stepConfig = parseJSONObject(step.Configuration);
+    if (step.StepType === 'ForEach' && isPlainObject(stepConfig['enqueue'])) {
+        return { enqueue: parseEnqueueLoopBody(stepConfig['enqueue']) };
+    }
     switch (step.LoopBodyType) {
         case 'Action': {
+            const rawConfig = parseJSONObject(step.Configuration);
+            if (Array.isArray(rawConfig['steps']) && rawConfig['steps'].length > 0) {
+                const parsedSteps = rawConfig['steps'].filter(
+                    (entry): entry is LoopBodyActionStep =>
+                        Boolean(
+                            entry &&
+                            typeof entry === 'object' &&
+                            !Array.isArray(entry) &&
+                            typeof (entry as Record<string, unknown>)['name'] === 'string' &&
+                            ((entry as Record<string, unknown>)['name'] as string).trim().length > 0,
+                        ),
+                );
+                if (parsedSteps.length > 0) {
+                    return { steps: parsedSteps };
+                }
+            }
             const actionName = step.ActionID ? options.ResolveActionName(step.ActionID) : null;
             if (!actionName) break;
             return {
@@ -601,7 +732,11 @@ function buildLoopBody(
         case 'Sub-Agent': {
             const agentName = step.SubAgentID ? options.ResolveAgentName(step.SubAgentID) : null;
             if (!agentName) break;
-            return { subAgent: { name: agentName, message: step.Description ?? '' } };
+            const { subAgent }: FlowStepSettings = stepConfig;
+            return { subAgent: {
+                ...subAgent, name: agentName, ...agentSettings(step),
+                message: subAgent?.message ?? step.Description ?? '',
+            } };
         }
         case 'Prompt': {
             // Supported since the Prompt runner landed. Previously refused outright, on the grounds
@@ -609,11 +744,11 @@ function buildLoopBody(
             // refusal outlived the reason for it.
             const promptName = step.PromptID ? options.ResolvePromptName?.(step.PromptID) ?? null : null;
             if (!promptName) break;
-            const config = parseJSONObject(step.Configuration);
+            const config: FlowStepSettings = stepConfig;
             return {
                 prompt: {
                     name: promptName,
-                    templateParameters: config['templateParameters'] as Record<string, string> | undefined,
+                    templateParameters: config.prompt?.templateParameters ?? config.templateParameters,
                     // Carried UNRESOLVED, for the same reason an action body's params are: the
                     // mapping references the item and index this loop binds on each pass, so
                     // resolving it here would freeze every iteration to the first one's values.
@@ -636,6 +771,7 @@ function buildForEach(step: FlowCompilerStep, options: FlowCompilerOptions, erro
         // collectionPath resolves against the live payload, so a loop can NEVER be unrolled at
         // compile time — the dispatcher expands it, honouring executionMode and maxConcurrency.
         collectionPath: config.collectionPath ?? '',
+        ...(config.items ? { items: config.items } : {}),
         itemVariable: config.itemVariable,
         indexVariable: config.indexVariable,
         maxIterations: config.maxIterations,
@@ -651,10 +787,49 @@ function buildWhile(step: FlowCompilerStep, options: FlowCompilerOptions, errors
     const config = parseLoopConfig(step, errors);
     return {
         condition: config.condition ?? '',
+        ...(config.onExhausted ? { onExhausted: config.onExhausted } : {}),
         itemVariable: config.itemVariable,
         maxIterations: config.maxIterations,
         continueOnError: config.continueOnError,
         delayBetweenIterationsMs: config.delayBetweenIterationsMs,
         ...buildLoopBody(step, options, errors),
     };
+}
+
+function parseEnqueueConfig(raw: Record<string, unknown>): TaskGraphNodeConfigMap['Enqueue'] {
+    return {
+        ...(typeof raw['topic'] === 'string' && raw['topic'].trim() ? { topic: raw['topic'].trim() } : {}),
+        ...(typeof raw['domain'] === 'string' && raw['domain'].trim() ? { domain: raw['domain'].trim() } : {}),
+        ...(typeof raw['handlerKey'] === 'string' && raw['handlerKey'].trim() ? { handlerKey: raw['handlerKey'].trim() } : {}),
+        ...(typeof raw['actionName'] === 'string' && raw['actionName'].trim() ? { actionName: raw['actionName'].trim() } : {}),
+        ...(isPlainObject(raw['payload']) ? { payload: raw['payload'] } : {}),
+        ...(typeof raw['correlationKey'] === 'string' && raw['correlationKey'].trim() ? { correlationKey: raw['correlationKey'].trim() } : {}),
+        ...(typeof raw['expiresInHours'] === 'number' && raw['expiresInHours'] > 0 ? { expiresInHours: raw['expiresInHours'] } : {}),
+        ...(typeof raw['maxRetries'] === 'number' && Number.isInteger(raw['maxRetries']) && raw['maxRetries'] >= 0 ? { maxRetries: raw['maxRetries'] } : {}),
+    };
+}
+
+function parseEnqueueLoopBody(raw: Record<string, unknown>): ForEachEnqueueOperation {
+    return {
+        ...(typeof raw['topic'] === 'string' && raw['topic'].trim() ? { topic: raw['topic'].trim() } : {}),
+        ...(typeof raw['handlerKey'] === 'string' && raw['handlerKey'].trim() ? { handlerKey: raw['handlerKey'].trim() } : {}),
+        ...(typeof raw['actionName'] === 'string' && raw['actionName'].trim() ? { actionName: raw['actionName'].trim() } : {}),
+        ...(typeof raw['subAgentName'] === 'string' && raw['subAgentName'].trim() ? { subAgentName: raw['subAgentName'].trim() } : {}),
+        ...(isPlainObject(raw['payloadTemplate']) ? { payloadTemplate: raw['payloadTemplate'] } : {}),
+        ...(typeof raw['correlationKey'] === 'string' && raw['correlationKey'].trim() ? { correlationKey: raw['correlationKey'].trim() } : {}),
+        ...(typeof raw['publishConcurrency'] === 'number' && Number.isInteger(raw['publishConcurrency']) && raw['publishConcurrency'] >= 1
+            ? { publishConcurrency: raw['publishConcurrency'] }
+            : {}),
+        ...(typeof raw['maxActiveRunners'] === 'number' && Number.isInteger(raw['maxActiveRunners']) && raw['maxActiveRunners'] >= 1
+            ? { maxActiveRunners: raw['maxActiveRunners'] }
+            : {}),
+        ...(typeof raw['maxRetries'] === 'number' && Number.isInteger(raw['maxRetries']) && raw['maxRetries'] >= 0
+            ? { maxRetries: raw['maxRetries'] }
+            : {}),
+        ...(typeof raw['expiresInHours'] === 'number' && raw['expiresInHours'] > 0 ? { expiresInHours: raw['expiresInHours'] } : {}),
+    };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
 }

@@ -190,8 +190,9 @@ function decodeString(value: string, types: ReadonlySet<SchemaTypeName>): unknow
         const n = Number(trimmed);
         return types.has('number') || Number.isInteger(n) ? n : value;
     }
-    if (types.has('boolean') && (trimmed === 'true' || trimmed === 'false')) {
-        return trimmed === 'true';
+    const lower = trimmed.toLowerCase();
+    if (types.has('boolean') && (lower === 'true' || lower === 'false')) {
+        return lower === 'true';
     }
     return value;
 }

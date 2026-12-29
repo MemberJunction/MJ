@@ -7,6 +7,16 @@
 
 import type { FieldChange } from '@memberjunction/global';
 
+/** Structured progress snapshot emitted for a single in-flight record (e.g. forwarded to a Work Queue heartbeat). */
+export interface RecordProgressReport {
+    /** Optional completion percentage (0-100). */
+    Percent?: number;
+    /** Short human-readable progress message (e.g. current stage step). */
+    Message?: string;
+    /** Optional structured checkpoint payload (small JSON-serializable map). */
+    Data?: Record<string, unknown>;
+}
+
 /** A reference to a single record to be processed. */
 export interface RecordRef {
     /** ID of the entity this record belongs to. */
@@ -15,6 +25,16 @@ export interface RecordRef {
     RecordID: string;
     /** Optional already-loaded record data (a plain row or a `BaseEntity`), to save a re-fetch. */
     Record?: unknown;
+    /** Queue delivery ID when this record was claimed from a Work Queue subscription. */
+    DeliveryID?: string;
+    /** 1-based attempt number supplied by a retrying source (e.g. Work Queue). */
+    Attempt?: number;
+    /** Maximum attempts configured on the source before dead-lettering (enables final-attempt awareness). */
+    MaxAttempts?: number;
+    /** Per-record abort signal (e.g. lease lost, in-flight cancellation, or no-progress timeout). */
+    Signal?: AbortSignal;
+    /** Per-record live progress hook supplied by the source (e.g. buffered into queue heartbeats). */
+    ReportProgress?: (progress: RecordProgressReport) => void;
 }
 
 /**
@@ -49,14 +69,19 @@ export type RecordResultStatusValue = 'Succeeded' | 'Failed' | 'Skipped';
 /** What triggered a run. Mirrors the `MJ: Process Runs.TriggeredBy` value list. */
 export type TriggeredByValue = 'OnChange' | 'Schedule' | 'OnDemand' | 'Manual';
 
-/** The kind of record-set source. Mirrors the `MJ: Process Runs.SourceType` value list. */
-export type SourceTypeValue = 'View' | 'List' | 'Filter' | 'Array' | 'Keyset' | 'SingleRecord';
+/** The kind of record-set source. Mirrors the `MJ: Process Runs.SourceType` value list (plus queue-backed runs). */
+export type SourceTypeValue = 'View' | 'List' | 'Filter' | 'Array' | 'Keyset' | 'SingleRecord' | 'Queue';
 
 /** Whether a record write changed anything. */
 export type RecordWriteOutcome = 'Upserted' | 'Unchanged';
 
-/** Why a record failed, when the run counts it apart: an output broke its value constraint. */
-export type RecordFailureKind = 'RejectedInvalid';
+/**
+ * Why a record failed:
+ * - `'RejectedInvalid'`: an output broke its value constraint (counted separately by the run).
+ * - `'Fatal'`: permanent failure that will not succeed on retry (dead-letter immediately in queue scope).
+ * - `'Transient'`: temporary failure eligible for retry with backoff in queue scope.
+ */
+export type RecordFailureKind = 'RejectedInvalid' | 'Fatal' | 'Transient';
 
 /** The outcome of processing a single record, returned by an {@link IRecordProcessor}. */
 export interface RecordResult {
@@ -78,6 +103,16 @@ export interface RecordResult {
     AttemptCount?: number;
     /** Deep-trace link to an Action Execution Log, when the work was an Action. */
     ActionExecutionLogID?: string;
+    /**
+     * Resolves once the `MJ: Action Execution Logs` row named by {@link ActionExecutionLogID} has been
+     * written. The Action engine writes that row fire-and-forget, so the ID can name a row that does not
+     * exist yet. A tracker that stores `ActionExecutionLogID` in a foreign key must not save the row
+     * before this resolves; it should queue the wait with the save rather than await it here, so the
+     * per-record loop never blocks on the log write. `RecordSetProcessor.Process` also awaits it once,
+     * before `CompleteRun`, so a run never returns while a log row is still being written, whatever the
+     * tracker. Never rejects. A live promise, never serialized; set only by the Action record processor.
+     */
+    ActionExecutionLogPersisted?: Promise<void>;
     /** Deep-trace link to an AI Agent Run, when the work was an Agent. */
     AIAgentRunID?: string;
     /** Deep-trace link to an AI Prompt Run, when the work was an Infer-and-Write-Back. */
@@ -96,6 +131,10 @@ export interface RecordResult {
     Confidence?: Record<string, number>;
     /** Whether this record's values and write-back changed anything. Absent on a dry run. */
     Outcome?: RecordWriteOutcome;
+    /** Optional retry backoff override in seconds for `'Transient'` failures in queue-scoped runs. */
+    RetryDelaySeconds?: number;
+    /** Queue delivery ID associated with this record when claimed from a queue source (plain audit reference). */
+    DeliveryID?: string;
     /** True when a dry run computed the record (nothing written, no `Outcome`). */
     DryRun?: boolean;
     HumanValuesPreserved?: number;
@@ -218,4 +257,6 @@ export interface FieldRulesResultPayload {
     DryRun: boolean;
     Changes: FieldChange[];
     ChangedFields: string[];
+    /** FLS-checked human display name of the processed record, when available. */
+    RecordDisplayName?: string;
 }

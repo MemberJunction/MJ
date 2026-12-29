@@ -1,10 +1,13 @@
 import { Component, ViewChild, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
+import { ApplicationManager } from '@memberjunction/ng-base-application';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ResourceData, UserRoutineEngine } from '@memberjunction/core-entities';
 import { CompositeKey } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import {
+    ConversationOpenedEventArgs,
     HistoryRecordOpenedEventArgs,
     RoutineCounts,
     RoutineStatusFilter,
@@ -36,7 +39,10 @@ import { BuildUserRoutinesAgentContext, ResolveRoutineByIDOrName, RoutineSummary
     styleUrls: ['./user-routines-resource.component.css'],
 })
 export class UserRoutinesResourceComponent extends BaseResourceComponent {
+    private static readonly PREFS_SETTING = 'mj.routines.prefs.v1';
+
     protected override navigationService = inject(NavigationService);
+    private appManager = inject(ApplicationManager);
 
     @ViewChild('commandCenter') private commandCenter?: UserRoutinesCommandCenterComponent;
 
@@ -69,14 +75,35 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        // 1) Initial query-param read (deep links)
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: RoutineStatusFilter }>(
+            UserRoutinesResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const s = raw['StatusFilter'];
+                return (s === 'all' || s === 'Active' || s === 'Paused' || s === 'Disabled') ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter) {
+            this.StatusFilter = prefs.StatusFilter;
+            this.FilterValues = { status: prefs.StatusFilter };
+        }
+        // 1) Initial query-param read (deep links override saved preference)
         const params = this.GetQueryParams();
         if (params['routine']) {
             this.SelectedRoutineID = params['routine'];
         }
+        if (params['status'] === 'all' || params['status'] === 'Active' || params['status'] === 'Paused' || params['status'] === 'Disabled') {
+            this.StatusFilter = params['status'];
+            this.FilterValues = { status: params['status'] };
+        }
         this.registerAgentTools();
         this.publishAgentContext();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(UserRoutinesResourceComponent.PREFS_SETTING);
+        super.ngOnDestroy();
     }
 
     override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -92,6 +119,11 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         const routineId = params['routine'] || null;
         if (routineId !== this.SelectedRoutineID) {
             this.SelectedRoutineID = routineId;
+        }
+        const status = params['status'];
+        if (status === 'all' || status === 'Active' || status === 'Paused' || status === 'Disabled') {
+            this.StatusFilter = status;
+            this.FilterValues = { status };
         }
     }
 
@@ -115,6 +147,27 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         this.publishAgentContext();
     }
 
+    /**
+     * Opens the routine's conversation, where every run's reply lives. It is application-scoped,
+     * so the chat sidebar never lists it: the only way in is a deep link into the Chat app's
+     * Conversations item with the conversation ID.
+     */
+    public OnConversationOpened(args: ConversationOpenedEventArgs): void {
+        const chatApp = this.appManager.GetAppByName('Chat');
+        if (!chatApp) {
+            MJNotificationService.Instance.CreateSimpleNotification('The Chat app is not installed, so this conversation cannot be opened here', 'error', 4000);
+            return;
+        }
+        // Query params as well as configuration: an already-open Chat tab is reused and reacts only
+        // to a query-param change (its configuration is read once, at init).
+        void this.navigationService.OpenNavItemByName(
+            'Conversations',
+            { conversationId: args.ConversationID },
+            chatApp.ID,
+            { queryParams: { conversationId: args.ConversationID } },
+        );
+    }
+
     /** Opens the linked execution record (Agent Run / Prompt Run / Action Log) in a tab. */
     public OnHistoryRecordOpened(args: HistoryRecordOpenedEventArgs): void {
         this.navigationService.OpenEntityRecord(args.EntityName, CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(args.EntityName), args.RecordID));
@@ -129,6 +182,8 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         this.FilterValues = values;
         const status = values['status'];
         this.StatusFilter = (status === 'Active' || status === 'Paused' || status === 'Disabled') ? status : 'all';
+        WriteUserJsonSettingDebounced(UserRoutinesResourceComponent.PREFS_SETTING, { StatusFilter: this.StatusFilter });
+        this.UpdateQueryParams({ status: this.StatusFilter === 'all' ? null : this.StatusFilter });
         this.publishAgentContext();
     }
 

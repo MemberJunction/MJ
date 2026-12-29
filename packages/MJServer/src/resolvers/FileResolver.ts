@@ -1,4 +1,4 @@
-import { EntityPermissionType, FieldValueCollection, EntitySaveOptions, IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { AssertClientInputWritableForUser, EntityPermissionType, FieldValueCollection, EntitySaveOptions, IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 import { MJFileEntity, MJFileStorageProviderEntity, MJFileStorageAccountEntity } from '@memberjunction/core-entities';
 import {
@@ -19,6 +19,8 @@ import {
   Resolver,
   Root,
 } from '@memberjunction/server';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
 import {
   createDownloadUrl,
   createUploadUrl,
@@ -47,7 +49,8 @@ import {
 import { CreateMJFileInput, MJFileResolver as FileResolverBase, MJFile_, UpdateMJFileInput } from '../generated/generated.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { GetReadOnlyProvider } from '../util.js';
-import { MediaAccessKeyManager } from '../rest/MediaAccessKeys.js';
+import { ProjectEntityObjectForCaller, ProjectableEntityObject } from '../generic/fieldSecurityTransport.js';
+import { ExtractMediaAccessSessionContext, MediaAccessKeyManager } from '../rest/MediaAccessKeys.js';
 import { UploadTokenManager } from '../rest/UploadTokenManager.js';
 import { DeriveSidecarPath, ParsePeaksSidecar } from './peaksSidecar.js';
 import { ApiRoute } from '../apiRoot.js';
@@ -474,8 +477,11 @@ export class FileResolver extends FileResolverBase {
       // the account the row's provider resolves to and every row tracking the object (throws — caught below).
       const resolved = await this.assertFileObjectAccess(fileEntity, 'Read', contextUser, provider);
 
-      // Access authorized — mint the capability token.
-      const { Token, ExpiresAt } = MediaAccessKeyManager.Instance.Sign(fileId, contextUser.ID);
+      // Access authorized — mint the capability token, preserving any per-session principal context
+      // (synthesized anonymous guest roles, MagicLinkScope, widget/tenant/API-key scope) so
+      // GET /media/:fileId reconstructs the identical principal on initial and 60s re-checks.
+      const sessionContext = ExtractMediaAccessSessionContext(contextUser);
+      const { Token, ExpiresAt } = MediaAccessKeyManager.Instance.Sign(fileId, contextUser.ID, undefined, sessionContext);
       const fileNameSuffix = fileEntity.Name ? `/${encodeURIComponent(fileEntity.Name)}` : '';
       const url = ApiRoute(`/media/${encodeURIComponent(fileId)}${fileNameSuffix}?token=${encodeURIComponent(Token)}`, { absolute: true });
 
@@ -666,6 +672,8 @@ export class FileResolver extends FileResolverBase {
     const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', user);
     const providerEntity = await provider.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', user);
     fileEntity.CheckPermissions(EntityPermissionType.Create, true);
+    // Field-level security: refuse a key the caller may not read, or that names no field, before anything else
+    AssertClientInputWritableForUser(fileEntity.EntityInfo, { ...input }, user);
 
     // The upload URL signs an overwrite of `Name` (and the row will point at `ProviderKey`): Write on the account the
     // provider resolves to, and the tracked-file rule on both keys, as for every other route that writes an object.
@@ -693,7 +701,7 @@ export class FileResolver extends FileResolverBase {
     if (!saved) {
       console.error('[CreateFile] File save failed:', fileEntity.LatestResult?.CompleteMessage);
     }
-    const File = mapper.MapFields({ ...fileEntity.GetAll() });
+    const File = this.fileResponse(fileEntity, user, provider);
 
     return { File, UploadUrl, NameExists };
   }
@@ -760,8 +768,7 @@ export class FileResolver extends FileResolverBase {
       });
 
       const loaded = await fileEntity.Load(uploadResult.FileID);
-      const mapper = new FieldMapper();
-      const File = loaded ? (mapper.MapFields({ ...fileEntity.GetAll() }) as unknown as MJFile_) : undefined;
+      const File = loaded ? (this.fileResponse(fileEntity, user, provider) as unknown as MJFile_) : undefined;
 
       return {
         Success: true,
@@ -776,6 +783,14 @@ export class FileResolver extends FileResolverBase {
         ErrorMessage: message,
       };
     }
+  }
+
+  /**
+   * The file record for a response: its field values as the caller may read them, in GraphQL field
+   * names. The record was just saved or reloaded, and a save re-reads the whole row.
+   */
+  private fileResponse(fileEntity: ProjectableEntityObject, user: UserInfo, provider: IMetadataProvider): Record<string, unknown> {
+    return new FieldMapper().MapFields({ ...ProjectEntityObjectForCaller(fileEntity, user, provider) });
   }
 
   /**
@@ -968,8 +983,10 @@ export class FileResolver extends FileResolverBase {
     };
   }
 
+  @RefuseImpersonationSessions()
   @Query(() => String)
   async CreatePreAuthDownloadUrl(@Arg('input', () => CreatePreAuthDownloadUrlInput) input: CreatePreAuthDownloadUrlInput, @Ctx() context: AppContext) {
+    AssertNotImpersonationSession(context.userPayload, 'CreatePreAuthDownloadUrl');
     const md = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
     const user = this.GetUserFromPayload(context.userPayload);
 

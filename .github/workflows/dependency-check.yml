@@ -9,6 +9,13 @@ on:
     # would wait forever. The `changes` job applies the same filter; a job skipped by its `if`
     # reports as passing.
 
+# Cancel superseded runs for the same ref. Without this a second push to a PR leaves the
+# first run burning a runner for a commit nobody will merge; 108 such runner-minutes were
+# measured across this repo in a single 23-hour window (2026-10-27).
+concurrency:
+  group: dependency-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   changes:
     name: Detect dependency-relevant changes
@@ -20,10 +27,11 @@ jobs:
       relevant: ${{ steps.filter.outputs.relevant }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: .github
           persist-credentials: false
       - name: Check changed paths
         id: filter
@@ -31,10 +39,10 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
           git fetch --no-tags origin "$PR_BASE_REF"
-          CHANGED="$(git diff --name-only "origin/$PR_BASE_REF...HEAD")"
-          # The old paths filter: packages/**/*.ts, packages/**/*.tsx, packages/**/package.json,
-          # package.json, pnpm-lock.yaml.
-          if echo "$CHANGED" | grep -qE '^packages/(.*/)?[^/]*\.tsx?$|^packages/(.*/)?package\.json$|^(package\.json|pnpm-lock\.yaml)$'; then
+          CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
+          # Source files that can import a package, the files that declare packages, and the files
+          # that define this check. Knip reads source files outside packages/ too.
+          if echo "$CHANGED" | grep -qE '\.[cm]?[jt]sx?$|(^|/)package\.json$|^(pnpm-lock\.yaml|pnpm-workspace\.yaml|knip\.json|\.github/workflows/dependency-check\.yml)$'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -55,24 +63,17 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - uses: ./.github/actions/mj-setup
         with:
-          fetch-depth: 0
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          create-explorer-env: 'false'
 
       - name: Run Knip dependency check
         id: knip
+        env:
+          # Knip keeps the syntax trees of all packages in memory: about 8 GB of the runner's 16 GB.
+          NODE_OPTIONS: --max-old-space-size=12288
         run: |
           echo "Running Knip to check for missing dependencies..."
           # Capture stdout and stderr separately so a knip crash doesn't masquerade
@@ -81,14 +82,15 @@ jobs:
           NO_COLOR=1 npx knip --include unlisted --reporter compact > knip-report.txt 2> knip-stderr.txt
           KNIP_EXIT=$?
           set -e
+          echo "exit_code=$KNIP_EXIT" >> $GITHUB_OUTPUT
 
           # Display the raw report
           cat knip-report.txt
 
-          # Detect knip infrastructure failures (exit code 2 = crash, not "issues found")
-          if [ $KNIP_EXIT -eq 2 ]; then
+          # 0 = no issues, 1 = issues found. Any other code means that knip did not finish.
+          if [ $KNIP_EXIT -ne 0 ] && [ $KNIP_EXIT -ne 1 ]; then
             echo ""
-            echo "::error::Knip crashed during analysis (exit code 2). Stderr:"
+            echo "::error::Knip crashed during analysis (exit code $KNIP_EXIT; 134 and 137 usually mean out of memory). Stderr:"
             cat knip-stderr.txt
             echo "knip_crashed=true" >> $GITHUB_OUTPUT
           else
@@ -117,7 +119,15 @@ jobs:
       - name: Check for actual issues
         id: check_issues
         if: steps.knip.outputs.knip_crashed != 'true'
+        env:
+          KNIP_EXIT: ${{ steps.knip.outputs.exit_code }}
         run: |
+          # Knip also exits with 1 when it stops on an unexpected error, and then it reports no issue.
+          if [ "$KNIP_EXIT" = "1" ] && grep -q "No missing dependencies detected" formatted-report.md; then
+            echo "::error::Knip exited with 1 (issues found), but the formatted report has none. Knip stopped on an error, or it reported an issue that format-knip-report.mjs cannot read. See the output of the Knip step."
+            exit 1
+          fi
+
           # Check the formatted report to see if there are actual missing dependencies
           # after filtering out false positives
           if grep -q "Found \*\*[1-9][0-9]* missing dependencies\*\*" formatted-report.md; then
@@ -137,6 +147,7 @@ jobs:
 
       - name: Comment PR with results
         if: steps.knip.outputs.knip_crashed != 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -144,39 +155,47 @@ jobs:
             const fs = require('fs');
             const body = fs.readFileSync('formatted-report.md', 'utf8');
 
-            // Find existing comment
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-
-            const botComment = comments.find(comment =>
-              comment.user.type === 'Bot' &&
-              comment.body.includes('<!-- dependency-check-report -->')
-            );
-
-            if (botComment) {
-              // Update existing comment
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: botComment.id,
-                body: body
-              });
-            } else {
-              // Create new comment
-              await github.rest.issues.createComment({
+            try {
+              // Find existing comment
+              const { data: comments } = await github.rest.issues.listComments({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body: body
               });
+
+              const botComment = comments.find(comment =>
+                comment.user.type === 'Bot' &&
+                comment.body.includes('<!-- dependency-check-report -->')
+              );
+
+              if (botComment) {
+                // Update existing comment
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: botComment.id,
+                  body: body
+                });
+              } else {
+                // Create new comment
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  body: body
+                });
+              }
+            } catch (error) {
+              if (error.status === 403) {
+                core.info('Skipping PR comment: GITHUB_TOKEN is read-only on pull requests from forks.');
+              } else {
+                throw error;
+              }
             }
 
       - name: Upload Knip report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: knip-report
           path: |

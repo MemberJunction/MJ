@@ -93,6 +93,11 @@ export abstract class BaseDetachedMediaBridge extends BaseRealtimeBridge {
      * Fires call-ended handlers when the call terminates.
      */
     protected emitCallEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady
+                ? 'Detached media bridge disconnected: call ended'
+                : 'Detached media bridge call ended before becoming ready',
+        );
         for (const handler of this.callEndedHandlers) {
             handler();
         }

@@ -21,7 +21,7 @@ import type { NavigationRequest } from '@memberjunction/ng-conversations';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { combineLatest, Subscription } from 'rxjs';
-import { skip } from 'rxjs/operators';
+import { skip, takeUntil } from 'rxjs/operators';
 import {
     buildCuratedFormSchema,
     buildDefaultFormScaffold,
@@ -553,6 +553,7 @@ export class FormBuilderResourceComponent
                 LogError(`FormBuilderResource: InteractiveFormsEngine.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             }
             await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
             // Subscribe to the engine's reactive caches so any mutation
             // (local save, agent save → remote-invalidate, delete) refreshes
             // both the forms list and the version rail without an explicit
@@ -562,7 +563,7 @@ export class FormBuilderResourceComponent
             this.engineSubscription = combineLatest([
                 InteractiveFormsEngine.Instance.Forms$,
                 InteractiveFormsEngine.Instance.Overrides$,
-            ]).pipe(skip(1)).subscribe(() => {
+            ]).pipe(skip(1), takeUntil(this.destroy$)).subscribe(() => {
                 void this.loadExistingForms();
                 if (this.SelectedFormName) void this.LoadVersionsForActiveForm();
             });
@@ -577,6 +578,7 @@ export class FormBuilderResourceComponent
             // cockpit-specific state lands inside AdditionalContext via
             // `SetAgentContext()` below.
             this.appContextSubscription = this.navigationService.AppContextSnapshot$
+                .pipe(takeUntil(this.destroy$))
                 .subscribe(snapshot => {
                     this.ChatAppContext = snapshot;
                     this.cdr.markForCheck();
@@ -591,6 +593,7 @@ export class FormBuilderResourceComponent
             // requiring a manual refresh. Scoped tightly to the active
             // form's lineage to avoid cross-cockpit churn.
             this.entityEventSubscription = MJGlobal.Instance.GetEventListener(false)
+                .pipe(takeUntil(this.destroy$))
                 .subscribe(mjEvent => this.handleEntityEvent(mjEvent));
         } catch (err) {
             LogError(`FormBuilderResource.ngAfterViewInit: ${err instanceof Error ? err.message : String(err)}`);
@@ -599,6 +602,24 @@ export class FormBuilderResourceComponent
             this.cdr.markForCheck();
             this.NotifyLoadComplete();
             this.registerAgentContext();
+        }
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const mode = params['mode'];
+        if (mode === 'preview' || mode === 'code' || mode === 'layout') {
+            this.CenterPaneMode = mode;
+        }
+        const formId = params['formId']?.trim();
+        if (formId && !UUIDsEqual(this.SelectedFormID ?? '', formId)) {
+            const match = this.ExistingForms.find(f => UUIDsEqual(f.ID, formId));
+            if (match) {
+                void this.OnFormPicked(match);
+            }
         }
     }
 
@@ -771,6 +792,7 @@ export class FormBuilderResourceComponent
         let summary = this.ExistingForms.find(f => UUIDsEqual(f.ID, formID));
         if (!summary) {
             await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
             summary = this.ExistingForms.find(f => UUIDsEqual(f.ID, formID));
         }
         if (summary) {
@@ -1242,6 +1264,7 @@ export class FormBuilderResourceComponent
     public SetCenterPaneMode(mode: 'preview' | 'code' | 'layout'): void {
         this.CenterPaneMode = mode;
         this.savePrefs();
+        this.UpdateQueryParams({ mode });
         this.cdr.markForCheck();
         if (mode === 'preview' && this.TargetEntityName && !this.PreviewRecord) {
             // Lazy-load on first switch — avoids the RunView on every form
@@ -1305,6 +1328,7 @@ export class FormBuilderResourceComponent
             const result = await rv.RunView<BaseEntity>({
                 EntityName: this.TargetEntityName,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 OrderBy: orderBy,
                 ResultType: 'entity_object',
             }, user);
@@ -1582,10 +1606,30 @@ export class FormBuilderResourceComponent
      * (the cockpit is form-authoring focused, not the right surface to
      * render arbitrary artifacts inline).
      */
-    public OnChatArtifactLinkClicked(event: { type: 'conversation' | 'collection'; id: string }): void {
-        const navItemName = event.type === 'conversation' ? 'Conversations' : 'Collections';
-        const paramKey = event.type === 'conversation' ? 'conversationId' : 'collectionId';
-        void this.navigationService.OpenNavItemByName(navItemName, { [paramKey]: event.id });
+    public async OnChatArtifactLinkClicked(event: { type: 'conversation' | 'collection'; id: string }): Promise<void> {
+        if (event.type === 'conversation') {
+            await this.navigationService.OpenNavItemByName(
+                'Conversations',
+                { conversationId: event.id },
+                undefined,
+                { queryParams: { conversationId: event.id } }
+            );
+            return;
+        }
+        const opened = await this.navigationService.OpenNavItemByName(
+            'Library',
+            { collectionId: event.id },
+            undefined,
+            { queryParams: { collectionId: event.id } }
+        );
+        if (!opened) {
+            await this.navigationService.OpenNavItemByName(
+                'Collections',
+                { collectionId: event.id },
+                undefined,
+                { queryParams: { collectionId: event.id } }
+            );
+        }
     }
 
     /** Chat-area emitted `conversationRenamed` — purely informational for the cockpit (no convo list to animate). */
@@ -2012,6 +2056,7 @@ export class FormBuilderResourceComponent
                     ExtraFilter: `UserID='${this.CurrentUser.ID}' AND ComponentID='${version.ID}' AND Status='Pending'`,
                     Fields: ['ID'],
                     MaxRows: 1,
+                    SkipTotalRowCount: true,
                     ResultType: 'simple',
                 }, this.CurrentUser);
                 const overrideID = pending.Results?.[0]?.ID;
@@ -2028,6 +2073,7 @@ export class FormBuilderResourceComponent
                     ExtraFilter: `UserID='${this.CurrentUser.ID}' AND ComponentID IN (${this.Versions.map(v => `'${v.ID}'`).join(',')}) AND Status='Active'`,
                     Fields: ['ID'],
                     MaxRows: 1,
+                    SkipTotalRowCount: true,
                     ResultType: 'simple',
                 }, this.CurrentUser);
                 const overrideID = active.Results?.[0]?.ID;
@@ -2170,6 +2216,7 @@ export class FormBuilderResourceComponent
                 ?? this.inferTargetEntityFromCode(code);
             this.SelectedFormID = form.ID;
             this.SelectedFormName = form.Name;
+            this.UpdateQueryParams({ formId: form.ID, mode: this.CenterPaneMode });
             this.IsNewForm = false;
             this.EditableCode = code;
             // Retrospective fix #5: keep the full loaded spec around so
@@ -2323,6 +2370,7 @@ export class FormBuilderResourceComponent
             ExtraFilter: `ComponentID='${componentID}'`,
             OrderBy: '__mj_CreatedAt DESC',
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         }, this.CurrentUser ?? undefined);
@@ -2736,6 +2784,7 @@ export class FormBuilderResourceComponent
             // on whatever was last loaded (or null for a brand-new form).
             this.SavedSpec = specToSave;
             await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
             this.notifications.CreateSimpleNotification(
                 `Saved ${componentEntity.Name}.`, 'success', 3000);
 
@@ -2827,6 +2876,7 @@ export class FormBuilderResourceComponent
                 this.notifications.CreateSimpleNotification(
                     `Form ${formName} not found — may have already been deleted.`, 'warning', 4000);
                 await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
                 await this.OnNewForm();
                 return;
             }
@@ -2841,6 +2891,7 @@ export class FormBuilderResourceComponent
                 `Deleted ${formName}${overrideIDs.length ? ` and ${overrideIDs.length} override(s)` : ''}.`,
                 'success', 3000);
             await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
             // Reset the canvas to an empty state.
             this.SelectedFormID = null;
             this.SelectedFormName = '';
@@ -2876,6 +2927,7 @@ export class FormBuilderResourceComponent
                 // Refresh the rail + the active-override fields so the cockpit
                 // chrome (status pill, etc.) reflects the new values.
                 await this.loadExistingForms();
+            this.applyQueryParams(this.GetQueryParams());
                 if (this.SelectedFormID) {
                     void this.LoadVersionsForActiveForm();
                     void this.refreshActiveOverrideMetadata(this.SelectedFormID);
@@ -3023,6 +3075,7 @@ export class FormBuilderResourceComponent
                 EntityName: 'MJ: Entity Form Overrides',
                 ExtraFilter: `ComponentID='${componentID}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'entity_object',
             }, user);
             if (result.Success && result.Results?.[0]) {

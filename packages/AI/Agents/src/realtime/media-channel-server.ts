@@ -18,7 +18,7 @@
 
 import { BaseRealtimeChannelServer } from '@memberjunction/ai';
 import { RegisterClass } from '@memberjunction/global';
-import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogWarning, UserInfo } from '@memberjunction/core';
 import { IRealtimeChannelServerDataAware } from './realtime-channel-server-data-context';
 import { BuildAgentMediaContextNote } from './agent-media-library';
 
@@ -73,7 +73,16 @@ export class MediaChannelServer extends BaseRealtimeChannelServer implements IRe
             overrideCollectionID,
         );
         if (note) {
-            this.Context?.SendContextNote?.(note);
+            if (this.Context?.SendContextNote) {
+                this.Context.SendContextNote(note, { StateKey: 'agent-media-kit' });
+            } else {
+                const sessionID = this.Context?.AgentSessionID ?? 'unknown';
+                LogWarning(
+                    `[MediaChannelServer] Built [media-library] context note for session ${sessionID} (agent ${agentID}), ` +
+                        'but no SendContextNote sink is wired on the server channel context — the note was not delivered.',
+                    'Realtime',
+                );
+            }
         }
     }
 

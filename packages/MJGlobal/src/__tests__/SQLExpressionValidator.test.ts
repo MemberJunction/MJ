@@ -328,6 +328,35 @@ describe('SQLExpressionValidator', () => {
       expect(r.valid).toBe(true);
     });
 
+    it('should allow EXISTS/ANY/ALL/SOME subqueries when allowSubqueries is true', () => {
+      const rExists = validator.validate(
+        "EXISTS (SELECT 1 FROM [__mj_BizAppsTasks].[MeetingParticipant] mp WHERE mp.[MeetingID] = [ID] AND mp.[UserID] = '{{UserID}}')",
+        { context: 'where_clause', allowSubqueries: true }
+      );
+      expect(rExists.valid).toBe(true);
+
+      const rAny = validator.validate(
+        "Amount > ANY (SELECT Threshold FROM Limits)",
+        { context: 'where_clause', allowSubqueries: true }
+      );
+      expect(rAny.valid).toBe(true);
+
+      // Mutation keywords must remain blocked even when allowSubqueries is true
+      const rDrop = validator.validate(
+        "EXISTS (SELECT 1 FROM Users); DROP TABLE Users",
+        { context: 'where_clause', allowSubqueries: true }
+      );
+      expect(rDrop.valid).toBe(false);
+    });
+
+    it('should reject EXISTS when allowSubqueries is false', () => {
+      const r = validator.validate(
+        "EXISTS (SELECT 1 FROM Users)",
+        { context: 'where_clause', allowSubqueries: false }
+      );
+      expect(r.valid).toBe(false);
+    });
+
     it('should reject comments', () => {
       const r = validator.validate("Status = 'Active' -- comment", { context: 'where_clause' });
       expect(r.valid).toBe(false);

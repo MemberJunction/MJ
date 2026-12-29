@@ -91,6 +91,12 @@ export interface ResolveFormChromeResult {
     Spec: FormChromeSpec;
     RelatedRoles: RelatedFormRoleResolution;
     PolicyUsed: boolean;
+    /**
+     * Section keys an inclusion of `None` removed from the form: a relationship ruled `None`
+     * (L1 config or an L3 `MJ: Form Chrome Rules` row) and a contribution ruled `None`. These
+     * sections are not shown anywhere, so their content must not mount or load data.
+     */
+    SuppressedSectionKeys: string[];
 }
 
 /**
@@ -150,8 +156,8 @@ export function ResolveFormChrome(input: ResolveFormChromeInput): ResolveFormChr
     );
     const hidden = new Set(input.HiddenSectionKeys ?? []);
     for (const key of displayInFormFalseSectionKeys(input.Entity)) hidden.add(key);
-    for (const key of noneInclusionSectionKeys(input.Entity, assignments)) hidden.add(key);
-    for (const key of contributionGroups.hiddenKeys) hidden.add(key);
+    const suppressed = [...new Set([...noneInclusionSectionKeys(input.Entity, assignments), ...contributionGroups.hiddenKeys])];
+    for (const key of suppressed) hidden.add(key);
     const visiblePanels = input.Panels.filter((p) => !hidden.has(p.SectionKey));
     const defaultSpec = BuildDefaultChromeSpec(
         visiblePanels,
@@ -188,12 +194,12 @@ export function ResolveFormChrome(input: ResolveFormChromeInput): ResolveFormChr
         ApplyUserChromeMembership(spec, input.Membership, visiblePanels);
         ApplyEmptySectionBehavior(spec, input.EmptySectionBehavior, visiblePanels);
         ApplyFormChromeRuleTitles(spec, input.Entity, input.ChromeRules ?? []);
-        return { Spec: spec, RelatedRoles: resolution, PolicyUsed: true };
+        return { Spec: spec, RelatedRoles: resolution, PolicyUsed: true, SuppressedSectionKeys: suppressed };
     }
 
     ApplyEmptySectionBehavior(defaultSpec, input.EmptySectionBehavior, visiblePanels);
     ApplyFormChromeRuleTitles(defaultSpec, input.Entity, input.ChromeRules ?? []);
-    return { Spec: defaultSpec, RelatedRoles: resolution, PolicyUsed: false };
+    return { Spec: defaultSpec, RelatedRoles: resolution, PolicyUsed: false, SuppressedSectionKeys: suppressed };
 }
 
 /**
@@ -223,6 +229,57 @@ export function ApplyEmptySectionBehavior(
     spec.Groups = spec.Groups.filter((g) => g.IsMore || g.SectionKeys.length > 0);
     spec.MoreSectionKeys = spec.MoreSectionKeys.filter((key) => !hide.has(key));
     return RebuildChromeSpecMembership(spec, [...more], panels);
+}
+
+/** Key of the rail group that gathers related sections with no rows (populated-first ordering). */
+export const NO_RECORDS_GROUP_KEY = '__mj_form_no_records';
+
+/**
+ * The first-class related-entity groups that have no rows, for populated-first ordering.
+ *
+ * A group counts only when every one of its sections is a related-entity section and every one
+ * has a known count of 0; a section with no known count is treated as populated, so a count that
+ * never arrives (counting turned off) cannot gather a section with rows. Lead groups, Details,
+ * More and the groups in `keep` (the one the user is on) are never gathered.
+ */
+export function EmptyRelatedGroupKeys(
+    spec: FormChromeSpec,
+    rowCountOf: (sectionKey: string) => number | undefined,
+    keep: ReadonlySet<string> = new Set(),
+): string[] {
+    return spec.Groups
+        .filter((g) => !g.IsMore && !g.IsLead && g.Key !== DETAILS_SECTION_KEY && g.Key !== NO_RECORDS_GROUP_KEY && !keep.has(g.Key))
+        .filter((g) => g.SectionKeys.length > 0 && g.SectionKeys.every((key) => spec.RelatedRoles.has(key)))
+        .filter((g) => g.SectionKeys.every((key) => rowCountOf(key) === 0))
+        .map((g) => g.Key);
+}
+
+/**
+ * Populated-first related sections: the groups named in `emptyGroupKeys` leave their places and
+ * are gathered into one "No records" group after every other first-class group (before More).
+ * Every other group keeps its relative order, so the populated related groups now come before
+ * the empty ones. The gathered group still shows each section, so a first record can be added
+ * from its grid. A spec with none of those groups is returned unchanged.
+ */
+export function GatherEmptyRelatedGroups(
+    spec: FormChromeSpec,
+    emptyGroupKeys: ReadonlySet<string>,
+    title = 'No records',
+): FormChromeSpec {
+    const gathered = spec.Groups.filter((g) => !g.IsMore && emptyGroupKeys.has(g.Key));
+    if (gathered.length === 0) return spec;
+    const kept = spec.Groups.filter((g) => g.IsMore || !emptyGroupKeys.has(g.Key));
+    const noRecords: FormChromeGroup = {
+        Key: NO_RECORDS_GROUP_KEY,
+        Title: title,
+        Icon: 'fa-regular fa-folder-open',
+        SectionKeys: gathered.flatMap((g) => g.SectionKeys),
+        IsMore: false,
+    };
+    const firstMore = kept.findIndex((g) => g.IsMore);
+    const at = firstMore < 0 ? kept.length : firstMore;
+    spec.Groups = [...kept.slice(0, at), noRecords, ...kept.slice(at)];
+    return spec;
 }
 
 /**
@@ -412,7 +469,8 @@ export function BuildDefaultChromeSpec(
     groups.push(...MergeChromeGroupsByTitle(relatedGroups));
     appendMoreGroup(groups, moreKeys);
 
-    const layout = ResolveFormLayout(formConfig, groups.length);
+    const nonMoreGroupCount = groups.filter((g) => !g.IsMore).length;
+    const layout = ResolveFormLayout(formConfig, nonMoreGroupCount);
     return {
         Layout: layout,
         Groups: groups,
@@ -963,7 +1021,66 @@ function addMissingRelatedGroups(
 
     appendMoreGroup(spec.Groups, spec.MoreSectionKeys);
 
-    spec.Layout = ResolveFormLayout(entity.ConfigurationObject?.UI?.Form ?? null, spec.Groups.length);
+    const nonMoreGroupCount = spec.Groups.filter((g) => !g.IsMore).length;
+    spec.Layout = ResolveFormLayout(entity.ConfigurationObject?.UI?.Form ?? null, nonMoreGroupCount);
+}
+
+/** Input for {@link ResolveInitialChromeActiveGroupKey}. */
+export interface ResolveInitialChromeActiveGroupInput {
+    Groups: readonly FormChromeGroup[];
+    MoreSectionKeys: readonly string[];
+    IsSaved: boolean | null | undefined;
+    PersistedActiveGroupKey?: string | null;
+    UnsavedLeadGroupKey?: string | null;
+    CurrentActiveGroupKey?: string | null;
+    UserSelectedActiveGroup?: boolean;
+}
+
+/**
+ * Resolves the initial active left-nav rail group key.
+ *
+ * - User's explicit tab click in the current session stays selected when still valid.
+ * - Saved records (`IsSaved === true`) honor a valid persisted `activeGroup` first, otherwise open
+ *   on the Lead group (`IsLead === true`) when present, falling back to the first non-More group.
+ * - Unsaved new records (`!IsSaved`) honor an explicit `UnsavedLeadGroupKey` first, otherwise focus
+ *   `DETAILS_SECTION_KEY` when the first group is Lead (`IsLead === true`) and Details exists,
+ *   falling back to the current or first non-More group.
+ */
+export function ResolveInitialChromeActiveGroupKey(
+    input: ResolveInitialChromeActiveGroupInput,
+): string | null {
+    const firstClass = input.Groups.filter((g) => !g.IsMore);
+    const isValid = (key: string | null | undefined): key is string =>
+        !!key && (firstClass.some((g) => g.Key === key) || input.MoreSectionKeys.includes(key));
+
+    if (input.UserSelectedActiveGroup && isValid(input.CurrentActiveGroupKey)) {
+        return input.CurrentActiveGroupKey;
+    }
+
+    if (input.IsSaved === true) {
+        if (isValid(input.PersistedActiveGroupKey)) {
+            return input.PersistedActiveGroupKey;
+        }
+        const leadGroup = firstClass.find((g) => g.IsLead === true);
+        if (leadGroup) {
+            return leadGroup.Key;
+        }
+        if (isValid(input.CurrentActiveGroupKey)) {
+            return input.CurrentActiveGroupKey;
+        }
+        return firstClass[0]?.Key ?? input.MoreSectionKeys[0] ?? null;
+    }
+
+    if (isValid(input.UnsavedLeadGroupKey)) {
+        return input.UnsavedLeadGroupKey;
+    }
+    if (firstClass[0]?.IsLead === true && firstClass.some((g) => g.Key === DETAILS_SECTION_KEY)) {
+        return DETAILS_SECTION_KEY;
+    }
+    if (isValid(input.CurrentActiveGroupKey)) {
+        return input.CurrentActiveGroupKey;
+    }
+    return firstClass[0]?.Key ?? input.MoreSectionKeys[0] ?? null;
 }
 
 function countFirstClass(spec: FormChromeSpec): number {

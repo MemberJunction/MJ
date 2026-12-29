@@ -7,6 +7,7 @@
 import { MJGlobal } from '@memberjunction/global';
 import { LogError } from '@memberjunction/core';
 import { TextChunker } from '@memberjunction/ai-vectors';
+import { PAGE_BREAK_CHAR, SplitSegmentsAtPageBreaks } from './PageBreaks';
 import {
     ContentModality,
     ContentSegment,
@@ -93,7 +94,8 @@ export abstract class BaseSegmenter {
             if (!raw || raw.length === 0) {
                 return { Success: true, Segments: [], SegmenterKey: this.Key, Warnings: warnings };
             }
-            const segments = this.normalize(raw, this.resolveOptions(params.Options), warnings);
+            const placed = this.placeOnPages(raw, params);
+            const segments = this.normalize(placed, this.resolveOptions(params.Options), warnings);
             return { Success: true, Segments: segments, SegmenterKey: this.Key, Warnings: warnings };
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
@@ -122,6 +124,18 @@ export abstract class BaseSegmenter {
     // ─────────────────────────────────────────────
     // Normalization pipeline
     // ─────────────────────────────────────────────
+
+    /**
+     * When the text carries page breaks (`\f`), split every segment at them so no segment crosses a
+     * page, and number each piece's page. Applies to every segmenter, so a structure-aware split keeps
+     * exact page numbers too. See {@link SplitSegmentsAtPageBreaks}.
+     */
+    private placeOnPages(raw: RawSegment[], params: SegmentationParams): RawSegment[] {
+        if (!params.Text || !params.Text.includes(PAGE_BREAK_CHAR)) {
+            return raw;
+        }
+        return SplitSegmentsAtPageBreaks(raw, params.Text, params.FirstPageNumber ?? 1);
+    }
 
     /** Apply the full normalization pipeline to raw segments. */
     private normalize(raw: RawSegment[], options: Required<SegmentationOptions>, warnings: string[]): ContentSegment[] {
@@ -162,6 +176,9 @@ export abstract class BaseSegmenter {
         }
         if (a.ParentIndex !== b.ParentIndex) {
             return false;
+        }
+        if (a.PageNumber !== undefined && b.PageNumber !== undefined && a.PageNumber !== b.PageNumber) {
+            return false; // Merging across a page break would make the merged segment's page number wrong.
         }
         return this.tokensOf(a) + this.tokensOf(b) <= options.MaxSegmentTokens;
     }

@@ -32,21 +32,29 @@ import {
     WaitForLoadState,
     GetAccessibilitySnapshot,
     QueryElement,
+    EvaluateInPage,
 } from './page-perception.js';
 import { RetryPastDismissableOverlay } from './overlay-dismiss.js';
 import {
     ExtractInteractiveElements,
+    ExtractElementAtPoint,
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
+    SelectOptionOfInteractiveElement,
+    HoverInteractiveElement,
+    HoverLocator,
 } from './element-extraction.js';
-// ambiguous-selector narrowing, shared with PlaywrightBrowserAdapter.
-import { ResolveActionLocator } from './selector-resolution.js';
+import { NetworkActivity } from './network-activity.js';
+import { PlaywrightSelector, ResolveActionLocator } from './selector-resolution.js';
+import { ClickCenter, ReadHitSelector, ResolveClickPosition } from './click-point.js';
 // warm-seed in-page storage helpers, shared with PlaywrightBrowserAdapter.
 import { StorageSnapshot, CaptureStorageInPage, RestoreStorageInPage } from './page-storage.js';
 
 export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
     private sharedContext: BrowserContext;
     private page: Page | null = null;
+    private activity?: NetworkActivity;
+
     private config: BrowserConfig = new BrowserConfig();
 
     private domainHeaders: Map<string, Record<string, string>> = new Map();
@@ -86,6 +94,7 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         this.page = await this.sharedContext.newPage();
         this.page.setDefaultNavigationTimeout(config.NavigationTimeoutMs);
         this.page.setDefaultTimeout(config.ActionTimeoutMs);
+        this.activity = new NetworkActivity(this.page);
         this.attachPageDiagnostics(this.page);
     }
 
@@ -94,6 +103,7 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         if (this.page) {
             await this.page.close().catch(() => {});
             this.page = null;
+            this.activity = undefined;
         }
 
         this.domainHeaders.clear();
@@ -212,7 +222,7 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
 
     public override async Navigate(url: string): Promise<void> {
         this.requirePage();
-        await this.page!.goto(url, { waitUntil: 'load' });
+        await this.page!.goto(url, { waitUntil: 'load', timeout: this.config.NavigationTimeoutMs });
     }
 
     // ─── Screenshot ────────────────────────────────────────
@@ -251,6 +261,10 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         return GetAccessibilitySnapshot(this.page);
     }
 
+    public override async EvaluateInPage<R, A>(fn: (arg: A) => R, arg: A): Promise<R | null> {
+        return EvaluateInPage(this.page, fn, arg, this.config.ActionTimeoutMs);
+    }
+
     public override async QueryElement(selector: string): Promise<ElementInfo> {
         return QueryElement(this.page, selector, this.config.ActionTimeoutMs);
     }
@@ -261,6 +275,14 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
     public override async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
         this.lastInteractiveElements = await ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs);
         return this.lastInteractiveElements;
+    }
+
+    public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs, true);
+    }
+
+    public override async ExtractElementAtPoint(x: number, y: number): Promise<InteractiveElement | null> {
+        return ExtractElementAtPoint(this.page, x, y, this.config.ActionTimeoutMs);
     }
 
     /** Resolve an index against the last extracted list, or throw a clear error. */
@@ -280,6 +302,9 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         const startTime = performance.now();
 
         try {
+            if (action.Type === 'Click' && !action.Selector) {
+                result.HitSelector = await ReadHitSelector(this.page!, ClickCenter(action));
+            }
             await this.executeActionInternal(action);
             result.Success = true;
         } catch (error) {
@@ -303,12 +328,16 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                 if (action.Selector) {
                     const target = await ResolveActionLocator(page, action.Selector);
                     // Waiting out a backdrop is unwinnable — dismiss it and retry.
-                    await RetryPastDismissableOverlay(page, timeout => target.click({
-                        button: action.Button,
-                        clickCount: action.ClickCount,
-                        timeout,
-                        ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
-                    }), this.config.ActionTimeoutMs);
+                    await RetryPastDismissableOverlay(page, async timeout => {
+                        const position = await ResolveClickPosition(target);
+                        await target.click({
+                            button: action.Button,
+                            clickCount: action.ClickCount,
+                            timeout,
+                            ...(position ? { position } : {}),
+                            ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
+                        });
+                    }, this.config.ActionTimeoutMs);
                     break;
                 }
                 let x = action.X;
@@ -344,6 +373,15 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                     this.config.ActionTimeoutMs
                 );
                 break;
+            case 'SelectOption':
+                if (action.Selector) {
+                    const dropdown = await ResolveActionLocator(page, action.Selector);
+                    await dropdown.selectOption({ label: action.Option }, { timeout: this.config.ActionTimeoutMs });
+                } else {
+                    await SelectOptionOfInteractiveElement(page, this.resolveElementByIndex(action.Index), action.Option, this.config.ActionTimeoutMs);
+                }
+                break;
+
             case 'TypeIntoElement':
                 await TypeIntoInteractiveElement(
                     page,
@@ -353,8 +391,20 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                     this.config.ActionTimeoutMs
                 );
                 break;
+            case 'HoverElement':
+                if (action.Selector) {
+                    await HoverLocator(await ResolveActionLocator(page, action.Selector), this.config.ActionTimeoutMs);
+                } else {
+                    await HoverInteractiveElement(page, this.resolveElementByIndex(action.Index), this.config.ActionTimeoutMs);
+                }
+                break;
             case 'Type': {
                 // Selector path: focus the matched element first, then type.
+                if (action.Selector && action.ReplaceContent) {
+                    const target = await ResolveActionLocator(page, action.Selector);
+                    await target.fill(action.Text, { timeout: this.config.ActionTimeoutMs });
+                    break;
+                }
                 if (action.Selector) {
                     const target = await ResolveActionLocator(page, action.Selector);
                     await target.focus({ timeout: this.config.ActionTimeoutMs });
@@ -401,13 +451,13 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                 // Selector path: wait for the element to appear (the preferred
                 // "wait for the thing, not a duration"); bounded by the action timeout.
                 if (action.Selector) {
-                    await page.waitForSelector(action.Selector, { timeout: this.config.ActionTimeoutMs });
+                    await page.waitForSelector(PlaywrightSelector(action.Selector), { timeout: this.config.ActionTimeoutMs });
                 } else {
                     await page.waitForTimeout(action.DurationMs);
                 }
                 break;
             case 'Navigate':
-                await page.goto(action.Url, { waitUntil: 'load' });
+                await this.Navigate(action.Url);
                 break;
             case 'GoBack':
                 await page.goBack({ waitUntil: 'load' });
@@ -538,6 +588,10 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
 
     public override get CurrentUrl(): string {
         return this.page?.url() ?? '';
+    }
+
+    public override get IsNetworkQuiet(): boolean | undefined {
+        return this.activity?.IsQuiet;
     }
 
     public override get IsOpen(): boolean {

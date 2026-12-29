@@ -3,6 +3,7 @@
 import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
 import { REALTIME_CHANNEL_CONTRACT_VERSION } from '@memberjunction/ai-core-plus';
+import { ArtifactWorkspaceChannel } from '../lib/components/realtime/artifact-workspace/artifact-workspace-channel';
 import { ClientContextChannel } from '../lib/components/realtime/channels/client-context-channel';
 import { RealtimeWhiteboardChannel } from '../lib/components/realtime/whiteboard/whiteboard-channel';
 import { RealtimeMediaChannel } from '../lib/components/realtime/media/media-channel';
@@ -62,6 +63,7 @@ describe('shipped channel descriptors', () => {
     const returning = Object.entries(flags).filter(([, level]) => level !== null);
     expect(Object.fromEntries(returning)).toEqual({
       browser_GetPageText: 'state',
+      browser_Inspect: 'state',
       browser_DescribePage: 'pixels',
       browser_LocateElement: 'pixels',
       browser_AchieveGoal: 'state',
@@ -69,10 +71,57 @@ describe('shipped channel descriptors', () => {
     expect(Object.entries(flags).filter(([, level]) => level === null).length).toBeGreaterThan(5);
   });
 
-  it('no other shipped channel has a verb that returns channel data (the whiteboard and media verbs only act and report an id)', () => {
-    for (const channel of [new RealtimeWhiteboardChannel(), new RealtimeMediaChannel()]) {
+  it('the whiteboard marks only its widget verbs (they return widget contents) as returning state', () => {
+    const returning = new RealtimeWhiteboardChannel().GetDescriptor().Verbs.filter((v) => v.ReturnsChannelData);
+    expect(Object.fromEntries(returning.map((v) => [v.NativeToolName, v.ReturnsChannelData]))).toEqual({
+      Whiteboard_InspectWidget: 'state',
+      Whiteboard_OperateWidget: 'state',
+      Whiteboard_CallWidget: 'state',
+    });
+  });
+
+  it('no other shipped channel has a verb that returns channel data (the media verbs only act and report an id)', () => {
+    for (const channel of [new RealtimeMediaChannel()]) {
       expect(channel.GetDescriptor().Verbs.filter((v) => v.ReturnsChannelData)).toEqual([]);
     }
+  });
+
+  it('marks only purely read-only channel tools and verbs as read-only (#6391)', () => {
+    const browserChannel = new RemoteBrowserChannel();
+    const browserReadOnlyTools = browserChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true).map((t) => t.Name);
+    const browserReadOnlyVerbs = browserChannel
+      .GetDescriptor()
+      .Verbs.filter((v) => browserChannel.IsReadOnlyVerb(v.Name))
+      .map((v) => v.NativeToolName);
+    expect(browserReadOnlyTools).toEqual([
+      'browser_Inspect',
+      'browser_GetPageText',
+      'browser_DescribePage',
+      'browser_LocateElement',
+    ]);
+    expect(browserReadOnlyVerbs).toEqual(browserReadOnlyTools);
+    expect(browserChannel.IsReadOnlyTool('browser_AchieveGoal')).toBe(false);
+    expect(browserChannel.IsReadOnlyVerb('AchieveGoal')).toBe(false);
+
+    const boardChannel = new RealtimeWhiteboardChannel();
+    expect(boardChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true).map((t) => t.Name)).toEqual([
+      'Whiteboard_InspectWidget',
+    ]);
+    expect(
+      boardChannel
+        .GetDescriptor()
+        .Verbs.filter((v) => boardChannel.IsReadOnlyVerb(v.Name))
+        .map((v) => v.NativeToolName),
+    ).toEqual(['Whiteboard_InspectWidget']);
+    expect(boardChannel.IsReadOnlyTool('Whiteboard_AddNote')).toBe(false);
+    expect(boardChannel.IsReadOnlyTool('Whiteboard_OperateWidget')).toBe(false);
+
+    const mediaChannel = new RealtimeMediaChannel();
+    expect(mediaChannel.GetToolDefinitions().filter((t) => t.ReadsOnly === true)).toEqual([]);
+    expect(mediaChannel.GetDescriptor().Verbs.filter((v) => mediaChannel.IsReadOnlyVerb(v.Name))).toEqual([]);
+
+    const workspaceChannel = new ArtifactWorkspaceChannel();
+    expect(workspaceChannel.GetDescriptor().Verbs.filter((v) => workspaceChannel.IsReadOnlyVerb(v.Name)).map((v) => v.Name)).toEqual(['get_state']);
   });
 
   it('a subclass that adds a tool gets a verb for it automatically (the descriptor cannot lie)', () => {

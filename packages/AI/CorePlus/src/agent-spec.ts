@@ -4,9 +4,29 @@
  * the AgentSpec class which provides methods to manipulate and synchronize this spec with
  * the underlying agent metadata in the database.
  */
-import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-entities';
+import type {
+    MJAIAgentEntity, MJAIAgentActionEntity, MJAIAgentRelationshipEntity, MJAIAgentStepEntity, MJAIPromptEntity,
+} from '@memberjunction/core-entities';
+import type { SubAgentOutputMapping } from './sub-agent-output-mapping';
 
 export interface AgentSpec {
+    /** Serialized type-specific JSON, e.g. IFlowAgentTypeConfiguration for Flow agents. */
+    TypeConfiguration?: string | null;
+
+    /**
+     * Optional `MJ: AI Agent Categories` ID grounding the agent into a real category.
+     */
+    CategoryID?: string;
+
+    /** Root or intermediate template from which this personal agent derives. */
+    BaseAgentID?: string | null;
+
+    /**
+     * Agent-type prompt parameter overrides (e.g. `{ enableBindingRequests: true }` for Loop
+     * agents that surface `#8305` Universal Binding Request Cards inline in chat). Accepts
+     * either an object or its serialized JSON string; persisted as JSON text.
+     */
+    AgentTypePromptParams?: string | Record<string, unknown> | null;
     /**
      * Detailed markdown formatted requirements that explain the business goals of the agent without
      * specific technical implementation details.
@@ -70,7 +90,7 @@ export interface AgentSpec {
     /**
     * Controls whether model selection is driven by the Agent Type's system prompt or the Agent's specific prompt. Default is Agent Type for backward compatibility.
     */
-    ModelSelectionMode?: 'Agent' | 'Agent Type';
+    ModelSelectionMode?: MJAIAgentEntity['ModelSelectionMode'];
     
     /**
     * Array of paths that define which parts of the payload should be sent downstream to sub-agents. Use ["*"] to send entire payload, or specify paths like ["customer.id", "campaign.*", "analysis.sentiment"]
@@ -105,7 +125,7 @@ export interface AgentSpec {
     /**
     * Determines how to handle validation failures when FinalPayloadValidation is specified. Options: Retry (default) - retry the agent with validation feedback, Fail - fail the agent run immediately, Warn - log a warning but allow success.
     */
-    FinalPayloadValidationMode?: 'Fail' | 'Retry' | 'Warn'; 
+    FinalPayloadValidationMode?: MJAIAgentEntity['FinalPayloadValidationMode'];
 
     /** 
     * Maximum number of retry attempts allowed when FinalPayloadValidation fails with Retry mode. After reaching this limit, the validation will fail permanently.
@@ -150,7 +170,7 @@ export interface AgentSpec {
     /**
     * Determines how to handle StartingPayloadValidation failures. Fail = reject invalid input, Warn = log warning but proceed.
     */
-    StartingPayloadValidationMode: 'Fail' | 'Warn';
+    StartingPayloadValidationMode: MJAIAgentEntity['StartingPayloadValidationMode'];
 
     /**
     * Default effort level for all prompts executed by this agent (1-100, where 1=minimal effort, 100=maximum effort). Takes precedence over individual prompt EffortLevel settings but can be overridden by runtime parameters. Inherited by sub-agents unless explicitly overridden.
@@ -158,9 +178,19 @@ export interface AgentSpec {
     DefaultPromptEffortLevel?: number;
 
     /**
-    * Controls how Chat next steps are handled. When null (default), Chat propagates to caller. When set to Success, Failed, or Retry, Chat steps are remapped to that value and re-validated.
+    * Controls how Chat next steps are handled. NULL (default): Chat propagates to the caller. Success, Failed or Retry: the Chat is remapped to that step. Consult: when a sub-agent of this agent returns Chat, this agent answers it itself (or asks its own caller) instead of ending its run; this agent's own Chat still goes to its caller. AIAgentRelationship.ChatHandlingOption overrides this per sub-agent.
     */
-    ChatHandlingOption?: 'Failed' | 'Retry' | 'Success';
+    ChatHandlingOption?: NonNullable<MJAIAgentEntity['ChatHandlingOption']>;
+
+    /**
+    * Maximum number of times a single sub-agent may return a Chat step and be answered by this agent (when ChatHandlingOption resolves to Consult) within one run of this agent (> 0; absent uses the framework default (3)). After this many consult rounds for that sub-agent, the next Chat from it escalates to this agent's caller.
+    */
+    MaxSubAgentConsultRounds?: number;
+
+    /**
+     * Execution isolation level for workflows and graphs backed by this agent. Derived from `MJAIAgentEntity['Isolation']` (`'Container' | 'InProcess' | 'Process' | 'Worker'`).
+     */
+    Isolation?: MJAIAgentEntity['Isolation'];
 
     /**
     * Default artifact type produced by this agent. This is the primary artifact type; additional artifact types can be linked via AIAgentArtifactType junction table. Can be NULL if agent does not produce artifacts by default.
@@ -173,9 +203,10 @@ export interface AgentSpec {
     OwnerUserID?: string;
 
     /**
-    * Controls how the agent can be invoked: Any (default - can be top-level or sub-agent), Top-Level (only callable as primary agent), Sub-Agent (only callable as sub-agent). Used to filter available agents in tools like Sage.
-    */
-    InvocationMode?: 'Any' | 'Sub-Agent' | 'Top-Level';
+     * Controls how the agent can be invoked. Derived from `MJAIAgentEntity['InvocationMode']`
+     * so valid values stay in lockstep with the database CHECK constraint.
+     */
+    InvocationMode?: MJAIAgentEntity['InvocationMode'];
 
     /**
      * Array of actions that are included within this agent
@@ -219,7 +250,7 @@ export interface AgentActionSpec {
     /**
      * Status of Active means 
      */
-    Status: 'Active' | 'Pending' | 'Revoked';
+    Status: MJAIAgentActionEntity['Status'];
 
     /**
     * Maximum number of times this action can be executed per agent run
@@ -234,12 +265,12 @@ export interface AgentActionSpec {
     /**
     * How to handle expired action results: None (no expiration, default), Remove (delete message entirely), Compact (reduce size via CompactMode while preserving key information).
     */
-    ResultExpirationMode?: 'Compact' | 'None' | 'Remove';
+    ResultExpirationMode?: MJAIAgentActionEntity['ResultExpirationMode'];
 
     /**
     * How to compact results when ResultExpirationMode=Compact: FirstNChars (truncate to CompactLength characters, fast and free), AISummary (use LLM to intelligently summarize with CompactPromptID or Action.DefaultCompactPromptID).
     */
-    CompactMode?: 'AI Summary' | 'First N Chars';
+    CompactMode?: NonNullable<MJAIAgentActionEntity['CompactMode']>;
 
     /**
     * Number of characters to keep when CompactMode=FirstNChars. Required when CompactMode is FirstNChars, ignored otherwise.
@@ -279,15 +310,26 @@ export interface SubAgentSpec {
      */
     SubAgentInputMapping?: Record<string, string>;
     /**
-     * Used when type =='related', this defines how data from the sub-agent's payload is mapped back to the parent agent's payload
+     * Used when type =='related', this defines how data from the sub-agent's payload is mapped back to the parent agent's payload.
+     * Each value is a parent path, or `{ "to": "<path>", "merge": "replace" }` to overwrite instead of merging.
      */
-    SubAgentOutputMapping?: Record<string, string>;
+    SubAgentOutputMapping?: SubAgentOutputMapping;
     /**
      * Used when type =='related', this defines data that does **not** go to the sub-agents payload but **instead** goes into a user message
      * that is shared with the sub-agent to add to its context during execution. If a sub-agent needs more info but it is semi-structured or just
      * doesn't fit the sub-agent's payload structure, this is where that info can go.
      */
     SubAgentContextPaths?: Record<string, string>;
+    /**
+     * Only used when Type === 'related'. Optional per-relationship override for how Chat next steps from this sub-agent
+     * are handled by the parent. When absent, inherits `AIAgent.ChatHandlingOption` from the parent agent.
+     */
+    ChatHandlingOption?: NonNullable<MJAIAgentRelationshipEntity['ChatHandlingOption']>;
+    /**
+     * Only used when Type === 'related'. Optional ID of an `MJ: AI Agent Configurations` preset on the sub-agent
+     * to use by default when the parent invokes this sub-agent without an explicit `presetName`.
+     */
+    ConfigurationPresetID?: string;
 }
 
 /**
@@ -307,7 +349,9 @@ export interface AgentPromptSpec {
     /**
      * 
      */
-    PromptTypeID: string; 
+    PromptTypeID: string;
+    PromptRole?: MJAIPromptEntity['PromptRole'];
+    PromptPosition?: MJAIPromptEntity['PromptPosition'];
 
     /**
      * Optional configuration ID that specifies 
@@ -332,6 +376,8 @@ export interface AgentStep {
      * releases. Deriving the type is what makes the next value CodeGen adds flow through for free.
      */
     StepType: MJAIAgentStepEntity['StepType'];
+    StepTypeID?: MJAIAgentStepEntity['StepTypeID'];
+    Status?: MJAIAgentStepEntity['Status'];
     /**
      * If this is the first step of the flow agent or not
      */
@@ -340,6 +386,8 @@ export interface AgentStep {
     ActionID?: string;
     SubAgentID?: string;
     PromptID?: string;
+    /** Inline instructions backed by this step's own prompt. Shared references use PromptID instead. */
+    OwnedPromptID?: string;
     PromptText?: string;
     PromptName?: string;
     PromptDescription?: string;

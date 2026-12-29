@@ -16,7 +16,7 @@
  */
 
 import { GetAIAPIKey } from "@memberjunction/ai";
-import { AIEmbeddingRunner } from "@memberjunction/ai-prompts";
+import { AIEmbeddingRunner, EmbeddingCarrierPrompts } from "@memberjunction/ai-prompts";
 import {
     PotentialDuplicateRequest,
     PotentialDuplicateResponse,
@@ -32,6 +32,8 @@ import {
     PotentialDuplicate,
     DuplicateDetectionOptions,
     DuplicateDetectionProgress,
+    HasVectorStore,
+    PickPreferredEntityDocument,
 } from "@memberjunction/core";
 import { BaseResponse, VectorDBBase, VectorDatabaseConfiguration } from "@memberjunction/ai-vectordb";
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from "@memberjunction/global";
@@ -118,6 +120,12 @@ const SAVE_BATCH_SIZE = 20;
  */
 const RECORD_FILTER_TOPK_FACTOR = 3;
 
+/** Entity Document Type name of documents built for duplicate detection. */
+const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
+
+/** Entity Document Type name of documents built for `Provider.SearchEntity`. */
+const SEARCH_DOCUMENT_TYPE = 'Search';
+
 /**
  * The entity-document ReasoningModes that turn on the entry-time check. Both carry a typed
  * decision, which is fast enough to answer while a person types.
@@ -152,6 +160,8 @@ interface RecordQueryResult {
     SourceKey: CompositeKey;
     TemplateText: string;
     Duplicates: PotentialDuplicateResult;
+    /** Matches the vector DB returned before any filtering; undefined when the query failed. */
+    RawMatchCount?: number;
 }
 
 /**
@@ -530,6 +540,90 @@ export class DuplicateRecordDetector extends VectorBase {
     }
 
     /**
+     * Evaluates an unsaved record's field values against an active `MJ: Entity Documents`
+     * vector index and returns readable `PotentialDuplicate` candidates sorted by descending
+     * probability score (spec §11.4 / §19.8).
+     *
+     * Unlike {@link CheckRecordValues}, this method does not require an LLM reasoning mode to be
+     * enabled on the EntityDocument — it performs template rendering, embedding, vector similarity
+     * search, and read-permission filtering directly so sync engines (such as MJ Peer Sync's
+     * pre-save identity gate) can evaluate threshold bands (`DuplicateThreshold` vs
+     * `PotentialMatchThreshold`) deterministically.
+     */
+    public async FindCandidatesForValues(
+        entityName: string,
+        values: Record<string, unknown>,
+        contextUser: UserInfo,
+        options?: {
+            EntityDocumentID?: string | null;
+            TopK?: number;
+            PotentialMatchThreshold?: number;
+        },
+    ): Promise<PotentialDuplicate[]> {
+        if (!contextUser) {
+            throw new Error('DuplicateRecordDetector.FindCandidatesForValues: contextUser is required');
+        }
+        this.CurrentUser = contextUser;
+
+        await KnowledgeHubMetadataEngine.Instance.Config(false, contextUser);
+        let entityDocument: MJEntityDocumentEntity | null = null;
+        if (options?.EntityDocumentID) {
+            entityDocument = await this.ValidateEntityDocument(options.EntityDocumentID);
+        } else {
+            entityDocument = this.findMatchingDocument(entityName);
+        }
+        if (!entityDocument) {
+            return [];
+        }
+
+        const entityInfo = this.Metadata.EntityByID(entityDocument.EntityID);
+        if (!entityInfo) {
+            return [];
+        }
+
+        await this.InitializeProviders(entityDocument);
+        const record = await this.BuildUnsavedRecord(entityInfo, values, contextUser);
+        const query = await this.QueryCandidatesForRecord(
+            record,
+            entityDocument,
+            {
+                TopK: options?.TopK ?? DEFAULT_TOP_K,
+            },
+            contextUser,
+        );
+        if (!query || query.Duplicates.Duplicates.length === 0) {
+            return [];
+        }
+
+        const readableNames = await this.LoadReadableCandidateNames(
+            query.Duplicates.Duplicates,
+            entityInfo,
+            contextUser,
+        );
+        const minScore = options?.PotentialMatchThreshold ?? entityDocument.PotentialMatchThreshold ?? 0;
+
+        return query.Duplicates.Duplicates
+            .filter((d) => readableNames.has(NormalizeUUID(d.ToCompactURLSegment())) && (d.ProbabilityScore ?? 0) >= minScore)
+            .sort((a, b) => (b.ProbabilityScore ?? 0) - (a.ProbabilityScore ?? 0));
+    }
+
+    /**
+     * The document {@link FindCandidatesForValues} matches with when the caller names none: the
+     * entity's `Record Duplicate` document, else any other with a vector store. A `Record Duplicate`
+     * or `Search` document without one is misconfigured, and is still returned so that the check fails
+     * with the reason: finding no candidates would let the caller create a duplicate. A document of
+     * another type without one (`Canon`, `Context`) is complete as it is, and is passed over.
+     */
+    private findMatchingDocument(entityName: string): MJEntityDocumentEntity | null {
+        const active = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
+            .filter(d => d.Status === 'Active');
+        const recordDuplicate = active.filter(d => d.Type === RECORD_DUPLICATE_DOCUMENT_TYPE);
+        return PickPreferredEntityDocument(recordDuplicate.length > 0
+            ? recordDuplicate
+            : active.filter(d => d.Type === SEARCH_DOCUMENT_TYPE || HasVectorStore(d)));
+    }
+
+    /**
      * Render one record with the entity document's template, embed it, and query the vector index
      * for its candidates. Shared by {@link CheckSingleRecord} (a saved record) and
      * {@link CheckRecordValues} (an unsaved one).
@@ -550,6 +644,7 @@ export class DuplicateRecordDetector extends VectorBase {
             () => this.GenerateTemplateTexts(templateParser, entityDocument, [record], contextUser));
         const embedResult = await step('embedding the record', () => this.EmbeddingRunner.RunEmbedding({
             Texts: templateTexts,
+            PromptName: EmbeddingCarrierPrompts.DuplicateDetection,
             ModelID: this.embeddingModelID ?? undefined,
             Dimensions: this.embeddingDimensions,
             ContextUser: contextUser,
@@ -582,9 +677,9 @@ export class DuplicateRecordDetector extends VectorBase {
      * `EnableLLMReasoning` on whose `ReasoningMode` is `'Decision'` or `'DecisionThenPrompt'`. The
      * check makes a decision-model call on every pause in typing, so switching reasoning off on the
      * document turns the check off too, as it turns off reasoning in batch runs
-     * ({@link IsReasoningGateOpen}). When several qualify, the oldest wins (earliest
-     * `__mj_CreatedAt`, then lowest ID), so adding a document never silently changes which one an
-     * entity uses.
+     * ({@link IsReasoningGateOpen}). When several qualify,
+     * {@link PickPreferredEntityDocument} decides: one with a vector index, then the oldest, so
+     * adding a document never silently changes which one an entity uses.
      *
      * @returns the document, or null when the check is not configured for the entity
      */
@@ -592,7 +687,7 @@ export class DuplicateRecordDetector extends VectorBase {
         await KnowledgeHubMetadataEngine.Instance.Config(false, this.CurrentUser);
         const documents = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
             .filter(d => d.Status === 'Active' && d.EnableLLMReasoning && ENTRY_CHECK_REASONING_MODES.has(d.ReasoningMode));
-        return documents.sort(compareOldestFirst)[0] ?? null;
+        return PickPreferredEntityDocument(documents);
     }
 
     /**
@@ -637,6 +732,7 @@ export class DuplicateRecordDetector extends VectorBase {
             Fields: [...new Set([...entityInfo.PrimaryKeys.map(pk => pk.Name), ...nameFields.map(f => f.Name)])],
             ResultType: 'simple',
             MaxRows: candidates.length,
+            SkipTotalRowCount: true,
         }, contextUser);
         if (!result.Success) {
             LogError(`Duplicate entry check: could not confirm which ${entityInfo.Name} candidates are readable: ${result.ErrorMessage}`);
@@ -914,6 +1010,7 @@ export class DuplicateRecordDetector extends VectorBase {
             const subTemplateTexts = await this.GenerateTemplateTexts(templateParser, entityDocument, subRecords, contextUser);
             const subEmbedResult = await this.EmbeddingRunner.RunEmbedding({
                 Texts: subTemplateTexts,
+                PromptName: EmbeddingCarrierPrompts.DuplicateDetection,
                 ModelID: this.embeddingModelID ?? undefined,
                 Dimensions: this.embeddingDimensions,
                 ContextUser: contextUser,
@@ -931,6 +1028,7 @@ export class DuplicateRecordDetector extends VectorBase {
             allQueryResults.push(...subQueryResults);
             subBatchOffset += subRecords.length;
         }
+        this.AssertDocumentVectorsFound(allQueryResults);
 
         // 6d.5: Drop matches that point to records which no longer exist in the source
         //       entity (stale "ghost" vectors left behind when records are deleted or
@@ -1361,7 +1459,7 @@ export class DuplicateRecordDetector extends VectorBase {
 
         const entityInfo = records[0].EntityInfo;
         const rows = await this.LoadTemplateRows(records, entityInfo);
-        const dataBuilder = new EntityDocumentTemplateDataBuilder(this.RunView, contextUser ?? this.CurrentUser);
+        const dataBuilder = new EntityDocumentTemplateDataBuilder(this.RunView, contextUser ?? this.CurrentUser, this.Provider);
         // Only saved records have related rows: a new record's key, even a client-generated one, has none yet.
         const savedRows = rows.filter((_, index) => records[index].IsSaved);
         const relatedData = await dataBuilder.LoadRelatedData(entityInfo, savedRows, template);
@@ -1378,7 +1476,7 @@ export class DuplicateRecordDetector extends VectorBase {
             // Skip validation and suppress its warnings, as sync does: records commonly have null
             // fields, and the templates handle them with {% if %} conditionals.
             const result = await TemplateEngineServer.Instance.RenderTemplate(
-                template, templateContent, data, true, true
+                template, templateContent, data, true, true, { ContextUser: contextUser ?? this.CurrentUser }
             );
 
             if (result.Success) {
@@ -1489,7 +1587,9 @@ export class DuplicateRecordDetector extends VectorBase {
                 return { SourceKey: compositeKey, TemplateText: templateText, Duplicates: emptyResult };
             }
 
+            const rawMatchCount = Array.isArray(queryResponse.data?.matches) ? queryResponse.data.matches.length : 0;
             const dupeResult = this.ParseVectorMatches(queryResponse, compositeKey);
+            this.ProjectCandidateMetadata(dupeResult.Duplicates, record.EntityInfo);
             dupeResult.Duplicates = this.FilterSelfMatches(dupeResult.Duplicates, compositeKey);
             const potentialThreshold = options.PotentialMatchThreshold ?? entityDocument.PotentialMatchThreshold;
             dupeResult.Duplicates = dupeResult.Duplicates.filter(
@@ -1498,7 +1598,7 @@ export class DuplicateRecordDetector extends VectorBase {
             dupeResult.EntityID = entityDocument.EntityID;
             dupeResult.RecordCompositeKey = compositeKey;
 
-            return { SourceKey: compositeKey, TemplateText: templateText, Duplicates: dupeResult };
+            return { SourceKey: compositeKey, TemplateText: templateText, Duplicates: dupeResult, RawMatchCount: rawMatchCount };
         });
 
         return RunWithConcurrency(tasks, concurrency);
@@ -1517,6 +1617,7 @@ export class DuplicateRecordDetector extends VectorBase {
         // SimpleVectorServiceProvider) need the EntityDocumentID as the query id; external/
         // colocated providers key by the logical index name. See VectorDBBase.QueryKeyIsEntityDocumentID.
         const queryId = this.vectorDB.QueryKeyIsEntityDocumentID ? this.entityDocumentID : this.indexName;
+        const filter = this.BuildDocumentScopeFilter();
 
         if (this.vectorDB.SupportsHybridSearch && templateText) {
             return this.vectorDB.HybridQuery({
@@ -1527,6 +1628,7 @@ export class DuplicateRecordDetector extends VectorBase {
                 FusionMethod: options.FusionMethod ?? 'rrf',
                 includeMetadata: true,
                 includeValues: false,
+                ...(filter ? { filter } : {}),
             }, this.CurrentUser);
         }
 
@@ -1536,7 +1638,48 @@ export class DuplicateRecordDetector extends VectorBase {
             topK,
             includeMetadata: true,
             includeValues: false,
+            ...(filter ? { filter } : {}),
         }, this.CurrentUser);
+    }
+
+    /**
+     * The metadata filter that scopes a vector query to this run's entity document, in the
+     * provider's native syntax — or undefined when the provider already scopes by document
+     * ({@link VectorDBBase.QueryKeyIsEntityDocumentID}). Without it, an index shared by several
+     * documents returns the other documents' vectors, which point at other entities' records, as
+     * candidates and lets them take TopK slots.
+     */
+    protected BuildDocumentScopeFilter(): object | undefined {
+        if (!this.ScopesQueriesByMetadataFilter) {
+            return undefined;
+        }
+        return this.vectorDB.BuildMetadataFilter({ EntityDocumentIDs: [this.entityDocumentID] });
+    }
+
+    /** True when queries reach this document's vectors through a metadata filter, not the query key. */
+    protected get ScopesQueriesByMetadataFilter(): boolean {
+        return !this.vectorDB.QueryKeyIsEntityDocumentID;
+    }
+
+    /**
+     * Fails a run when every document-scoped query in a batch came back empty. Every synced record
+     * is its own nearest neighbour, so an all-empty batch means the index holds no vectors tagged
+     * with this document: in practice, vectors synced before sync stored `EntityDocumentID`, which
+     * the scope filter cannot see. A clear error beats a run that silently finds no duplicates.
+     */
+    protected AssertDocumentVectorsFound(queryResults: RecordQueryResult[]): void {
+        if (!this.ScopesQueriesByMetadataFilter) {
+            return;
+        }
+        const answered = queryResults.filter(qr => qr.RawMatchCount !== undefined);
+        if (answered.length === 0 || answered.some(qr => (qr.RawMatchCount ?? 0) > 0)) {
+            return;
+        }
+        throw new Error(
+            `No vectors in index "${this.indexName}" are tagged with entity document ${this.entityDocumentID}. ` +
+            `Vectors synced before the document ID was stored with each vector cannot be matched to it: ` +
+            `re-sync this document's vectors, then run detection again.`
+        );
     }
 
     /**
@@ -1572,6 +1715,23 @@ export class DuplicateRecordDetector extends VectorBase {
         }
 
         return result;
+    }
+
+    /**
+     * Remove from each candidate's `VectorMetadata` the fields of `entityInfo` the current user may not
+     * read. The metadata was written by the sync under another identity and is returned to this user for
+     * display, so it is projected here the same way their own reads are. Mutates the candidates.
+     */
+    protected ProjectCandidateMetadata(candidates: PotentialDuplicate[], entityInfo: EntityInfo | undefined): void {
+        if (!entityInfo || !this.CurrentUser) return;
+        const denied = entityInfo.GetDeniedReadFields(this.CurrentUser);
+        if (denied.size === 0) return;
+        for (const candidate of candidates) {
+            if (!candidate.VectorMetadata) continue;
+            candidate.VectorMetadata = Object.fromEntries(
+                Object.entries(candidate.VectorMetadata).filter(([key]) => !denied.has(key.toLowerCase()))
+            );
+        }
     }
 
     /**
@@ -1621,11 +1781,14 @@ export class DuplicateRecordDetector extends VectorBase {
      */
     protected buildSourceMetadataMap(records: BaseEntity[], entityInfo: EntityInfo): Map<string, string> {
         const metadataMap = new Map<string, string>();
+        // Fields the user may not read are left out: the records were loaded for this user, and the
+        // map is shown to them. Reading them as absent also keeps Get() from refusing them.
+        const readable = (fieldName: string) => entityInfo.IsFieldReadableByUser(fieldName, this.CurrentUser);
         for (const record of records) {
             // Keyed by the same compact segment the batch ids use, so CreateRunDetailRecords can
             // look the metadata up by record id for single-column and composite keys alike.
             const id = record.PrimaryKey.ToCompactURLSegment();
-            metadataMap.set(id, JSON.stringify(this.BuildRecordMetadata(fieldName => record.Get(fieldName), entityInfo)));
+            metadataMap.set(id, JSON.stringify(this.BuildRecordMetadata(fieldName => (readable(fieldName) ? record.Get(fieldName) : undefined), entityInfo)));
         }
         return metadataMap;
     }
@@ -2541,15 +2704,6 @@ function boundEnteredValues(values: Record<string, unknown>): Record<string, unk
  */
 function truncateText(text: string, max: number = DUPLICATE_ENTRY_CHECK_MAX_FIELD_TEXT_LENGTH): string {
     return text.length <= max ? text : `${text.slice(0, max - 1)}\u2026`;
-}
-
-/**
- * Orders entity documents oldest first: by `__mj_CreatedAt`, then by ID, so the order is total
- * and stable across calls.
- */
-function compareOldestFirst(a: MJEntityDocumentEntity, b: MJEntityDocumentEntity): number {
-    const byAge = (a.__mj_CreatedAt?.getTime() ?? 0) - (b.__mj_CreatedAt?.getTime() ?? 0);
-    return byAge !== 0 ? byAge : NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID));
 }
 
 /**

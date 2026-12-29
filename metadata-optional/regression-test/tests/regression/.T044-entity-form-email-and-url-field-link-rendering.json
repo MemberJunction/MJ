@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T044 - Entity Form Email and URL Field Link Rendering",
-    "Description": "Covers the LinkType='Email'/'URL' read-mode rendering branches (OnEmailLinkClick/OnUrlLinkClick with mailto/external-link icons) — distinct from LinkType='Record' FK links (T214) and from FK display-name rendering (T92).",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Members' entity via the LEFT sidebar 'Search record types...' box (type 'Members', click the exact match). Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away. Open a member row, then 'Open Full Record' to view it in read mode. Locate an email-typed field (e.g. Email) or a URL/website-typed field. When such a field HAS a value it should render as a styled clickable hyperlink — an email with an envelope icon (mailto) or a URL with an external-link arrow icon — rather than as plain text. Success is at least one populated email- or URL-typed field rendering as a styled link with the appropriate icon; if every such field on the record is empty, seeing the read-mode form render cleanly with those fields shown as empty is an acceptable pass.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A populated email field renders as a clickable link with an envelope icon, OR a populated URL field renders as a link with an external-link icon\",\n    \"The linkified value is presented as a styled hyperlink not plain unstyled text (OR all email/URL fields on the record are empty and render cleanly)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Covers the LinkType='Email'/'URL' read-mode rendering branches (OnEmailLinkClick/OnUrlLinkClick with mailto/external-link icons) \u2014 distinct from LinkType='Record' FK links (T214) and from FK display-name rendering (T92).",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the EXACT 'Employees' match (not 'Employee Skills'/'Employee Roles'/'Employee Company Integrations'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then click 'Open Full Record' to view it in read mode. If the form does not already show its 'Details' section, click 'Details' in the section list on the left. Find the Email field there with the full address (avery.castillo@aurora-analytics.example); scroll down if the field is not in view, and stop with the Email field on the screen. It should render as a styled clickable link (link colour, different from plain-text values such as Title 'Director of Data'), not as plain text. Success is the Email field in the Details section rendering as a styled link.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t044@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"In the Details section, Avery Castillo's Email field shows the full address avery.castillo@aurora-analytics.example as a clickable link\",\n    \"The email address is styled as a hyperlink, visibly different from the plain-text values of non-link fields such as Title\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 35,
@@ -44,13 +44,14 @@
     "RepeatCount": null,
     "MaxExecutionTimeMS": null,
     "Variables": null,
-    "SkipEmbeddings": false
+    "SkipEmbeddings": false,
+    "RubricID": null
   },
   "primaryKey": {
     "ID": "E9FD01B7-CF62-4E87-B545-F5EAF492CB80"
   },
   "sync": {
-    "lastModified": "2026-09-11T21:36:53.287Z",
-    "checksum": "caf05dfac7f08c2694f94b6b48223182f17a165802c3ece53f6175ed88e1b1eb"
+    "lastModified": "2026-12-27T00:23:09.579Z",
+    "checksum": "5eee62071aa098f4a87897d37377b95e3e638198ca5bf9dcbfeca1577025366f"
   }
 }

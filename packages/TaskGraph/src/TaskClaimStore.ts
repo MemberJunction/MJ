@@ -22,7 +22,7 @@
  * @module @memberjunction/task-graph
  */
 import { IMetadataProvider, DatabaseProviderBase, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { TERMINAL_TASK_GRAPH_STATUSES, type TerminalTaskGraphStatus } from '@memberjunction/ai-core-plus';
+import { TERMINAL_TASK_GRAPH_STATUSES, type TerminalTaskGraphStatus } from '@memberjunction/graph';
 import { MachineTaskSQL } from './task-predicates';
 import { ReconciliationEvent } from './types';
 
@@ -81,6 +81,28 @@ export function ContainingPaths(path: string): string[] {
  * Named because SQL Server binds by name, and carrying the name alongside the value keeps a call
  * site from silently shifting every argument by one when a parameter is inserted.
  */
+/** What a waiting-step completion did. */
+export type WaitingStepWriteOutcome = 'Completed' | 'Buffered' | 'Refused';
+
+/**
+ * Three-way result of a claim heartbeat renewal (`spTaskGraphHeartbeat`).
+ *
+ * Separates genuine ownership loss (`'lost'`, 0 rows matched `ClaimedBy` + `In Progress`) from a
+ * transient database error (`'error'`, the procedure threw before executing). Collapsing both into
+ * `false` causes callers to permanently latch `claimLost` on a single SQL deadlock or timeout.
+ */
+export type HeartbeatOutcome = 'extended' | 'lost' | 'error';
+
+/** A failed attempt to raise a Human step's request, for {@link TaskClaimStore.TryRecordRaiseFailure}. */
+export type HumanRaiseFailure = {
+    /** The step's `AttemptCount` when the attempt was made; the write is refused if it has changed. */
+    ExpectedAttemptCount: number;
+    /** How long to wait before the next attempt, or null when there will be none and the step is Failed. */
+    RetryDelayMs: number | null;
+    /** Why the request could not be raised, as shown on the step. */
+    ErrorMessage: string;
+};
+
 type GuardedProcParam = { Name: string; Value: unknown };
 
 /** Fields the claim protocol needs from a candidate task. */
@@ -236,21 +258,48 @@ export class TaskClaimStore {
     }
 
     /**
+     * Extends this instance's claim on a task it is actively running, returning a three-way outcome
+     * that separates genuine claim loss from a transient SQL/connection failure.
+     *
+     * Guarded on `ClaimedBy=@me` and `Status='In Progress'` so a heartbeat can never resurrect a
+     * claim that reconciliation already released. Returning `'extended' | 'lost' | 'error'` lets
+     * callers latch permanent claim-loss only on `'lost'` (0 rows matched) while treating `'error'`
+     * (deadlock, timeout, connection hiccup) as transient so lease renewal can recover on the next tick.
+     *
+     * @returns `'extended'` when the claim was extended, `'lost'` when 0 rows matched (claim no longer
+     *          owned by this instance), or `'error'` when the SQL call failed before executing
+     */
+    public async HeartbeatWithOutcome(
+        provider: IMetadataProvider,
+        taskID: string,
+        contextUser: UserInfo,
+    ): Promise<HeartbeatOutcome> {
+        // Same single-clock rule as TryClaim: the renewal is computed on the database's clock.
+        const rows = await this.callProc<{ AffectedRows: number }>(provider, 'spTaskGraphHeartbeat', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'ClaimedBy', Value: this.instanceID },
+            { Name: 'ClaimTTLSeconds', Value: this.ttlSeconds() },
+        ], contextUser);
+        if (rows === null) {
+            return 'error';
+        }
+        return Number(rows[0]?.AffectedRows ?? 0) === 1 ? 'extended' : 'lost';
+    }
+
+    /**
      * Extends this instance's claim on a task it is actively running.
      *
      * Guarded on `ClaimedBy=@me` so a heartbeat can never resurrect a claim that reconciliation
      * already released — if the sweep took the task back, the heartbeat fails and the executor
      * learns its work is no longer owned.
      *
-     * @returns true when the claim was extended; false means this instance no longer owns the task
+     * Callers that need to distinguish a genuine lost claim from a transient SQL error should use
+     * {@link HeartbeatWithOutcome}.
+     *
+     * @returns true when the claim was extended; false when the claim was lost or the SQL call failed
      */
     public async Heartbeat(provider: IMetadataProvider, taskID: string, contextUser: UserInfo): Promise<boolean> {
-        // Same single-clock rule as TryClaim: the renewal is computed on the database's clock.
-        return this.guardedWrite(provider, 'spTaskGraphHeartbeat', [
-            { Name: 'TaskID', Value: taskID },
-            { Name: 'ClaimedBy', Value: this.instanceID },
-            { Name: 'ClaimTTLSeconds', Value: this.ttlSeconds() },
-        ], contextUser);
+        return (await this.HeartbeatWithOutcome(provider, taskID, contextUser)) === 'extended';
     }
 
     /**
@@ -299,6 +348,33 @@ export class TaskClaimStore {
     }
 
     /**
+     * Records this instance's failed run of a task as a scheduled retry: back to `Pending`, the
+     * attempt counted, and not claimable until `delayMilliseconds` from now on the database clock.
+     *
+     * Guarded like {@link CompleteClaimed} (still `In Progress` and claimed by this instance), and on
+     * the attempt cap too, so a stale count can never schedule one retry more than the policy allows.
+     * A refusal means the caller must record the failure as final instead.
+     *
+     * @returns true when the retry was scheduled
+     */
+    public async TryScheduleRetry(
+        provider: IMetadataProvider,
+        taskID: string,
+        maxAttempts: number,
+        delayMilliseconds: number,
+        errorMessage: string | null,
+        contextUser: UserInfo,
+    ): Promise<boolean> {
+        return this.guardedWrite(provider, 'spTaskGraphScheduleRetry', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'ClaimedBy', Value: this.instanceID },
+            { Name: 'MaxAttempts', Value: maxAttempts },
+            { Name: 'DelayMilliseconds', Value: Math.max(0, Math.min(Math.round(delayMilliseconds), 2_147_483_647)) },
+            { Name: 'ErrorMessage', Value: errorMessage },
+        ], contextUser);
+    }
+
+    /**
      * Reclaims tasks whose claims have lapsed, returning them to `Pending` so any instance can pick
      * them up.
      *
@@ -326,12 +402,16 @@ export class TaskClaimStore {
         // procedure re-states the LEASE predicate, which is the part that has to be evaluated at
         // write time: a claim refreshed in between is correctly skipped rather than reclaimed on
         // stale information.
+        const currentInstantSQL =
+            typeof db.Dialect?.CurrentTimestampInstant === 'function'
+                ? db.Dialect.CurrentTimestampInstant()
+                : db.Dialect.CurrentTimestampUTC();
         const candidates = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string; ClaimedBy: string }>(
             {
                 EntityName: 'MJ: Tasks',
                 ExtraFilter:
                     `Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NOT NULL ` +
-                    `AND ClaimExpiresAt IS NOT NULL AND ClaimExpiresAt < ${db.Dialect.CurrentTimestampUTC()}`,
+                    `AND ClaimExpiresAt IS NOT NULL AND ClaimExpiresAt < ${currentInstantSQL}`,
                 Fields: ['ID', 'Name', 'ClaimedBy'],
                 ResultType: 'simple',
                 // The statement this replaced was an unbounded SELECT. Without this, `MJ: Tasks`
@@ -376,19 +456,29 @@ export class TaskClaimStore {
     }
 
     /**
-     * Returns *agent* tasks sitting `In Progress` with no claim at all.
+     * Finds dispatcher-run workflow steps sitting `In Progress` with no claim at all.
      *
-     * This is the anomalous shape D20 anticipates from a human or an agent writing `Status`
-     * directly. It is reported rather than silently corrected: the row is evidence of tampering or
-     * of a bug, and Record Changes already carries the audit trail. Human-assigned tasks are
-     * excluded because for them this shape is legitimate, not anomalous.
+     * This is the anomalous shape D20 anticipates from a person or an agent writing `Status`
+     * directly. It is found rather than corrected: the row is evidence of tampering or of a bug, and
+     * Record Changes already carries the audit trail. Steps a person completes are excluded because
+     * for them this shape is legitimate, not anomalous. So are tasks of any other type, and the row that
+     * stands for a whole workflow: it can carry an `AgentID` for attribution, but its status rolls up
+     * from its children, so no dispatcher ever claims it, even after a restart.
+     *
+     * Only reads. The caller decides what to say and how often, because the same orphan is found on
+     * every pass until somebody resolves it.
+     *
+     * @param taskTypeID the type every workflow task carries
+     * @returns the orphans, or null when they could not be read (which is not "there are none")
      */
-    public async FindOrphanedInProgress(provider: IMetadataProvider, contextUser: UserInfo): Promise<ReconciliationEvent[]> {
+    public async FindOrphanedInProgress(provider: IMetadataProvider, taskTypeID: string, contextUser: UserInfo): Promise<ReconciliationEvent[] | null> {
         // From the view, for the same reason as the sweep above (#4575).
         const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
+                ExtraFilter:
+                    `TypeID='${taskTypeID}' AND ParentID IS NOT NULL AND Status='In Progress' ` +
+                    `AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
                 Fields: ['ID', 'Name'],
                 ResultType: 'simple',
                 // Unbounded for the same reason as the sweep above: this is a reconciliation
@@ -400,18 +490,17 @@ export class TaskClaimStore {
         );
         if (!result.Success) {
             LogError(`[TaskGraph reconciliation] could not read orphaned In Progress tasks: ${result.ErrorMessage}`);
-            return [];
+            return null;
         }
 
-        const events = (result.Results ?? []).map((r) => ({
+        return (result.Results ?? []).map((r) => ({
             TaskID: r.ID,
-            Action: 'OrphanedInProgressReleased' as const,
-            Detail: `Agent task '${r.Name}' is In Progress with no claim — no dispatcher owns it.`,
+            Action: 'OrphanedInProgressReported' as const,
+            Detail:
+                `Step '${r.Name}' (${r.ID}) is In Progress but no dispatcher holds a claim on it, so nothing will ` +
+                `finish it and its workflow waits on it. It was not changed. To resolve it, record its outcome with ` +
+                `TaskGraph.ForceCompleteTask, or end the workflow with TaskGraph.Cancel.`,
         }));
-        for (const e of events) {
-            LogError(`[TaskGraph reconciliation] ${e.Action}: ${e.Detail}`);
-        }
-        return events;
     }
 
     /**
@@ -580,7 +669,8 @@ export class TaskClaimStore {
     }
 
     /**
-     * Stamps the human-notified marker, once, without touching anything else.
+     * Stamps the human-notified marker, once, and clears what earlier failed raises left on the step
+     * (its attempt count, next attempt and error), since the step has now been asked.
      *
      * The marker lives in `ClaimedBy` because a human task has no executor claim, and it exists to
      * stop the notify path re-raising on every poll. It was written with a full-row `Save()` against
@@ -597,6 +687,32 @@ export class TaskClaimStore {
         return this.guardedWrite(provider, 'spTaskGraphMarkHumanNotified', [
             { Name: 'TaskID', Value: taskID },
             { Name: 'Marker', Value: marker },
+        ], contextUser);
+    }
+
+    /**
+     * Records that a Human step's request could not be raised: either the step waits and is tried
+     * again after `RetryDelayMs`, or (`null`) it is `Failed` with the reason.
+     *
+     * A Human step is never claimed, so {@link TryScheduleRetry}, whose guard is the claim, cannot
+     * record this. The guard here is the attempt count the caller read: two instances that both
+     * failed the same attempt record it once, and a step that was asked, answered or cancelled in
+     * the meantime is left alone. The delay is added on the database clock.
+     *
+     * @returns true when this call recorded the failure; false when the step had moved on, or the
+     *          write itself failed (see {@link LastWriteFailed})
+     */
+    public async TryRecordRaiseFailure(
+        provider: IMetadataProvider,
+        taskID: string,
+        failure: HumanRaiseFailure,
+        contextUser: UserInfo,
+    ): Promise<boolean> {
+        return this.guardedWrite(provider, 'spTaskGraphRecordRaiseFailure', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'ExpectedAttemptCount', Value: failure.ExpectedAttemptCount },
+            { Name: 'DelayMilliseconds', Value: failure.RetryDelayMs === null ? null : Math.max(0, Math.round(failure.RetryDelayMs)) },
+            { Name: 'ErrorMessage', Value: failure.ErrorMessage },
         ], contextUser);
     }
 
@@ -871,6 +987,106 @@ export class TaskClaimStore {
             { Name: 'TaskTypeID', Value: workflowTaskTypeID },
             { Name: 'OutputPayload', Value: outputPayload },
         ], contextUser);
+    }
+
+    /**
+     * Marks a reached External, Wait or provider-Human step as waiting, exactly once.
+     *
+     * The marker, the deadline, the correlation key and the payload the step was reached with land
+     * in one statement, so no reader can see a step that is waiting without its deadline or key.
+     * Guarded on the marker being unset, so the rowcount says which instance did it.
+     */
+    public async TryMarkWaiting(
+        provider: IMetadataProvider,
+        taskID: string,
+        marker: string,
+        dueAt: Date | null,
+        correlationKey: string | null,
+        payloadAtStart: string | null,
+        inputTainted: boolean,
+        contextUser: UserInfo,
+    ): Promise<boolean> {
+        return this.guardedWrite(provider, 'spTaskGraphMarkWaiting', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'Marker', Value: marker },
+            { Name: 'DueAt', Value: dueAt },
+            { Name: 'CorrelationKey', Value: correlationKey },
+            { Name: 'PayloadAtStart', Value: payloadAtStart },
+            { Name: 'InputTainted', Value: inputTainted },
+        ], contextUser);
+    }
+
+    /**
+     * Completes a reached waiting step, or holds the signal on it when it has not been reached.
+     *
+     * The choice is made inside the procedure, under the row lock, because deciding it here would
+     * leave a window in which the dispatcher marks the step between the read and the write.
+     *
+     * @returns `'Completed'`, `'Buffered'`, `'Refused'` (already settled, a Wait step, or a signal is
+     *          already held), or `null` when the statement did not run at all
+     */
+    public async TryCompleteWaitingStep(
+        provider: IMetadataProvider,
+        taskID: string,
+        marker: string,
+        status: 'Complete' | 'Failed',
+        outputPayload: string | null,
+        errorMessage: string | null,
+        signalJSON: string,
+        outputTainted: boolean,
+        contextUser: UserInfo,
+    ): Promise<WaitingStepWriteOutcome | null> {
+        const rows = await this.callProc<{ AffectedRows: number; Outcome: string }>(provider, 'spTaskGraphCompleteWaitingStep', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'Marker', Value: marker },
+            { Name: 'Status', Value: status },
+            { Name: 'OutputPayload', Value: outputPayload },
+            { Name: 'ErrorMessage', Value: errorMessage },
+            { Name: 'SignalJSON', Value: signalJSON },
+            { Name: 'OutputTainted', Value: outputTainted },
+        ], contextUser);
+        if (rows === null) return null;
+        const outcome = String(rows[0]?.Outcome ?? 'Refused');
+        return outcome === 'Completed' || outcome === 'Buffered' ? outcome : 'Refused';
+    }
+
+    /**
+     * Completes one Wait step if its moment has come, judged on the database clock.
+     *
+     * @returns true when this call completed it
+     */
+    public async TryCompleteDueWait(
+        provider: IMetadataProvider,
+        taskID: string,
+        marker: string,
+        outputPayload: string,
+        outputTainted: boolean,
+        contextUser: UserInfo,
+    ): Promise<boolean> {
+        return this.guardedWrite(provider, 'spTaskGraphCompleteDueWait', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'Marker', Value: marker },
+            { Name: 'OutputPayload', Value: outputPayload },
+            { Name: 'OutputTainted', Value: outputTainted },
+        ], contextUser);
+    }
+
+    /**
+     * Fails every waiting External or provider-Human step of one graph whose deadline has passed.
+     *
+     * @returns the IDs it failed (empty when none, or when the statement did not run)
+     */
+    public async ExpireWaitingSteps(
+        provider: IMetadataProvider,
+        parentTaskID: string,
+        marker: string,
+        contextUser: UserInfo,
+    ): Promise<string[]> {
+        const rows = await this.callProc<{ ID: string }>(provider, 'spTaskGraphExpireWaitingSteps', [
+            { Name: 'ParentTaskID', Value: parentTaskID },
+            { Name: 'Marker', Value: marker },
+        ], contextUser);
+        return (rows ?? []).map((r) => String(r.ID));
     }
 
     /**

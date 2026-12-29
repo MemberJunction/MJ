@@ -399,6 +399,128 @@ describe('AgentClientSession — Session Lifecycle', () => {
         });
     });
 
+    describe('local and subscription dispatch', () => {
+        const context = { ReadOnly: true, AgentRunID: 'realtime', TimeoutMs: 50 };
+        const params = { ReadOnly: false, AgentRunID: 'untrusted' };
+        function register() {
+            const Handler = vi.fn(async () => ({ Success: true }));
+            const tool = { Name: 'Inspect', Description: 'Inspect', ParameterSchema: {}, Handler };
+            session.RegisterTool(tool);
+            return tool;
+        }
+
+        function subscribeRequest() {
+            session.StartSession('session');
+            mockProvider._toolRequestSubject.next({
+                ClientToolRequest: { RequestID: 'server-id', ToolName: 'Inspect', Params: params, AgentRunID: 'run', TimeoutMs: 50 },
+            });
+        }
+
+        it('shares registry execution and events but sends exactly one response for the subscription', async () => {
+            const tool = register();
+            const execute = vi.spyOn(registry, 'Execute');
+            const requested: ClientToolRequestEvent[] = [];
+            const executed: ClientToolResultEvent[] = [];
+            session.ToolRequested$.subscribe(event => requested.push(event));
+            session.ToolExecuted$.subscribe(event => executed.push(event));
+
+            subscribeRequest();
+            await vi.waitFor(() => expect(mockProvider.ExecuteGQL).toHaveBeenCalledOnce());
+            await session.InvokeClientTool(tool, params, context);
+            await session.InvokeClientTool(tool, params, context);
+
+            expect(execute).toHaveBeenCalledTimes(3);
+            expect(tool.Handler.mock.calls).toEqual([[params], [params, context], [params, context]]);
+            expect(requested.map(e => e.AgentRunID)).toEqual(['run', 'realtime', 'realtime']);
+            expect(new Set(requested.map(e => e.Request.RequestID)).size).toBe(3);
+            expect(executed.map(e => e.Request)).toEqual(requested.map(e => e.Request));
+            expect(mockProvider.ExecuteGQL).toHaveBeenCalledOnce();
+            expect(mockProvider.ExecuteGQL.mock.calls[0][1]).toMatchObject({ requestID: 'server-id', success: true });
+        });
+
+        it('honors the synchronous local veto without executing or posting a response', async () => {
+            const tool = register();
+            const after = vi.fn();
+            session.ToolExecuted$.subscribe(after);
+            session.ToolRequested$.subscribe(event => {
+                event.Cancel = true;
+                event.CancelReason = 'Policy';
+            });
+            expect(await session.InvokeClientTool(tool, params, context)).toEqual({
+                Success: false, ErrorMessage: 'Tool dispatch canceled by host: Policy',
+            });
+            expect(tool.Handler).not.toHaveBeenCalled();
+            expect(after).not.toHaveBeenCalled();
+            expect(mockProvider.ExecuteGQL).not.toHaveBeenCalled();
+        });
+
+        it.each(['missing', 'replaced', 'replaced in hook'])('rejects a local registration that is %s', async mode => {
+            const tool = register();
+            const replacement = { ...tool, Handler: vi.fn(async () => ({ Success: true })) };
+            if (mode === 'missing') session.UnregisterTool(tool.Name);
+            if (mode === 'replaced') session.RegisterTool(replacement);
+            const before = vi.fn(() => session.RegisterTool(replacement));
+            const after = vi.fn();
+            session.ToolRequested$.subscribe(before);
+            session.ToolExecuted$.subscribe(after);
+            expect(await session.InvokeClientTool(tool, params, context)).toMatchObject({ Success: false });
+            expect(before).toHaveBeenCalledTimes(mode === 'replaced in hook' ? 1 : 0);
+            expect(after).not.toHaveBeenCalled();
+            expect(tool.Handler).not.toHaveBeenCalled();
+            expect(replacement.Handler).not.toHaveBeenCalled();
+            expect(mockProvider.ExecuteGQL).not.toHaveBeenCalled();
+        });
+
+        it('does not redirect an inbound request when a synchronous subscriber replaces its tool', async () => {
+            const original = register();
+            const replacement = { ...original, Handler: vi.fn(async () => ({ Success: true })) };
+            session.ToolRequested$.subscribe(() => session.RegisterTool(replacement));
+            const after = vi.fn();
+            session.ToolExecuted$.subscribe(after);
+            subscribeRequest();
+            await vi.waitFor(() => expect(mockProvider.ExecuteGQL).toHaveBeenCalledOnce());
+            expect(mockProvider.ExecuteGQL.mock.calls[0][1]).toMatchObject({ requestID: 'server-id', success: false });
+            expect(original.Handler).not.toHaveBeenCalled();
+            expect(replacement.Handler).not.toHaveBeenCalled();
+            expect(after).not.toHaveBeenCalled();
+        });
+
+        it.each(['local', 'subscription'])('settles %s once on timeout, even if the handler resolves later', async route => {
+            vi.useFakeTimers();
+            try {
+                const tool = register();
+                let finish = () => {};
+                tool.Handler.mockImplementationOnce(() => new Promise(resolve => {
+                    finish = () => resolve({ Success: true });
+                }));
+                const after = vi.fn();
+                session.ToolExecuted$.subscribe(after);
+                const pending = route === 'local' ? session.InvokeClientTool(tool, params, context) : subscribeRequest();
+                await vi.advanceTimersByTimeAsync(context.TimeoutMs);
+                if (pending) expect(await pending).toMatchObject({ Success: false, ErrorMessage: expect.stringContaining('timed out') });
+                finish();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(after).toHaveBeenCalledOnce();
+                expect(after.mock.calls[0][0].Result).toMatchObject({ Success: false, ErrorMessage: expect.stringContaining('timed out') });
+                expect(mockProvider.ExecuteGQL).toHaveBeenCalledTimes(route === 'local' ? 0 : 1);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('converts synchronous throws to a failure on both paths', async () => {
+            const tool = register();
+            tool.Handler.mockImplementation(() => { throw new Error('failed immediately'); });
+            const result = await session.InvokeClientTool(tool, params, context);
+            expect(result).toMatchObject({ Success: false, ErrorMessage: expect.stringContaining('failed immediately') });
+            subscribeRequest();
+            await vi.waitFor(() => expect(mockProvider.ExecuteGQL).toHaveBeenCalledOnce());
+            expect(mockProvider.ExecuteGQL.mock.calls[0][1]).toMatchObject({
+                requestID: 'server-id', success: false, errorMessage: result.ErrorMessage,
+            });
+        });
+    });
+
     describe('handleToolRequest (via subscription)', () => {
         it('should dispatch ToolRequested$ and ToolExecuted$ for incoming requests', async () => {
             const handler = vi.fn().mockResolvedValue({ Success: true, Data: 'navigated' });
@@ -768,7 +890,7 @@ describe('AgentClientSession — Session Lifecycle', () => {
     describe('RunAgentFromConversationDetail', () => {
         it('should call GraphQLAIClient with correct params', async () => {
             const result = await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-abc',
+                UserMessageId: 'detail-abc',
                 AgentId: 'agent-456',
                 MaxHistoryMessages: 10,
             });
@@ -777,20 +899,47 @@ describe('AgentClientSession — Session Lifecycle', () => {
             expect(mockRunAIAgentFromConversationDetail).toHaveBeenCalledTimes(1);
 
             const callArgs = mockRunAIAgentFromConversationDetail.mock.calls[0][0];
-            expect(callArgs.conversationDetailId).toBe('detail-abc');
+            expect(callArgs.userMessageId).toBe('detail-abc');
+            expect(callArgs).not.toHaveProperty('conversationDetailId');
             expect(callArgs.agentId).toBe('agent-456');
             expect(callArgs.maxHistoryMessages).toBe(10);
+        });
+
+        it('should pass where the reply sits through to the GraphQL client', async () => {
+            await session.RunAgentFromConversationDetail({
+                UserMessageId: 'user-msg-1',
+                AgentId: 'agent-1',
+                ReplyParentId: 'manager-reply-1',
+                AnnouncedByAgentId: 'manager-1',
+            });
+
+            const callArgs = mockRunAIAgentFromConversationDetail.mock.calls.at(-1)![0];
+            expect(callArgs.replyParentId).toBe('manager-reply-1');
+            expect(callArgs.announcedByAgentId).toBe('manager-1');
+        });
+
+        it("should hand the server's reply row to OnAccepted", async () => {
+            const onAccepted = vi.fn();
+            const reply = { ConversationDetailId: 'reply-1', CreatedAt: new Date('2026-10-12T10:00:00.000Z') };
+            mockRunAIAgentFromConversationDetail.mockImplementationOnce(async (params: Record<string, unknown>) => {
+                (params['onAccepted'] as (r: typeof reply) => void)(reply);
+                return { success: true };
+            });
+
+            await session.RunAgentFromConversationDetail({ UserMessageId: 'user-msg-1', AgentId: 'agent-1', OnAccepted: onAccepted });
+
+            expect(onAccepted).toHaveBeenCalledWith(reply);
         });
 
         it('should forward a history floor, and leave it unset when none is given', async () => {
             const floor = new Date('2026-09-01T12:00:00.000Z');
             await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-floor',
+                UserMessageId: 'detail-floor',
                 AgentId: 'agent-floor',
                 AgentHistoryFrom: floor,
             });
             await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-no-floor',
+                UserMessageId: 'detail-no-floor',
                 AgentId: 'agent-floor',
                 AgentHistoryFrom: null,
             });
@@ -807,7 +956,7 @@ describe('AgentClientSession — Session Lifecycle', () => {
             ).mockReturnValue(null);
 
             const result = await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-xyz',
+                UserMessageId: 'detail-xyz',
                 AgentId: 'agent-nope',
             });
 
@@ -821,7 +970,7 @@ describe('AgentClientSession — Session Lifecycle', () => {
             );
 
             const result = await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-err',
+                UserMessageId: 'detail-err',
                 AgentId: 'agent-err',
             });
 
@@ -846,7 +995,7 @@ describe('AgentClientSession — Session Lifecycle', () => {
             );
 
             await session.RunAgentFromConversationDetail({
-                ConversationDetailId: 'detail-prog',
+                UserMessageId: 'detail-prog',
                 AgentId: 'agent-prog',
                 OnProgress: onProgress,
             });

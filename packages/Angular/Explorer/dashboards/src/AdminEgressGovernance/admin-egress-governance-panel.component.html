@@ -1,0 +1,1053 @@
+<div class="egress-panel" data-testid="admin-egress-governance-panel">
+    <!-- Top Section Tab Strip & Quick Profile Switcher -->
+    <div class="egress-toolbar">
+        <div class="egress-tab-strip" role="tablist" aria-label="Agent egress governance sections">
+            <button
+                type="button"
+                role="tab"
+                class="egress-tab"
+                data-testid="egress-tab-hierarchy"
+                [class.is-active]="ActiveTab === 'hierarchy'"
+                [attr.aria-selected]="ActiveTab === 'hierarchy'"
+                (click)="SelectTab('hierarchy')">
+                <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                Policy Hierarchy
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="egress-tab"
+                data-testid="egress-tab-rules"
+                [class.is-active]="ActiveTab === 'rules'"
+                [attr.aria-selected]="ActiveTab === 'rules'"
+                (click)="SelectTab('rules')">
+                <i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i>
+                Categories &amp; Rules
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="egress-tab"
+                data-testid="egress-tab-quotas"
+                [class.is-active]="ActiveTab === 'quotas'"
+                [attr.aria-selected]="ActiveTab === 'quotas'"
+                (click)="SelectTab('quotas')">
+                <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+                Quotas &amp; Breakers
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="egress-tab"
+                data-testid="egress-tab-safety"
+                [class.is-active]="ActiveTab === 'safety'"
+                [attr.aria-selected]="ActiveTab === 'safety'"
+                (click)="SelectTab('safety')">
+                <i class="fa-solid fa-people-arrows" aria-hidden="true"></i>
+                Collusion &amp; Auditor
+                @if (DisplayedAlerts.length > 0) {
+                    <span class="egress-tab-badge">{{ DisplayedAlerts.length }}</span>
+                }
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="egress-tab"
+                data-testid="egress-tab-simulator"
+                [class.is-active]="ActiveTab === 'simulator'"
+                [attr.aria-selected]="ActiveTab === 'simulator'"
+                (click)="SelectTab('simulator')">
+                <i class="fa-solid fa-flask-vial" aria-hidden="true"></i>
+                Live Simulator
+            </button>
+        </div>
+
+        <div class="egress-profile-bar" role="group" aria-label="Turnkey governance profiles">
+            <span class="egress-profile-label">Recipe:</span>
+            <button
+                type="button"
+                mjButton
+                [variant]="Bundle.ActiveProfile === 'strict-lockdown' ? 'primary' : 'outline'"
+                size="sm"
+                data-testid="profile-strict-lockdown"
+                (click)="ApplyGovernanceProfile('strict-lockdown')">
+                Strict Lock-Down
+            </button>
+            <button
+                type="button"
+                mjButton
+                [variant]="Bundle.ActiveProfile === 'developer-workstation' ? 'primary' : 'outline'"
+                size="sm"
+                data-testid="profile-developer-workstation"
+                (click)="ApplyGovernanceProfile('developer-workstation')">
+                Developer
+            </button>
+            <button
+                type="button"
+                mjButton
+                [variant]="Bundle.ActiveProfile === 'permissive-research-cos' ? 'primary' : 'outline'"
+                size="sm"
+                data-testid="profile-permissive-research-cos"
+                (click)="ApplyGovernanceProfile('permissive-research-cos')">
+                Research CoS
+            </button>
+        </div>
+    </div>
+
+    <!-- Summary KPI Strip -->
+    <div class="egress-kpi-strip">
+        <div class="egress-kpi-card">
+            <span class="egress-kpi-label">Effective Posture</span>
+            <strong class="egress-kpi-value">{{ EffectivePolicy.BaseNetworkPolicy }}</strong>
+            <span class="egress-kpi-meta">from {{ GetTierDisplayName(EffectivePolicy.BaseNetworkPolicySourceTier) }}</span>
+        </div>
+        <div class="egress-kpi-card">
+            <span class="egress-kpi-label">Org Ceiling Locks</span>
+            <strong class="egress-kpi-value">{{ EffectivePolicy.HardDenyInvariants.length }} invariants</strong>
+            <span class="egress-kpi-meta">{{ EffectivePolicy.BannedCategories.length }} banned categories</span>
+        </div>
+        <div class="egress-kpi-card">
+            <span class="egress-kpi-label">Upload Exfil Guard</span>
+            <strong class="egress-kpi-value">{{ GetEffectiveQuotaMiB('MaxUploadBytesPerHour') }} MiB/hr</strong>
+            <span class="egress-kpi-meta">{{ GetEffectiveQuotaMiB('MaxUploadBytesPerRequest') }} MiB burst cap</span>
+        </div>
+        <div class="egress-kpi-card">
+            <span class="egress-kpi-label">Swarm Collusion Guard</span>
+            <strong class="egress-kpi-value">{{ EffectivePolicy.Collusion.Enabled ? 'Active' : 'Off' }}</strong>
+            <span class="egress-kpi-meta">{{ CollusionWindowMinutes }}m window · {{ EffectivePolicy.Collusion.OnCollusionDetected }}</span>
+        </div>
+        <div class="egress-kpi-card">
+            <span class="egress-kpi-label">Decision Auditor</span>
+            <strong class="egress-kpi-value">{{ EffectivePolicy.Auditor.Mode }}</strong>
+            <span class="egress-kpi-meta">{{ EffectivePolicy.Auditor.ModelName }} · {{ EffectivePolicy.Auditor.FailClosedOnError ? 'Fail-Closed' : 'Fail-Open' }}</span>
+        </div>
+    </div>
+
+    <!-- TAB 1: POLICY HIERARCHY & EFFECTIVE PREVIEW -->
+    @switch (ActiveTab) {
+        @case ('hierarchy') {
+            <section class="egress-section" data-testid="egress-section-hierarchy">
+                <div class="egress-section-head">
+                    <div>
+                        <h3 class="egress-section-title">5-Tier Policy Inheritance Chain</h3>
+                        <p class="egress-section-desc">
+                            Most-specific tier wins across non-ceiling scopes, strictly bounded by immutable Org Ceiling hard denies and quota caps.
+                        </p>
+                    </div>
+                    <span class="egress-pill egress-pill--info">
+                        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                        Org Ceiling always wins
+                    </span>
+                </div>
+
+                <div class="egress-tier-chain">
+                    @for (tier of TierOrder; track tier; let idx = $index) {
+                        <button
+                            type="button"
+                            class="egress-tier-card"
+                            [attr.data-testid]="'tier-card-' + tier"
+                            [class.is-selected]="SelectedTier === tier"
+                            [class.is-ceiling]="tier === 'org-ceiling'"
+                            [class.is-empty]="!GetTierDoc(tier)"
+                            (click)="SelectTier(tier)">
+                            <div class="egress-tier-top">
+                                <span class="egress-tier-rank">Tier {{ idx + 1 }}</span>
+                                @if (tier === 'org-ceiling') {
+                                    <span class="egress-pill egress-pill--error">
+                                        <i class="fa-solid fa-lock" aria-hidden="true"></i> LOCKED
+                                    </span>
+                                } @else if (GetTierDoc(tier)) {
+                                    <span class="egress-pill egress-pill--success">Active</span>
+                                } @else {
+                                    <span class="egress-pill egress-pill--muted">Inherited</span>
+                                }
+                            </div>
+                            <div class="egress-tier-name">{{ GetTierDisplayName(tier) }}</div>
+                            <div class="egress-tier-scope">{{ GetTierDoc(tier)?.ScopeLabel ?? GetTierSubtitle(tier) }}</div>
+                            <div class="egress-tier-stats">
+                                <span>{{ GetTierRuleCount(tier) }} rules</span>
+                                @if (GetTierDoc(tier)?.BaseNetworkPolicy) {
+                                    <span>· {{ GetTierDoc(tier)?.BaseNetworkPolicy }}</span>
+                                }
+                            </div>
+                        </button>
+                    }
+                </div>
+
+                <div class="egress-two-col">
+                    <!-- Selected Tier Scope Editor -->
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4>
+                                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                                Editing Tier: {{ GetTierDisplayName(SelectedTier) }}
+                            </h4>
+                            @if (IsOrgCeilingSelected) {
+                                <span class="egress-pill egress-pill--error">Authority Floor</span>
+                            }
+                        </div>
+                        <div class="egress-form-grid">
+                            <label class="egress-field">
+                                <span class="egress-field-label">Scope Label</span>
+                                <input
+                                    type="text"
+                                    class="egress-input"
+                                    [value]="ActiveTierDoc.ScopeLabel"
+                                    (input)="OnScopeLabelInput($event)" />
+                            </label>
+                            <label class="egress-field">
+                                <span class="egress-field-label">
+                                    {{ IsOrgCeilingSelected ? 'Maximum Permitted Base Posture' : 'Base Network Posture' }}
+                                </span>
+                                <select
+                                    class="egress-select"
+                                    [value]="ActiveTierDoc.BaseNetworkPolicy ?? EffectivePolicy.BaseNetworkPolicy"
+                                    (change)="OnBasePolicySelect($event)">
+                                    <option value="none">none (airgapped default-deny)</option>
+                                    <option value="mcp-only">mcp-only (LLM vendors + MJ MCPServer only)</option>
+                                    <option value="allowlist">allowlist (explicit categories &amp; hosts)</option>
+                                    <option value="open">open (unrestricted except Org Ceiling &amp; denies)</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <div class="egress-provenance-box">
+                            <div class="egress-provenance-title">Active Categories ({{ EffectivePolicy.EnabledCategories.length }})</div>
+                            <div class="egress-chip-row">
+                                @for (cat of EffectivePolicy.EnabledCategories; track cat) {
+                                    <span class="egress-chip egress-chip--allow">{{ cat }}</span>
+                                }
+                                @if (EffectivePolicy.EnabledCategories.length === 0) {
+                                    <span class="egress-muted">No allow categories enabled (strict minimal egress).</span>
+                                }
+                            </div>
+                        </div>
+
+                        @if (EffectivePolicy.CeilingEnforcements.length > 0) {
+                            <div class="egress-enforcement-log">
+                                <div class="egress-provenance-title">
+                                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                    Org Ceiling Clamps &amp; Blocks ({{ EffectivePolicy.CeilingEnforcements.length }})
+                                </div>
+                                @for (item of EffectivePolicy.CeilingEnforcements; track item.Target + item.RequestedByTier) {
+                                    <div class="egress-enforcement-row">
+                                        <span class="egress-pill egress-pill--warning">{{ item.RequestedByTier }}</span>
+                                        <code>{{ item.Target }}</code>
+                                        <span class="egress-muted">{{ item.Reason }}</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <!-- Effective-Policy Explainer ("Why is api.github.com allowed for Amith's CoS?") -->
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4>
+                                <i class="fa-solid fa-circle-question" aria-hidden="true"></i>
+                                Effective-Policy Explainer
+                            </h4>
+                            <span
+                                class="egress-pill"
+                                [class.egress-pill--success]="ExplainerResult.Allowed"
+                                [class.egress-pill--error]="!ExplainerResult.Allowed"
+                                data-testid="explainer-verdict-badge">
+                                {{ ExplainerResult.Allowed ? 'ALLOWED' : 'DENIED' }}
+                            </span>
+                        </div>
+                        <p class="egress-muted egress-small-gap">
+                            Inspect why a specific URL is permitted or blocked for <strong>{{ EffectivePolicy.ScopeSummary }}</strong>.
+                        </p>
+                        <div class="egress-inline-input">
+                            <input
+                                type="text"
+                                class="egress-input"
+                                data-testid="explainer-url-input"
+                                [(ngModel)]="ExplainerTargetUrl"
+                                (keyup.enter)="UpdateExplainerPreview()"
+                                placeholder="e.g. https://api.github.com or http://169.254.169.254"
+                                aria-label="Destination URL to explain" />
+                            <button type="button" mjButton variant="primary" size="sm" (click)="UpdateExplainerPreview()">
+                                Explain
+                            </button>
+                        </div>
+
+                        <div class="egress-explainer-summary" [class.is-allowed]="ExplainerResult.Allowed" [class.is-denied]="!ExplainerResult.Allowed">
+                            <div class="egress-explainer-verdict">
+                                <i
+                                    class="fa-solid"
+                                    [class.fa-circle-check]="ExplainerResult.Allowed"
+                                    [class.fa-ban]="!ExplainerResult.Allowed"
+                                    aria-hidden="true"></i>
+                                <strong>{{ ExplainerResult.NormalizedHostname ?? ExplainerResult.InputTarget }}</strong>
+                                <span class="egress-pill egress-pill--info">Winner: {{ GetTierDisplayName(ExplainerResult.WinningTier) }}</span>
+                            </div>
+                            <p>{{ ExplainerResult.Reason }}</p>
+                        </div>
+
+                        <ol class="egress-trace-list">
+                            @for (step of ExplainerResult.Trace; track step.Detail) {
+                                <li class="egress-trace-item">
+                                    <span class="egress-trace-stage">{{ step.Stage }}</span>
+                                    <span class="egress-trace-detail">{{ step.Detail }}</span>
+                                </li>
+                            }
+                        </ol>
+                    </div>
+                </div>
+            </section>
+        }
+
+        <!-- TAB 2: CATEGORIES & WILDCARD ALLOW/DENY RULES -->
+        @case ('rules') {
+            <section class="egress-section" data-testid="egress-section-rules">
+                <!-- Mandatory Org Ceiling Hard-Deny Badges (Locked) -->
+                <div class="egress-card egress-ceiling-card">
+                    <div class="egress-card-head">
+                        <h4>
+                            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                            Org Ceiling Hard-Deny Invariants (Immutable)
+                        </h4>
+                        <div class="egress-card-head-actions">
+                            <span class="egress-pill egress-pill--error">Cannot be overridden by lower tiers</span>
+                            <button type="button" mjButton variant="outline" size="sm" data-testid="toggle-invariants-btn" (click)="ToggleInvariantsCollapsed()">
+                                {{ InvariantsCollapsed ? 'Show Invariants' : 'Collapse' }}
+                            </button>
+                        </div>
+                    </div>
+                    @if (!InvariantsCollapsed) {
+                    <div class="egress-invariant-grid">
+                        @for (inv of HardDenyInvariants; track inv.Id) {
+                            <div class="egress-invariant-badge" [attr.data-testid]="'invariant-' + inv.Id">
+                                <div class="egress-invariant-top">
+                                    <i
+                                        class="fa-solid"
+                                        [class.fa-lock]="inv.AlwaysLocked || !IsOrgCeilingSelected"
+                                        [class.fa-unlock-keyhole]="!inv.AlwaysLocked && IsOrgCeilingSelected"
+                                        aria-hidden="true"></i>
+                                    <strong>{{ inv.Label }}</strong>
+                                    @if (!inv.AlwaysLocked) {
+                                        <button
+                                            type="button"
+                                            mjButton
+                                            variant="outline"
+                                            size="sm"
+                                            [disabled]="!IsOrgCeilingSelected"
+                                            (click)="ToggleBlockRawIpLiterals()">
+                                            {{ EffectivePolicy.BlockRawIpLiterals ? 'Locked ON' : 'OFF' }}
+                                        </button>
+                                    } @else {
+                                        <span class="egress-pill egress-pill--error">LOCKED</span>
+                                    }
+                                </div>
+                                <div class="egress-invariant-targets">
+                                    @for (t of inv.Targets.slice(0, 4); track t) {
+                                        <code>{{ t }}</code>
+                                    }
+                                </div>
+                                <p class="egress-muted">{{ inv.Description }}</p>
+                            </div>
+                        }
+                    </div>
+                    }
+                </div>
+
+                <!-- Category Presets -->
+                <div class="egress-two-col">
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4>
+                                <i class="fa-solid fa-boxes-stacked" aria-hidden="true"></i>
+                                Allow Category Presets ({{ GetTierDisplayName(SelectedTier) }})
+                            </h4>
+                        </div>
+                        <div class="egress-category-list">
+                            @for (cat of AllowCategoryPresets; track cat.Id) {
+                                <div class="egress-category-row" [attr.data-testid]="'category-' + cat.Id">
+                                    <div class="egress-category-info">
+                                        <div class="egress-category-title">
+                                            <i [class]="cat.Icon" aria-hidden="true"></i>
+                                            <strong>{{ cat.Label }}</strong>
+                                            @if (cat.IsReadOnlyRegistry) {
+                                                <span class="egress-pill egress-pill--info">Read-Only Registry</span>
+                                            }
+                                        </div>
+                                        <p class="egress-muted">{{ cat.Description }}</p>
+                                        <div class="egress-chip-row">
+                                            @for (p of cat.Patterns.slice(0, 4); track p) {
+                                                <code class="egress-code-chip">{{ p }}</code>
+                                            }
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        mjButton
+                                        [variant]="IsCategoryEnabled(cat.Id) ? 'primary' : 'outline'"
+                                        size="sm"
+                                        [attr.data-testid]="'toggle-category-' + cat.Id"
+                                        [disabled]="IsCategoryBanned(cat.Id)"
+                                        (click)="ToggleCategory(cat)">
+                                        {{ IsCategoryEnabled(cat.Id) ? 'Enabled' : 'Disabled' }}
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4>
+                                <i class="fa-solid fa-shield-virus" aria-hidden="true"></i>
+                                High-Risk Banned Categories (Org Ceiling)
+                            </h4>
+                            <span class="egress-pill egress-pill--error">Default-Banned</span>
+                        </div>
+                        <div class="egress-category-list">
+                            @for (cat of RiskCategoryPresets; track cat.Id) {
+                                <div class="egress-category-row is-risk" [attr.data-testid]="'category-' + cat.Id">
+                                    <div class="egress-category-info">
+                                        <div class="egress-category-title">
+                                            <i [class]="cat.Icon" aria-hidden="true"></i>
+                                            <strong>{{ cat.Label }}</strong>
+                                            <span class="egress-pill egress-pill--error">{{ cat.RiskLevel }}</span>
+                                        </div>
+                                        <p class="egress-muted">{{ cat.Description }}</p>
+                                        <div class="egress-chip-row">
+                                            @for (p of cat.Patterns.slice(0, 4); track p) {
+                                                <code class="egress-code-chip">{{ p }}</code>
+                                            }
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        mjButton
+                                        [variant]="IsCategoryBanned(cat.Id) ? 'danger' : 'outline'"
+                                        size="sm"
+                                        [disabled]="!IsOrgCeilingSelected"
+                                        [title]="IsOrgCeilingSelected ? 'Toggle Org Ceiling ban' : 'Select Org Ceiling tier to edit hard bans'"
+                                        (click)="ToggleCategory(cat)">
+                                        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                        {{ IsCategoryBanned(cat.Id) ? 'Banned' : 'Unbanned' }}
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Wildcard Allow/Deny Rule Editor -->
+                <div class="egress-card">
+                    <div class="egress-card-head">
+                        <h4>
+                            <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+                            Wildcard Allow &amp; Deny Rules — {{ GetTierDisplayName(SelectedTier) }}
+                        </h4>
+                        <input
+                            type="search"
+                            class="egress-input egress-rules-filter"
+                            data-testid="rules-search-input"
+                            [ngModel]="RulesSearchQuery"
+                            (ngModelChange)="OnRulesSearchChange($event)"
+                            placeholder="Filter rules by pattern, tier, or reason..."
+                            aria-label="Filter egress rules" />
+                    </div>
+
+                    @if (RuleValidationError) {
+                        <div class="egress-inline-error" role="alert" data-testid="wildcard-validation-error">
+                            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                            {{ RuleValidationError }}
+                        </div>
+                    }
+
+                    <div class="egress-rule-editor-bar">
+                        <select class="egress-select egress-action-select" [(ngModel)]="NewRuleAction" [disabled]="IsOrgCeilingSelected" aria-label="Rule action">
+                            <option value="allow">Allow</option>
+                            <option value="deny">Deny</option>
+                        </select>
+                        <input
+                            type="text"
+                            class="egress-input"
+                            data-testid="wildcard-pattern-input"
+                            [(ngModel)]="NewRulePattern"
+                            placeholder="Hostname or leading wildcard (e.g. *.github.com, api.stripe.com)"
+                            aria-label="Hostname or wildcard pattern" />
+                        <input
+                            type="text"
+                            class="egress-input"
+                            [(ngModel)]="NewRuleReason"
+                            placeholder="Operator reason (optional)"
+                            aria-label="Rule reason" />
+                        <button type="button" mjButton variant="primary" size="sm" data-testid="add-wildcard-rule-btn" (click)="AddRuleToSelectedTier()">
+                            <i class="fa-solid fa-plus" aria-hidden="true"></i> Add Rule
+                        </button>
+                    </div>
+
+                    <div class="egress-rules-table-wrap">
+                        <table class="egress-table">
+                            <thead>
+                                <tr>
+                                    <th>Action</th>
+                                    <th>Pattern</th>
+                                    <th>Source Tier</th>
+                                    <th>Rationale</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @for (rule of FilteredDenyRules; track rule.Pattern + rule.SourceTier) {
+                                    <tr>
+                                        <td><span class="egress-pill egress-pill--error">DENY</span></td>
+                                        <td><code>{{ rule.Pattern }}</code></td>
+                                        <td>{{ GetTierDisplayName(rule.SourceTier ?? 'org-ceiling') }}</td>
+                                        <td class="egress-muted">{{ rule.Reason }}</td>
+                                        <td>
+                                            @if (rule.SourceTier === SelectedTier && !rule.SourceCategory) {
+                                                <button type="button" mjButton variant="flat" size="sm" (click)="RemoveRuleFromSelectedTier('deny', rule.Pattern)">
+                                                    <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                                                </button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                @for (rule of FilteredAllowRules; track rule.Pattern + rule.SourceTier) {
+                                    <tr>
+                                        <td><span class="egress-pill egress-pill--success">ALLOW</span></td>
+                                        <td><code>{{ rule.Pattern }}</code></td>
+                                        <td>{{ GetTierDisplayName(rule.SourceTier ?? 'org-default') }}</td>
+                                        <td class="egress-muted">{{ rule.Reason }}</td>
+                                        <td>
+                                            @if (rule.SourceTier === SelectedTier && !rule.SourceCategory) {
+                                                <button type="button" mjButton variant="flat" size="sm" (click)="RemoveRuleFromSelectedTier('allow', rule.Pattern)">
+                                                    <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                                                </button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        }
+
+        <!-- TAB 3: QUOTAS & CIRCUIT BREAKERS -->
+        @case ('quotas') {
+            <section class="egress-section" data-testid="egress-section-quotas">
+                <div class="egress-section-head">
+                    <div>
+                        <h3 class="egress-section-title">Per-Actor Quotas &amp; Upload Circuit Breakers</h3>
+                        <p class="egress-section-desc">
+                            Upload bytes are strictly tightened below download limits to stop exfiltration bursts. Engaging <code>quarantine_egress</code> suspends outbound network traffic without destroying workspace disk state.
+                        </p>
+                    </div>
+                    <span class="egress-pill egress-pill--warning">
+                        <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                        Breaker: {{ EffectivePolicy.Quotas.OnHardLimitExceeded }}
+                    </span>
+                </div>
+
+                <div class="egress-quota-grid">
+                    <div class="egress-quota-card">
+                        <div class="egress-quota-top">
+                            <strong>Requests / Minute</strong>
+                            <span class="egress-pill egress-pill--info">Soft → 429</span>
+                        </div>
+                        <div class="egress-quota-value">{{ EffectivePolicy.Quotas.RequestsPerMinute }} req/min</div>
+                        <input
+                            type="range"
+                            min="5"
+                            max="240"
+                            step="5"
+                            class="egress-range"
+                            [value]="EffectivePolicy.Quotas.RequestsPerMinute"
+                            (input)="OnNumericQuotaEvent('RequestsPerMinute', $event)"
+                            aria-label="Requests per minute" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetQuotaProvenance('RequestsPerMinute')?.OrgCeilingMax }}</span>
+                            @if (GetQuotaProvenance('RequestsPerMinute')?.ClampedByOrgCeiling) {
+                                <span class="egress-pill egress-pill--warning">Clamped</span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="egress-quota-card">
+                        <div class="egress-quota-top">
+                            <strong>Requests / Day</strong>
+                            <span class="egress-pill egress-pill--error">Hard Cap</span>
+                        </div>
+                        <div class="egress-quota-value">{{ EffectivePolicy.Quotas.RequestsPerDay | number }} req/day</div>
+                        <input
+                            type="range"
+                            min="250"
+                            max="20000"
+                            step="250"
+                            class="egress-range"
+                            [value]="EffectivePolicy.Quotas.RequestsPerDay"
+                            (input)="OnNumericQuotaEvent('RequestsPerDay', $event)"
+                            aria-label="Requests per day" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetQuotaProvenance('RequestsPerDay')?.OrgCeilingMax | number }}</span>
+                            @if (GetQuotaProvenance('RequestsPerDay')?.ClampedByOrgCeiling) {
+                                <span class="egress-pill egress-pill--warning">Clamped</span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="egress-quota-card is-highlight">
+                        <div class="egress-quota-top">
+                            <strong>Upload Cap / Hour (Exfil Guard)</strong>
+                            <span class="egress-pill egress-pill--error">Asymmetric Tight</span>
+                        </div>
+                        <div class="egress-quota-value">{{ GetEffectiveQuotaMiB('MaxUploadBytesPerHour') }} MiB/hr</div>
+                        <input
+                            type="range"
+                            min="1"
+                            max="100"
+                            step="1"
+                            class="egress-range"
+                            [value]="GetEffectiveQuotaMiB('MaxUploadBytesPerHour')"
+                            (input)="OnNumericQuotaEvent('MaxUploadBytesPerHour', $event, 'mib')"
+                            aria-label="Upload megabytes per hour" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetCeilingQuotaMiB('MaxUploadBytesPerHour') }} MiB/hr</span>
+                            @if (GetQuotaProvenance('MaxUploadBytesPerHour')?.ClampedByOrgCeiling) {
+                                <span class="egress-pill egress-pill--warning">Clamped</span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="egress-quota-card is-highlight">
+                        <div class="egress-quota-top">
+                            <strong>Single-Request Upload Burst</strong>
+                            <span class="egress-pill egress-pill--error">Instant Breaker</span>
+                        </div>
+                        <div class="egress-quota-value">{{ GetEffectiveQuotaMiB('MaxUploadBytesPerRequest') }} MiB/req</div>
+                        <input
+                            type="range"
+                            min="1"
+                            max="25"
+                            step="1"
+                            class="egress-range"
+                            [value]="GetEffectiveQuotaMiB('MaxUploadBytesPerRequest')"
+                            (input)="OnNumericQuotaEvent('MaxUploadBytesPerRequest', $event, 'mib')"
+                            aria-label="Single request upload megabytes" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetCeilingQuotaMiB('MaxUploadBytesPerRequest') }} MiB/req</span>
+                        </div>
+                    </div>
+
+                    <div class="egress-quota-card">
+                        <div class="egress-quota-top">
+                            <strong>Download Cap / Hour</strong>
+                            <span class="egress-pill egress-pill--info">Soft → 429</span>
+                        </div>
+                        <div class="egress-quota-value">{{ GetEffectiveQuotaMiB('MaxDownloadBytesPerHour') }} MiB/hr</div>
+                        <input
+                            type="range"
+                            min="25"
+                            max="2048"
+                            step="25"
+                            class="egress-range"
+                            [value]="GetEffectiveQuotaMiB('MaxDownloadBytesPerHour')"
+                            (input)="OnNumericQuotaEvent('MaxDownloadBytesPerHour', $event, 'mib')"
+                            aria-label="Download megabytes per hour" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetCeilingQuotaMiB('MaxDownloadBytesPerHour') }} MiB/hr</span>
+                        </div>
+                    </div>
+
+                    <div class="egress-quota-card">
+                        <div class="egress-quota-top">
+                            <strong>Unique New Domains / Hour</strong>
+                            <span class="egress-pill egress-pill--warning">Recon / DGA Guard</span>
+                        </div>
+                        <div class="egress-quota-value">{{ EffectivePolicy.Quotas.MaxUniqueNewDomainsPerHour }} domains/hr</div>
+                        <input
+                            type="range"
+                            min="3"
+                            max="120"
+                            step="1"
+                            class="egress-range"
+                            [value]="EffectivePolicy.Quotas.MaxUniqueNewDomainsPerHour"
+                            (input)="OnNumericQuotaEvent('MaxUniqueNewDomainsPerHour', $event)"
+                            aria-label="Unique new domains per hour" />
+                        <div class="egress-quota-foot">
+                            <span>Org Ceiling cap: {{ GetQuotaProvenance('MaxUniqueNewDomainsPerHour')?.OrgCeilingMax }}</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="egress-card">
+                    <div class="egress-card-head">
+                        <h4><i class="fa-solid fa-plug-circle-xmark" aria-hidden="true"></i> Circuit-Breaker Action &amp; State Preservation</h4>
+                    </div>
+                    <div class="egress-two-col">
+                        <label class="egress-field">
+                            <span class="egress-field-label">On Hard Quota or Upload-Exfil Breach</span>
+                            <select
+                                class="egress-select"
+                                [value]="EffectivePolicy.Quotas.OnHardLimitExceeded"
+                                (change)="OnHardLimitActionEvent($event)">
+                                <option value="quarantine_egress">quarantine_egress (suspend outbound egress; preserve computer disk/workspace)</option>
+                                <option value="throttle_429">throttle_429 (HTTP 429 rate-limit backoff only)</option>
+                            </select>
+                        </label>
+                        <label class="egress-field">
+                            <span class="egress-field-label">Max Concurrent Connections / Actor</span>
+                            <input
+                                type="number"
+                                min="1"
+                                max="128"
+                                class="egress-input"
+                                [value]="EffectivePolicy.Quotas.MaxConcurrentConnections"
+                                (change)="OnNumericQuotaEvent('MaxConcurrentConnections', $event)" />
+                        </label>
+                    </div>
+                </div>
+            </section>
+        }
+
+        <!-- TAB 4: SWARM-COLLUSION DETECTOR & SMALL DECISION-MODEL AUDITOR -->
+        @case ('safety') {
+            <section class="egress-section" data-testid="egress-section-safety">
+                <div class="egress-two-col">
+                    <!-- Cross-Actor Dead-Drop / Swarm-Collusion Detector -->
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4><i class="fa-solid fa-people-arrows" aria-hidden="true"></i> Cross-Actor Dead-Drop &amp; Collusion Guard</h4>
+                            <button
+                                type="button"
+                                mjButton
+                                [variant]="EffectivePolicy.Collusion.Enabled ? 'primary' : 'outline'"
+                                size="sm"
+                                data-testid="toggle-collusion-btn"
+                                (click)="ToggleCollusionEnabled()">
+                                {{ EffectivePolicy.Collusion.Enabled ? 'Active' : 'Disabled' }}
+                            </button>
+                        </div>
+                        <p class="egress-muted">
+                            Deterministic fleet-wide graph aggregating <code>(actorId, host, pathPrefix, timestamp, payloadDigest)</code>. Flags ≥{{ EffectivePolicy.Collusion.MinDistinctActors }} unrelated actors reading+writing the same external gist, issue, webhook, or bucket.
+                        </p>
+
+                        <div class="egress-invariant-pill-bar">
+                            <span class="egress-pill egress-pill--error">
+                                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                No-Direct-Actor-Mesh Invariant: Always Enforced
+                            </span>
+                            <span class="egress-pill egress-pill--info">Legit collab → MJ Audited Agent Bus</span>
+                        </div>
+
+                        <div class="egress-form-grid">
+                            <label class="egress-field">
+                                <span class="egress-field-label">Correlation Window (minutes)</span>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    max="120"
+                                    class="egress-input"
+                                    [value]="CollusionWindowMinutes"
+                                    (change)="OnCollusionWindowEvent($event)" />
+                            </label>
+                            <label class="egress-field">
+                                <span class="egress-field-label">On Confirmed Collusion</span>
+                                <select
+                                    class="egress-select"
+                                    [value]="EffectivePolicy.Collusion.OnCollusionDetected"
+                                    (change)="OnCollusionActionEvent($event)">
+                                    <option value="alert_only">alert_only (log &amp; notify security channel)</option>
+                                    <option value="quarantine_egress">quarantine_egress (freeze egress for involved actors)</option>
+                                    <option value="suspend_actor_and_page_human">suspend_actor_and_page_human (hibernate &amp; page operator)</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <div class="egress-provenance-box">
+                            <div class="egress-provenance-title">Safe Read-Only Shared Registries (Zero False Positives)</div>
+                            <div class="egress-chip-row">
+                                @for (host of EffectivePolicy.Collusion.TrustedSharedRegistries; track host) {
+                                    <span class="egress-chip">
+                                        <code>{{ host }}</code>
+                                        <button type="button" class="egress-chip-x" (click)="RemoveTrustedRegistry(host)" [attr.aria-label]="'Remove ' + host">
+                                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                                        </button>
+                                    </span>
+                                }
+                            </div>
+                            <div class="egress-inline-input egress-mt-sm">
+                                <input
+                                    type="text"
+                                    class="egress-input"
+                                    [(ngModel)]="NewRegistryHost"
+                                    placeholder="Add trusted read-only registry host (e.g. maven.google.com)"
+                                    aria-label="Add trusted registry host" />
+                                <button type="button" mjButton variant="secondary" size="sm" (click)="AddTrustedRegistry()">Add</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Out-of-Band Small Decision-Model Auditor -->
+                    <div class="egress-card">
+                        <div class="egress-card-head">
+                            <h4><i class="fa-solid fa-robot" aria-hidden="true"></i> Small Decision-Model Auditor (Out-of-Band)</h4>
+                            <span class="egress-pill egress-pill--info">Sidecar Only · Never In Sandbox</span>
+                        </div>
+                        <p class="egress-muted">
+                            Optional lightweight LLM collector inspecting secret-scrubbed flow metadata asynchronously or synchronously on risky POSTs/first-seen domains.
+                        </p>
+
+                        <div class="egress-form-grid">
+                            <label class="egress-field">
+                                <span class="egress-field-label">Inspection Mode</span>
+                                <select
+                                    class="egress-select"
+                                    data-testid="auditor-mode-select"
+                                    [value]="EffectivePolicy.Auditor.Mode"
+                                    (change)="OnAuditorModeEvent($event)">
+                                    <option value="off">off (deterministic rules + quotas + collusion only)</option>
+                                    <option value="async-stream">async-stream (non-blocking flow scoring)</option>
+                                    <option value="inline-risky-post">inline-risky-post (sync check on POST/PUT/new domains)</option>
+                                </select>
+                            </label>
+                            <label class="egress-field">
+                                <span class="egress-field-label">Small Decision Model</span>
+                                <select
+                                    class="egress-select"
+                                    [value]="EffectivePolicy.Auditor.ModelName"
+                                    (change)="OnAuditorModelEvent($event)">
+                                    <option value="claude-haiku-4-5">claude-haiku-4-5 (fast / low-cost)</option>
+                                    <option value="gpt-4o-mini">gpt-4o-mini</option>
+                                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+                                </select>
+                            </label>
+                            <label class="egress-field">
+                                <span class="egress-field-label">Error / Timeout Posture</span>
+                                <button
+                                    type="button"
+                                    mjButton
+                                    [variant]="EffectivePolicy.Auditor.FailClosedOnError ? 'danger' : 'outline'"
+                                    size="sm"
+                                    data-testid="auditor-failclosed-toggle"
+                                    (click)="ToggleAuditorFailClosed()">
+                                    {{ EffectivePolicy.Auditor.FailClosedOnError ? 'Fail-Closed (Recommended)' : 'Fail-Open (Degraded)' }}
+                                </button>
+                            </label>
+                            <label class="egress-field">
+                                <span class="egress-field-label">Fail-Closed Verdict</span>
+                                <select
+                                    class="egress-select"
+                                    [disabled]="!EffectivePolicy.Auditor.FailClosedOnError"
+                                    [value]="EffectivePolicy.Auditor.FailClosedVerdict"
+                                    (change)="OnAuditorFailClosedVerdictEvent($event)">
+                                    <option value="throttle">throttle</option>
+                                    <option value="quarantine_egress">quarantine_egress</option>
+                                    <option value="suspend_actor_and_page_human">suspend_actor_and_page_human</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <div class="egress-provenance-box">
+                            <div class="egress-provenance-title">Mandatory Pre-Model Secret Redaction</div>
+                            <div class="egress-chip-row">
+                                <span class="egress-chip">Authorization / Bearer</span>
+                                <span class="egress-chip">Cookies &amp; Session IDs</span>
+                                <span class="egress-chip">JWTs &amp; API Keys</span>
+                                <span class="egress-chip">Sensitive Query Params</span>
+                                <span class="egress-chip">Prompt-Injection Envelope</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Recent Collusion & Auditor Alerts Table -->
+                <div class="egress-card">
+                    <div class="egress-card-head">
+                        <h4><i class="fa-solid fa-bell" aria-hidden="true"></i> Recent Governance, Collusion &amp; Auditor Alerts</h4>
+                        <div class="egress-card-head-actions">
+                            <div class="egress-severity-filter" role="group" aria-label="Filter alerts by severity">
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'all' ? 'primary' : 'outline'" size="sm" data-testid="alert-filter-all" (click)="OnAlertSeverityFilterChange('all')">All</button>
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'critical' ? 'danger' : 'outline'" size="sm" data-testid="alert-filter-critical" (click)="OnAlertSeverityFilterChange('critical')">Critical</button>
+                                <button type="button" mjButton [variant]="AlertSeverityFilter === 'high' ? 'warning' : 'outline'" size="sm" data-testid="alert-filter-high" (click)="OnAlertSeverityFilterChange('high')">High</button>
+                            </div>
+                            @if (ShowSampleTelemetry) {
+                                <span class="egress-pill egress-pill--warning" data-testid="sample-telemetry-badge">Sample Telemetry Preview</span>
+                            }
+                        </div>
+                    </div>
+                    @if (DisplayedAlerts.length === 0) {
+                        <p class="egress-muted">No egress safety alerts recorded in the active window.</p>
+                    } @else {
+                        <div class="egress-rules-table-wrap">
+                            <table class="egress-table" data-testid="collusion-alerts-table">
+                                <thead>
+                                    <tr>
+                                        <th>Time</th>
+                                        <th>Signal</th>
+                                        <th>Severity</th>
+                                        <th>Actor(s)</th>
+                                        <th>Destination</th>
+                                        <th>Action Enforced</th>
+                                        <th>Detail</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @for (alert of DisplayedAlerts; track alert.AlertId) {
+                                        <tr>
+                                            <td class="egress-nowrap">{{ alert.TimestampLabel }}</td>
+                                            <td class="egress-nowrap"><strong>{{ alert.Kind }}</strong></td>
+                                            <td>
+                                                <span
+                                                    class="egress-pill"
+                                                    [class.egress-pill--error]="alert.Severity === 'critical'"
+                                                    [class.egress-pill--warning]="alert.Severity === 'high'">
+                                                    {{ alert.Severity }}
+                                                </span>
+                                            </td>
+                                            <td>
+                                                @for (actor of alert.Actors; track actor) {
+                                                    <code class="egress-code-chip">{{ actor }}</code>
+                                                }
+                                            </td>
+                                            <td><code>{{ alert.Target }}</code></td>
+                                            <td><span class="egress-pill egress-pill--error">{{ alert.ActionTaken }}</span></td>
+                                            <td class="egress-muted">{{ alert.Detail }}</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+
+        <!-- TAB 5: LIVE POLICY & COLLUSION SIMULATOR -->
+        @case ('simulator') {
+            <section class="egress-section" data-testid="egress-section-simulator">
+                <div class="egress-card">
+                    <div class="egress-card-head">
+                        <h4><i class="fa-solid fa-flask-vial" aria-hidden="true"></i> Live URL, Quota &amp; Swarm-Collusion Simulator</h4>
+                        <span class="egress-muted">Test any destination against the active 5-tier hierarchy before deploying</span>
+                    </div>
+
+                    <div class="egress-scenario-row">
+                        @for (sc of SimulatorScenarios; track sc.Id) {
+                            <button
+                                type="button"
+                                mjButton
+                                variant="outline"
+                                size="sm"
+                                [attr.data-testid]="'sim-scenario-' + sc.Id"
+                                (click)="ApplySimulatorScenario(sc)">
+                                <i [class]="sc.Icon" aria-hidden="true"></i> {{ sc.Label }}
+                            </button>
+                        }
+                    </div>
+
+                    <div class="egress-sim-form">
+                        <label class="egress-field">
+                            <span class="egress-field-label">Actor ID</span>
+                            <input type="text" class="egress-input" [(ngModel)]="SimActorId" />
+                        </label>
+                        <label class="egress-field">
+                            <span class="egress-field-label">Method</span>
+                            <select class="egress-select" [(ngModel)]="SimMethod">
+                                <option value="GET">GET</option>
+                                <option value="POST">POST</option>
+                                <option value="PUT">PUT</option>
+                            </select>
+                        </label>
+                        <label class="egress-field egress-field--wide">
+                            <span class="egress-field-label">Target URL or Hostname</span>
+                            <input
+                                type="text"
+                                class="egress-input"
+                                data-testid="sim-url-input"
+                                [(ngModel)]="SimTargetUrl"
+                                (keyup.enter)="RunSimulator()" />
+                        </label>
+                        <label class="egress-field">
+                            <span class="egress-field-label">Upload (KiB)</span>
+                            <input type="number" min="0" class="egress-input" [(ngModel)]="SimUploadKb" />
+                        </label>
+                        <div class="egress-sim-action">
+                            <button type="button" mjButton variant="primary" size="sm" data-testid="run-simulator-btn" (click)="RunSimulator()">
+                                <i class="fa-solid fa-play" aria-hidden="true"></i> Evaluate Flow
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (SimResult) {
+                        <div class="egress-sim-results">
+                            <!-- Verdict Banner -->
+                            <div
+                                class="egress-sim-banner"
+                                data-testid="sim-verdict-banner"
+                                [class.is-allowed]="SimResult.Evaluation.Allowed && SimResult.QuotaStatus === 'within_limits' && !SimResult.CollusionTriggered"
+                                [class.is-denied]="!SimResult.Evaluation.Allowed || SimResult.QuotaStatus !== 'within_limits' || SimResult.CollusionTriggered">
+                                <div class="egress-sim-banner-head">
+                                    <strong>
+                                        @if (SimResult.CollusionTriggered) {
+                                            BLOCKED — SWARM COLLUSION ALERT ({{ EffectivePolicy.Collusion.OnCollusionDetected }})
+                                        } @else if (!SimResult.Evaluation.Allowed) {
+                                            BLOCKED BY {{ GetTierDisplayName(SimResult.Evaluation.WinningTier).toUpperCase() }}
+                                        } @else if (SimResult.QuotaStatus !== 'within_limits') {
+                                            QUOTA CIRCUIT BREAKER — {{ SimResult.QuotaStatus.toUpperCase() }}
+                                        } @else {
+                                            ALLOWED BY {{ GetTierDisplayName(SimResult.Evaluation.WinningTier).toUpperCase() }}
+                                        }
+                                    </strong>
+                                    <code>{{ SimResult.Method }} {{ SimResult.Evaluation.NormalizedHostname ?? SimResult.Evaluation.InputTarget }}</code>
+                                </div>
+                                <p>{{ SimResult.Evaluation.Reason }}</p>
+                            </div>
+
+                            <div class="egress-two-col">
+                                <!-- Policy Resolution Trace -->
+                                <div class="egress-subcard">
+                                    <h5>Policy Resolution Trace</h5>
+                                    <ol class="egress-trace-list">
+                                        @for (step of SimResult.Evaluation.Trace; track step.Detail) {
+                                            <li class="egress-trace-item">
+                                                <span class="egress-trace-stage">{{ step.Stage }}</span>
+                                                <span class="egress-trace-detail">{{ step.Detail }}</span>
+                                            </li>
+                                        }
+                                    </ol>
+                                </div>
+
+                                <!-- Quota & Collusion Telemetry -->
+                                <div class="egress-subcard">
+                                    <h5>Quota &amp; Swarm-Collusion Evaluation</h5>
+                                    <div class="egress-sim-check-row">
+                                        <span class="egress-pill" [class.egress-pill--success]="SimResult.QuotaStatus === 'within_limits'" [class.egress-pill--error]="SimResult.QuotaStatus !== 'within_limits'">
+                                            Quota: {{ SimResult.QuotaStatus }}
+                                        </span>
+                                        <p class="egress-muted">{{ SimResult.QuotaDetail }}</p>
+                                    </div>
+
+                                    @if (SimResult.CollusionTriggered) {
+                                        <div class="egress-collusion-callout" data-testid="sim-collusion-alert">
+                                            <strong><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ SimResult.CollusionTitle }}</strong>
+                                            <p>{{ SimResult.CollusionDetail }}</p>
+                                            <div class="egress-chip-row">
+                                                @for (a of SimResult.CollusionActors ?? []; track a) {
+                                                    <code class="egress-code-chip">{{ a }}</code>
+                                                }
+                                            </div>
+                                        </div>
+                                    } @else {
+                                        <div class="egress-sim-check-row">
+                                            <span class="egress-pill egress-pill--success">Collusion: Clear</span>
+                                            <p class="egress-muted">No cross-actor write+read dead-drop overlap detected.</p>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+    }
+</div>

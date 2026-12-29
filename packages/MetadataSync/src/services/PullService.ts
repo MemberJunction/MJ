@@ -13,6 +13,7 @@ import { createPrimaryKeyLookup, extractPrimaryKeyValues, PrimaryKeyValues } fro
 import { DescribeMissingEntitySubclass } from '../lib/entity-subclass-guard';
 import { ApplyPullOverrides, PullFieldOverrides } from '../lib/pull-option-overrides';
 import { ExistingRecordEntry, ExistingRecordIndex, UnsetPrimaryKeyVariableError } from '../lib/existing-record-index';
+import { MetadataOverridePullProtector } from '../lib/pull-metadata-overrides';
 
 /**
  * Resolves `pull.backupDirectory` against the directory of the file being backed up (default
@@ -51,6 +52,8 @@ export interface PullOptions extends Omit<PullFieldOverrides, 'UpdateExistingRec
   exclude?: string[]; // Skip these directories (blacklist, supports patterns)
   since?: string;       // ISO timestamp — only pull records updated after this time
   incremental?: boolean; // Use stored last-pull timestamp for this entity
+  /** When true, export effective overridden DB values instead of root MetadataOverride.StoredCoreValue. */
+  includeOverrides?: boolean;
 }
 
 export interface PullCallbacks {
@@ -116,6 +119,13 @@ export class PullService {
     this.createdBackupDirs.clear();
     this.backupSources.clear();
     this.recordProcessor.WarningSink = (message) => callbacks?.onWarn?.(`⚠️  ${message}`);
+    this.recordProcessor.MetadataOverrideProtector = options.includeOverrides
+      ? null
+      : new MetadataOverridePullProtector(
+          this.syncEngine,
+          this.contextUser,
+          (message) => callbacks?.onWarn?.(message),
+        );
 
     let targetDir: string;
     let entityConfig: EntityConfig | null;
@@ -1195,6 +1205,19 @@ export class PullService {
     return '.' + keys.map(k => String(k).replace(/[^a-zA-Z0-9\-_]/g, '').toLowerCase()).join('-') + '.json';
   }
 
+  /** Copies the collections, embeds and extension a record holds onto `target`, when present. */
+  private copyCompositionAxes(target: RecordData, source: RecordData): void {
+    if (source.collections && !target.collections) {
+      target.collections = source.collections;
+    }
+    if (source.embeds) {
+      target.embeds = source.embeds;
+    }
+    if (source.extension) {
+      target.extension = source.extension;
+    }
+  }
+
   private async mergeRecords(
     existing: RecordData,
     newData: RecordData,
@@ -1220,7 +1243,8 @@ export class PullService {
         }
       }
 
-      // Add relatedEntities before primaryKey and sync
+      // Composition axes and relatedEntities before primaryKey and sync
+      this.copyCompositionAxes(result, newData);
       if (newData.relatedEntities) {
         result.relatedEntities = newData.relatedEntities;
       }
@@ -1245,7 +1269,14 @@ export class PullService {
       }
     }
 
-    // Add relatedEntities before primaryKey and sync
+    // Composition axes and relatedEntities before primaryKey and sync. A collection the pull did not
+    // produce (one the author declared but the pull config does not fetch) is kept from the file;
+    // embeds merge by name the same way.
+    if (existing.collections || newData.collections) {
+      result.collections = { ...existing.collections, ...newData.collections };
+    }
+    const embeds = existing.embeds || newData.embeds ? { ...existing.embeds, ...newData.embeds } : undefined;
+    this.copyCompositionAxes(result, { fields: {}, embeds, extension: newData.extension ?? existing.extension });
     if (existing.relatedEntities || newData.relatedEntities) {
       result.relatedEntities = {
         ...existing.relatedEntities,
