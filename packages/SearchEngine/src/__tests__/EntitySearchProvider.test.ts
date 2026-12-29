@@ -603,10 +603,10 @@ describe('EntitySearchProvider', () => {
 
         it('strips embedded `%` from a query while preserving the literal text', async () => {
             seedSearchableEntity();
-            await provider.Search('100% match', 10, undefined, contextUser);
+            await provider.Search('"100% match"', 10, undefined, contextUser);
             const passedSearchString = (mockRunViewFn.mock.calls[0][0] as { UserSearchString: string }).UserSearchString;
-            // `%` removed; whitespace collapsed
-            expect(passedSearchString).toBe('100 match');
+            // `%` removed while keeping the quoted literal text intact
+            expect(passedSearchString).toBe('"100 match"');
         });
 
         it('handles a query with all wildcard chars by returning empty', async () => {
@@ -617,9 +617,9 @@ describe('EntitySearchProvider', () => {
 
         it('does not modify queries without wildcard characters', async () => {
             seedSearchableEntity();
-            await provider.Search('normal query text', 10, undefined, contextUser);
+            await provider.Search('"normal query text"', 10, undefined, contextUser);
             const passedSearchString = (mockRunViewFn.mock.calls[0][0] as { UserSearchString: string }).UserSearchString;
-            expect(passedSearchString).toBe('normal query text');
+            expect(passedSearchString).toBe('"normal query text"');
         });
     });
 
@@ -913,6 +913,160 @@ describe('EntitySearchProvider', () => {
 
             expect(await provider.Search('"a"', 10, undefined, contextUser)).toEqual([]);
             expect(mockRunViewFn).not.toHaveBeenCalled();
+        });
+
+        it('matches reversed-order sender names (e.g. "Rivera, Alex") and cross-field Inbox hits via selective-token SQL query + all-token filtering', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'ID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 1 },
+                    { Name: 'ThreadID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 2 },
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                    { Name: 'SenderAddress', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 4 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 5 },
+                    { Name: 'BodyPlainText', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 6 },
+                ],
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'msg-1',
+                        ThreadID: 'thread-1',
+                        SenderName: 'Rivera, Alex',
+                        SenderAddress: 'arivera@acme.test',
+                        Subject: 'Q4 Budget Follow-up',
+                        BodyPlainText: 'Hi team, sharing the revised Q4 schedule.',
+                    },
+                    {
+                        // Single-token false positive (only "Rivera", no "Alex") — must be dropped!
+                        ID: 'msg-2',
+                        ThreadID: 'thread-2',
+                        SenderName: 'Rivera, Jordan',
+                        SenderAddress: 'jrivera@acme.test',
+                        Subject: 'Unrelated Note',
+                        BodyPlainText: 'Nothing matching the first name.',
+                    },
+                ],
+            });
+
+            const results = await provider.Search('alex rivera', 10, undefined, contextUser);
+
+            // Selective (longest) token "rivera" issued to RunView, passing contextUser for Zero-Bypass RLS
+            expect(mockRunViewFn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    EntityName: 'MJ: Inbox Messages',
+                    UserSearchString: 'rivera',
+                    ResultType: 'simple',
+                }),
+                contextUser
+            );
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('msg-1');
+            expect(results[0].Title).toBe('Q4 Budget Follow-up');
+            expect(results[0].RecordName).toBe('Q4 Budget Follow-up');
+            expect(results[0].Snippet).toContain('Rivera, Alex');
+            expect(results[0].Snippet).toContain('sharing the revised Q4 schedule');
+            expect(results[0].Score).toBeGreaterThanOrEqual(0.50);
+            expect(JSON.parse(results[0].RawMetadata ?? '{}')).toEqual({ ThreadID: 'thread-1' });
+        });
+
+        it('retries with the second token when the primary selective token saturates the candidate window with zero all-token matches', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Threads',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'ID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                    { Name: 'Snippet', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                ],
+            });
+
+            // Primary token ("project", length 7) saturates 50 rows with none containing "alpha".
+            const saturatedRows = Array.from({ length: 50 }, (_, i) => ({
+                ID: `thr-sat-${i}`,
+                Subject: `Project Update ${i}`,
+                Snippet: 'Generic update without the second keyword',
+            }));
+            mockRunViewFn
+                .mockResolvedValueOnce({ Success: true, Results: saturatedRows })
+                .mockResolvedValueOnce({
+                    Success: true,
+                    Results: [{
+                        ID: 'thr-alpha',
+                        Subject: 'Alpha Launch Plan',
+                        Snippet: 'Kickoff notes for the project milestone.',
+                    }],
+                });
+
+            const results = await provider.Search('project alpha', 15, undefined, contextUser);
+
+            expect(mockRunViewFn).toHaveBeenCalledTimes(2);
+            expect(mockRunViewFn.mock.calls[0][0].UserSearchString).toBe('project');
+            expect(mockRunViewFn.mock.calls[1][0].UserSearchString).toBe('alpha');
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('thr-alpha');
+            expect(results[0].Title).toBe('Alpha Launch Plan');
+            expect(results[0].Snippet).toBe('Kickoff notes for the project milestone.');
+        });
+
+        it('preserves exact-phrase matching when a multi-word query is wrapped in quotes', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                ],
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    { ID: 'msg-rev', SenderName: 'Rivera, Alex', Subject: 'Hello' },
+                    { ID: 'msg-exact', SenderName: 'Alex Rivera', Subject: 'Hello' },
+                ],
+            });
+
+            const results = await provider.Search('"Alex Rivera"', 10, undefined, contextUser);
+
+            expect(mockRunViewFn).toHaveBeenCalledWith(
+                expect.objectContaining({ UserSearchString: '"Alex Rivera"' }),
+                contextUser
+            );
+            expect(results.map(r => r.RecordID)).toEqual(['msg-exact']);
+        });
+
+        it('enforces Zero-Bypass RLS by passing the restricted contextUser through every Inbox RunView (never leaks another user\'s rows)', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                ],
+            });
+
+            const userA = { ID: 'user-a', Name: 'User A', Email: 'a@acme.test' } as UserInfo;
+            const userB = { ID: 'user-b', Name: 'User B', Email: 'b@acme.test' } as UserInfo;
+            const ownedByUserA = [
+                { ID: 'msg-a1', ThreadID: 'thr-a1', OwnerUserID: 'user-a', SenderName: 'Rivera, Alex', Subject: 'Confidential' },
+            ];
+
+            // Simulate Zero-Bypass Inbox RLS hook filtering rows strictly by contextUser.ID
+            mockRunViewFn.mockImplementation(async (_params: unknown, user?: UserInfo) => ({
+                Success: true,
+                Results: ownedByUserA.filter(row => row.OwnerUserID === user?.ID),
+            }));
+
+            const userAResults = await provider.Search('alex rivera', 10, undefined, userA);
+            const userBResults = await provider.Search('alex rivera', 10, undefined, userB);
+
+            expect(userAResults).toHaveLength(1);
+            expect(userAResults[0].RecordID).toBe('msg-a1');
+            expect(userBResults).toHaveLength(0);
         });
     });
 });
