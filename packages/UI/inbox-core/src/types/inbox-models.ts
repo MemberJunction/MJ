@@ -47,6 +47,21 @@ export type InboxThreadActionKind = 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reo
 /** Feedback verbs on deterministic entity links. */
 export type InboxLinkFeedbackKind = 'Confirm' | 'Dismiss' | 'Correct';
 
+/** Provider-driven emoji reaction capability contract shared across server providers and UI. */
+export interface InboxReactionCapabilities {
+  Supported: boolean;
+  /**
+   * When non-null, restricts the UI reaction picker and server-side validator to this exact
+   * ordered set of provider-supported emojis (e.g. M365 Outlook Email's 6 reactions).
+   * When null and Supported=true, any standard emoji is allowed.
+   */
+  AllowedEmojis: ReadonlyArray<string> | null;
+  /** Whether a user can toggle/remove their own reaction after adding it. */
+  SupportsRemove?: boolean;
+  /** Optional provider hint for display/tooltips (e.g. max distinct reactions per message per user). */
+  MaxPerMessagePerUser?: number;
+}
+
 /** Channel capability contract shared between L0/L1 UI and hosts. */
 export interface InboxChannelCapabilitiesModel {
   Shape: 'Mail' | 'Conversation' | 'Ticket';
@@ -57,6 +72,10 @@ export interface InboxChannelCapabilitiesModel {
   CachePolicy: 'NoCache' | 'EncryptedBodyCache';
   ExternalAudienceAware: boolean;
   SupportsReactions?: boolean;
+  /** Provider-driven emoji reaction capabilities for this channel type. */
+  ReactionCapabilities?: InboxReactionCapabilities;
+  /** Optional per-source-channel reaction capabilities for multi-source channel providers. */
+  ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
 }
@@ -317,6 +336,10 @@ export interface InboxAccountModel {
   SyncTagsToSource?: boolean;
   /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
   WriteCorrelationIdToSource?: boolean;
+  /** Default provider-driven reaction capabilities for this account. */
+  ReactionCapabilities?: InboxReactionCapabilities;
+  /** Optional per-channel reaction capabilities for multi-source accounts. */
+  ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
 }
 
 /** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
@@ -335,6 +358,8 @@ export interface InboxAttachmentContentResult {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  /** Strictly validated `https://` URL when the attachment is a cloud reference (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string;
   ErrorMessage?: string | null;
 }
 
@@ -905,6 +930,9 @@ export interface InboxRecordPreviewSaveResult {
   Preview?: RecordPreviewData | null;
 }
 
+/** Source classification for an Inbox attachment. */
+export type InboxAttachmentKind = 'File' | 'Reference' | 'HostedImage' | 'Card';
+
 /** Attachment descriptor shown on a message or composer. */
 export interface InboxAttachmentModel {
   ID: string;
@@ -920,6 +948,14 @@ export interface InboxAttachmentModel {
    */
   StoredOnDraftMessageID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
+  /** Strictly validated `https://` URL for cloud-hosted reference attachments (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string | null;
+  /** Strictly validated `https://` thumbnail preview URL when provided by the channel. */
+  ThumbnailUrl?: string | null;
+  /** Distinguishes binary file attachments from cloud reference links, hosted inline images, or cards. */
+  AttachmentKind?: InboxAttachmentKind | null;
+  /** Human-friendly cloud source label (e.g. `'SharePoint'`, `'OneDrive'`, `'Teams'`). */
+  SourceLabel?: string | null;
 }
 
 /** Individual channel source kind for multi-source threads and messages. */
@@ -928,6 +964,8 @@ export type InboxSourceChannelKind =
   | 'Calendar'
   | 'Slack'
   | 'Teams'
+  | 'SMS'
+  | 'Chat'
   | 'Collaboration'
   | 'Shared Mailbox'
   | 'Community'
@@ -935,10 +973,21 @@ export type InboxSourceChannelKind =
   | 'Ticket'
   | 'Other';
 
+/** Canonical Inbox channel type used by provider capability contracts. */
+export type InboxChannelType = InboxSourceChannelKind;
+
 /** Optional host projections in addition to the canonical, principal-bound EntityLinks. */
 export interface InboxRecordSources {
   RecordLinks?: readonly InboxEntityLinkModel[];
   EntityReferences?: readonly InboxEntityLinkModel[];
+}
+
+/** Optional structured quoted-reply reference metadata attached to a chat message. */
+export interface InboxMessageReplyToModel {
+  MessageID?: string | null;
+  SenderName?: string | null;
+  Timestamp?: string | null;
+  PreviewText: string;
 }
 
 /** Individual message inside a thread (`MJ: Inbox Messages`). */
@@ -957,6 +1006,8 @@ export interface InboxMessageModel extends InboxRecordSources {
   BodyPlainText: string;
   BodyHTML?: string | null;
   QuotedText?: string | null;
+  /** Optional structured reply-to quote context (Teams/Slack/SMS threaded replies). */
+  ReplyTo?: InboxMessageReplyToModel | null;
   SentOrReceivedAt: string;
   IsExternalAudience: boolean;
   OutboxState?: InboxOutboxState;
@@ -982,6 +1033,17 @@ export interface InboxThreadModel extends InboxRecordSources {
   Snippet: string;
   SenderName: string;
   SenderAddress: string;
+  /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
+  LastMessageDirection?: 'Inbound' | 'Outbound' | null;
+  /** Display name of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderName?: string | null;
+  /** Address/UPN of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderAddress?: string | null;
+  /**
+   * Authoritative flag indicating whether the latest committed message was authored by the
+   * signed-in user (prevents `OrgShared` teammate replies from being labeled `"You: "`).
+   */
+  LastMessageIsCurrentUser?: boolean | null;
   Participants: InboxParticipantModel[];
   LastActivityAt: string;
   Status: InboxThreadStatus;
@@ -996,6 +1058,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   MentionsCurrentUser: boolean;
   SnoozedUntil?: string | null;
   AudienceHash?: string | null;
+  /** Caller-visible authoritative recipient roster bound to {@link AudienceHash} when returned by `Inbox.GetThread`. */
+  AudienceRecipients?: InboxParticipantModel[] | null;
   Tags: string[];
   TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
   TriageCategoryName?: string | null;
@@ -1003,6 +1067,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   TriagePromptRunID?: string | null;
   TriageProvenance?: InboxTriageProvenanceModel | null;
   SupportsReactions?: boolean;
+  /** Server-authoritative reaction capabilities for this thread's provider and channel type. */
+  ReactionCapabilities?: InboxReactionCapabilities;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
   EntityLinks: InboxEntityLinkModel[];
   Messages: InboxMessageModel[];
@@ -1291,6 +1357,8 @@ export interface InboxEffectiveGovernanceState {
 export interface InboxAudiencePreviewRequest {
   AccountID?: string;
   ThreadID?: string | null;
+  /** Optional saved draft message ID so preview preserves explicit additions stored in draft metadata (e.g. MJ Collaboration). */
+  DraftMessageID?: string | null;
   MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward';
   Recipients: InboxParticipantModel[];
 }
@@ -1422,6 +1490,8 @@ export interface InboxSendDraftSubmission {
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
   ExternalAcknowledged: boolean;
+  /** True when sending an implicit-audience conversation reply draft (Teams, Slack, MJ Collaboration). */
+  IsChatReply?: boolean;
 }
 
 /** Attach-to-Record submission payload. */

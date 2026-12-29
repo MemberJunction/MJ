@@ -26,7 +26,7 @@ export class WorkflowEnrollmentTaskGraphObserver implements TaskGraphObserver {
     public OnFrame(frame: TaskGraphFrame): void {
         if (!EnrollmentTransitionForFrame(frame)) return;
         const prior = this.chains.Get(frame.ParentTaskID) ?? Promise.resolve();
-        const next = prior.then(() => this.apply(frame));
+        const next = prior.catch(() => undefined).then(() => this.apply(frame));
         this.chains.Set(frame.ParentTaskID, next);
         void next.then(() => {
             if (this.chains.Get(frame.ParentTaskID) === next) this.chains.Delete(frame.ParentTaskID);
@@ -41,11 +41,21 @@ export class WorkflowEnrollmentTaskGraphObserver implements TaskGraphObserver {
     }
 
     private async apply(frame: TaskGraphFrame): Promise<void> {
+        let provider: Awaited<ReturnType<ProviderFactory['CreateProvider']>> | null = null;
         try {
-            const provider = await this.providerFactory.CreateProvider();
+            provider = await this.providerFactory.CreateProvider();
             await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame, provider, this.contextUser);
         } catch (e) {
             LogError(`[WorkflowEnrollmentObserver] ${frame.Kind} for graph ${frame.ParentTaskID} not applied: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            if (provider) {
+                try {
+                    await this.providerFactory.ReleaseProvider?.(provider);
+                } catch {
+                    // Best-effort cleanup: a synchronous throw or async rejection from ReleaseProvider
+                    // must never leave the per-graph promise chain in a rejected state.
+                }
+            }
         }
     }
 }
@@ -67,6 +77,19 @@ export function CombineTaskGraphObservers(...observers: Array<TaskGraphObserver 
                     LogError(`[TaskGraphObserver] Observer threw on ${frame.Kind} (ignored): ${e instanceof Error ? e.message : String(e)}`);
                 }
             }
+        },
+        async Drain(): Promise<void> {
+            await Promise.all(
+                live.map(async (observer) => {
+                    if (typeof observer.Drain === 'function') {
+                        try {
+                            await Promise.resolve().then(() => observer.Drain?.());
+                        } catch (e) {
+                            LogError(`[TaskGraphObserver] Observer Drain threw (ignored): ${e instanceof Error ? e.message : String(e)}`);
+                        }
+                    }
+                }),
+            );
         },
     };
 }

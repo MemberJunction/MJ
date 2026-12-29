@@ -2,7 +2,7 @@ import {
     BaseEngine,
     BaseEnginePropertyConfig,
     BaseEntityEvent,
-    EntityPermissionType,
+    EntityInfo,
     IMetadataProvider,
     LogError,
     RegisterForStartup,
@@ -22,6 +22,7 @@ import {
     MJAIAgentSearchScopeEntity,
 } from "../generated/entity_subclasses";
 import type { MJAIAgentSearchScopeEntityType } from "../generated/entities/__mj";
+import { ReadsEveryRow, SharedUserReads } from "./SharedUserReads";
 
 const AI_AGENT_SEARCH_SCOPES_ENTITY = 'MJ: AI Agent Search Scopes';
 const SEARCH_SCOPE_GRAPHS_ENTITY = 'MJ: Search Scope Graphs';
@@ -96,7 +97,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private _lastScopeGraphsLoadFailed = false;
     private _agentScopes: MJAIAgentSearchScopeEntity[] = [];
     private agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
-    private agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Promise<AgentSearchScopeSummary[] | null>>();
+    private readonly agentScopeSummaryProbes = new SharedUserReads<AgentSearchScopeSummary[] | null>();
     private agentScopeProbeGeneration = 0;
 
     protected override async Load(
@@ -147,15 +148,13 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
             return cached.some(row => this.matchesAgentScopeRow(row, agentID, phase, now));
         }
 
-        let pending = this.agentScopeSummaryInFlight.get(resolvedProvider);
-        if (!pending) {
-            pending = this.probeAgentScopeSummaries(resolvedProvider, contextUser).finally(() => {
-                this.agentScopeSummaryInFlight.delete(resolvedProvider);
-            });
-            this.agentScopeSummaryInFlight.set(resolvedProvider, pending);
+        const agentScopesMeta = resolvedProvider.EntityByName(AI_AGENT_SEARCH_SCOPES_ENTITY);
+        if (!agentScopesMeta) {
+            return false;
         }
-
-        const rows = await pending;
+        const rows = await this.agentScopeSummaryProbes.Run(resolvedProvider, agentScopesMeta, contextUser, () =>
+            this.probeAgentScopeSummaries(resolvedProvider, agentScopesMeta, contextUser)
+        );
         if (rows === null) {
             // Fail open on query error so the caller falls back to full Config().
             return true;
@@ -166,13 +165,9 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
 
     private async probeAgentScopeSummaries(
         resolvedProvider: IMetadataProvider,
+        agentScopesMeta: EntityInfo,
         contextUser?: UserInfo
     ): Promise<AgentSearchScopeSummary[] | null> {
-        const agentScopesMeta = resolvedProvider.EntityByName(AI_AGENT_SEARCH_SCOPES_ENTITY);
-        if (!agentScopesMeta) {
-            return [];
-        }
-
         await this.SetupGlobalEventListener();
         const generation = this.agentScopeProbeGeneration;
 
@@ -191,8 +186,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
         }
 
         const rows = res.Results ?? [];
-        const rlsExempt = !contextUser || agentScopesMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
-        if (rlsExempt && generation === this.agentScopeProbeGeneration) {
+        if (ReadsEveryRow(agentScopesMeta, contextUser) && generation === this.agentScopeProbeGeneration) {
             this.agentScopeSummaryCache.set(resolvedProvider, rows);
         }
         return rows;
@@ -201,6 +195,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private invalidateAgentScopeSummaryCache(): void {
         this.agentScopeProbeGeneration++;
         this.agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
+        this.agentScopeSummaryProbes.Reset();
     }
 
     /**

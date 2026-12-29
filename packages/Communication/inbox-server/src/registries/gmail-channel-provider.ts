@@ -6,6 +6,7 @@ import {
   HasInboxRichFormattingOrLineBreaks,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
+  UNSUPPORTED_REACTION_CAPABILITIES,
 } from '@memberjunction/inbox-core';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
@@ -19,6 +20,7 @@ import {
   InboxChannelError,
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
+  ReconcileExistingMessagesReadState,
   StripHtmlToPlainText,
   type InboxAccountFolderInfo,
   type InboxAttachmentContentResult,
@@ -33,6 +35,7 @@ import {
   type InboxExecuteProviderActionResult,
   type InboxGetSourceTagsInput,
   type InboxGetSourceTagsResult,
+  type InboxMessageReadStateUpdate,
   type InboxOutboundAttachment,
   type InboxSetSourceTagsInput,
   type InboxSetSourceTagsResult,
@@ -56,6 +59,9 @@ const GMAIL_MAX_SYNC_PAGES = 100; // Guards against runaway pagination tokens on
 
 /** Maximum pages walked during an incremental `history.list` pass. */
 const GMAIL_MAX_HISTORY_PAGES = 100; // Bounds incremental history traversal per sync invocation
+
+/** Concurrent `messages.get(minimal)` fetches per batch when reconciling Gmail UNREAD history events. */
+const GMAIL_READ_RECONCILE_CONCURRENCY = 10; // Bounds concurrent Gmail REST calls while keeping bulk read-state sync fast
 
 /** RFC 2045 maximum line length for MIME base64-encoded body and attachment chunks. */
 const MIME_BASE64_LINE_LENGTH = 76; // RFC 2045 section 6.8 base64 line width
@@ -201,9 +207,16 @@ interface GmailHistoryMessageAdded {
   message?: GmailMessageStub & { labelIds?: string[] };
 }
 
+interface GmailHistoryLabelChange {
+  message?: GmailMessageStub & { labelIds?: string[] };
+  labelIds?: string[];
+}
+
 interface GmailHistoryRecord {
   id?: string;
   messagesAdded?: GmailHistoryMessageAdded[];
+  labelsAdded?: GmailHistoryLabelChange[];
+  labelsRemoved?: GmailHistoryLabelChange[];
 }
 
 interface GmailHistoryListResponse {
@@ -621,10 +634,10 @@ export function BuildGmailRfc2822Message(params: BuildGmailRfc2822MessageParams)
   const internetMessageId = `<mj-inbox.${seed}@${fromDomain}>`;
   const sendDate = params.Date ?? new Date();
 
-  const headers: string[] = [
-    `From: ${fromAddress}`,
-    `To: ${params.To.map((r) => formatRfc5322Recipient(r)).join(', ')}`,
-  ];
+  const headers: string[] = [`From: ${fromAddress}`];
+  if (params.To.length > 0) {
+    headers.push(`To: ${params.To.map((r) => formatRfc5322Recipient(r)).join(', ')}`);
+  }
   if (params.CC && params.CC.length > 0) {
     headers.push(`Cc: ${params.CC.map((r) => formatRfc5322Recipient(r)).join(', ')}`);
   }
@@ -933,6 +946,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: false,
+    ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
   };
@@ -1127,17 +1142,24 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   private async listMessageIdsIncremental(
     accessToken: string,
     startHistoryId: string,
-  ): Promise<{ Expired: boolean; MessageIds: string[]; LatestHistoryId: string | null }> {
+  ): Promise<{
+    Expired: boolean;
+    MessageIds: string[];
+    ReadStateChangedMessageIds: string[];
+    LatestHistoryId: string | null;
+  }> {
     const collected: string[] = [];
     const seen = new Set<string>();
+    const readChanged: string[] = [];
+    const seenReadChanged = new Set<string>();
     let latestHistoryId: string | null = startHistoryId;
     let pageToken: string | undefined;
 
     for (let page = 0; page < GMAIL_MAX_HISTORY_PAGES; page++) {
-      const query = new URLSearchParams({
-        startHistoryId,
-        historyTypes: 'messageAdded',
-      });
+      const query = new URLSearchParams({ startHistoryId });
+      query.append('historyTypes', 'messageAdded');
+      query.append('historyTypes', 'labelAdded');
+      query.append('historyTypes', 'labelRemoved');
       if (pageToken) {
         query.set('pageToken', pageToken);
       }
@@ -1150,7 +1172,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         );
       } catch (err) {
         if (isGmailHttpError(err) && err.StatusCode === 404) {
-          return { Expired: true, MessageIds: [], LatestHistoryId: null };
+          return { Expired: true, MessageIds: [], ReadStateChangedMessageIds: [], LatestHistoryId: null };
         }
         throw err;
       }
@@ -1164,6 +1186,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
             collected.push(id);
           }
         }
+        for (const labelChange of [...(record.labelsAdded ?? []), ...(record.labelsRemoved ?? [])]) {
+          const id = labelChange.message?.id;
+          const touchedUnread = Array.isArray(labelChange.labelIds)
+            ? labelChange.labelIds.includes('UNREAD')
+            : false;
+          if (id && touchedUnread && !seenReadChanged.has(id)) {
+            seenReadChanged.add(id);
+            readChanged.push(id);
+          }
+        }
       }
       if (!resp.nextPageToken) {
         break;
@@ -1174,6 +1206,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     return {
       Expired: false,
       MessageIds: collected,
+      ReadStateChangedMessageIds: readChanged.filter((id) => !seen.has(id)),
       LatestHistoryId: latestHistoryId,
     };
   }
@@ -1220,11 +1253,15 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
+    const hasSentLabel = labelIds.includes('SENT');
+    const isUnreadWithoutSent = !hasSentLabel && labelIds.includes('UNREAD');
+    // Unread mail sitting in Gmail without the SENT label (e.g. forged From or website contact form)
+    // must remain Inbound and unread rather than being misclassified as Outbound / "You: ".
     const isOutbound =
-      labelIds.includes('SENT') ||
-      (senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
-    const isRead = isOutbound ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !labelIds.includes('SENT');
+      hasSentLabel ||
+      (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
+    const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1256,7 +1293,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       SentAt: isOutbound ? receivedAt : null,
       ReceivedAt: receivedAt,
       IsRead: isRead,
+      HasExplicitReadState: true,
       IsArchived: isArchived,
+      OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };
@@ -1280,6 +1319,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const parsedCursor = parseGmailCursor(ctx.Account.SyncCursorJSON, forceFullSync);
 
     let messageIds: string[] = [];
+    let readStateChangedIds: string[] = [];
     let latestHistoryId: string | null = parsedCursor.HistoryId;
     let usedIncremental = false;
 
@@ -1289,6 +1329,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         if (!inc.Expired) {
           usedIncremental = true;
           messageIds = inc.MessageIds;
+          readStateChangedIds = inc.ReadStateChangedMessageIds;
           latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
         }
       }
@@ -1332,7 +1373,54 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
 
     const persisted = await PersistNormalizedSyncItems(ctx, items, 'GmailOAuthInboxProvider.SyncAccount');
-    const historyToPersist = persisted.ErrorMessage ? parsedCursor.HistoryId : latestHistoryId;
+
+    let readStateReconcileFailed = false;
+    if (readStateChangedIds.length > 0) {
+      const readUpdates: InboxMessageReadStateUpdate[] = [];
+      for (let i = 0; i < readStateChangedIds.length; i += GMAIL_READ_RECONCILE_CONCURRENCY) {
+        const batch = readStateChangedIds.slice(i, i + GMAIL_READ_RECONCILE_CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map(async (msgId) => {
+            try {
+              const minimal = await gmailFetchJson<GmailMessageResource>(
+                AccessToken,
+                `/messages/${encodeURIComponent(msgId)}?format=minimal`,
+                'messages.get(minimal)',
+              );
+              return { Ok: true as const, MsgId: msgId, Minimal: minimal };
+            } catch (err) {
+              if (isGmailHttpError(err) && err.StatusCode === 404) {
+                return { Ok: true as const, MsgId: msgId, Minimal: null };
+              }
+              LogError(
+                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${err instanceof Error ? err.message : String(err)}`,
+              );
+              return { Ok: false as const, MsgId: msgId, Minimal: null };
+            }
+          }),
+        );
+        for (const item of batchResults) {
+          if (!item.Ok) {
+            readStateReconcileFailed = true;
+            continue;
+          }
+          if (!item.Minimal) continue;
+          latestHistoryId = maxNumericHistoryId(latestHistoryId, item.Minimal.historyId);
+          const labels = item.Minimal.labelIds ?? [];
+          if (labels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
+            continue;
+          }
+          const isRead = labels.includes('SENT') ? true : !labels.includes('UNREAD');
+          readUpdates.push({ ProviderMessageID: item.MsgId, IsRead: isRead });
+        }
+      }
+      if (readUpdates.length > 0) {
+        await ReconcileExistingMessagesReadState(ctx, readUpdates);
+      }
+    }
+
+    const historyToPersist =
+      persisted.ErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
     return {
       ...persisted,
       NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist),
@@ -1435,9 +1523,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const { RawMessage, InternetMessageID } = BuildGmailRfc2822Message({
       From: Mailbox,
-      To: toRecipients.length > 0 ? toRecipients : [...ccRecipients, ...bccRecipients],
-      CC: toRecipients.length > 0 ? ccRecipients : [],
-      BCC: toRecipients.length > 0 ? bccRecipients : [],
+      To: toRecipients,
+      CC: ccRecipients,
+      BCC: bccRecipients,
       Subject: input.Subject,
       BodyPlainText: normalizedPlain,
       BodyHTML: resolvedBodyHtml,

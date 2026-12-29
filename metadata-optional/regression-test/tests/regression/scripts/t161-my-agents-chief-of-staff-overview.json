@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "aee263c7",
-  "RecordedAt": "2026-12-26T23:39:26.438Z",
+  "RecordedAt": "2026-12-28T10:23:59.592Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "A 'Welcome to MemberJunction' tour modal is open over the My Agents Overview page. I will click 'Not now' to dismiss it so I can inspect the page clearly.",
+      "Instruction": "The My Agents Overview page has loaded, and a 'Welcome to MemberJunction' tour modal is currently displayed over it. I will click 'Not now' to dismiss the modal so I can clearly verify the Overview pa",
       "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
@@ -27,31 +30,6 @@
             "YMin": 461,
             "XMax": 692,
             "YMax": 505
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
-      }
-    },
-    {
-      "Instruction": "The My Agents Overview page has loaded cleanly with no error messages, showing Overview, Agents, Reports, and a 'More 1' menu in the top navigation bar. I will click 'More 1' to verify that Agent Chan",
-      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
-          "BoundingBox": {
-            "XMin": 635,
-            "YMin": 13,
-            "XMax": 752,
-            "YMax": 47
           }
         }
       },

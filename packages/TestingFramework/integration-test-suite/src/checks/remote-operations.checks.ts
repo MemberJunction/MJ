@@ -12,7 +12,7 @@
  * Deterministic (no model calls). The bundle lifecycle creates the Template + Template Content +
  * Action Category + FieldRules Record Process fixtures once (Setup → ctx.RemoteOpsFixture) and tears
  * them down (with the ProcessRuns the checks create) afterwards. `ControlRunID` is threaded through the
- * fixture: RO6 sets it, RO7 reads it.
+ * fixture: RO6 sets it to its finished run, and RO7 checks that a pause does not change that run.
  */
 import { RunView } from '@memberjunction/core';
 import type { UserInfo, RemoteOpProgress } from '@memberjunction/core';
@@ -50,6 +50,23 @@ async function fetchCancellationRequested(processRunID: string, user: UserInfo):
         { EntityName: 'MJ: Process Runs', ExtraFilter: `ID='${processRunID}'`, Fields: ['CancellationRequested'], ResultType: 'simple', BypassCache: true }, user,
     );
     return (r.Results?.[0] as { CancellationRequested?: boolean } | undefined)?.CancellationRequested === true;
+}
+
+/** Creates a `Running` run of the fixture's Record Process that no worker executes; Teardown deletes it with the others. */
+async function createRunningRun(ctx: IntegrationCheckContext): Promise<string> {
+    const { Rp } = fx(ctx);
+    const run = await ctx.Provider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', ctx.User);
+    run.NewRecord();
+    run.RecordProcessID = Rp.ID;
+    run.EntityID = Rp.EntityID;
+    run.TriggeredBy = 'OnDemand';
+    run.SourceType = 'Array';
+    run.Status = 'Running';
+    run.StartTime = new Date();
+    run.CancellationRequested = false;
+    run.StartedByUserID = ctx.User.ID;
+    Assert(await run.Save(), `could not create a running Process Run: ${run.LatestResult?.CompleteMessage}`);
+    return run.ID;
 }
 
 async function resolveID(entity: string, filter: string, user: UserInfo): Promise<string> {
@@ -172,25 +189,32 @@ export const RemoteOperationsChecks: NamedCheck[] = [
     },
     {
         Id: 'remote-operations.RO7',
-        Name: 'RO7: Pause / Resume / Cancel control ops toggle CancellationRequested and return the status',
+        Name: 'RO7: Pause / Resume / Cancel toggle CancellationRequested on a running run and leave a finished run unchanged',
         Fn: async (ctx: IntegrationCheckContext) => {
-            const controlRunID = fx(ctx).ControlRunID;
-            Assert(!!controlRunID, 'RO6 did not yield a run id');
-            const pause = await new RecordProcessPauseRunOperation().Execute({ processRunID: controlRunID! }, { provider: ctx.Provider, user: ctx.User });
-            Assert(pause.Success && typeof pause.Output?.status === 'string', `PauseRun failed: ${pause.ErrorMessage}`);
-            await settle(200);
-            AssertEqual(await fetchCancellationRequested(controlRunID!, ctx.User), true, 'PauseRun set CancellationRequested');
+            const options = { provider: ctx.Provider, user: ctx.User };
+            const processRunID = await createRunningRun(ctx);
 
-            const resume = await new RecordProcessResumeRunOperation().Execute({ processRunID: controlRunID! }, { provider: ctx.Provider, user: ctx.User });
+            const pause = await new RecordProcessPauseRunOperation().Execute({ processRunID }, options);
+            Assert(pause.Success, `PauseRun failed: ${pause.ErrorMessage}`);
+            AssertEqual(pause.Output?.status, 'Running', 'PauseRun returned status');
+            AssertEqual(await fetchCancellationRequested(processRunID, ctx.User), true, 'PauseRun set CancellationRequested');
+
+            const resume = await new RecordProcessResumeRunOperation().Execute({ processRunID }, options);
             Assert(resume.Success, `ResumeRun failed: ${resume.ErrorMessage}`);
-            await settle(200);
-            AssertEqual(await fetchCancellationRequested(controlRunID!, ctx.User), false, 'ResumeRun cleared CancellationRequested');
+            AssertEqual(await fetchCancellationRequested(processRunID, ctx.User), false, 'ResumeRun cleared CancellationRequested');
 
-            const cancel = await new RecordProcessCancelRunOperation().Execute({ processRunID: controlRunID! }, { provider: ctx.Provider, user: ctx.User });
-            Assert(cancel.Success && typeof cancel.Output?.status === 'string', `CancelRun failed: ${cancel.ErrorMessage}`);
-            await settle(200);
-            AssertEqual(await fetchCancellationRequested(controlRunID!, ctx.User), true, 'CancelRun set CancellationRequested');
-            console.log('      → Pause set, Resume cleared, Cancel set CancellationRequested; all returned status');
+            const cancel = await new RecordProcessCancelRunOperation().Execute({ processRunID }, options);
+            Assert(cancel.Success, `CancelRun failed: ${cancel.ErrorMessage}`);
+            AssertEqual(cancel.Output?.status, 'Running', 'CancelRun returned status');
+            AssertEqual(await fetchCancellationRequested(processRunID, ctx.User), true, 'CancelRun set CancellationRequested');
+
+            const finishedRunID = fx(ctx).ControlRunID;
+            Assert(!!finishedRunID, 'RO6 did not yield a run id');
+            const late = await new RecordProcessPauseRunOperation().Execute({ processRunID: finishedRunID! }, options);
+            Assert(late.Success, `PauseRun of a finished run failed: ${late.ErrorMessage}`);
+            AssertEqual(late.Output?.status, 'Completed', 'PauseRun returned the finished run\'s status');
+            AssertEqual(await fetchCancellationRequested(finishedRunID!, ctx.User), false, 'PauseRun left the finished run unchanged');
+            console.log('      → Pause set, Resume cleared, Cancel set CancellationRequested; the finished run is unchanged');
         }
     }
 ];

@@ -80,6 +80,8 @@ public override async ValidateAsync(): Promise<ValidationResult> {
 
 **Always fast-path** — the check runs on every save; only hit the database when the relevant field is dirty / new.
 
+**In a transaction group** — `ValidateAsync` runs when the save is queued, not when the group is submitted, so another request can break the invariant in between. When that matters, override `PrepareQueuedWriteCheck()` too: see [Rules that must still hold at `Submit()`](TRANSACTIONS_AND_BATCHING_GUIDE.md#rules-that-must-still-hold-at-submit).
+
 ---
 
 ## 3. FK cleanup before `Delete()`

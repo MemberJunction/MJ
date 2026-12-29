@@ -157,6 +157,103 @@ describe('SQLServerDataProvider - commit/rollback routed through the instance SQ
     await provider.CommitTransaction();
     expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback', 'begin', 'commit']);
   });
+
+  it('rejects a queued ambient query when commit fails on waitForActiveRequest timeout', async () => {
+    await provider.BeginTransaction();
+    const handle = provider._transaction!;
+    (provider as unknown as { _activeRequestWaitMs: number })._activeRequestWaitMs = 40;
+    (handle as unknown as { _activeRequest?: unknown })._activeRequest = new sql.Request(handle);
+
+    const commit = provider.CommitTransaction();
+    await new Promise((resolve) => setImmediate(resolve)); // commit action is now dequeued and blocked in waitForActiveRequest()
+    const late = provider._internalExecuteSQLInstance('SELECT 10 AS after_commit_timeout', null, {
+      pool: provider._pool,
+      transaction: handle,
+    });
+
+    await Promise.all([
+      expect(commit).rejects.toThrow(/did not go through the instance SQL queue/),
+      expect(late).rejects.toThrow(/ambient transaction ended before this query ran/),
+    ]);
+    expect(mssqlState.Queries).toHaveLength(0);
+    // The driver returns the connection to the pool on rollback.
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback']);
+  });
+
+  it('cancels a request that outlives the wait, rolls back, and rejects a query queued behind the rollback', async () => {
+    await provider.BeginTransaction();
+    const handle = provider._transaction!;
+    (provider as unknown as { _activeRequestWaitMs: number })._activeRequestWaitMs = 40;
+    (handle as unknown as { _activeRequest?: unknown })._activeRequest = new sql.Request(handle);
+
+    const rollback = provider.RollbackTransaction();
+    await new Promise((resolve) => setImmediate(resolve)); // rollback action is now dequeued and blocked in waitForActiveRequest()
+    const late = provider._internalExecuteSQLInstance('SELECT 11 AS after_rollback_timeout', null, {
+      pool: provider._pool,
+      transaction: handle,
+    });
+
+    await Promise.all([rollback, expect(late).rejects.toThrow(/ambient transaction ended before this query ran/)]);
+    expect(mssqlState.Queries).toHaveLength(0);
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback']);
+    expect(provider._transaction).toBeNull();
+  });
+
+  it('completes the rollback when cancelling the request makes the server end the transaction', async () => {
+    await provider.BeginTransaction();
+    const tx = provider._transaction as unknown as MockTransaction & { _aborted?: boolean };
+    (provider as unknown as { _activeRequestWaitMs: number })._activeRequestWaitMs = 40;
+    tx._activeRequest = {
+      cancel: () => {
+        tx.abortServerSide();
+        tx._aborted = true;
+        return true;
+      },
+    };
+
+    await provider.RollbackTransaction();
+    expect(provider._transaction).toBeNull();
+  });
+
+  it('rejects ExecuteOnTransactionHandle on an abandoned handle instead of bypassing the serial queue', async () => {
+    await provider.BeginTransaction();
+    const handle = provider._transaction!;
+    const tx = handle as unknown as MockTransaction;
+
+    let releaseRollback: () => void = () => undefined;
+    const originalRollback = tx.rollback.bind(tx);
+    tx.rollback = async () => {
+      await new Promise<void>((resolve) => {
+        releaseRollback = resolve;
+      });
+      await originalRollback();
+    };
+
+    const abandon = (provider as unknown as { AbandonPhysicalTransaction(): Promise<void> }).AbandonPhysicalTransaction();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const runSpy = vi.fn(async () => ({
+      recordset: [],
+      recordsets: [[]],
+      rowsAffected: [0],
+      output: {},
+    }));
+    const staleCall = (
+      provider as unknown as {
+        ExecuteOnTransactionHandle<T>(
+          txHandle: sql.Transaction,
+          description: string,
+          run: (t: sql.Transaction) => Promise<sql.IResult<T>>
+        ): Promise<sql.IResult<T>>;
+      }
+    ).ExecuteOnTransactionHandle(handle, 'stale-tg-query', runSpy);
+
+    await expect(staleCall).rejects.toThrow(/ambient transaction ended/);
+    expect(runSpy).not.toHaveBeenCalled();
+
+    releaseRollback();
+    await abandon;
+  });
 });
 
 describe('SQLServerDataProvider - ignoreAmbientTransaction runs a read on the pool (#4514)', () => {

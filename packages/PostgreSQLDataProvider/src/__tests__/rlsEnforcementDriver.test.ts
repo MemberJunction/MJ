@@ -659,6 +659,13 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(plan.EnforcementDDL).toContain('GRANT SELECT ON "__mj"."vwUserEffectivePrincipals" TO "mj_rls_bypass"');
         expect(plan.EnforcementDDL).toContain('GRANT SELECT ON "__mj"."PrincipalGroupMember" TO "mj_rls_bypass"');
         expect(plan.EnforcementDDL).not.toContain('ALL TABLES IN SCHEMA');
+        // Non-superuser managed PG (Aurora/RDS) requires temporary CREATE on the schema for ALTER FUNCTION ... OWNER TO
+        expect(plan.EnforcementDDL).toContain('pg_catalog.pg_has_role(current_user');
+        expect(plan.EnforcementDDL).toContain('has_schema_privilege(');
+        expect(plan.EnforcementDDL).toContain('GRANT CREATE ON SCHEMA "__mj" TO "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).toContain('REVOKE CREATE ON SCHEMA "__mj" FROM "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).toContain('RAISE WARNING');
+        expect(plan.EnforcementDDL).toContain('not a member of');
     });
 
     it('Pillar 2: wraps policies referencing materialized __mj."UserEffectivePrincipal" in SECURITY DEFINER helper with explicit GRANT SELECT', () => {
