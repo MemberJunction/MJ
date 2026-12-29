@@ -13,7 +13,7 @@ import type { ExplorerTourHost } from '../tours/explorer-tour-host.service';
  * providers never navigate themselves.
  */
 export type OmnibarNavPayload =
-    | { kind: 'record'; entityName: string; recordId: string }
+    | { kind: 'record'; entityName: string; recordId: string; rawMetadata?: string }
     | { kind: 'search'; query: string; scopeIDs?: string[] }
     | { kind: 'app'; appId: string; appName: string }
     | { kind: 'nav'; appId: string; navItemName: string }

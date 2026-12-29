@@ -709,8 +709,12 @@ export class MJAIAgentRunFormComponentExtended extends MJAIAgentRunFormComponent
   }
   
   OpenEntityRecord(entityName: string, recordId: string | null) {
-    if (recordId) {
-      SharedService.Instance.OpenEntityRecord(entityName, CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(entityName), recordId));
+    if (!recordId) return;
+    const pk = CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(entityName), recordId);
+    if (this.navigationService) {
+      this.navigationService.OpenEntityRecord(entityName, pk);
+    } else {
+      SharedService.Instance.OpenEntityRecord(entityName, pk);
     }
   }
 
@@ -720,7 +724,7 @@ export class MJAIAgentRunFormComponentExtended extends MJAIAgentRunFormComponent
   }
   
   NavigateToEntityRecord(event: { entityName: string; recordId: string }) {
-    SharedService.Instance.OpenEntityRecord(event.entityName, CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(event.entityName), event.recordId));
+    this.OpenEntityRecord(event.entityName, event.recordId);
   }
 
   /** @deprecated Use {@link NavigateToEntityRecord}. */

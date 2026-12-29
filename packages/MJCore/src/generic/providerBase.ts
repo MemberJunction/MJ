@@ -1428,8 +1428,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const self: ProviderBase = this;
             const saveProvider = entityEvent.baseEntity?.ProviderToUse;
             if (saveProvider instanceof ProviderBase && saveProvider !== self) {
-                const theirs = saveProvider.InstanceConnectionString;
-                const mine = this.InstanceConnectionString;
+                const theirs = saveProvider.BackendIdentifier;
+                const mine = this.BackendIdentifier;
                 if (theirs && mine && theirs !== mine) {
                     return false;
                 }
@@ -9242,6 +9242,17 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * This is used as part of cache keys to ensure different connections don't share cached data.
      */
     public abstract get InstanceConnectionString(): string;
+
+    /**
+     * Names the server or database this provider reads and writes, for asking "did this write happen
+     * on my backend?". Two providers on one backend return the same value even when they sign in
+     * differently, which `InstanceConnectionString` does not promise: PostgreSQL's includes the login.
+     * Empty when the backend is not known yet. Not a cache key: rows cached for one login must not be
+     * served to another.
+     */
+    public get BackendIdentifier(): string {
+        return this.InstanceConnectionString ?? '';
+    }
 
     /**
      * Converts dataset item filters into a unique string key for caching.

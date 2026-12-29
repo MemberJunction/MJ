@@ -2402,4 +2402,142 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
     expect(renditionSaveSpy).not.toHaveBeenCalled();
     expect(deletedEntities).toEqual(['MJ: Artifact Versions', 'MJ: Artifacts']);
   });
+
+  it('edits Video & Audio Production Brief inline, flushes on Produce in Video Studio, and emits OpenCopilot navigation params', async () => {
+    const videoSpec = CreateVideoMediaProjectSpec(
+      '11111111-1111-4111-8111-111111111199',
+      'ICF Annual Impact Film',
+      {
+        OneSentence: 'Initial one-sentence pitch',
+        Audience: 'Leadership Team',
+        Purpose: 'Initial purpose',
+        TargetDurationTicks: 30_000,
+        Formats: ['16:9'],
+        Language: 'en-US',
+      },
+    );
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(videoSpec), {
+          ID: 'ver-vid-brief-1',
+          ArtifactID: videoSpec.ProjectID,
+        }),
+        ArtifactTypeName: 'Video Production',
+        ShowOpenInStudioButton: true,
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    const committed: string[] = [];
+    const opened: Array<{ ArtifactID: string; OpenCopilot?: boolean }> = [];
+    instance.ContentCommitted.subscribe((c) => committed.push(c));
+    instance.OpenInVideoStudio.subscribe((e) => opened.push(e));
+
+    // Edit Video brief fields via DOM + component handlers
+    const promptInput = query(fixture, '[data-testid="video-brief-prompt-input"]') as HTMLTextAreaElement;
+    expect(promptInput).not.toBeNull();
+    promptInput.value = 'Showcase 2026 ICF coaching milestones across 40 chapters';
+    promptInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    instance.OnVideoBriefDurationChange(60);
+    instance.ToggleVideoBriefFormat('9:16');
+    fixture.detectChanges();
+
+    // Click primary leftmost "Produce / Iterate in Video Studio" CTA before blur
+    click(fixture, '[data-testid="video-brief-produce-in-studio-btn"]');
+    fixture.detectChanges();
+
+    expect(committed.length).toBeGreaterThan(0);
+    const latestSpec = JSON.parse(committed[committed.length - 1]) as VideoMediaProjectSpec;
+    expect(latestSpec.Video.Brief.OneSentence).toBe(
+      'Showcase 2026 ICF coaching milestones across 40 chapters',
+    );
+    expect(latestSpec.Video.Brief.TargetDurationTicks).toBe(60_000);
+    expect(latestSpec.Video.Brief.Formats).toEqual(['16:9', '9:16']);
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({
+      ArtifactID: videoSpec.ProjectID,
+      OpenCopilot: true,
+    });
+    fixture.destroy();
+    TestBed.resetTestingModule();
+
+    // Verify MediaStudioViewerComponent maps OpenCopilot to ?production=<id>&produce=1
+    const viewerFixture = renderComponentFixture(MediaStudioViewerComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        artifactVersion: createMockVersion(JSON.stringify(videoSpec), {
+          ID: 'ver-vid-brief-1',
+          ArtifactID: videoSpec.ProjectID,
+        }),
+      },
+    });
+    const navEvents: Array<{ appName?: string; navItemName: string; queryParams?: Record<string, string> }> = [];
+    viewerFixture.componentInstance.navigationRequest.subscribe((e) => navEvents.push(e));
+    viewerFixture.componentInstance.OnOpenInVideoStudio({
+      ArtifactID: videoSpec.ProjectID,
+      MediaKind: 'video',
+      Title: 'ICF Annual Impact Film',
+      OpenCopilot: true,
+    });
+    viewerFixture.componentInstance.OnOpenInVideoStudio({
+      ArtifactID: videoSpec.ProjectID,
+      MediaKind: 'video',
+      Title: 'ICF Annual Impact Film',
+    });
+    expect(navEvents).toEqual([
+      {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: videoSpec.ProjectID, produce: '1' },
+      },
+      {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: videoSpec.ProjectID },
+      },
+    ]);
+    viewerFixture.destroy();
+    TestBed.resetTestingModule();
+
+    // Verify Audio brief card renders & emits OpenCopilot on Produce CTA
+    const audioSpec = CreateAudioMediaProjectSpec(
+      '22222222-2222-4222-8222-222222222299',
+      'ICF Weekly Leadership Audio',
+      {
+        Title: 'ICF Weekly Leadership Audio',
+        Objective: 'Weekly membership growth summary',
+        Audience: 'Chapter Directors',
+        FormatStyle: 'briefing',
+      },
+    );
+    const audioFixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(audioSpec), {
+          ID: 'ver-aud-brief-1',
+          ArtifactID: audioSpec.ProjectID,
+        }),
+        ArtifactTypeName: 'Audio Production',
+        ShowOpenInStudioButton: true,
+      },
+    });
+    await audioFixture.whenStable();
+    audioFixture.detectChanges();
+    const audioOpened: Array<{ ArtifactID: string; OpenCopilot?: boolean }> = [];
+    audioFixture.componentInstance.OpenInVideoStudio.subscribe((e) => audioOpened.push(e));
+    expect(query(audioFixture, '[data-testid="audio-brief-objective-input"]')).not.toBeNull();
+    click(audioFixture, '[data-testid="audio-brief-produce-in-studio-btn"]');
+    expect(audioOpened).toHaveLength(1);
+    expect(audioOpened[0]).toMatchObject({ ArtifactID: audioSpec.ProjectID, OpenCopilot: true });
+    audioFixture.destroy();
+  });
 });

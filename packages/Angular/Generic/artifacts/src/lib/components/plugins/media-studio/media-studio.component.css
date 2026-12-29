@@ -515,6 +515,31 @@
   gap: var(--mj-space-3);
 }
 
+.ms-brief-inline-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mj-space-3);
+}
+
+@container (max-width: 560px) {
+  .ms-brief-inline-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ms-brief-format-pills,
+.ms-brief-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2-5);
+  flex-wrap: wrap;
+}
+
+.ms-brief-actions {
+  padding-top: var(--mj-space-2);
+  border-top: 1px solid var(--mj-border-subtle);
+}
+
 .ms-field {
   display: flex;
   flex-direction: column;

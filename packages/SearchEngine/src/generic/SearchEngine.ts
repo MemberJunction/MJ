@@ -732,10 +732,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (results.length > topK) results = results.slice(0, topK);
 
             // Run enrichment (entity icons, entity display names, and optionally batched record names)
-            // on the final topK results.
+            // on the final topK results. Pass audience readers so fallback title/snippet hydration
+            // never re-introduces a field denied by FLS to any reader in the audience.
             this._enricher.Provider = this.ProviderToUse;
             await this._enricher.Enrich(results, contextUser, {
                 SkipNameEnrichment: params.SkipNameEnrichment,
+                AudienceReaders: this.distinctReaders(params.Audience, contextUser),
             });
 
             LogStatus(`SearchEngine: Search complete in ${Date.now() - startTime}ms - ${results.length} result(s)${resolvedScopes.length ? ` across ${resolvedScopes.length} scope(s)` : ''}`);

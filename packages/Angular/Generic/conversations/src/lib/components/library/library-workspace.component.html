@@ -27,6 +27,7 @@
         (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
         (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
         (NavigateToLink)="OnViewerNavigateToLink($event)"
+        (navigationRequest)="OnViewerNavigationRequest($event)"
         (VersionSaved)="OnViewerVersionSaved($event)"
         (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
       >
@@ -508,6 +509,7 @@
                     (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
                     (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
                     (NavigateToLink)="OnViewerNavigateToLink($event)"
+                    (navigationRequest)="OnViewerNavigationRequest($event)"
                     (VersionSaved)="OnViewerVersionSaved($event)"
                     (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
                   ></mj-artifact-viewer-panel>
@@ -1470,6 +1472,7 @@
 <!-- MODALS                                                                    -->
 <!-- ========================================================================= -->
 <mj-library-create-dialog
+  [Provider]="Provider"
   [IsOpen]="IsCreateDialogOpen"
   [InitialTab]="CreateDialogTab"
   [InitialStarterKind]="CreateDialogStarter"

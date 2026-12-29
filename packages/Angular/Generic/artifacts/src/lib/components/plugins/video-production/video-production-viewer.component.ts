@@ -126,10 +126,14 @@ export class VideoProductionViewerComponent
   }
 
   public OnOpenInVideoStudio(event: MediaStudioOpenInStudioEvent): void {
+    const queryParams: Record<string, string> = { production: event.ArtifactID };
+    if (event.OpenCopilot) {
+      queryParams['produce'] = '1';
+    }
     this.navigationRequest.emit({
       appName: 'Video Studio',
       navItemName: 'Productions',
-      queryParams: { production: event.ArtifactID },
+      queryParams,
     });
   }
 

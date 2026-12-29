@@ -172,4 +172,27 @@ describe('renderAndEmbedBatch renders as the syncing user', () => {
       expect((call as unknown[])[5]).toEqual({ ContextUser: user });
     }
   });
+
+  it('skips records whose rendered template produces empty or whitespace-only text', async () => {
+    renderTemplateMock.mockClear();
+    runEmbeddingMock.mockClear();
+    renderTemplateMock
+      .mockResolvedValueOnce({ Success: true, Output: '', Message: '' })
+      .mockResolvedValueOnce({ Success: true, Output: '   \n\t ', Message: '' })
+      .mockResolvedValueOnce({ Success: true, Output: 'Valid Document Text', Message: '' });
+
+    const mixedBatch: Record<string, unknown>[] = [
+      { __mj_recordID: 'R-EMPTY', __mj_compositeKey: 'ID|R-EMPTY', VectorID: '', VectorIndexID: 'VI1' },
+      { __mj_recordID: 'R-WS', __mj_compositeKey: 'ID|R-WS', VectorID: '', VectorIndexID: 'VI1' },
+      { __mj_recordID: 'R-VALID', __mj_compositeKey: 'ID|R-VALID', VectorID: '', VectorIndexID: 'VI1' },
+    ];
+
+    const out = await new TestableSyncer().testRenderAndEmbedBatch(mixedBatch);
+
+    expect(out).toHaveLength(1);
+    expect(out[0].__mj_recordID).toBe('R-VALID');
+    expect(out[0].TemplateContent).toBe('Valid Document Text');
+    expect(runEmbeddingMock).toHaveBeenCalledTimes(1);
+    expect(runEmbeddingMock.mock.calls[0][0].Texts).toEqual(['Valid Document Text']);
+  });
 });

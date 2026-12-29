@@ -72,6 +72,7 @@ export * from './AgentRunner';
 export * from './artifact-target-plan';
 export * from './artifact-save-retry';
 export * from './PayloadManager';
+export * from './payload-size-guard';
 export * from './ScratchpadManager';
 export * from './constants';
 export * from './runtime-state-fragment';
