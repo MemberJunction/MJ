@@ -165,4 +165,19 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
         expect(provider.HealthChecks).toBe(1);
         expect(provider.LastHealthCheckBypassRole).toBe('custom_rls_bypass_role');
     });
+
+    it('does not load RLS view graph eagerly in Config() and does not probe stamp when graph was never loaded', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+
+        await provider.SimulateConfigRefresh();
+        expect(provider.GraphLoads).toBe(0);
+        expect(provider.GetRLSViewGraph()).toBeNull();
+
+        await provider.RefreshIfNeeded();
+        expect(provider.StampProbes).toBe(0);
+    });
 });

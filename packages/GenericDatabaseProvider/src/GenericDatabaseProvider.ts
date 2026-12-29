@@ -1356,6 +1356,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _rlsHealthVerificationAttempted = false;
     private _lastRLSBypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE;
     private _rlsViewGraphFullRefreshCount = 0;
+    private _rlsViewGraphLoadPromise: Promise<RLSViewGraph | null> | null = null;
     private _verifiedViewReadEntities: Set<string> = new Set<string>();
     private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
     private _rlsViewGraph: RLSViewGraph | null = null;
@@ -2377,7 +2378,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (configured && !providerToUse) {
             GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
             await this.RefreshDeclaredQueryRelationReferences();
-            await this.RefreshRLSViewGraph();
+            // Clear any prior RLS view graph so it lazy-loads on the next cached query rather
+            // than running catalog queries during startup, migrations, or RLS reconciliation.
+            this._rlsViewGraph = null;
+            this._rlsViewGraphLoadPromise = null;
             this._rlsViewGraphFullRefreshCount++;
             this.validateRLSEnforcementRolloutIfChanged();
             if (this.EnableRLSSessionStamping && this._rlsHealthVerificationAttempted && this._verifiedNativeOpsByEntityRef !== this.Entities) {
@@ -2396,17 +2400,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Checks metadata staleness and, when no full metadata reload ran on this tick, also checks
-     * whether the live database view/policy catalog stamp changed so hotfix `ALTER VIEW` / policy
-     * edits refresh the RLS view graph and re-verify entities on the existing refresh timer.
+     * Checks metadata staleness and, when no full metadata reload ran on this tick and the RLS
+     * view graph has been loaded by a cached query, probes the cheap catalog stamp so hotfix
+     * `ALTER VIEW` / policy edits refresh the graph and re-verify entities.
      */
     public override async RefreshIfNeeded(providerToUse?: IMetadataProvider, bypassMinCheckInterval?: boolean): Promise<boolean> {
         const fullRefreshBefore = this._rlsViewGraphFullRefreshCount;
         const refreshed = await super.RefreshIfNeeded(providerToUse, bypassMinCheckInterval);
-        if (!providerToUse && this._rlsViewGraphFullRefreshCount === fullRefreshBefore && (this._rlsViewGraph !== null || this.EnableRLSSessionStamping)) {
+        if (!providerToUse && this._rlsViewGraphFullRefreshCount === fullRefreshBefore && this._rlsViewGraph !== null) {
             await this.RefreshRLSViewGraphIfCatalogChanged();
         }
         return refreshed;
+    }
+
+    /**
+     * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
+     * stamping is enabled. Single-flight so concurrent requests share one catalog load.
+     */
+    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        if (!this.EnableRLSSessionStamping || this._rlsViewGraph !== null) {
+            return;
+        }
+        if (!this._rlsViewGraphLoadPromise) {
+            this._rlsViewGraphLoadPromise = this.RefreshRLSViewGraph().finally(() => {
+                this._rlsViewGraphLoadPromise = null;
+            });
+        }
+        await this._rlsViewGraphLoadPromise;
     }
 
     /** Returns the currently loaded live-catalog RLS view graph, or null when unavailable. */
@@ -9686,7 +9706,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected override IsQueryCacheEnabledByMetadata(params: RunQueryParams): boolean {
         try {
             const query = this.resolveQuery(params);
-            return !!query && query.CacheEnabled === true;
+            // Queries with CacheValidationSQL rely on smart validation rather than pure TTL caching.
+            return !!query && query.CacheEnabled === true && !GenericDatabaseProvider.validationSQLOf(query);
         } catch {
             return false;
         }

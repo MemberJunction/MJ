@@ -704,18 +704,33 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     protected override async LoadRLSViewGraph(): Promise<import('@memberjunction/generic-database-provider').RLSViewGraphRawData | null> {
-        const rows = await this.ExecuteSQL<{
+        // Guard with a short transaction-local lock_timeout so pg_get_viewdef inside the full
+        // graph query fails fast instead of deadlocking with concurrent RLS policy DDL; any
+        // failure falls back cleanly to per-user cache keys.
+        const client = await this._connectionManager.AcquireClient();
+        let row: {
             CatalogStamp?: string;
             EdgesJson?: string;
             PoliciesJson?: string;
             AnnotationsJson?: string;
-        }>(
-            BuildPostgreSQLRLSViewGraphSQL(),
-            undefined,
-            MarkInternalRLSSessionStampSkip({ description: 'load RLS view dependency graph', ignoreLogging: true }, 'clear-only'),
-            this.CurrentUser
-        );
-        const row = rows?.[0];
+        } | undefined;
+        try {
+            await client.query('BEGIN READ ONLY');
+            await client.query("SET LOCAL lock_timeout = '1500ms'");
+            const result = await client.query<{
+                CatalogStamp?: string;
+                EdgesJson?: string;
+                PoliciesJson?: string;
+                AnnotationsJson?: string;
+            }>(BuildPostgreSQLRLSViewGraphSQL());
+            await client.query('COMMIT');
+            row = result.rows?.[0];
+        } catch (err) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
         if (!row || !row.CatalogStamp) {
             return null;
         }

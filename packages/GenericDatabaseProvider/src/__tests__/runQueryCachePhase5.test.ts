@@ -229,4 +229,46 @@ describe('Phase 5: Query.CacheEnabled and CacheTTLMinutes server-side wiring', (
         expect(typeof hitDetails['SQL']).toBe('string');
         expect((hitDetails['SQL'] as string).length).toBeGreaterThan(0);
     });
+
+    it('applies a finite default TTL when CacheEnabled is true with blank CacheTTLMinutes even on per-user fallback', async () => {
+        const q = makeQuery('EEEEEEEE-0000-4000-8000-000000000006', true, null);
+        provider.SeedQueries([q]);
+
+        const setSpy = vi.spyOn(LocalCacheManager.Instance, 'SetRunQueryResult');
+        await provider.RunQuery({ QueryID: q.ID }, caller);
+        await new Promise(r => setTimeout(r, 0));
+
+        expect(setSpy).toHaveBeenCalledTimes(1);
+        const ttlArg = setSpy.mock.calls[0][6];
+        expect(typeof ttlArg).toBe('number');
+        expect(ttlArg).toBeGreaterThan(0);
+    });
+
+    it('forwards CacheTTLMinutes in milliseconds to SetRunQueryResult', async () => {
+        const q = makeQuery('EEEEEEEE-0000-4000-8000-000000000007', true, 15);
+        provider.SeedQueries([q]);
+
+        const setSpy = vi.spyOn(LocalCacheManager.Instance, 'SetRunQueryResult');
+        await provider.RunQuery({ QueryID: q.ID }, caller);
+        await new Promise(r => setTimeout(r, 0));
+
+        expect(setSpy).toHaveBeenCalledTimes(1);
+        expect(setSpy.mock.calls[0][6]).toBe(15 * 60_000);
+    });
+
+    it('does not auto-engage TTL caching when CacheValidationSQL is configured', async () => {
+        const q = makeQuery('EEEEEEEE-0000-4000-8000-000000000008', true, 60);
+        (q as unknown as { CacheValidationSQL: string }).CacheValidationSQL =
+            "SELECT MAX(__mj_UpdatedAt) AS MaxUpdatedAt, COUNT(*) AS TotalRows FROM __mj.vwPublic";
+        provider.SeedQueries([q]);
+
+        const first = await provider.RunQuery({ QueryID: q.ID }, caller);
+        await new Promise(r => setTimeout(r, 0));
+        const second = await provider.RunQuery({ QueryID: q.ID }, caller);
+
+        expect(first.Success).toBe(true);
+        expect(second.Success).toBe(true);
+        expect(second.CacheHit).not.toBe(true);
+        expect(provider.Executed).toHaveLength(2);
+    });
 });

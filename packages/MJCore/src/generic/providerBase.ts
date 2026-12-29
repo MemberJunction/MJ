@@ -3885,6 +3885,15 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return false;
     }
 
+    /**
+     * Async hook called before {@link ResolveQueryCacheAuthorization} when query caching is
+     * engaged so providers can lazy-load catalog structures (e.g. the RLS view graph) on first
+     * cached query use rather than on every startup / migration / metadata reload.
+     */
+    protected async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        // Default no-op; overridden by GenericDatabaseProvider.
+    }
+
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         // Shallow-clone for symmetry with RunView — pipeline must never mutate caller objects
         params = { ...params };
@@ -3895,7 +3904,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Engages on explicit opt-in (`CacheLocal: true`) or, on server-side runs, when the saved
         // query's metadata sets `CacheEnabled = true` (unless the caller explicitly passes
         // `CacheLocal: false`). Saved queries only (QueryID/QueryName) — ad-hoc SQL is never cached.
-        const queryCacheEngaged = (params.CacheLocal === true || (params.CacheLocal !== false && serverSideExecution && this.IsQueryCacheEnabledByMetadata(params)))
+        const autoEngagedByMetadata = params.CacheLocal !== true
+            && params.CacheLocal !== false
+            && serverSideExecution
+            && this.IsQueryCacheEnabledByMetadata(params);
+        const queryCacheEngaged = (params.CacheLocal === true || autoEngagedByMetadata)
             && !params.SQL
             && (!!params.QueryID || !!params.QueryName)
             // External-data-source queries own their own TTL caching inside InternalRunQuery
@@ -3926,6 +3939,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 : undefined);
         const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
         if (queryCacheEngaged) {
+            await this.PrepareQueryCache(params, executionUser);
             // Resolve + authorize ONCE, BEFORE fingerprinting (B45/B46 seam). The resolved
             // category feeds the fingerprint below, and the same result drives the permission
             // gate on a hit — so the slot key and the authorization decision can never disagree
@@ -3935,7 +3949,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             if (effectiveCacheTTLMs === undefined) {
                 if (queryAuth.defaultCacheTTLMs !== undefined && queryAuth.defaultCacheTTLMs > 0) {
                     effectiveCacheTTLMs = queryAuth.defaultCacheTTLMs;
-                } else if (queryAuth.rlsPostureKey) {
+                } else if (queryAuth.rlsPostureKey || autoEngagedByMetadata) {
                     effectiveCacheTTLMs = ProviderBase.DEFAULT_SHARED_RUNQUERY_TTL_MS;
                 }
             }

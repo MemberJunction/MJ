@@ -6,15 +6,24 @@
  * protected table). PostgreSQL system catalogs are readable by every role.
  */
 
-const PG_VIEW_STAMP_FROM_CATALOG_SQL = `
-        SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+/**
+ * Lock-free PostgreSQL catalog stamp built strictly from catalog row versions (`xmin`),
+ * `reloptions`, `relrowsecurity`/`relforcerowsecurity`, and policy comments — never calling
+ * `pg_get_viewdef` or `pg_get_functiondef`, which acquire `AccessShareLock` across every view
+ * and referenced table and deadlock with concurrent RLS DDL (`mj migrate` / `mj rls reconcile`).
+ */
+const PG_VIEW_STAMP_SQL = `
+        SELECT COUNT(DISTINCT c.oid)::text || ':' || COALESCE(md5(string_agg(
             n.nspname || '.' || c.relname
+            || ':' || c.xmin::text
             || ':' || COALESCE(array_to_string(c.reloptions, ','), '')
-            || ':' || COALESCE(pg_catalog.pg_get_viewdef(c.oid), ''),
-            '|' ORDER BY n.nspname, c.relname
+            || ':' || COALESCE(r.xmin::text, '')
+            || ':' || COALESCE(obj_description(c.oid, 'pg_class'), ''),
+            '|' ORDER BY n.nspname, c.relname, r.oid
         )), 'none')
         FROM pg_catalog.pg_class c
         INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_catalog.pg_rewrite r ON r.ev_class = c.oid
         WHERE c.relkind = 'v'
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
           AND n.nspname NOT LIKE 'pg_toast%'`;
@@ -22,19 +31,14 @@ const PG_VIEW_STAMP_FROM_CATALOG_SQL = `
 const PG_POLICY_STAMP_SQL = `
         (
             SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
-                pol.schemaname || '.' || pol.tablename || ':' || pol.policyname
-                || ':' || COALESCE(pol.permissive, '')
-                || ':' || COALESCE(array_to_string(pol.roles, ','), '')
-                || ':' || COALESCE(pol.cmd, '')
-                || ':' || COALESCE(pol.qual, '')
-                || ':' || COALESCE(pol.with_check, '')
+                n.nspname || '.' || c.relname || ':' || p.polname
+                || ':' || p.xmin::text
                 || ':' || COALESCE(obj_description(p.oid, 'pg_policy'), ''),
-                '|' ORDER BY pol.schemaname, pol.tablename, pol.policyname
+                '|' ORDER BY n.nspname, c.relname, p.polname
             )), 'none')
-            FROM pg_catalog.pg_policies pol
-            LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = pol.schemaname
-            LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = pol.tablename
-            LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid AND p.polname = pol.policyname
+            FROM pg_catalog.pg_policy p
+            INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         ) || '|r:' || (
             SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
                 n.nspname || '.' || c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text,
@@ -48,7 +52,7 @@ const PG_POLICY_STAMP_SQL = `
               AND n.nspname NOT LIKE 'pg_toast%'
         ) || '|f:' || (
             SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
-                n.nspname || '.' || fn.proname || ':' || COALESCE(pg_catalog.pg_get_functiondef(fn.oid), ''),
+                n.nspname || '.' || fn.proname || ':' || fn.xmin::text,
                 '|' ORDER BY n.nspname, fn.proname
             )), 'none')
             FROM pg_catalog.pg_proc fn
@@ -58,13 +62,13 @@ const PG_POLICY_STAMP_SQL = `
         )`;
 
 /**
- * Returns a cheap single-row catalog stamp over all non-system views (including reloptions),
- * RLS policies (including comments and table RLS flags), and `fn_rls_%_check` helper bodies.
+ * Returns a cheap, lock-free single-row catalog stamp over all non-system views (xmin + reloptions),
+ * RLS policies (xmin + comments), table RLS flags, and `fn_rls_%_check` helper versions.
  */
 export function BuildPostgreSQLRLSCatalogStampSQL(): string {
     return `
 SELECT
-    'v:' || (${PG_VIEW_STAMP_FROM_CATALOG_SQL}
+    'v:' || (${PG_VIEW_STAMP_SQL}
     ) || '|p:' || (${PG_POLICY_STAMP_SQL}
     ) AS "CatalogStamp";`;
 }
@@ -168,14 +172,7 @@ annotations AS (
 ),
 stamp AS (
     SELECT
-        'v:' || (
-            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
-                schema_name || '.' || view_name
-                || ':' || COALESCE(array_to_string(view_reloptions, ','), '')
-                || ':' || COALESCE(view_def, ''),
-                '|' ORDER BY schema_name, view_name
-            )), 'none')
-            FROM view_objs
+        'v:' || (${PG_VIEW_STAMP_SQL}
         ) || '|p:' || (${PG_POLICY_STAMP_SQL}
         ) AS "CatalogStamp"
 )
