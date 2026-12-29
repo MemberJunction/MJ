@@ -318,7 +318,6 @@ export class MediaProductionArtifactPreviewComponent
       return;
     }
 
-    this.VideoStatusText = spec.Video.Status || '';
     const sidecars = ExtractMediaSidecarFileIds(spec);
     this.PosterFileID = sidecars.PosterFileID;
 
@@ -328,6 +327,15 @@ export class MediaProductionArtifactPreviewComponent
     if (videos) {
       const firstFile = Object.values(videos).find((v) => v?.FileID && !v.FileID.startsWith('inline:'));
       this.PrimaryVideoFileID = firstFile?.FileID ?? null;
+    }
+
+    const rawStatus = (spec.Video.Status || '').trim();
+    if (!this.PrimaryVideoFileID) {
+      const lower = rawStatus.toLowerCase();
+      this.VideoStatusText =
+        lower === 'rendering' || lower === 'blocked' || lower === 'failed' ? rawStatus : 'Draft';
+    } else {
+      this.VideoStatusText = rawStatus.toLowerCase() === 'delivered' ? rawStatus : 'Rendered';
     }
   }
 

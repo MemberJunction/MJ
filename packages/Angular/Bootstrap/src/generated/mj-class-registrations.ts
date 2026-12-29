@@ -858,12 +858,13 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (19 classes)
+// @memberjunction/ng-artifacts (20 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -2069,6 +2070,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -2086,11 +2088,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     XlsxArtifactViewerComponent,
     ClusterViewType,
     AgentMentionProvider,
-    ArtifactWorkspaceChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ArtifactWorkspaceChannel,
     ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
@@ -2290,11 +2292,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
-    CommunicationMonitorResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CommunicationMonitorResourceComponent,
     CommunicationProvidersResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,

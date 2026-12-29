@@ -20,6 +20,9 @@
  * @module @memberjunction/server/rest/MediaStreamHandler
  */
 
+import { CreateIsolatedProvider } from '../isolatedProvider.js';
+import { ServeBoundMedia } from './BoundMediaStream.js';
+import { OnGuestMediaRevoked, VerifyGuestMedia } from './GuestMediaRevocation.js';
 import express, { type Router, type Request, type Response } from 'express';
 import type { Readable } from 'node:stream';
 import { IMetadataProvider, LogError, Metadata, UserInfo, UserRoleInfo } from '@memberjunction/core';
@@ -62,6 +65,8 @@ interface MediaPermissionCacheEntry {
   UserId: string;
   FileId: string;
   ExpiresAtMs: number;
+  InviteID?: string;
+  Unsubscribe?: () => void;
 }
 
 /**
@@ -96,7 +101,7 @@ export class MediaPermissionCache {
       return null;
     }
     if (this.now() >= entry.ExpiresAtMs) {
-      this.entries.delete(key);
+      this.removeEntry(key);
       return null;
     }
     return true;
@@ -110,10 +115,14 @@ export class MediaPermissionCache {
     }
     const nowMs = this.now();
     this.pruneExpired(nowMs);
+    this.removeEntry(key);
+    const invite = sessionContext?.GuestShare?.InviteID;
     this.entries.set(key, {
       UserId: NormalizeUUID(userId),
       FileId: NormalizeUUID(fileId),
       ExpiresAtMs: nowMs + this.ttlMs,
+      InviteID: invite,
+      Unsubscribe: invite ? OnGuestMediaRevoked(invite, () => this.InvalidateInvite(invite)) : undefined,
     });
   }
 
@@ -125,14 +134,14 @@ export class MediaPermissionCache {
     if (userId && fileId && sessionContext !== undefined) {
       const key = this.buildKey(userId, fileId, sessionContext);
       if (key) {
-        this.entries.delete(key);
+        this.removeEntry(key);
       }
       return;
     }
     if (userId && fileId) {
       for (const [key, entry] of this.entries) {
         if (UUIDsEqual(entry.UserId, userId) && UUIDsEqual(entry.FileId, fileId)) {
-          this.entries.delete(key);
+          this.removeEntry(key);
         }
       }
       return;
@@ -140,17 +149,28 @@ export class MediaPermissionCache {
     if (userId) {
       for (const [key, entry] of this.entries) {
         if (UUIDsEqual(entry.UserId, userId)) {
-          this.entries.delete(key);
+          this.removeEntry(key);
         }
       }
       return;
     }
-    this.entries.clear();
+    this.Clear();
+  }
+
+  public InvalidateInvite(inviteID: string): void {
+    for (const [key, entry] of this.entries) {
+      if (UUIDsEqual(entry.InviteID, inviteID)) this.removeEntry(key);
+    }
   }
 
   /** Clears all cached permission decisions. */
   public Clear(): void {
-    this.entries.clear();
+    for (const key of this.entries.keys()) this.removeEntry(key);
+  }
+
+  private removeEntry(key: string): void {
+    this.entries.get(key)?.Unsubscribe?.();
+    this.entries.delete(key);
   }
 
   private buildKey(userId: string, fileId: string, sessionContext?: MediaAccessSessionContext): string | null {
@@ -165,7 +185,7 @@ export class MediaPermissionCache {
   private pruneExpired(nowMs: number): void {
     for (const [key, entry] of this.entries) {
       if (nowMs >= entry.ExpiresAtMs) {
-        this.entries.delete(key);
+        this.removeEntry(key);
       }
     }
   }
@@ -625,6 +645,7 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
   const fileId: string = Array.isArray(rawFileId) ? rawFileId[0] : rawFileId;
   const token = typeof req.query.token === 'string' ? req.query.token : '';
 
+  res.setHeader('Cache-Control', 'private, no-store');
   const claims = verifyMediaToken(token, fileId);
   if (!claims) {
     // No body leak — a bad/expired/mismatched token is indistinguishable from "forbidden".
@@ -632,10 +653,35 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
     return;
   }
 
-  // Never let CDNs or shared caches retain authorized media bytes.
-  res.setHeader('Cache-Control', 'private, no-store');
+
   // The capability token travels in the query string; never leak it via the Referer header.
   res.setHeader('Referrer-Policy', 'no-referrer');
+
+  const session = claims.SessionContext;
+  if (session?.GuestShare) {
+    const inviteID = session.GuestShare.InviteID;
+    const until = claims.ExpiresAtMs;
+    if (!until || until <= Date.now()) { res.status(403).end(); return; }
+    try {
+      const provider = await CreateIsolatedProvider();
+      const binding = await VerifyGuestMedia(provider, session, fileId);
+      if (!binding) { res.status(403).end(); return; }
+      await ServeBoundMedia(req, res, provider, binding, async () => {
+        if (Date.now() >= until) return false;
+        const current = await VerifyGuestMedia(provider, session, fileId);
+        return !!current && UUIDsEqual(current.RenditionID, binding.RenditionID) &&
+          current.StorageObjectDigest === binding.StorageObjectDigest;
+      }, inviteID, until);
+    } catch {
+      if (res.headersSent) res.destroy();
+      else res.status(403).end();
+    }
+    return;
+  }
+  if (session?.IsMagicLinkAnonymous && session.MagicLinkScope?.ResourceType === 'Artifacts') {
+    res.status(403).end();
+    return;
+  }
 
   // Re-verify per-(user, file, sessionContext) permission via 60s TTL cache so revoked access halts mid-stream.
   const permitted = await checkCachedMediaPermission(claims.userId, fileId, claims.SessionContext, config);
@@ -668,7 +714,7 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
 function verifyMediaToken(
   token: string,
   fileId: string
-): { fileId: string; userId: string; SessionContext?: MediaAccessSessionContext } | null {
+): { fileId: string; userId: string; ExpiresAtMs?: number; SessionContext?: MediaAccessSessionContext } | null {
   if (!token) {
     return null;
   }
@@ -677,12 +723,13 @@ function verifyMediaToken(
     return null;
   }
   // The token's fileId must match the path — a token minted for file A cannot stream file B.
-  if (result.Claims.fileId !== fileId) {
+  if (!UUIDsEqual(result.Claims.fileId, fileId)) {
     return null;
   }
   return {
     fileId: result.Claims.fileId,
     userId: result.Claims.userId,
+    ExpiresAtMs: result.Claims.ExpiresAtMs,
     ...(result.Claims.SessionContext ? { SessionContext: result.Claims.SessionContext } : {}),
   };
 }

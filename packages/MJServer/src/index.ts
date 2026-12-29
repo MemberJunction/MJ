@@ -572,6 +572,9 @@ RegisterServerArtifactFileBytesLoader();
 import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
+export * from './operations/PublishArtifactToPageServerOperation.js';
+export * from './artifactHosting/ArtifactSnapshotRefreshJob.js';
+import { LoadPageArtifactHostingOperations } from './operations/PublishArtifactToPageServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
@@ -597,6 +600,7 @@ LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadPageArtifactHostingOperations();
 LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
 LoadToursServer();
@@ -3550,3 +3554,4 @@ export {
   type EgressRecordingRegistrationResult,
   type MeetingRecordingRegistrationResult,
 } from './resolvers/meetingRecordingRegistration.js';
+export * from './services/DiagramLiveDataService.js';

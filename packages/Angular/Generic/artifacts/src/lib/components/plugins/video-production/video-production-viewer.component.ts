@@ -131,7 +131,7 @@ export class VideoProductionViewerComponent
       queryParams['produce'] = '1';
     }
     this.navigationRequest.emit({
-      appName: 'Video Studio',
+      appName: 'Media Studio',
       navItemName: 'Productions',
       queryParams,
     });

@@ -42,7 +42,7 @@ import {
  * `Video Production`, and `Audio Production`).
  *
  * Wraps the reusable L2 `<mj-media-studio>` workspace so Library, Chat, Slideovers, Docs/Slides
- * embeds, and the Video Studio Explorer app share one interactive implementation with inline edit
+ * embeds, and the Media Studio Explorer app share one interactive implementation with inline edit
  * support (`SupportsInlineEdit = true`).
  */
 @Component({
@@ -133,7 +133,7 @@ export class MediaStudioViewerComponent extends BaseArtifactViewerPluginComponen
       queryParams['produce'] = '1';
     }
     this.navigationRequest.emit({
-      appName: 'Video Studio',
+      appName: 'Media Studio',
       navItemName: 'Productions',
       queryParams,
     });

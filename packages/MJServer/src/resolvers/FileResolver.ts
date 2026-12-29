@@ -466,6 +466,9 @@ export class FileResolver extends FileResolverBase {
       const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
       const contextUser = this.GetUserFromPayload(context.userPayload);
 
+      if (contextUser.IsMagicLinkAnonymous && contextUser.MagicLinkScope?.ResourceType === 'Artifacts') {
+        return { Success: false, ErrorMessage: 'Use the guest share media grant.' };
+      }
       // Permission gate: load the file under the USER's context. A failed load means the file
       // does not exist OR the user lacks read access under MJ row-level security.
       const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);

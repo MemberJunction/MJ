@@ -853,12 +853,13 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (19 classes)
+// @memberjunction/ng-artifacts (20 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -1745,6 +1746,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -1763,11 +1765,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClusterViewType,
     AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
-    ArtifactPartComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ArtifactPartComponent,
     ComponentConfigPanelComponent,
     ComponentPartComponent,
     QueryConfigPanelComponent,

@@ -228,7 +228,7 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
     {
         Provider: 'Microsoft 365',
         Slug: 'microsoft365',
-        DefaultScopes: 'openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite',
+        DefaultScopes: 'openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite Files.Read.All',
         AvailableScopes: [
             'User.Read',
             'User.ReadBasic.All',
@@ -239,6 +239,7 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'Mail.Send.Shared',
             'Calendars.Read',
             'Calendars.ReadWrite',
+            'Files.Read.All',
             'OnlineMeetings.ReadWrite',
             'OnlineMeetingTranscript.Read.All',
             'Team.ReadBasic.All',

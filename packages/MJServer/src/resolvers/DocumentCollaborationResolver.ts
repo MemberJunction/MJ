@@ -50,6 +50,8 @@ import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 const MAX_FROZEN_SPEC_JSON_CHARS = 512 * 1024;
 const MAX_RESTORE_VERSION_CONFLICT_RETRIES = 3;
 import { ApiRoute } from '../apiRoot.js';
+import type { LiveDiagramBinding } from '@memberjunction/diagram-core';
+import { DiagramLiveDataService } from '../services/DiagramLiveDataService.js';
 import { configInfo } from '../config.js';
 import {
     ARTIFACT_COLLABORATION_WS_PATH,
@@ -3364,6 +3366,118 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
         return { Success: true, Deleted: true };
     }
+
+    /**
+     * Viewer-scoped live data projection for Feature B (`LiveDiagramBinding`).
+     * Enforces caller RLS + FLS via `DiagramLiveDataService`; sharing a diagram artifact
+     * NEVER elevates read access on bound source entities.
+     */
+    @Query(() => ResolveDiagramLiveBindingOutput)
+    async ResolveDiagramLiveBinding(
+        @Arg('BindingJson', () => String) bindingJson: string,
+        @Arg('ArtifactID', () => String, { nullable: true }) artifactId: string | undefined,
+        @Ctx() context: AppContext
+    ): Promise<ResolveDiagramLiveBindingOutput> {
+        const user = context.userPayload?.userRecord;
+        if (!user) {
+            return {
+                Success: false,
+                Status: 'error',
+                ErrorMessage: 'Authentication required to resolve live diagram bindings.'
+            };
+        }
+        const provider = this.resolveProvider(context);
+        if (artifactId && artifactId.trim().length > 0) {
+            const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+                provider,
+                artifactId.trim(),
+                user
+            );
+            if (!perms.CanRead) {
+                return {
+                    Success: false,
+                    Status: 'restricted',
+                    ErrorMessage: 'Permission denied on diagram artifact.'
+                };
+            }
+        }
+        let parsedBinding: LiveDiagramBinding;
+        try {
+            parsedBinding = JSON.parse(bindingJson) as LiveDiagramBinding;
+        } catch {
+            return {
+                Success: false,
+                Status: 'error',
+                ErrorMessage: 'Invalid BindingJson payload.'
+            };
+        }
+        const result = await DiagramLiveDataService.Instance.ResolveLiveBinding(
+            provider,
+            user,
+            parsedBinding
+        );
+        return {
+            Success: result.Status !== 'error',
+            Status: result.Status,
+            FrameJson: JSON.stringify(result),
+            ErrorMessage: result.ErrorMessage
+        };
+    }
+
+    /**
+     * Viewer-scoped authorized ERD schema metadata snapshot for Feature A (`+ Add from Schema / Entities`
+     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetDeniedReadFields`.
+     */
+    @Query(() => ResolveDiagramErdMetadataOutput)
+    async ResolveDiagramErdMetadata(
+        @Arg('EntityIDs', () => [String], { nullable: true }) entityIds: string[] | undefined,
+        @Ctx() context: AppContext
+    ): Promise<ResolveDiagramErdMetadataOutput> {
+        const user = context.userPayload?.userRecord;
+        if (!user) {
+            return {
+                Success: false,
+                ErrorMessage: 'Authentication required to resolve ERD schema metadata.'
+            };
+        }
+        const provider = this.resolveProvider(context);
+        const snapshot = DiagramLiveDataService.Instance.ResolveErdMetadataSnapshot(
+            provider,
+            user,
+            entityIds
+        );
+        return {
+            Success: true,
+            SnapshotJson: JSON.stringify(snapshot)
+        };
+    }
+}
+
+@ObjectType()
+export class ResolveDiagramLiveBindingOutput {
+    @Field(() => Boolean)
+    public Success!: boolean;
+
+    @Field(() => String)
+    public Status!: string;
+
+    @Field(() => String, { nullable: true })
+    public FrameJson?: string;
+
+    @Field(() => String, { nullable: true })
+    public ErrorMessage?: string;
+}
+
+@ObjectType()
+export class ResolveDiagramErdMetadataOutput {
+    @Field(() => Boolean)
+    public Success!: boolean;
+
+    @Field(() => String, { nullable: true })
+    public SnapshotJson?: string;
+
+    @Field(() => String, { nullable: true })
+    public ErrorMessage?: string;
 }
 
 @ObjectType()

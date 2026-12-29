@@ -125,13 +125,20 @@ export function ResolveVideoStudioItem<T extends NamedVideoStudioItem>(
  * {@link VideoProductionStatus} values from `@memberjunction/video-studio-core`,
  * or `'Unknown'` when the artifact version has no recognized `status` attribute.
  */
-export type ProductionCardStatus = VideoProductionStatus | 'Unknown';
+export type ProductionCardStatus =
+    | VideoProductionStatus
+    | 'Draft'
+    | 'Rendered'
+    | 'Published'
+    | 'Ready'
+    | 'Unknown';
 
 /**
  * Allowed status filter values on the Productions surface (`'all'` means unfiltered).
  */
 export const PRODUCTION_STATUS_FILTERS = [
     'all',
+    'Draft',
     'Briefing',
     'Styled',
     'Storyboarded',
@@ -140,6 +147,9 @@ export const PRODUCTION_STATUS_FILTERS = [
     'Composed',
     'RoughCut',
     'Reviewed',
+    'Rendered',
+    'Ready',
+    'Published',
     'Delivered',
     'Blocked',
     'Unknown',

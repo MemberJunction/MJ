@@ -11,9 +11,12 @@ import {
     EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
+    UUIDMap,
     UUIDSet,
     UUIDsEqual
 } from '@memberjunction/global';
+import type { MJArtifactRenditionEntity, MJPageEntity } from '../generated/entity_subclasses.js';
+import { PAGE_EMBED_RECIPE_PREFIX, ParsePageEmbedRecipeKey, type ArtifactEmbedSnapshotEnvelope } from './ArtifactPublicationPolicy.js';
 import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
 import type {
     ResolvedAudienceSnapshot,
@@ -204,6 +207,7 @@ export function MergeAudienceSnapshots(
     return {
         ReaderUserIDs: readerIds,
         HasBroadOrDynamicAudience: hasBroad,
+        HasLivePageEmbed: snapshots.some(snapshot => snapshot.HasLivePageEmbed),
         BroadAudienceReasons: reasons
     };
 }
@@ -244,12 +248,13 @@ export async function LoadArtifactIdsForVersionIds(
             ExtraFilter: `ID IN (${inList})`,
             Fields: ['ID', 'ArtifactID'],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<ArtifactVersionProjection>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed resolving ArtifactIDs for versions: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -319,12 +324,13 @@ async function loadVersionsForArtifactIds(
             ExtraFilter: filter,
             Fields: ['ID', 'FileID'],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<ArtifactVersionProjection>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed loading versions for restricted-data guard: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -332,7 +338,8 @@ async function loadVersionsForArtifactIds(
             );
             return null;
         }
-        for (const row of res.Results ?? []) {
+        for (const row of res.Results) {
+            if (!IsValidUUID(row.ID)) return null;
             addUniqueUuid(versionIds, seenVersions, row.ID);
             addUniqueUuid(fileIds, seenFiles, row.FileID);
         }
@@ -375,12 +382,13 @@ async function collectLinkedFileIdsForRecords(
             ExtraFilter: `EntityID = '${EscapeSQLString(targetEntity.ID)}' AND RecordUUID IN (${inList}) AND FileID IS NOT NULL`,
             Fields: ['FileID'],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<FileLinkProjection>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed loading FileEntityRecordLinks for ${targetEntityName}: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -422,12 +430,13 @@ async function loadLinkedRenditionIdsForFileIds(
             ExtraFilter: `EntityID = '${EscapeSQLString(renditionsEntity.ID)}' AND ${fileFilter}`,
             Fields: ['FileID', 'RecordUUID', 'RecordID'],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<FileLinkProjection>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed querying FileEntityRecordLinks for rendition sidecar files: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -485,12 +494,13 @@ async function appendRestrictedRenditionsByIds(
                 'DataPolicyJSON'
             ],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed querying restricted renditions by linked IDs: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -498,7 +508,8 @@ async function appendRestrictedRenditionsByIds(
             );
             return false;
         }
-        for (const row of res.Results ?? []) {
+        for (const row of res.Results) {
+            if (!IsValidUUID(row.ID) || row.ContainsRestrictedData !== true) return false;
             if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
                 seenRenditions.Add(row.ID);
                 out.push(row);
@@ -555,12 +566,13 @@ export async function LoadRestrictedRenditionsForFileIds(
                 'DataPolicyJSON'
             ],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed querying restricted renditions by FileID: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -568,7 +580,8 @@ export async function LoadRestrictedRenditionsForFileIds(
             );
             return null;
         }
-        for (const row of res.Results ?? []) {
+        for (const row of res.Results) {
+            if (!IsValidUUID(row.ID) || row.ContainsRestrictedData !== true) return null;
             if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
                 seenRenditions.Add(row.ID);
                 out.push(row);
@@ -656,12 +669,13 @@ export async function LoadRestrictedRenditionsForArtifactIds(
                 'DataPolicyJSON'
             ],
             ResultType: 'simple',
+            BypassCache: true,
             SkipTotalRowCount: true,
             IgnoreMaxRows: true
         };
         ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(params);
         const res = await rv.RunView<RestrictedRenditionRow>(params, systemUser);
-        if (!res.Success) {
+        if (!res.Success || !Array.isArray(res.Results)) {
             LogError(
                 `RestrictedRenditionAudienceLoader: failed querying renditions for restricted-data guard: ${
                     res.ErrorMessage ?? 'unknown error'
@@ -669,7 +683,8 @@ export async function LoadRestrictedRenditionsForArtifactIds(
             );
             return null;
         }
-        for (const row of res.Results ?? []) {
+        for (const row of res.Results) {
+            if (!IsValidUUID(row.ID) || typeof row.ContainsRestrictedData !== 'boolean') return null;
             addUniqueUuid(linkedRenditionIds, seenLinkedRenditions, row.ID);
             addUniqueUuid(referencedFileIds, seenFileIds, row.FileID);
             if (row.ContainsRestrictedData && row.ID && !seenRenditions.Has(row.ID)) {
@@ -1231,5 +1246,88 @@ export async function ResolveArtifactCurrentAudience(
         });
     }
 
+    const hasPage = await hasLivePageEmbed(provider, artifactId, versionIds, systemUser);
+    if (hasPage === null) return null;
+    if (hasPage) {
+        snapshots.push({
+            ReaderUserIDs: [], HasBroadOrDynamicAudience: true, HasLivePageEmbed: true,
+            BroadAudienceReasons: ['published MJ Page embed']
+        });
+    }
     return MergeAudienceSnapshots(snapshots, excludeUserId);
+}
+
+type PagePointer = Pick<MJPageEntity, 'ID' | 'CurrentPublishedVersionID'>;
+type PageBinding = Pick<MJArtifactRenditionEntity, 'RecipeKey' | 'SourceArtifactVersionID' | 'Status' | 'EvidenceJSON'>;
+type PageVerifier = (binding: PageBinding) => ArtifactEmbedSnapshotEnvelope | null;
+const pageVerifiers = new WeakMap<IMetadataProvider, PageVerifier>();
+
+/** Register the server's signature and binding verifier on the owning provider. */
+export function RegisterPageEmbedEvidenceVerifier(provider: IMetadataProvider, verify: PageVerifier): void {
+    pageVerifiers.set(provider, verify);
+}
+
+/** No unsigned JSON may exclude a potential public reader. A verification failure refuses the write. */
+function matchesPageBinding(row: PageBinding, current: UUIDMap<string>, versions: UUIDSet, artifactId: string, verify?: PageVerifier): boolean | null {
+    if (row.Status !== 'Published' && row.Status !== 'Ready') return false;
+    const key = ParsePageEmbedRecipeKey(row.RecipeKey);
+    if (!key) return null;
+    if (!current.Has(key.PageVersionID)) return false;
+    if (!verify) return versions.Has(row.SourceArtifactVersionID) || !!row.EvidenceJSON;
+    const verified = verify(row);
+    if (!verified) return null;
+    const { Approval: approval, State: state, Media: media } = verified.Payload;
+    if (!UUIDsEqual(approval.PageID, current.Get(key.PageVersionID)) ||
+        !UUIDsEqual(approval.PageVersionID, key.PageVersionID) || approval.BlockID.toLowerCase() !== key.BlockID.toLowerCase() ||
+        !UUIDsEqual(approval.Artifact.ArtifactVersionID, row.SourceArtifactVersionID)) return null;
+    if (approval.Audience === 'Authenticated' || state === 'ReapprovalRequired') return false;
+    if (state !== 'Approved' || (approval.Audience !== 'Public' && approval.Audience !== 'Both')) return null;
+    return UUIDsEqual(approval.Artifact.ArtifactID, artifactId) ||
+        approval.NestedArtifacts.some(item => UUIDsEqual(item.ArtifactID, artifactId)) ||
+        media.some(item => UUIDsEqual(item.ArtifactID, artifactId));
+}
+
+/** Narrow, uncached reads. A direct reference is indexed by source version. Composite bindings
+ * also contain the canonical nested artifact UUID in their signed EvidenceJSON. */
+function pageAudienceQueries(artifactId: string, versionIds: string[]): RunViewParams[] {
+    const filters = chunkUuidList(versionIds, IN_CLAUSE_CHUNK).map(chunk =>
+        'SourceArtifactVersionID IN (' + chunk.map(id => "'" + EscapeSQLString(id) + "'").join(', ') + ')');
+    filters.push("LOWER(EvidenceJSON) LIKE '%" + EscapeSQLString(NormalizeUUID(artifactId)) + "%'");
+    const params: RunViewParams[] = [
+        { EntityName: 'MJ: Pages', ExtraFilter: "Status = 'Published' AND CurrentPublishedVersionID IS NOT NULL",
+            Fields: ['ID', 'CurrentPublishedVersionID'] },
+        { EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME, Fields: ['RecipeKey', 'SourceArtifactVersionID', 'Status', 'EvidenceJSON'],
+            ExtraFilter: "RecipeKey LIKE '" + PAGE_EMBED_RECIPE_PREFIX + "%' AND Status IN ('Published', 'Ready') AND (" + filters.join(' OR ') + ')' }
+    ];
+    for (const query of params) {
+        query.BypassCache = true;
+        query.ResultType = 'simple';
+        query.IgnoreMaxRows = true;
+        query.SkipTotalRowCount = true;
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(query);
+    }
+    return params;
+}
+
+async function hasLivePageEmbed(provider: IMetadataProvider, artifactId: string, versionIds: string[], user: UserInfo): Promise<boolean | null> {
+    const versions = new UUIDSet(versionIds);
+    const params = pageAudienceQueries(artifactId, versionIds);
+    try {
+        const [pages, bindings] = await RunView.FromMetadataProvider(provider).RunViews<PagePointer | PageBinding>(params, user);
+        if (!pages.Success || !bindings.Success || !pages.Results || !bindings.Results) return null;
+        const current = new UUIDMap<string>();
+        for (const page of pages.Results) {
+            if (!('CurrentPublishedVersionID' in page) || !page.CurrentPublishedVersionID ||
+                !IsValidUUID(page.CurrentPublishedVersionID) || !IsValidUUID(page.ID)) return null;
+            current.Set(page.CurrentPublishedVersionID, page.ID);
+        }
+        for (const row of bindings.Results) {
+            if (!('RecipeKey' in row)) return null;
+            const result = matchesPageBinding(row, current, versions, artifactId, pageVerifiers.get(provider));
+            if (result !== false) return result;
+        }
+        return false;
+    } catch {
+        return null;
+    }
 }

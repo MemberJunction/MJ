@@ -709,6 +709,21 @@
     color: var(--mj-inbox-text-primary);
   }
 
+  .mj-inbox-thread-row[data-deeplink-highlight='true'] {
+    background: var(--mj-inbox-accent-soft);
+    box-shadow: inset 3px 0 0 var(--mj-inbox-accent);
+    animation: mj-inbox-deeplink-pulse 1400ms ease-out;
+  }
+
+  @keyframes mj-inbox-deeplink-pulse {
+    0% {
+      background: color-mix(in srgb, var(--mj-inbox-accent) 22%, var(--mj-inbox-bg-surface));
+    }
+    100% {
+      background: var(--mj-inbox-accent-soft);
+    }
+  }
+
   .mj-inbox-thread-top-right {
     display: inline-flex;
     align-items: center;
@@ -873,6 +888,10 @@
     flex-direction: column;
     background: var(--mj-inbox-bg-surface);
     overflow: hidden;
+  }
+
+  .mj-inbox-reader-pane[hidden] {
+    display: none;
   }
 
   .mj-inbox-reader-header {
@@ -1075,6 +1094,12 @@
     padding: 5px 8px;
     font-size: 11.5px;
     gap: 6px;
+  }
+
+  .mj-inbox-pending-undo-btn {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11.5px;
   }
 
   .mj-inbox-msg-card-approval {
@@ -2474,17 +2499,18 @@
     white-space: nowrap;
   }
 
-  /* Toasts & 10-Second Server Undo Outbox (offset above bottom-right host chat overlay) */
+  /* Toasts & 10-Second Server Undo Outbox (anchored bottom-left, never overlapping reading-pane messages or bottom-right chat bubbles) */
   .mj-inbox-toast-region {
     position: fixed;
-    right: 24px;
-    bottom: 88px;
+    left: 20px;
+    right: auto;
+    bottom: 16px;
     z-index: var(--mj-z-notification-toast);
     display: flex;
     flex-direction: column;
     gap: 8px;
     max-width: 390px;
-    width: calc(100vw - 48px);
+    width: calc(100vw - 40px);
     pointer-events: none;
   }
 
@@ -4258,6 +4284,15 @@
     animation: mj-inbox-preview-slide-in 160ms ease-out;
   }
 
+  .mj-inbox-att-preview-host[data-expanded='true'] {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    border-left: none;
+    animation: none;
+  }
+
   .mj-inbox-att-preview-host[hidden] {
     display: none;
   }
@@ -4293,7 +4328,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .mj-inbox-att-preview-host,
-    .mj-inbox-att-card-skeleton {
+    .mj-inbox-att-card-skeleton,
+    .mj-inbox-thread-row[data-deeplink-highlight='true'] {
       animation: none;
     }
   }
@@ -5137,7 +5173,11 @@
   .mj-inbox-chat-stream {
     display: flex;
     flex-direction: column;
-    padding: 24px 0 12px;
+    width: 100%;
+    max-width: 960px;
+    margin-inline-start: 0;
+    margin-inline-end: auto;
+    padding: 24px 0 24px;
     min-width: 0;
     container-type: inline-size;
   }

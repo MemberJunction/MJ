@@ -1567,7 +1567,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     const hostEvents: Array<{ Kind: string; NavigationRequest?: Record<string, unknown> }> = [];
     comp.HostNavigate.subscribe((e) => hostEvents.push(e as unknown as { Kind: string; NavigationRequest?: Record<string, unknown> }));
 
-    // 1. Full Canvas mode viewer panel emits navigationRequest ("Open in Video Studio")
+    // 1. Full Canvas mode viewer panel emits navigationRequest ("Open in Media Studio")
     comp.ActiveArtifactId = 'art-vid-1';
     comp.IsFullCanvasOpen = true;
     fixture.detectChanges();
@@ -1578,7 +1578,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(fullPanelDebug).not.toBeNull();
     const fullPanel = fullPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
     fullPanel.navigationRequest.emit({
-      appName: 'Video Studio',
+      appName: 'Media Studio',
       navItemName: 'Productions',
       queryParams: { production: 'art-vid-1' },
     });
@@ -1587,7 +1587,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(hostEvents[0]).toEqual({
       Kind: 'navigation-request',
       NavigationRequest: {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: 'art-vid-1' },
       },
@@ -1607,7 +1607,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(splitPanelDebug).not.toBeNull();
     const splitPanel = splitPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
     splitPanel.navigationRequest.emit({
-      appName: 'Video Studio',
+      appName: 'Media Studio',
       navItemName: 'Productions',
       queryParams: { production: 'art-vid-1', produce: '1' },
     });
@@ -1616,13 +1616,13 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(hostEvents[1]).toEqual({
       Kind: 'navigation-request',
       NavigationRequest: {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: 'art-vid-1', produce: '1' },
       },
     });
 
-    // 3. OnArtifactCreated with OpenInVideoStudio: true routes directly to Video Studio with produce=1
+    // 3. OnArtifactCreated with OpenInVideoStudio: true routes directly to Media Studio with produce=1
     vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue(undefined);
     await comp.OnArtifactCreated({
       Artifact: { ID: 'art-vid-new', Name: 'New Pitch' } as MJArtifactEntity,
@@ -1636,7 +1636,7 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(hostEvents[2]).toEqual({
       Kind: 'navigation-request',
       NavigationRequest: {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: 'art-vid-new', produce: '1' },
       },

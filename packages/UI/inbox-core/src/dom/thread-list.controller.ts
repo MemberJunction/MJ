@@ -45,6 +45,7 @@ import {
 
 const MAX_UNREAD_PILL_DISPLAY_COUNT = 99; // standard compact badge ceiling ("99+") for thread list unread pills
 const INFINITE_SCROLL_ROOT_MARGIN = '240px 0px'; // trigger seamless append ~3 rows before reaching the scroll bottom
+const DEEPLINK_HIGHLIGHT_DURATION_MS = 2200; // transient highlight pulse duration after deep-link auto-scroll
 const LEGACY_TEAMS_PREFIX_RE = /^Teams:\s*/i;
 
 function normalizeConversationGroupTitle(subject: string | null | undefined): string {
@@ -109,6 +110,8 @@ export interface InboxThreadListControllerOptions {
   OlderHistoryHint?: string | null;
   OnCollapseList?: () => void;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  /** Monotonic sequence incremented by the host when a programmatic/deep-link selection should smoothly scroll & highlight in the list. */
+  ScrollToSelectedSeq?: number;
   /** Invoked when the user right-clicks a thread row in the middle rail. */
   OnThreadContextMenu?: (thread: InboxThreadModel, event: MouseEvent) => void;
 }
@@ -134,6 +137,8 @@ export class MJInboxThreadListController {
   private scrollSentinelEl: HTMLElement | null = null;
   private scrollObserver: IntersectionObserver | null = null;
   private lastAutoLoadTriggerLength = -1;
+  private lastHandledScrollSeq = 0;
+  private highlightClearTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -151,8 +156,14 @@ export class MJInboxThreadListController {
       Threads: next.Threads ? [...next.Threads] : this.options.Threads,
     };
     if (!this.container) return;
+    const hasPendingScroll =
+      typeof this.options.ScrollToSelectedSeq === 'number' &&
+      this.options.ScrollToSelectedSeq > this.lastHandledScrollSeq;
     const nextRenderFp = this.computeRenderFingerprint();
     if (this.lastRenderFingerprint !== null && nextRenderFp === this.lastRenderFingerprint) {
+      if (hasPendingScroll) {
+        this.flushPendingScrollToSelected();
+      }
       return;
     }
     const nextShellFp = this.computeShellFingerprint();
@@ -164,9 +175,54 @@ export class MJInboxThreadListController {
     );
     if (canReconcileInPlace) {
       this.reconcileInPlace(nextRenderFp);
+      if (hasPendingScroll) {
+        this.flushPendingScrollToSelected();
+      }
       return;
     }
     this.Render();
+  }
+
+  /** Smoothly scroll the currently selected thread row into the center of the thread list with an optional highlight pulse. */
+  public ScrollSelectedIntoView(highlight = true): boolean {
+    const selectedId = this.options.SelectedThreadID;
+    if (!selectedId) return false;
+    const rowEl = this.rowElById.get(this.normalizeRowKey(selectedId));
+    if (!rowEl) return false;
+    if (typeof rowEl.scrollIntoView === 'function') {
+      rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    if (highlight) {
+      this.clearDeepLinkHighlight();
+      rowEl.dataset['deeplinkHighlight'] = 'true';
+      this.highlightClearTimer = setTimeout(() => {
+        this.highlightClearTimer = null;
+        delete rowEl.dataset['deeplinkHighlight'];
+      }, DEEPLINK_HIGHLIGHT_DURATION_MS);
+    }
+    return true;
+  }
+
+  private clearDeepLinkHighlight(): void {
+    if (this.highlightClearTimer !== null) {
+      clearTimeout(this.highlightClearTimer);
+      this.highlightClearTimer = null;
+    }
+    for (const el of this.rowElById.values()) {
+      if (el.dataset['deeplinkHighlight']) {
+        delete el.dataset['deeplinkHighlight'];
+      }
+    }
+  }
+
+  private flushPendingScrollToSelected(): void {
+    const targetSeq = this.options.ScrollToSelectedSeq ?? 0;
+    if (targetSeq <= this.lastHandledScrollSeq) {
+      return;
+    }
+    if (this.ScrollSelectedIntoView(true)) {
+      this.lastHandledScrollSeq = targetSeq;
+    }
   }
 
   public Render(): void {
@@ -198,6 +254,7 @@ export class MJInboxThreadListController {
     this.attachInfiniteScrollObserver();
     this.lastShellFingerprint = this.computeShellFingerprint();
     this.lastRenderFingerprint = this.computeRenderFingerprint();
+    this.flushPendingScrollToSelected();
   }
 
   public Destroy(): void {
@@ -210,6 +267,7 @@ export class MJInboxThreadListController {
   }
 
   private resetDomCaches(): void {
+    this.clearDeepLinkHighlight();
     this.listeners.Clear();
     this.loadMoreListeners.Clear();
     this.disconnectScrollObserver();
