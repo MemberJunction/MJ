@@ -1,5 +1,6 @@
 import { GraphEngine } from '@memberjunction/core-entities';
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { RetractUserGraphProvenance } from '@memberjunction/core-entities-server';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   EscapeSQLString,
   GetGlobalObjectStore,
@@ -9,6 +10,7 @@ import {
   UUIDMap,
   UUIDSet,
   UUIDsEqual,
+  UserScopedCacheKey,
 } from '@memberjunction/global';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
@@ -33,7 +35,10 @@ import {
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
+  ApplyOptimisticMeetingRsvp,
   DeriveCanonicalReactionType,
+  NormalizeMeetingInvite,
+  NormalizeOutboundInboxHtml,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
@@ -41,14 +46,17 @@ import {
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
+  type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
+  AgentUserPolicyEngine,
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
 } from '@memberjunction/ai-core-plus';
 import type {
   MJAIAgentRequestEntity,
+  MJAIAgentUserPolicyEntity,
   MJGraphConceptEntity,
   MJGraphEdgeEntity,
   MJGraphEntity,
@@ -80,6 +88,7 @@ import {
   type TextQuoteAnchor,
 } from '../crypto/inbox-crypto.js';
 import {
+  CONSUMER_EMAIL_DOMAINS,
   DEFAULT_INBOX_BUSY_CHAT_THRESHOLD,
   DEFAULT_INBOX_READ_DWELL_MS,
   EvaluateProviderActionGovernance,
@@ -89,7 +98,9 @@ import {
   IsWorkflowAgentAllowed,
   LoadAndResolveEffectiveInboxPolicy,
   LoadAndResolveOrgInboxPolicy,
+  MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID,
   MergeExplicitUserGovernanceOverrides,
+  NormalizeAndValidateInternalDomains,
   type ExplicitUserGovernanceField,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
@@ -111,18 +122,24 @@ import {
   ClassifyProviderFailureKind,
   BeginLocalReadStatePush,
   ClassifyRecipientsServerSide,
+  ComputeEmailThreadExternalStatusFromMessages,
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
   EndLocalReadStatePush,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
+  MAX_ATTACHMENT_THUMBNAIL_BYTES,
   MapTeamsReactionTypeToEmoji,
   MergeInboxMetadataJson,
   NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
   ParseAccountSourceSyncOptions,
+  ParseAccountSyncLookbackDays,
+  ReclassifyRecipientsFromAddresses,
+  ResolveOrgMaxSyncLookbackDays,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
@@ -926,6 +943,8 @@ export interface InboxThreadSummary {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  /** Latest normalized meeting invite metadata on the thread for compact list previews. */
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /**
@@ -1384,46 +1403,135 @@ export class InboxParticipantAvatarCache {
   }
 }
 
-const CONSUMER_EMAIL_DOMAINS = new Set([
-  'gmail.com',
-  'googlemail.com',
-  'outlook.com',
-  'hotmail.com',
-  'live.com',
-  'msn.com',
-  'yahoo.com',
-  'icloud.com',
-  'me.com',
-  'aol.com',
-  'proton.me',
-  'protonmail.com',
-]);
+const MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES = 250; // bounds server RAM (~250 * <=512 KiB worst case, typically ~20 KiB each)
+const ATTACHMENT_THUMBNAIL_CACHE_TTL_MS = 10 * 60_000; // 10-minute positive thumbnail TTL avoids hammering Graph on thread re-renders
+const ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS = 60_000; // 1-minute negative TTL avoids repeated 404s while allowing quick recovery
 
+interface ThumbnailCacheEntry {
+  Result: InboxAttachmentContentResult;
+  ExpiresAtMs: number;
+}
+
+/**
+ * Bounded per-user in-memory LRU cache for lightweight document/image attachment thumbnails.
+ * Strictly keyed via `UserScopedCacheKey(userID, ...)` so one user's SharePoint/OneDrive or
+ * mailbox thumbnail can NEVER be served to another user (FLS user-keyed cache invariant).
+ */
+export class InboxAttachmentThumbnailCache {
+  private readonly entries = new Map<string, ThumbnailCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly positiveTtlMs: number;
+  private readonly negativeTtlMs: number;
+
+  constructor(
+    maxEntries = MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES,
+    positiveTtlMs = ATTACHMENT_THUMBNAIL_CACHE_TTL_MS,
+    negativeTtlMs = ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS,
+  ) {
+    this.maxEntries = Math.max(1, maxEntries);
+    this.positiveTtlMs = Math.max(1000, positiveTtlMs);
+    this.negativeTtlMs = Math.max(1000, negativeTtlMs);
+  }
+
+  private buildKey(userID: string | null | undefined, messageID: string, attachmentID: string): string | null {
+    return UserScopedCacheKey(
+      userID,
+      'inbox-att-thumb',
+      messageID.trim().toLowerCase(),
+      attachmentID.trim().toLowerCase(),
+    );
+  }
+
+  public Get(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    nowMs = Date.now(),
+  ): { Hit: true; Result: InboxAttachmentContentResult } | { Hit: false } {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      return { Hit: false };
+    }
+    const found = this.entries.get(key);
+    if (!found) {
+      return { Hit: false };
+    }
+    if (found.ExpiresAtMs <= nowMs) {
+      this.entries.delete(key);
+      return { Hit: false };
+    }
+    this.entries.delete(key);
+    this.entries.set(key, found);
+    return { Hit: true, Result: { ...found.Result } };
+  }
+
+  public Set(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    result: InboxAttachmentContentResult,
+    nowMs = Date.now(),
+  ): void {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      // Never cache without a valid per-user scope key.
+      return;
+    }
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.entries.delete(oldestKey);
+      }
+    }
+    const ttl = result.Success ? this.positiveTtlMs : this.negativeTtlMs;
+    this.entries.set(key, { Result: { ...result }, ExpiresAtMs: nowMs + ttl });
+  }
+
+  public get Size(): number {
+    return this.entries.size;
+  }
+
+  public Clear(): void {
+    this.entries.clear();
+  }
+}
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
  * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
  * colleague on the same work domain doesn't falsely trigger the External recipient warning.
+ *
+ * Security invariants:
+ * - Never appends a consumer/ISP domain (`CONSUMER_EMAIL_DOMAINS`) or Microsoft personal-account tenant (`9188040d-...`).
+ * - When `options.LockedByLowerTier === true` (a Department/Role/User policy explicitly narrowed `InternalDomains`,
+ *   including to `[]`), strictly respects that narrowing and NEVER re-widens via account inference.
  */
 export function ResolveEffectiveInternalDomains(
   orgInternalDomains: ReadonlyArray<string>,
   accountAddressOrHandle: string | null | undefined,
+  options?: { LockedByLowerTier?: boolean; AccountTenantID?: string | null },
 ): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const d of orgInternalDomains) {
-    const cleaned = d.trim().toLowerCase().replace(/^@/, '');
-    if (cleaned && !seen.has(cleaned)) {
-      seen.add(cleaned);
-      out.push(cleaned);
-    }
+  const normalizedOrg = NormalizeAndValidateInternalDomains(orgInternalDomains).Valid;
+  if (options?.LockedByLowerTier) {
+    return normalizedOrg;
   }
+  const tenantLower = (options?.AccountTenantID ?? '').trim().toLowerCase();
+  if (tenantLower && tenantLower === MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID) {
+    return normalizedOrg;
+  }
+  const seen = new Set<string>(normalizedOrg);
+  const out = [...normalizedOrg];
   const addr = (accountAddressOrHandle ?? '').trim().toLowerCase();
   const at = addr.lastIndexOf('@');
   if (at > 0) {
     const acctDomain = addr.slice(at + 1).trim();
-    if (acctDomain && !CONSUMER_EMAIL_DOMAINS.has(acctDomain) && !seen.has(acctDomain)) {
-      seen.add(acctDomain);
-      out.push(acctDomain);
+    const validatedAcct = NormalizeAndValidateInternalDomains([acctDomain]).Valid;
+    for (const d of validatedAcct) {
+      if (!CONSUMER_EMAIL_DOMAINS.has(d) && !seen.has(d)) {
+        seen.add(d);
+        out.push(d);
+      }
     }
   }
   return out;
@@ -1562,6 +1670,7 @@ export function ApplyMessageReactionToggle(
 
 export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private readonly avatarCache = new InboxParticipantAvatarCache();
+  private readonly thumbnailCache = new InboxAttachmentThumbnailCache();
   public readonly ChannelRegistry = new InboxChannelRegistry();
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
   public readonly PromotionSinkRegistry = new InboxPromotionSinkRegistry();
@@ -1578,6 +1687,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private static readonly senderConfirmLocks = new Map<string, Promise<unknown>>();
   /** Per-message serialization queue preventing overlapping reaction toggles from clobbering MetadataJSON (M2). */
   private static readonly reactionLocks = new Map<string, Promise<unknown>>();
+  /** Per-message serialization queue preventing overlapping RSVP writes from clobbering MetadataJSON. */
+  private static readonly rsvpLocks = new Map<string, Promise<unknown>>();
 
   constructor(options?: {
     HmacSecret?: string;
@@ -1744,14 +1855,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Download attachment bytes for a message after verifying live principal-scoped RLS ownership
-   * of the message, its thread, and its connected account.
+   * Download attachment bytes (or lightweight raster `'thumbnail'` preview) for a message after
+   * verifying live principal-scoped RLS ownership of the message, its thread, and its account.
    */
   public async GetAttachmentContent(
     provider: IMetadataProvider,
     user: UserInfo,
     messageId: string,
     attachmentId: string,
+    variant: 'full' | 'thumbnail' = 'full',
   ): Promise<InboxAttachmentContentResult> {
     if (!messageId?.trim() || !attachmentId?.trim()) {
       return { Success: false, ErrorMessage: 'MessageID and AttachmentID are required.' };
@@ -1818,6 +1930,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     if (isCidLookup && matched.ContentType && !isSafeInlineCidImageMime(matched.ContentType)) {
       return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+    }
+
+    if (variant === 'thumbnail') {
+      const cached = this.thumbnailCache.Get(user.ID, msg.ID, matched.AttachmentKey);
+      if (cached.Hit) {
+        return cached.Result;
+      }
+      try {
+        const driver = this.ChannelRegistry.ResolveDriver(channelType);
+        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        const thumbRes = await driver.GetAttachmentThumbnail(
+          this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+          {
+            ProviderMessageID: msg.ProviderMessageID,
+            AttachmentID: matched.AttachmentKey,
+            Attachment: matched.Metadata,
+            MetadataJSON: msg.MetadataJSON ?? null,
+          },
+        );
+        let safeResult: InboxAttachmentContentResult = thumbRes;
+        if (thumbRes.Success) {
+          const byteLen = thumbRes.Base64Content
+            ? Buffer.from(thumbRes.Base64Content, 'base64').byteLength
+            : 0;
+          if (!thumbRes.Base64Content || !IsSafeAttachmentThumbnailMime(thumbRes.ContentType) || byteLen > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+            safeResult = { Success: false, ErrorMessage: 'Thumbnail did not meet safe raster image or size limits.' };
+          }
+        }
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, safeResult);
+        return safeResult;
+      } catch (err) {
+        const errResult: InboxAttachmentContentResult = {
+          Success: false,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, errResult);
+        return errResult;
+      }
     }
 
     try {
@@ -1993,7 +2143,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         'Microsoft Graph',
         user,
         provider,
-        { ConnectedAccountID: account.UserConnectedAccountID },
+        {
+          ConnectedAccountID: account.UserConnectedAccountID,
+          SkipMailboxScopeCheck: channelType.DriverClass === 'TeamsDelegatedChat',
+        },
       );
       if (!token || !UUIDsEqual(token.ConnectedAccountID, account.UserConnectedAccountID)) {
         return { Success: false, DataUrl: null, ErrorMessage: 'Delegated Microsoft Graph token unavailable.' };
@@ -2008,7 +2161,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      if (res.status === 404 || res.status === 400) {
+      if (res.status === 404 || res.status === 400 || res.status === 403) {
         this.avatarCache.Set(account.ID, identifier, null);
         return { Success: true, DataUrl: null, Cached: false };
       }
@@ -2308,6 +2461,231 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Submit an RSVP (`Accept`, `TentativelyAccept`, `Decline`) for a meeting invite stored in
+   * `MJ: Inbox Messages.MetadataJSON.meetingInvite` (principal-scoped).
+   * Enforces account/thread ownership, delegates to the channel provider's `RespondToCalendarEvent`,
+   * and atomically updates `MetadataJSON.meetingInvite` with the new response status.
+   */
+  public async RespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      MessageID: string;
+      Response: InboxCalendarRsvpResponse;
+      Comment?: string;
+    },
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const messageId = input.MessageID?.trim() ?? '';
+    const response = input.Response;
+    if (
+      !messageId ||
+      (response !== 'Accept' && response !== 'TentativelyAccept' && response !== 'Decline')
+    ) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'MessageID and a valid Response (Accept | TentativelyAccept | Decline) are required.',
+      };
+    }
+
+    const lockKey = messageId.toLowerCase();
+    const previous = InboxService.rsvpLocks.get(lockKey) ?? Promise.resolve();
+    const runTask = previous.then(() =>
+      this.executeSerializedRespondToMeetingInvite(
+        provider,
+        user,
+        messageId,
+        response,
+        input.Comment?.trim() || undefined,
+      ),
+    );
+    const tracked = runTask.catch(() => undefined);
+    InboxService.rsvpLocks.set(lockKey, tracked);
+    try {
+      return await runTask;
+    } finally {
+      if (InboxService.rsvpLocks.get(lockKey) === tracked) {
+        InboxService.rsvpLocks.delete(lockKey);
+      }
+    }
+  }
+
+  private async executeSerializedRespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    response: InboxCalendarRsvpResponse,
+    comment: string | undefined,
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
+    if (!msg) {
+      return { Success: false, MessageID: messageId, PropagatedToSource: false, ErrorMessage: 'Message not found.' };
+    }
+    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
+    if (!access) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message thread is not accessible to caller.',
+      };
+    }
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Cannot RSVP to an unsent draft message.',
+      };
+    }
+
+    const currentInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+    if (!currentInvite) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message does not contain a meeting invitation.',
+      };
+    }
+    if (
+      !currentInvite.CanRespond ||
+      currentInvite.MeetingMessageType === 'Cancellation' ||
+      currentInvite.MyResponseStatus === 'Organizer'
+    ) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'This meeting invitation cannot be responded to directly from Inbox.',
+      };
+    }
+
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Inbox account not found or inactive.',
+      };
+    }
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    if (isSharedNonOwner && account.AccountScope !== 'Org Shared') {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: { ...currentInvite, CanRespond: false },
+        PropagatedToSource: false,
+        ErrorMessage: 'Only the mailbox owner can respond to this meeting invitation.',
+      };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Channel type not found or inactive.',
+      };
+    }
+
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const channelCtx = this.buildChannelContext(
+      provider,
+      user,
+      channelType,
+      account,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
+
+    const providerRes = await driver.RespondToCalendarEvent(channelCtx, {
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      EventID: currentInvite.EventID,
+      ProviderMessageID: msg.ProviderMessageID,
+      Response: response,
+      Comment: comment,
+    });
+    if (!providerRes.Success) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: providerRes.ErrorMessage || 'Failed to send meeting response to calendar provider.',
+      };
+    }
+
+    const selfEmail = account.AddressOrHandle?.trim() || user.Email?.trim() || null;
+    const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
+    let updatedInvite = ApplyOptimisticMeetingRsvp(currentInvite, response, selfEmail);
+    const saved = await this.persistMessageMetadataJsonTransform(
+      provider,
+      user,
+      freshMsg,
+      (liveBase) => {
+        const liveInvite = parseMeetingInviteFromMetadataJson(liveBase) ?? currentInvite;
+        updatedInvite = ApplyOptimisticMeetingRsvp(
+          providerRes.EventID && !liveInvite.EventID
+            ? { ...liveInvite, EventID: providerRes.EventID }
+            : liveInvite,
+          response,
+          selfEmail,
+        );
+        return { meetingInvite: updatedInvite };
+      },
+      isSharedNonOwner,
+    );
+    if (!saved) {
+      LogError(
+        `InboxService.RespondToMeetingInvite: calendar provider accepted RSVP for message '${freshMsg.ID}', ` +
+          `but local MetadataJSON persistence failed: ${freshMsg.LatestResult?.CompleteMessage || 'unknown error'}`,
+      );
+      return {
+        Success: true,
+        MessageID: freshMsg.ID,
+        MeetingInvite: updatedInvite,
+        PropagatedToSource: true,
+        Warning: 'Response sent to organizer, but local cache sync failed and will refresh shortly.',
+      };
+    }
+
+    return {
+      Success: true,
+      MessageID: freshMsg.ID,
+      MeetingInvite: updatedInvite,
+      PropagatedToSource: true,
+    };
+  }
+
+  /**
    * Load unified personal `Inbox/UserSettings` from `MJ: User Settings`, transparently falling back
    * to legacy `Inbox/LayoutState` and `Inbox/TriageSteering` rows when `Inbox/UserSettings` has not yet been written.
    */
@@ -2428,10 +2806,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncTagsToSource`,
-   * `writeCorrelationIdToSource`, and/or `IsActive`).
-   * Clears `SyncCursorJSON` when `IncludedFolders` changes or `ResetCursor` is true so the
-   * next sync reflects the updated folder selection cleanly.
+   * Resolve the org-wide sync lookback governance ceiling (`Inbox.MaxSyncLookbackDays`)
+   * from `MJ: Application Settings`.
+   */
+  public async ResolveMaxSyncLookbackDays(
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<number> {
+    return ResolveOrgMaxSyncLookbackDays(provider, user);
+  }
+
+  /**
+   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncLookbackDays`,
+   * `syncTagsToSource`, `writeCorrelationIdToSource`, and/or `IsActive`).
+   * Strictly clamps `SyncLookbackDays` against the server-authoritative org governance ceiling
+   * (`Inbox.MaxSyncLookbackDays`), and clears `SyncCursorJSON` when `IncludedFolders` changes,
+   * the lookback window widens, or `ResetCursor` is true so the next sync fetches the newly
+   * exposed range cleanly.
    */
   public async UpdateAccountSyncPolicy(
     provider: IMetadataProvider,
@@ -2443,6 +2834,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ResetCursor?: boolean;
       SyncTagsToSource?: boolean;
       WriteCorrelationIdToSource?: boolean;
+      SyncLookbackDays?: number;
     },
   ): Promise<{
     Success: boolean;
@@ -2451,6 +2843,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     IncludedFolders?: string[];
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
+    MaxSyncLookbackDays?: number;
     ErrorMessage?: string;
   }> {
     const account = await this.loadAccount(provider, user, input.AccountID);
@@ -2480,13 +2874,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
+    const previousLookbackDays = ParseAccountSyncLookbackDays(account.SyncPolicyJSON, maxSyncLookbackDays);
+    let effectiveLookbackDays = previousLookbackDays;
+    let lookbackWidened = false;
+
     let nextPolicyJson = account.SyncPolicyJSON;
     let foldersChanged = false;
     let effectiveIncludedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
+    const hasLookbackUpdate =
+      typeof input.SyncLookbackDays === 'number' && Number.isFinite(input.SyncLookbackDays);
     const hasPolicyFieldUpdate =
       Array.isArray(input.IncludedFolders) ||
       typeof input.SyncTagsToSource === 'boolean' ||
-      typeof input.WriteCorrelationIdToSource === 'boolean';
+      typeof input.WriteCorrelationIdToSource === 'boolean' ||
+      hasLookbackUpdate;
 
     if (hasPolicyFieldUpdate) {
       let existingObj: Record<string, unknown> = {};
@@ -2524,12 +2926,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         existingObj['writeCorrelationIdToSource'] = input.WriteCorrelationIdToSource;
       }
 
+      if (hasLookbackUpdate) {
+        const clampedDays = Math.max(1, Math.min(maxSyncLookbackDays, Math.floor(input.SyncLookbackDays!)));
+        lookbackWidened = clampedDays > previousLookbackDays;
+        effectiveLookbackDays = clampedDays;
+        delete existingObj['SyncLookbackDays'];
+        existingObj['syncLookbackDays'] = clampedDays;
+      }
+
       nextPolicyJson = JSON.stringify(existingObj);
     }
 
     const effectiveSourceSync = ParseAccountSourceSyncOptions(nextPolicyJson, driverCaps);
     const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
-    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged);
+    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged || lookbackWidened);
 
     account.SyncPolicyJSON = nextPolicyJson;
     account.IsActive = nextIsActive;
@@ -2574,6 +2984,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IncludedFolders: effectiveIncludedFolders,
       SyncTagsToSource: effectiveSourceSync.SyncTagsToSource,
       WriteCorrelationIdToSource: effectiveSourceSync.WriteCorrelationIdToSource,
+      SyncLookbackDays: effectiveLookbackDays,
+      MaxSyncLookbackDays: maxSyncLookbackDays,
     };
   }
 
@@ -5872,6 +6284,39 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Fail-closed binding check for user-wide Inbox mutations (e.g. `ApplyTriagePlan` and
+   * `RollbackTriagePlan`) that write personal rules or AI steering affecting ALL of the user's
+   * accounts. Unlike `evaluateAgentListScope` (which allows scoped reads when at least one OAuth
+   * account is bound), user-wide rule/steering mutations require ZERO unbound OAuth accounts so
+   * a partially bound agent cannot write archive/move rules that mutate unbound OAuth accounts.
+   */
+  public async CheckAgentFullInboxBinding(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId?: string | null,
+  ): Promise<{ Allowed: true } | { Allowed: false; Denial: InboxAgentBindingDenial }> {
+    const normalizedAgent = trustedAgentId?.trim() || null;
+    if (!normalizedAgent) {
+      return { Allowed: true };
+    }
+    try {
+      const resolved = await ResolveAgentAccessibleInboxAccounts(provider, user, normalizedAgent);
+      if (resolved.UnboundConnectedAccounts.length > 0) {
+        return {
+          Allowed: false,
+          Denial: BuildAgentBindingDenial(normalizedAgent, resolved.UnboundConnectedAccounts),
+        };
+      }
+      return { Allowed: true };
+    } catch (err) {
+      if (err instanceof AgentInboxBindingError) {
+        return { Allowed: false, Denial: err.Denial };
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Persist a rollback snapshot of the caller's current personal rules + steering under
    * `MJ: User Settings` (`Inbox/TriagePlanSnapshots`, keeping last 10 snapshots), then apply
    * the proposed user rules and/or personal AI steering in one coordinated operation.
@@ -5881,6 +6326,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     input: InboxApplyTriagePlanInput,
   ): Promise<InboxApplyTriagePlanResult> {
+    const fullBinding = await this.CheckAgentFullInboxBinding(provider, user, input.TrustedAgentID);
+    if (fullBinding.Allowed === false) {
+      return {
+        Success: false,
+        CreatedRuleIDs: [],
+        UpdatedRuleIDs: [],
+        UpdatedSteering: false,
+        ErrorCode: fullBinding.Denial.ErrorCode,
+        ErrorMessage: fullBinding.Denial.ErrorMessage,
+        BindingDenial: fullBinding.Denial,
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(provider);
     const [existingUserRulesRes, priorSteering, existingSnapshotsRaw] = await Promise.all([
       rv.RunView<MJInboxRuleEntity>(
@@ -6042,7 +6500,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     user: UserInfo,
     revisionId?: string | null,
+    trustedAgentId?: string | null,
   ): Promise<InboxRollbackTriagePlanResult> {
+    const fullBinding = await this.CheckAgentFullInboxBinding(provider, user, trustedAgentId);
+    if (fullBinding.Allowed === false) {
+      return {
+        Success: false,
+        DeactivatedRuleIDs: [],
+        RestoredRuleIDs: [],
+        RestoredSteering: false,
+        ErrorCode: fullBinding.Denial.ErrorCode,
+        ErrorMessage: fullBinding.Denial.ErrorMessage,
+        BindingDenial: fullBinding.Denial,
+      };
+    }
+
     const rawSnapshots = await this.loadUserSettingRawValue(
       provider,
       user,
@@ -7234,10 +7706,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
     let syncResult;
     try {
       syncResult = await driver.SyncAccount(
-        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+        this.buildChannelContext(
+          provider,
+          user,
+          channelType,
+          account,
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+          resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+          maxSyncLookbackDays,
+        ),
         forceFullSync,
       );
     } catch (err) {
@@ -8286,7 +8767,40 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account?.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
+
+    // Lazy self-heal for stale email IsExternalAudience flags (e.g. threads synced before
+    // InternalDomains configuration or outside the active sync window). Strictly owner-only
+    // (!IsSharedGrant) and email-only so a shared viewer's broader policy can NEVER de-escalate
+    // an owner's narrowed InternalDomains governance, and Teams/Slack classifications stay untouched (M1).
+    if (
+      !IsSharedGrant &&
+      canExposeThreadAudience &&
+      effectiveInternalDomains.length > 0 &&
+      rawMessages.length > 0 &&
+      rawMessages.every((m) => !m.SourceChannelKind || m.SourceChannelKind === 'Email')
+    ) {
+      const recomputed = ComputeEmailThreadExternalStatusFromMessages(rawMessages, effectiveInternalDomains);
+      const nextExtJson =
+        recomputed.IsExternalAudience && recomputed.ExternalParticipants.length > 0
+          ? JSON.stringify(recomputed.ExternalParticipants)
+          : null;
+      if (
+        rawThread.IsExternalAudience !== recomputed.IsExternalAudience ||
+        (rawThread.ExternalParticipantsJSON ?? null) !== nextExtJson
+      ) {
+        rawThread.IsExternalAudience = recomputed.IsExternalAudience;
+        rawThread.ExternalParticipantsJSON = nextExtJson;
+        thread.IsExternalAudience = recomputed.IsExternalAudience;
+        thread.ExternalParticipantsJSON = nextExtJson;
+        try {
+          await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => rawThread.Save());
+        } catch {
+          // Best-effort lazy heal: never fail GetThread on read-only permissions
+        }
+      }
+    }
     const canonicalReply = canExposeThreadAudience
       ? BuildCanonicalReplyAudience(
           messages,
@@ -8364,6 +8878,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
+      }
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+        if (parsedInvite && parsedInvite.CanRespond) {
+          nextMeta['meetingInvite'] = { ...parsedInvite, CanRespond: false };
+          msg.MetadataJSON = JSON.stringify(nextMeta);
+        }
       }
     }
 
@@ -9370,6 +9895,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ThreadID: string;
       MessageKind?: string;
       Instructions?: string;
+      /** Optional pre-composed plain-text reply body; persists a governed draft without a nested LLM call while enforcing AllowAgentDrafting and audience checks. */
+      BodyPlainText?: string;
+      /** Optional explicit reply subject when `BodyPlainText` is supplied directly. */
+      Subject?: string;
       PersistDraft?: boolean;
       /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
       TrustedAgentID?: string | null;
@@ -9426,6 +9955,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       policy.EffectivePolicy.InternalDomains,
       account?.AddressOrHandle,
+      { LockedByLowerTier: policy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const fallbackRecipients = BuildCanonicalReplyAudience(
       data.Messages,
@@ -9462,20 +9992,74 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       recipientEmails,
       audienceResolved,
     );
-    const userStylePrefs = await this.loadUserDraftStylePreferences(provider, user);
-    const draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
-      ChannelKind: sourceChannelKind,
-      MessageKind: input.MessageKind ?? 'Reply',
-      IsExternalAudience: effectiveExternalAudience || !audienceResolved,
-      Subject: data.Thread.Subject ?? '',
-      Instructions: input.Instructions,
-      ThreadHistory: history,
-      VerifiedFacts: grounding.VerifiedFacts,
-      PermittedExternalWording: grounding.PermittedExternalWording.join('\n'),
-      InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
-      Discrepancies: grounding.Discrepancies,
-      UserStylePreferences: userStylePrefs,
-    });
+    const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
+    let draft: {
+      Success: boolean;
+      Subject?: string;
+      BodyPlainText?: string;
+      Cautions?: string[];
+      PromptRunID?: string;
+      ErrorMessage?: string;
+    };
+    if (directBody.length > 0) {
+      if (!policy.EffectivePolicy.AllowAgentDrafting) {
+        return {
+          Success: false,
+          ErrorCode: 'DRAFT_BLOCKED',
+          ErrorMessage: 'Agent drafting is disabled by effective governance policy.',
+        };
+      }
+      const existingSubject = (data.Thread.Subject ?? '').trim();
+      const defaultReplySubject =
+        finalKind === 'Forward'
+          ? /^fwd:/i.test(existingSubject)
+            ? existingSubject
+            : `Fwd: ${existingSubject}`
+          : /^re:/i.test(existingSubject)
+            ? existingSubject
+            : `Re: ${existingSubject}`;
+      const directCautions: string[] = [];
+      if (!audienceResolved) {
+        directCautions.push(
+          'Recipient audience could not be fully verified; review To/CC recipients carefully before sending.',
+        );
+      } else if (effectiveExternalAudience) {
+        directCautions.push(
+          'External recipient(s) detected; verify the draft does not disclose internal-only information before sending.',
+        );
+      }
+      if (grounding.InternalOnlyDoNotDisclose.length > 0) {
+        directCautions.push(
+          'Linked records contain internal-only fields; confirm no restricted details were included in this draft.',
+        );
+      }
+      for (const discrepancy of grounding.Discrepancies) {
+        if (discrepancy && discrepancy.trim()) {
+          directCautions.push(discrepancy.trim());
+        }
+      }
+      draft = {
+        Success: true,
+        Subject: input.Subject?.trim() || defaultReplySubject,
+        BodyPlainText: directBody,
+        Cautions: directCautions,
+      };
+    } else {
+      const userStylePrefs = await this.loadUserDraftStylePreferences(provider, user);
+      draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
+        ChannelKind: sourceChannelKind,
+        MessageKind: input.MessageKind ?? 'Reply',
+        IsExternalAudience: effectiveExternalAudience || !audienceResolved,
+        Subject: data.Thread.Subject ?? '',
+        Instructions: input.Instructions,
+        ThreadHistory: history,
+        VerifiedFacts: grounding.VerifiedFacts,
+        PermittedExternalWording: grounding.PermittedExternalWording.join('\n'),
+        InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
+        Discrepancies: grounding.Discrepancies,
+        UserStylePreferences: userStylePrefs,
+      });
+    }
     if (!draft.Success) {
       return {
         Success: false,
@@ -9941,6 +10525,112 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Resolve a single unambiguous active send-capable Inbox account when an action caller
+   * omits `AccountID` on a fresh compose (e.g. an agent sending an external email without
+   * hardcoding an account UUID). Strictly enforces the per-user agent binding gate first
+   * and refuses to guess if zero or multiple candidate accounts match.
+   */
+  public async ResolveDefaultSendAccount(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId?: string | null,
+    preferEmail: boolean = true,
+  ): Promise<
+    | { Status: 'resolved'; AccountID: string }
+    | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+    | { Status: 'none' }
+    | { Status: 'ambiguous'; CandidateCount: number }
+  > {
+    const agentScope = await this.evaluateAgentListScope(provider, user, trustedAgentId, undefined);
+    if (agentScope.Status === 'not_bound') {
+      return { Status: 'not_bound', Denial: agentScope.Denial };
+    }
+    if (agentScope.Status === 'empty') {
+      return { Status: 'none' };
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const accountsRes = await rv.RunView<MJInboxAccountEntity>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `IsActive = 1 AND OwnerUserID = '${EscapeSQLString(user.ID)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    const ownActive = accountsRes.Success ? accountsRes.Results : [];
+    const candidates = ownActive.filter((acc) => {
+      if (!acc.IsActive) return false;
+      if (!this.canSendFromAccount(user, acc)) return false;
+      if (agentScope.AllowedAccountIDs && !agentScope.AllowedAccountIDs.Has(acc.ID)) return false;
+      return true;
+    });
+    if (candidates.length === 0) {
+      return { Status: 'none' };
+    }
+    if (!preferEmail) {
+      return candidates.length === 1
+        ? { Status: 'resolved', AccountID: candidates[0]!.ID }
+        : { Status: 'ambiguous', CandidateCount: candidates.length };
+    }
+
+    const channelTypeIds = Array.from(new Set(candidates.map((c) => c.ChannelTypeID).filter(Boolean)));
+    const channelTypesRes = channelTypeIds.length > 0
+      ? await rv.RunView<MJInboxChannelTypeEntity>(
+          {
+            EntityName: 'MJ: Inbox Channel Types',
+            ExtraFilter: `ID IN (${channelTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            ResultType: 'entity_object',
+          },
+          user,
+        )
+      : { Success: true, Results: [] as MJInboxChannelTypeEntity[] };
+    const channelById = new UUIDMap<MJInboxChannelTypeEntity>();
+    for (const ct of channelTypesRes.Success ? channelTypesRes.Results : []) {
+      channelById.Set(ct.ID, ct);
+    }
+    const isMailShapedChannel = (ct: MJInboxChannelTypeEntity | undefined): { IsMail: boolean; IsLocalFixture: boolean } => {
+      const driver = (ct?.DriverClass ?? '').trim().toLowerCase();
+      const isLocalFixture = driver === 'localjsonmultisource' || ct?.AuthMode === 'Local Fixture';
+      if (ct?.CapabilitiesJSON) {
+        try {
+          const parsed = JSON.parse(ct.CapabilitiesJSON) as { Shape?: unknown };
+          if (typeof parsed?.Shape === 'string') {
+            return { IsMail: parsed.Shape.trim().toLowerCase() === 'mail', IsLocalFixture: isLocalFixture };
+          }
+        } catch {
+          // Fall through to driver-class heuristic when CapabilitiesJSON is malformed.
+        }
+      }
+      const isFirstPartyMailDriver =
+        driver === 'outlookgraph' || driver === 'gmailoauth' || driver === 'sharedmailbox';
+      return { IsMail: isFirstPartyMailDriver || isLocalFixture, IsLocalFixture: isLocalFixture };
+    };
+    const firstPartyEmailCandidates = candidates.filter((acc) => {
+      const info = isMailShapedChannel(channelById.Get(acc.ChannelTypeID));
+      return info.IsMail && !info.IsLocalFixture;
+    });
+    if (firstPartyEmailCandidates.length === 1) {
+      return { Status: 'resolved', AccountID: firstPartyEmailCandidates[0]!.ID };
+    }
+    if (firstPartyEmailCandidates.length > 1) {
+      return { Status: 'ambiguous', CandidateCount: firstPartyEmailCandidates.length };
+    }
+    const localEmailCandidates = candidates.filter((acc) => {
+      const info = isMailShapedChannel(channelById.Get(acc.ChannelTypeID));
+      return info.IsMail && info.IsLocalFixture;
+    });
+    if (localEmailCandidates.length === 1) {
+      return { Status: 'resolved', AccountID: localEmailCandidates[0]!.ID };
+    }
+    if (localEmailCandidates.length > 1) {
+      return { Status: 'ambiguous', CandidateCount: localEmailCandidates.length };
+    }
+
+    return { Status: 'none' };
+  }
+
+  /**
    * Queue (or immediately dispatch when `UndoWindowSeconds === 0`) a composed message or
    * Reply / Reply All / Forward through:
    * - Recipient boundary validation + server-side external classification (Org-only domains)
@@ -10142,6 +10832,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       provider,
@@ -10351,6 +11042,53 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         isAgentInitiated,
       );
 
+      // Enforce per-agent user policy ceiling (MJ: AI Agent User Policies.EmailChannelMode &
+      // RequireApprovalForExternalComms) monotonically server-side whenever a trusted agent invokes
+      // SendOrReply. Prevents internal-recipient sends from bypassing DraftOnly/Disabled even when
+      // Org Inbox policy enables AllowInternalAutoSend.
+      if (isAgentInitiated && input.TrustedAgentID?.trim()) {
+        const agentPolicyCheck = await this.resolveAgentUserSendPolicyCeiling(
+          provider,
+          user,
+          input.TrustedAgentID.trim(),
+        );
+        if (agentPolicyCheck.Status === 'error') {
+          decision.AllowedToSend = false;
+          decision.RequiresApproval = true;
+          decision.Reasons.push(
+            `Unable to verify active AI Agent User Policy (${agentPolicyCheck.ErrorMessage}); failing closed to human approval.`,
+          );
+        } else if (agentPolicyCheck.Status === 'found' && agentPolicyCheck.Policy) {
+          const ap = agentPolicyCheck.Policy;
+          if (ap.EmailChannelMode === 'Disabled') {
+            return {
+              EarlyReturn: {
+                Success: false,
+                OutboxState: 'None',
+                AudienceHash: audienceHash,
+                ErrorCode: 'CHANNEL_POLICY_BLOCKED',
+                ErrorMessage:
+                  "Outbound sending is disabled by the user's active AI Agent User Policy (EmailChannelMode='Disabled').",
+              },
+            };
+          }
+          if (ap.EmailChannelMode === 'DraftOnly') {
+            decision.AllowedToSend = false;
+            decision.RequiresApproval = true;
+            decision.Reasons.push(
+              "User's active AI Agent User Policy enforces EmailChannelMode='DraftOnly'; autonomous sending is blocked and routed for human approval.",
+            );
+          }
+          if (ap.RequireApprovalForExternalComms && hasExternal) {
+            decision.AllowedToSend = false;
+            decision.RequiresApproval = true;
+            decision.Reasons.push(
+              "User's active AI Agent User Policy requires explicit approval for external communications.",
+            );
+          }
+        }
+      }
+
       // Channel allowlist is strictly enforced for ALL senders (human AND agent).
       if (!decision.ChannelAllowed) {
         return {
@@ -10464,7 +11202,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.Subject = normalizedSubject;
       msg.BodyPlainText = normalizedBody;
       msg.BodyHTML = input.BodyHTML?.trim()
-        ? input.BodyHTML
+        ? NormalizeOutboundInboxHtml(input.BodyHTML)
         : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
       msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
       if (normalizedAttachments.length > 0) {
@@ -10828,6 +11566,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           const effectiveInternalDomains = ResolveEffectiveInternalDomains(
             resolvedPolicy.EffectivePolicy.InternalDomains,
             account?.AddressOrHandle,
+            { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
           );
           const classified = ClassifyRecipientsServerSide(validated, effectiveInternalDomains);
           normalizedRecipientsJson = JSON.stringify(classified);
@@ -10873,7 +11612,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
         }
         if (patch.BodyHTML !== undefined) {
-          record.BodyHTML = patch.BodyHTML;
+          record.BodyHTML = patch.BodyHTML ? NormalizeOutboundInboxHtml(patch.BodyHTML) : patch.BodyHTML;
         } else if (shouldClearBodyHtml) {
           record.BodyHTML = null;
         }
@@ -11126,6 +11865,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const effectiveInternalDomains = ResolveEffectiveInternalDomains(
         resolvedPolicy.EffectivePolicy.InternalDomains,
         account.AddressOrHandle,
+        { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
       );
       const channelCtx = this.buildChannelContext(
         provider,
@@ -11433,7 +12173,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             record.BodyPlainText = normalizedBody;
           }
           if (options?.BodyHTML !== undefined) {
-            record.BodyHTML = options.BodyHTML;
+            record.BodyHTML = options.BodyHTML ? NormalizeOutboundInboxHtml(options.BodyHTML) : options.BodyHTML;
           } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
             record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
           }
@@ -13271,7 +14011,42 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (input.DefaultTriagePromptID !== undefined) policy.DefaultTriagePromptID = input.DefaultTriagePromptID || null;
     if (input.DefaultDraftPromptID !== undefined) policy.DefaultDraftPromptID = input.DefaultDraftPromptID || null;
     if (input.DefaultEntityLinkPromptID !== undefined) policy.DefaultEntityLinkPromptID = input.DefaultEntityLinkPromptID || null;
-    if (input.ConfigJSON !== undefined) policy.ConfigJSON = input.ConfigJSON;
+    if (input.ConfigJSON !== undefined) {
+      if (input.ConfigJSON && input.ConfigJSON.trim()) {
+        let parsedCfg: unknown;
+        try {
+          parsedCfg = JSON.parse(input.ConfigJSON);
+        } catch {
+          return { Success: false, ErrorMessage: 'ConfigJSON must be a valid JSON object.' };
+        }
+        if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+          return { Success: false, ErrorMessage: 'ConfigJSON must be a JSON object.' };
+        }
+        const cfgObj = parsedCfg as Record<string, unknown>;
+        if ('InternalDomains' in cfgObj && cfgObj['InternalDomains'] !== undefined) {
+          if (!Array.isArray(cfgObj['InternalDomains'])) {
+            return { Success: false, ErrorMessage: 'ConfigJSON.InternalDomains must be an array of domain strings.' };
+          }
+          const rawDomains = cfgObj['InternalDomains'];
+          if (rawDomains.some((d) => typeof d !== 'string')) {
+            return { Success: false, ErrorMessage: 'ConfigJSON.InternalDomains must contain only strings.' };
+          }
+          const validated = NormalizeAndValidateInternalDomains(rawDomains as string[]);
+          if (validated.Rejected.length > 0) {
+            const detail = validated.Rejected.map((r) => `'${r.Raw}': ${r.Reason}`).join('; ');
+            return {
+              Success: false,
+              ErrorMessage: `Invalid ConfigJSON.InternalDomains entry: ${detail}`,
+            };
+          }
+          policy.ConfigJSON = JSON.stringify({ ...cfgObj, InternalDomains: validated.Valid });
+        } else {
+          policy.ConfigJSON = input.ConfigJSON;
+        }
+      } else {
+        policy.ConfigJSON = input.ConfigJSON;
+      }
+    }
     if (input.IsActive !== undefined) policy.IsActive = input.IsActive;
 
     if (policy.ScopeLevel === 'User') {
@@ -15097,6 +15872,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const effectiveInternalDomains = ResolveEffectiveInternalDomains(
           resolvedPolicy.EffectivePolicy.InternalDomains,
           account?.AddressOrHandle,
+          { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
         );
         const fallbackAudience = BuildCanonicalReplyAudience(
           threadMessages,
@@ -15339,6 +16115,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       provider,
@@ -15346,6 +16123,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       account,
       effectiveInternalDomains,
+      resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
     );
 
     const rawRecipients = parseRecipientsStrict(msg.RecipientsJSON);
@@ -15357,6 +16135,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       driver,
       orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
       threadProviderId,
       messageKind: msg.MessageKind,
       threadMessages,
@@ -15413,7 +16192,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    if (!msg.AudienceHash || !VerifyAudienceHash(classified, msg.AudienceHash, this.hmacSecret)) {
+    // Backward-compatible de-escalation shim: if a queued/approved message was hashed before
+    // InternalDomains was configured (acknowledging the exact same recipient roster as all-external,
+    // the strictest state), allow strict de-escalation without cancelling legitimate queued/approved sends.
+    // Escalation (internal -> external) or any address/role change STILL fails closed immediately.
+    const audienceHashValid = Boolean(
+      msg.AudienceHash &&
+        (VerifyAudienceHash(classified, msg.AudienceHash, this.hmacSecret) ||
+          VerifyAudienceHash(
+            classified.map((r) => ({ ...r, IsExternal: true })),
+            msg.AudienceHash,
+            this.hmacSecret,
+          )),
+    );
+    if (!audienceHashValid) {
       await this.cancelLoadedMessage(msg, 'Dispatch blocked: AudienceHash missing or does not match current recipients.');
       return {
         Dispatched: false,
@@ -15825,6 +16617,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     channelType: MJInboxChannelTypeEntity,
     account: MJInboxAccountEntity,
     internalDomains?: ReadonlyArray<string>,
+    internalDomainsLockedByLowerTier?: boolean,
+    maxSyncLookbackDays?: number,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -15832,12 +16626,89 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelType: channelType,
       Account: account,
       HmacSecret: this.hmacSecret,
-      InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle),
+      InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle, {
+        LockedByLowerTier: internalDomainsLockedByLowerTier,
+      }),
+      ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
     };
   }
 
   private canSendFromAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
     return canUserAccessInboxAccount(user, account);
+  }
+
+  /**
+   * Resolves the strictest active `MJ: AI Agent User Policies` ceiling across the agent's
+   * `BaseAgentID` inheritance chain for `(trustedAgentId, user.ID)` so `EmailChannelMode`
+   * (`DraftOnly` / `Disabled`) and `RequireApprovalForExternalComms` are enforced server-side
+   * inside `SendOrReply` — not merely by prompt instruction.
+   */
+  private async resolveAgentUserSendPolicyCeiling(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId: string,
+  ): Promise<
+    | { Status: 'found'; Policy: MJAIAgentUserPolicyEntity }
+    | { Status: 'none'; Policy: null }
+    | { Status: 'error'; ErrorMessage: string }
+  > {
+    if (!provider.EntityByName?.('MJ: AI Agent User Policies')) {
+      return { Status: 'none', Policy: null };
+    }
+    const maxInheritanceHops = 5; // matches MJ BaseAgentID prototype inheritance MaxDepth = 5
+    const chainIds: string[] = [trustedAgentId];
+    const visited = new UUIDSet(chainIds);
+    if (provider.EntityByName?.('MJ: AI Agents')) {
+      const rv = RunView.FromMetadataProvider(provider);
+      let cursorId: string | null = trustedAgentId;
+      for (let hop = 0; hop < maxInheritanceHops && cursorId; hop++) {
+        const res = await rv.RunView<{ ID: string; BaseAgentID?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'BaseAgentID'],
+            ExtraFilter: `ID = '${EscapeSQLString(cursorId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          user,
+        );
+        if (!res.Success) {
+          return { Status: 'error', ErrorMessage: res.ErrorMessage ?? 'Failed loading agent inheritance chain.' };
+        }
+        const parentId = res.Results[0]?.BaseAgentID?.trim() || null;
+        if (!parentId || visited.Has(parentId)) break;
+        visited.Add(parentId);
+        chainIds.unshift(parentId);
+        cursorId = parentId;
+      }
+    }
+
+    try {
+      const lookups = await Promise.all(
+        chainIds.map((id) =>
+          AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(id, user.ID, user, {
+            provider,
+            forceRefresh: true,
+          }),
+        ),
+      );
+      const policies: MJAIAgentUserPolicyEntity[] = [];
+      for (const lookup of lookups) {
+        if (lookup.status === 'error') {
+          return { Status: 'error', ErrorMessage: lookup.errorMessage ?? 'Policy lookup failed.' };
+        }
+        if (lookup.status === 'found' && lookup.policy) {
+          policies.push(lookup.policy);
+        }
+      }
+      if (policies.length === 0) {
+        return { Status: 'none', Policy: null };
+      }
+      const intersected = AgentUserPolicyEngine.Instance.IntersectPolicies(policies);
+      return intersected ? { Status: 'found', Policy: intersected } : { Status: 'none', Policy: null };
+    } catch (err) {
+      return { Status: 'error', ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /**
@@ -16883,124 +17754,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     revokedGraphId?: string | null,
     reconcileLiveAccess: boolean = false,
   ): Promise<{ RetractedCount: number; Success: boolean; ErrorMessage?: string }> {
-    try {
-      const usersEntity = provider.EntityByName('MJ: Users');
-      const graphsEntity = provider.EntityByName('MJ: Graphs');
-      const conceptsEntity = provider.EntityByName('MJ: Graph Concepts');
-      const edgesEntity = provider.EntityByName('MJ: Graph Edges');
-      if (!usersEntity || !graphsEntity || !edgesEntity) {
-        return { RetractedCount: 0, Success: true };
-      }
-      const rv = RunView.FromMetadataProvider(provider);
-      const graphRes = await rv.RunView<MJGraphEntity>(
-        {
-          EntityName: 'MJ: Graphs',
-          ExtraFilter:
-            `ScopeEntityID = '${EscapeSQLString(usersEntity.ID)}' AND ` +
-            `LOWER(ScopeRecordID) = LOWER('${EscapeSQLString(user.ID)}')`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!graphRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: graphRes.ErrorMessage || 'Failed loading user Personal Graphs for revocation.',
-        };
-      }
-      if (graphRes.Results.length === 0) {
-        return { RetractedCount: 0, Success: true };
-      }
-
-      // Resolve concept IDs belonging to a revoked Graph via system user (caller already lost read on revokedGraphId).
-      const revokedConceptIds = new UUIDSet();
-      if (revokedGraphId && conceptsEntity) {
-        const sysUser = await this.resolveSystemUser(provider, user);
-        const conceptRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
-          {
-            EntityName: 'MJ: Graph Concepts',
-            ExtraFilter: `GraphID = '${EscapeSQLString(revokedGraphId)}'`,
-            Fields: ['ID'],
-            ResultType: 'simple',
-          },
-          sysUser,
-        );
-        if (!conceptRes.Success) {
-          return {
-            RetractedCount: 0,
-            Success: false,
-            ErrorMessage:
-              conceptRes.ErrorMessage ||
-              `Failed loading Graph Concepts for revoked graph '${revokedGraphId}'; preserving retry (R7-H1).`,
-          };
-        }
-        for (const c of conceptRes.Results ?? []) {
-          if (c.ID) revokedConceptIds.Add(c.ID);
-        }
-      }
-
-      const graphIds = graphRes.Results.map((g) => `'${EscapeSQLString(g.ID)}'`).join(', ');
-      const edgeRes = await rv.RunView<MJGraphEdgeEntity>(
-        {
-          EntityName: 'MJ: Graph Edges',
-          ExtraFilter: `GraphID IN (${graphIds}) AND Origin = 'Inferred'`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!edgeRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: edgeRes.ErrorMessage || 'Failed querying Personal Graph Inferred edges for revocation.',
-        };
-      }
-      let retracted = 0;
-      const deleteErrors: string[] = [];
-      const targetRecLower = sourceRecordId?.trim().toLowerCase() ?? '';
-      for (const edge of edgeRes.Results) {
-        const directEndpointMatch =
-          Boolean(sourceEntityId && sourceRecordId) &&
-          ((UUIDsEqual(edge.SourceEntityID, sourceEntityId!) &&
-            edge.SourceRecordID.trim().toLowerCase() === targetRecLower) ||
-            (UUIDsEqual(edge.TargetEntityID, sourceEntityId!) &&
-              edge.TargetRecordID.trim().toLowerCase() === targetRecLower));
-
-        const revokedGraphEndpointMatch =
-          Boolean(revokedGraphId) &&
-          ((UUIDsEqual(edge.SourceEntityID, graphsEntity.ID) && UUIDsEqual(edge.SourceRecordID, revokedGraphId!)) ||
-            (UUIDsEqual(edge.TargetEntityID, graphsEntity.ID) && UUIDsEqual(edge.TargetRecordID, revokedGraphId!)) ||
-            (Boolean(conceptsEntity) &&
-              ((UUIDsEqual(edge.SourceEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.SourceRecordID)) ||
-                (UUIDsEqual(edge.TargetEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.TargetRecordID)))));
-
-        // Structured JSON provenance evaluation with same-namespace tuple matching and partial multi-source pruning (R2-H9).
-        const provenanceOutcome = evaluateStructuredEdgeProvenanceRemoval(edge.Attributes, {
-          SourceEntityID: sourceEntityId,
-          SourceRecordID: sourceRecordId,
-          RevokedAccountID: revokedAccountId ?? null,
-          RevokedGraphID: revokedGraphId ?? null,
-          RevokedConceptIDs: revokedConceptIds,
-          ConceptsEntityID: conceptsEntity?.ID ?? null,
-          GraphsEntityID: graphsEntity.ID,
-        });
-
-        let effectiveProvenanceOutcome = provenanceOutcome;
-        // R2-H8: During role-only / live reconciliation, re-verify any AccountID provenance tuples on the edge
-        // against live canUserAccessInboxAccount(user, acct) so withdrawing the last role grant retracts/prunes the edge!
-        if (
-          reconcileLiveAccess &&
-          !directEndpointMatch &&
-          !revokedGraphEndpointMatch &&
-          effectiveProvenanceOutcome.Action === 'none' &&
-          edge.Attributes &&
-          provider.EntityByName('MJ: Inbox Accounts')
-        ) {
-          const referencedAccountIds = extractAllProvenanceAccountIds(edge.Attributes);
-          if (referencedAccountIds.length > 0) {
+    const rv = RunView.FromMetadataProvider(provider);
+    const hasAccountsEntity = Boolean(provider.EntityByName('MJ: Inbox Accounts'));
+    return RetractUserGraphProvenance(provider, user, {
+      SourceEntityID: sourceEntityId,
+      SourceRecordID: sourceRecordId,
+      RevokedAccountID: revokedAccountId ?? null,
+      RevokedGraphID: revokedGraphId ?? null,
+      ReconcileLiveAccess: reconcileLiveAccess,
+      VerifyAccountAccessBatch: hasAccountsEntity
+        ? async (accountIds) => {
             const sysUserAcct = await this.resolveSystemUser(provider, user);
-            const inAccts = referencedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const inAccts = accountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const acctRes = await rv.RunView<MJInboxAccountEntity>(
               {
                 EntityName: 'MJ: Inbox Accounts',
@@ -17011,116 +17776,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               sysUserAcct,
             );
             if (!acctRes.Success || !Array.isArray(acctRes.Results)) {
-              // R7-H1: Authoritative account lookup failed — defer destructive reconciliation and report failure!
-              deleteErrors.push(
-                acctRes.ErrorMessage ||
-                  `Failed querying MJ: Inbox Accounts during live graph reconciliation for edge '${edge.ID}'; deferring (R7-H1).`,
-              );
-              continue;
+              return {
+                Success: false,
+                AllowedAccountIDs: new UUIDSet(),
+                ErrorMessage:
+                  acctRes.ErrorMessage ||
+                  'Failed querying MJ: Inbox Accounts during live graph reconciliation; deferring.',
+              };
             }
-            const acctMap = new Map<string, MJInboxAccountEntity>();
-            for (const a of acctRes.Results) {
-              if (a.ID) acctMap.set(a.ID.trim().toLowerCase(), a);
-            }
-            let workingAttrs: string | null | undefined = edge.Attributes;
-            let anyAcctPruned = false;
-            let deletedByAcct = false;
-            for (const acctId of referencedAccountIds) {
-              const acctObj = acctMap.get(acctId.toLowerCase());
-              const stillAllowed = Boolean(acctObj && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj));
-              if (!stillAllowed) {
-                const subOutcome = evaluateStructuredEdgeProvenanceRemoval(workingAttrs, {
-                  SourceEntityID: null,
-                  SourceRecordID: null,
-                  RevokedAccountID: acctId,
-                  RevokedGraphID: null,
-                  RevokedConceptIDs: new UUIDSet(),
-                  ConceptsEntityID: conceptsEntity?.ID ?? null,
-                  GraphsEntityID: graphsEntity.ID,
-                });
-                if (subOutcome.Action === 'delete') {
-                  anyAcctPruned = true;
-                  deletedByAcct = true;
-                  break;
-                }
-                if (subOutcome.Action === 'update' && subOutcome.UpdatedAttributesJSON) {
-                  anyAcctPruned = true;
-                  workingAttrs = subOutcome.UpdatedAttributesJSON;
-                }
+            const allowed = new UUIDSet();
+            for (const acctObj of acctRes.Results) {
+              if (acctObj.ID && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj)) {
+                allowed.Add(acctObj.ID);
               }
             }
-            if (deletedByAcct) {
-              effectiveProvenanceOutcome = { Action: 'delete' };
-            } else if (anyAcctPruned && workingAttrs) {
-              effectiveProvenanceOutcome = { Action: 'update', UpdatedAttributesJSON: workingAttrs };
-            }
+            return { Success: true, AllowedAccountIDs: allowed };
           }
-        }
-
-        let liveAccessRevoked = false;
-        if (reconcileLiveAccess && !directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'none') {
-          const isSelfUser =
-            Boolean(usersEntity) &&
-            UUIDsEqual(edge.TargetEntityID, usersEntity!.ID) &&
-            UUIDsEqual(edge.TargetRecordID, user.ID);
-          if (!isSelfUser && edge.TargetEntityID && edge.TargetRecordID) {
-            try {
-              const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
-                provider,
-                CreatePrincipalContext(user),
-                edge.TargetEntityID,
-                edge.TargetRecordID,
-              );
-              if (liveAccess.Indeterminate) {
-                // R8-H2: Indeterminate target-record lookup failure MUST preserve valid graph evidence and report failure for retry!
-                deleteErrors.push(
-                  liveAccess.Reason ||
-                    `Indeterminate live access verification for target '${edge.TargetEntityID}/${edge.TargetRecordID}'; preserving edge (R8-H2).`,
-                );
-                continue;
-              }
-              if (!liveAccess.Allowed) {
-                liveAccessRevoked = true;
-              }
-            } catch (verifyErr) {
-              // R8-H2: Thrown verification errors are indeterminate — preserve evidence and retry!
-              deleteErrors.push(verifyErr instanceof Error ? verifyErr.message : String(verifyErr));
-              continue;
-            }
-          }
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && !liveAccessRevoked && effectiveProvenanceOutcome.Action === 'none') {
-          continue;
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'update' && effectiveProvenanceOutcome.UpdatedAttributesJSON) {
-          edge.Attributes = effectiveProvenanceOutcome.UpdatedAttributesJSON;
-          const updated = await edge.Save();
-          if (updated) {
-            retracted++;
-          } else {
-            deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed pruning withdrawn provenance on Personal Graph edge '${edge.ID}'.`);
-          }
-          continue;
-        }
-        const deleted = await edge.Delete();
-        if (deleted) {
-          retracted++;
-        } else {
-          deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed deleting Personal Graph edge '${edge.ID}'.`);
-        }
-      }
-      return {
-        RetractedCount: retracted,
-        Success: deleteErrors.length === 0,
-        ...(deleteErrors.length > 0 ? { ErrorMessage: deleteErrors.join('; ') } : {}),
-      };
-    } catch (err: unknown) {
-      return {
-        RetractedCount: 0,
-        Success: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-      };
-    }
+        : undefined,
+      VerifyLiveTargetAccess: async (targetEntityId, targetRecordId) => {
+        const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
+          provider,
+          CreatePrincipalContext(user),
+          targetEntityId,
+          targetRecordId,
+        );
+        return {
+          Allowed: liveAccess.Allowed,
+          Indeterminate: liveAccess.Indeterminate,
+          Reason: liveAccess.Reason,
+        };
+      },
+    });
   }
 
   private async loadAccessibleAccountIdsForChannelType(
@@ -17443,6 +18129,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      let latestMeetingInvite: InboxMeetingInviteModel | null = null;
+      const isPersonalSharedSummaryViewer =
+        provenance?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(thread, user.ID, sharedSet.Has(thread.AccountID));
+      for (let i = nonDrafts.length - 1; i >= 0; i--) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(nonDrafts[i]?.MetadataJSON);
+        if (parsedInvite) {
+          latestMeetingInvite =
+            isPersonalSharedSummaryViewer && parsedInvite.CanRespond
+              ? { ...parsedInvite, CanRespond: false }
+              : parsedInvite;
+          break;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -17458,6 +18158,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
+        ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,
@@ -19168,6 +19869,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     channelType: MJInboxChannelTypeEntity;
     driver: BaseInboxChannelProvider;
     orgInternalDomains: ReadonlyArray<string>;
+    internalDomainsLockedByLowerTier?: boolean;
     threadProviderId: string | null | undefined;
     messageKind: MJInboxMessageEntity['MessageKind'];
     threadMessages: ReadonlyArray<MJInboxMessageEntity>;
@@ -19196,6 +19898,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       params.orgInternalDomains,
       params.account.AddressOrHandle,
+      { LockedByLowerTier: params.internalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       params.provider,
@@ -19203,6 +19906,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       params.channelType,
       params.account,
       effectiveInternalDomains,
+      params.internalDomainsLockedByLowerTier,
     );
 
     const requestedForConversation =
@@ -20746,6 +21450,19 @@ function sortMessagesByEffectiveTime<
   });
 }
 
+function parseMeetingInviteFromMetadataJson(
+  raw: string | null | undefined,
+): InboxMeetingInviteModel | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return NormalizeMeetingInvite((parsed as { meetingInvite?: unknown }).meetingInvite);
+  } catch {
+    return null;
+  }
+}
+
 function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMessageReaction[] {
   if (!raw || !raw.trim()) return [];
   try {
@@ -20949,237 +21666,6 @@ function readJsonStringField(obj: Record<string, unknown>, keys: ReadonlyArray<s
   }
   return null;
 }
-
-/** Explicit same-namespace (EntityID, RecordID) field tuples — NEVER pair fields across namespaces (R2-H9). */
-const PROVENANCE_ID_KEY_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['sourceEntityId', 'sourceRecordId'],
-  ['SourceEntityID', 'SourceRecordID'],
-  ['provenanceEntityId', 'provenanceRecordId'],
-  ['ProvenanceEntityID', 'ProvenanceRecordID'],
-  ['entityId', 'recordId'],
-  ['EntityID', 'RecordID'],
-];
-
-function extractSameNamespaceEntityRecordPairs(
-  obj: Record<string, unknown>,
-): Array<{ EntityID: string; RecordID: string }> {
-  const pairs: Array<{ EntityID: string; RecordID: string }> = [];
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt === 'string' && rawEnt.trim() && typeof rawRec === 'string' && rawRec.trim()) {
-      pairs.push({ EntityID: rawEnt.trim(), RecordID: rawRec.trim() });
-    }
-  }
-  return pairs;
-}
-
-interface StructuredProvenanceCriteria {
-  SourceEntityID: string | null;
-  SourceRecordID: string | null;
-  RevokedAccountID: string | null;
-  RevokedGraphID: string | null;
-  RevokedConceptIDs: UUIDSet;
-  ConceptsEntityID: string | null;
-  GraphsEntityID: string;
-}
-
-function extractAllProvenanceAccountIds(attributesJson: string | null | undefined): string[] {
-  if (!attributesJson || !attributesJson.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return [];
-  }
-  const found = new Set<string>();
-  const scanObj = (val: unknown): void => {
-    if (!val || typeof val !== 'object') return;
-    if (Array.isArray(val)) {
-      for (const item of val) scanObj(item);
-      return;
-    }
-    const obj = val as Record<string, unknown>;
-    for (const k of ACCOUNT_PROVENANCE_KEYS) {
-      const v = obj[k];
-      if (typeof v === 'string' && v.trim()) found.add(v.trim());
-    }
-    for (const nested of ['provenance', 'source', 'sources', 'provenanceRecords', 'evidence', 'records']) {
-      if (obj[nested] !== undefined) scanObj(obj[nested]);
-    }
-  };
-  scanObj(parsed);
-  return Array.from(found);
-}
-
-const ACCOUNT_PROVENANCE_KEYS = [
-  'accountId', 'AccountID', 'sourceAccountId', 'SourceAccountID', 'inboxAccountId', 'InboxAccountID',
-] as const;
-const GRAPH_PROVENANCE_KEYS = [
-  'graphId', 'GraphID', 'sourceGraphId', 'SourceGraphID', 'provenanceGraphId', 'ProvenanceGraphID',
-] as const;
-const CONCEPT_PROVENANCE_KEYS = [
-  'conceptId', 'ConceptID', 'sourceConceptId', 'SourceConceptID',
-] as const;
-
-/**
- * Evaluates EVERY independent provenance tuple inside a single object individually (R2-H9):
- * - each `[entityKey, recordKey]` pair in `PROVENANCE_ID_KEY_PAIRS` is checked and removed independently;
- * - each single-ID provenance key (`accountId`, `graphId`, `conceptId`) is checked and removed independently.
- * Sibling independent tuples in the same object survive when another tuple is withdrawn!
- */
-function pruneObjectProvenanceTuples(
-  entry: unknown,
-  criteria: StructuredProvenanceCriteria,
-): { Valid: boolean; Matched: boolean; RemainingTupleCount: number; Updated: Record<string, unknown> } {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    return { Valid: false, Matched: false, RemainingTupleCount: 0, Updated: {} };
-  }
-  const obj = entry as Record<string, unknown>;
-  const updated: Record<string, unknown> = { ...obj };
-  let totalValidBefore = 0;
-  let remainingTuples = 0;
-  let matched = false;
-  const targetRecLower = criteria.SourceRecordID?.trim().toLowerCase() ?? null;
-
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt !== 'string' || !rawEnt.trim() || typeof rawRec !== 'string' || !rawRec.trim()) {
-      continue;
-    }
-    totalValidBefore++;
-    const entId = rawEnt.trim();
-    const recId = rawRec.trim();
-    const matchesSource = Boolean(
-      criteria.SourceEntityID &&
-        targetRecLower &&
-        UUIDsEqual(entId, criteria.SourceEntityID) &&
-        recId.toLowerCase() === targetRecLower,
-    );
-    const matchesGraph = Boolean(
-      criteria.RevokedGraphID &&
-        ((UUIDsEqual(entId, criteria.GraphsEntityID) && UUIDsEqual(recId, criteria.RevokedGraphID)) ||
-          (criteria.ConceptsEntityID && UUIDsEqual(entId, criteria.ConceptsEntityID) && criteria.RevokedConceptIDs.Has(recId))),
-    );
-    if (matchesSource || matchesGraph) {
-      matched = true;
-      delete updated[entKey];
-      delete updated[recKey];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of ACCOUNT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedAccountID && UUIDsEqual(raw.trim(), criteria.RevokedAccountID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of GRAPH_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && UUIDsEqual(raw.trim(), criteria.RevokedGraphID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of CONCEPT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && criteria.RevokedConceptIDs.Has(raw.trim())) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  return {
-    Valid: totalValidBefore > 0,
-    Matched: matched,
-    RemainingTupleCount: remainingTuples,
-    Updated: updated,
-  };
-}
-
-function evaluateStructuredEdgeProvenanceRemoval(
-  attributesJson: string | null | undefined,
-  criteria: StructuredProvenanceCriteria,
-): { Action: 'none' | 'delete' | 'update'; UpdatedAttributesJSON?: string } {
-  if (!attributesJson || !attributesJson.trim()) return { Action: 'none' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return { Action: 'none' };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { Action: 'none' };
-  const root = parsed as Record<string, unknown>;
-  const rootEval = pruneObjectProvenanceTuples(root, criteria);
-  const updatedRoot: Record<string, unknown> = { ...rootEval.Updated };
-  let matchedAny = rootEval.Matched;
-  let totalValidRemaining = rootEval.RemainingTupleCount;
-
-  for (const nestedKey of ['provenance', 'source']) {
-    const nested = root[nestedKey];
-    if (nested === undefined) continue;
-    const evalRes = pruneObjectProvenanceTuples(nested, criteria);
-    if (!evalRes.Valid) {
-      delete updatedRoot[nestedKey];
-      continue;
-    }
-    if (evalRes.Matched) {
-      matchedAny = true;
-    }
-    if (evalRes.RemainingTupleCount > 0) {
-      updatedRoot[nestedKey] = evalRes.Updated;
-      totalValidRemaining += evalRes.RemainingTupleCount;
-    } else {
-      delete updatedRoot[nestedKey];
-    }
-  }
-
-  const arrayKeys = ['sources', 'provenanceRecords', 'evidence', 'records'] as const;
-  for (const arrKey of arrayKeys) {
-    const arr = root[arrKey];
-    if (!Array.isArray(arr)) continue;
-    const kept: Record<string, unknown>[] = [];
-    for (const item of arr) {
-      const evalRes = pruneObjectProvenanceTuples(item, criteria);
-      if (!evalRes.Valid) {
-        continue;
-      }
-      if (evalRes.Matched) {
-        matchedAny = true;
-      }
-      if (evalRes.RemainingTupleCount > 0) {
-        kept.push(evalRes.Updated);
-        totalValidRemaining += evalRes.RemainingTupleCount;
-      }
-    }
-    updatedRoot[arrKey] = kept;
-  }
-
-  if (!matchedAny) return { Action: 'none' };
-  if (totalValidRemaining > 0) {
-    return { Action: 'update', UpdatedAttributesJSON: JSON.stringify(updatedRoot) };
-  }
-  return { Action: 'delete' };
-}
-
 
 export const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 
@@ -21434,6 +21920,20 @@ function trackInboxRevocationTask(task: Promise<void>): void {
   });
 }
 
+const EPHEMERAL_REVOCATION_HMAC_BYTES = 32; // 256-bit CSPRNG fallback for internal revocation callbacks when INBOX_HMAC_SECRET is unset
+let ephemeralRevocationListenerSecret: string | null = null;
+
+function resolveRevocationListenerHmacSecret(): string {
+  const configured = process.env[INBOX_HMAC_SECRET_ENV]?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (!ephemeralRevocationListenerSecret) {
+    ephemeralRevocationListenerSecret = randomBytes(EPHEMERAL_REVOCATION_HMAC_BYTES).toString('hex');
+  }
+  return ephemeralRevocationListenerSecret;
+}
+
 /**
  * Retries any failed automatic revocation reconciliation tasks preserved from earlier
  * transient database or permission lookup outages (R7-H1, R8-H2).
@@ -21443,7 +21943,7 @@ export async function DrainFailedInboxRevocationTasks(
 ): Promise<{ Succeeded: number; Remaining: number }> {
   const queue = getFailedRevocationQueue();
   if (queue.size === 0) return { Succeeded: 0, Remaining: 0 };
-  const hmacFallback = process.env[INBOX_HMAC_SECRET_ENV]?.trim() || 'inbox-revocation-listener-internal';
+  const hmacFallback = resolveRevocationListenerHmacSecret();
   const service = new InboxService({ HmacSecret: hmacFallback });
   const entries = Array.from(queue.entries()).filter(([k]) => !onlyKeys || onlyKeys.has(k));
   let succeeded = 0;
@@ -21689,9 +22189,9 @@ async function executeAutomaticSpaceGrantRevocation(
       GetInboxSemanticVectorService().InvalidateUserRevocationCaches(null);
       return;
     }
-    // HandleSpaceGrantRevoked does not sign or verify HMAC tokens; avoid failing closed when
-    // a background listener runs in a process that constructed InboxService with a custom secret.
-    const hmacFallback = process.env[INBOX_HMAC_SECRET_ENV]?.trim() || 'inbox-revocation-listener-internal';
+    // HandleSpaceGrantRevoked does not sign or verify HMAC tokens; use a per-process CSPRNG fallback
+    // rather than a hardcoded public string when a background listener runs without INBOX_HMAC_SECRET.
+    const hmacFallback = resolveRevocationListenerHmacSecret();
     const service = new InboxService({ HmacSecret: hmacFallback });
     const failedQueue = getFailedRevocationQueue();
     for (const uid of uniqueIds) {

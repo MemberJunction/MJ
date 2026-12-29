@@ -2,6 +2,8 @@
 // ZERO agent coupling: no imports of Chief of Staff or any specific agent.
 
 export * from './crypto/inbox-crypto.js';
+export * from './parsers/ics-parser.js';
+export * from './parsers/outlook-meeting-parser.js';
 export * from './governance/governance-policy-engine.js';
 export * from './rules/deterministic-rule-engine.js';
 export * from './promotion/promotion-service.js';
@@ -33,11 +35,29 @@ export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
+export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
+export * from './graph/inbox-graph-contributor.js';
 
+import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+import { InboxGraphContributor, RegisterInboxGraphContributor } from './graph/inbox-graph-contributor.js';
+import {
+  ApplyInboxTriagePlanAction,
+  AttachInboxMessageToRecordAction,
+  CategorizeAndTagInboxThreadAction,
+  DraftInboxReplyAction,
+  ExecuteInboxProviderActionAction,
+  ExplainInboxThreadTriageAction,
+  GetInboxThreadAction,
+  RollbackInboxTriagePlanAction,
+  SearchInboxMessagesAction,
+  SendInboxMessageAction,
+  SimulateInboxTriagePlanAction,
+  SnoozeOrArchiveInboxThreadAction,
+} from './actions/inbox-actions.js';
 import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
@@ -47,14 +67,31 @@ import {
   InboxLoadTriageContextAction,
 } from './actions/triage-workflow-actions.js';
 
-// Register Entity-Layer Agent Inbox Binding Guard hooks at module load so RunView/RunViews,
-// GraphQL single-record resolvers, and BaseEntity Load/Save/Delete enforce per-user bindings
-// unconditionally on every server runtime that loads @memberjunction/inbox-server.
+// Register Entity-Layer Agent Inbox Binding Guard and Zero-Bypass Inbox RLS hooks at module load
+// so RunView/RunViews, SearchEngine, GraphQL single-record resolvers, and BaseEntity Load/Save/Delete
+// enforce per-user bindings and strict owner isolation unconditionally on every server runtime.
 RegisterInboxAgentBindingEntityGuard();
+RegisterInboxZeroBypassRlsGuard();
+RegisterInboxGraphContributor();
 
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
+  RegisterInboxZeroBypassRlsGuard();
+  RegisterInboxGraphContributor();
+  void InboxGraphContributor;
+  void SearchInboxMessagesAction;
+  void GetInboxThreadAction;
+  void DraftInboxReplyAction;
+  void SendInboxMessageAction;
+  void CategorizeAndTagInboxThreadAction;
+  void AttachInboxMessageToRecordAction;
+  void SnoozeOrArchiveInboxThreadAction;
+  void SimulateInboxTriagePlanAction;
+  void ApplyInboxTriagePlanAction;
+  void RollbackInboxTriagePlanAction;
+  void ExplainInboxThreadTriageAction;
+  void ExecuteInboxProviderActionAction;
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
   void InboxFastDecisionTriageAction;

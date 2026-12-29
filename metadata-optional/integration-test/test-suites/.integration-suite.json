@@ -3290,6 +3290,17 @@
           "primaryKey": {
             "ID": "CDB41F85-258D-4829-938A-F70A316EE0FD"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT252 - Governed Unified Inbox Management Skill and Actions (End-to-End, RLS, Binding Gate)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D81DE945-287D-47B7-87CC-53E9B8BA5FED"
+          }
         }
       ]
     },
@@ -3701,6 +3712,17 @@
           },
           "primaryKey": {
             "ID": "2BC744F3-3693-4997-B5AA-DE403D629999"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT253 - Chief of Staff Live Governed Inbox Management Skill Execution",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "188F9DA0-E587-48F8-A6F9-95521E05D7A9"
           }
         }
       ]

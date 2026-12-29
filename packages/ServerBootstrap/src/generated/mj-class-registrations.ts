@@ -343,7 +343,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (672 classes)
+// @memberjunction/core-entities (671 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -507,7 +507,6 @@ import {
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
-    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -1491,12 +1490,14 @@ import {
     RunAllActiveArchivesAction,
 } from '@memberjunction/archiving-action';
 
-// @memberjunction/meeting-providers (7 classes)
+// @memberjunction/meeting-providers (9 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -1626,7 +1627,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (79 classes)
+// @memberjunction/ai-agents (78 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1674,7 +1675,6 @@ import {
     LoopAgentType,
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
-    MediaToolLibrary,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
@@ -1894,7 +1894,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (172 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1915,7 +1915,6 @@ import {
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
-    MJAIAgentRunMediaEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
@@ -1942,7 +1941,6 @@ import {
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
-    MJArtifactRenditionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
@@ -1980,7 +1978,6 @@ import {
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
-    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -2501,7 +2498,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (82 classes)
+// @memberjunction/inbox-server (84 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2537,6 +2534,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -2553,6 +2551,7 @@ import {
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRespondToMeetingInviteServerOperation,
     InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
@@ -2605,7 +2604,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (52 classes)
+// @memberjunction/server (56 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2640,6 +2639,10 @@ import {
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    GraphConfirmRelatedContextServerOperation,
+    GraphDismissRelatedContextServerOperation,
+    GraphGetRelatedContextServerOperation,
+    GraphRecordContextServerOperation,
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
@@ -3004,7 +3007,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
-    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -3102,11 +3104,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationEntity,
     MJConversationSkillEntity,
     MJConversationTypeEntity,
+    MJConversationWidgetInstanceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
-    MJConversationWidgetInstanceEntity,
     MJCountryEntity,
     MJCredentialCategoryEntity,
     MJCredentialEntity,
@@ -3306,11 +3308,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOAuthAuthorizationStateEntity,
     MJOAuthClientRegistrationEntity,
     MJOAuthTokenEntity,
+    MJOpenAppDependencyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
-    MJOpenAppDependencyEntity,
     MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
@@ -3510,11 +3512,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
-    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -3714,11 +3716,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SnowflakeExternalDataSourceDriver,
     SQLServerExternalDataSourceDriver,
     MJFeaturePipelineVersionEntityExtended,
+    MJRecordProcessEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
-    MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
     GoogleGeocodingProvider,
     HereGeocodingProvider,
@@ -3798,6 +3800,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3917,17 +3921,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
     JSONToolLibrary,
-    LimitsGetDiagnosticsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
-    MediaToolLibrary,
     MeetingControlsChannelServer,
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
@@ -4120,13 +4123,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
-    MJAIAgentRunMediaEntityServer,
     MJAIAgentSessionBridgeEntityServer,
+    MJAIAgentSessionBridgeParticipantEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
-    MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
@@ -4151,7 +4153,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
-    MJArtifactRenditionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
@@ -4189,7 +4190,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
-    MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -4326,13 +4326,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
+    PredictiveStudioRunModelMonitoringServerOperation,
+    PredictiveStudioScheduleModelScoringAction,
+    PredictiveStudioScoreRecordSetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
-    PredictiveStudioRunModelMonitoringServerOperation,
-    PredictiveStudioScheduleModelScoringAction,
-    PredictiveStudioScoreRecordSetAction,
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
@@ -4530,13 +4530,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     HTTPRequestAction,
     IPGeolocationAction,
     ImportCanonTaxonomyAction,
+    InspectGovernedArtifactAction,
+    IntegrationActionExecutor,
+    InviteToListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
-    InspectGovernedArtifactAction,
-    IntegrationActionExecutor,
-    InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
@@ -4702,6 +4702,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -4718,6 +4719,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRespondToMeetingInviteServerOperation,
     InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
@@ -4734,11 +4736,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
+    LocalJsonMultiSourceInboxProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
-    LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
     MJInboxAccountEntityServer,
     MJInboxEntityLinkEntityServer,
@@ -4801,6 +4803,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    GraphConfirmRelatedContextServerOperation,
+    GraphDismissRelatedContextServerOperation,
+    GraphGetRelatedContextServerOperation,
+    GraphRecordContextServerOperation,
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
@@ -4857,7 +4863,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2098;
+export const CLASS_REGISTRATIONS_COUNT = 2101;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

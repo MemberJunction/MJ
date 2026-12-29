@@ -44,6 +44,7 @@ export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/AIAgentNoteReadSecurityHook';
+export * from './custom/InboxZeroBypassReadSecurityHook';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';

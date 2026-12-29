@@ -5891,7 +5891,8 @@ describe('Canvas workspace layout and connected records', () => {
     ctrl.Mount(host);
     const before = document.body.style.userSelect;
     try {
-      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
+      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(4);
+      expect(element(host, 'inbox-splitter-preview').style.display).toBe('none');
       expect(host.querySelector('[data-testid="inbox-composer-resizer"]')?.getAttribute('aria-orientation')).toBe('horizontal');
       expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
       for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {

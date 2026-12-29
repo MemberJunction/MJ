@@ -2092,6 +2092,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       inputs: { Provider: provider },
     });
     const comp = fixture.componentInstance;
+    comp.LayoutPrefs = { ...comp.LayoutPrefs, AutoMarkReadDelaySeconds: 0 };
     await comp.ngOnInit();
     fixture.detectChanges();
     await flushMicrotasks();
@@ -2204,6 +2205,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       inputs: { Provider: provider },
     });
     const comp = fixture.componentInstance;
+    comp.LayoutPrefs = { ...comp.LayoutPrefs, AutoMarkReadDelaySeconds: 0 };
     await comp.ngOnInit();
     fixture.detectChanges();
     await flushMicrotasks();

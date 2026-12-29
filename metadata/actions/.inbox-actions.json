@@ -56,6 +56,63 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Inbox Accounts ID filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "30432F03-753E-453C-9C1A-7455A7626DEA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Priority",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional triage priority filter (Urgent, High, Normal, Low).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "79ABB8D7-24DB-4618-A59C-99241F9FDC0F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnreadOnly",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, return only unread threads.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3DEC902A-E7CA-4E31-96C2-AEFA870F5D34"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TagName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional native MJ: Tags name filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "57FADB4B-8CB1-45CA-BA10-EFCA9BB3231F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Limit",
             "DefaultValue": "25",
             "Type": "Input",
@@ -246,6 +303,34 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "BodyPlainText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional pre-composed plain-text reply body to persist directly as an editable draft (skipping nested AI draft generation while still enforcing AllowAgentDrafting governance and audience checks).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "798DECF4-2050-482E-AA83-3AE67F2C98F0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Subject",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional reply subject override when BodyPlainText is supplied directly.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "795329EE-DE50-4893-A27F-359F86A37127"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "DraftMessageID",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -290,6 +375,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "DRAFT_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Draft creation was blocked by effective governance policy (for example AllowAgentDrafting=false)."
+          },
+          "primaryKey": {
+            "ID": "682E55CC-D557-4AE7-92C5-3EC8F1BFE225"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "AGENT_NOT_BOUND",
             "IsSuccess": false,
             "Description": "Target thread belongs to a connected Inbox account not actively bound to the calling agent."
@@ -323,8 +419,8 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "ID of the MJ: Inbox Accounts record used to send.",
-            "IsRequired": true
+            "Description": "Optional ID of the MJ: Inbox Accounts record used to send (inferred from ThreadID on replies, or auto-resolved when the user has a single eligible Inbox send account).",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "A1100004-0001-4000-8000-000000000001"
@@ -351,8 +447,8 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "JSON array of recipient objects { Name?, Address, Role?, IsExternal }.",
-            "IsRequired": true
+            "Description": "JSON array of recipient objects { Name?, Address, Role?, IsExternal }. Optional for Reply/Reply All when ThreadID is supplied.",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "A1100004-0001-4000-8000-000000000003"
@@ -365,8 +461,8 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Message subject line.",
-            "IsRequired": true
+            "Description": "Message subject line (required for Original/Forward; optional for Reply/Reply All with ThreadID).",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "A1100004-0001-4000-8000-000000000004"
@@ -477,6 +573,39 @@
         }
       ],
       "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PENDING_APPROVAL",
+            "IsSuccess": true,
+            "Description": "Message was NOT dispatched; governance routed it to a draft plus an MJ: AI Agent Requests approval record."
+          },
+          "primaryKey": {
+            "ID": "C8E12E20-8936-4324-91B8-EF066AB92937"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCOUNT_AMBIGUOUS",
+            "IsSuccess": false,
+            "Description": "AccountID was omitted and multiple active Inbox accounts are eligible for sending; specify AccountID."
+          },
+          "primaryKey": {
+            "ID": "48B9BA50-E4C8-4FE7-AAEC-73E205654030"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHANNEL_POLICY_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Outbound sending is disabled by the user's active AI Agent User Policy (EmailChannelMode='Disabled')."
+          },
+          "primaryKey": {
+            "ID": "B1CEC49C-F88F-4E91-9E51-DF76B0454E47"
+          }
+        },
         {
           "fields": {
             "ActionID": "@parent:ID",
@@ -1037,6 +1166,35 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ReplaceUserRules",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, pauses existing active personal rules omitted from ProposedRulesJSON.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "97DCBF3B-A150-45BC-8ED2-1B57D9275DAB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional concise summary stored with the rollback snapshot.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E118E376-CDFA-40FD-ACFB-2BCDF14D9706"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "PlanRevisionID",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -1060,6 +1218,33 @@
           },
           "primaryKey": {
             "ID": "FE525167-B403-4505-855B-15197C97B445"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DC18185E-4CBA-4DEA-A129-6638FA886BBB"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user binding to any of the user's connected Inbox accounts."
+          },
+          "primaryKey": {
+            "ID": "1BDD528F-9CE3-4A5F-A5C2-22BDE4BAB393"
           }
         }
       ]
@@ -1106,6 +1291,33 @@
           },
           "primaryKey": {
             "ID": "B4EEE6E8-E7D1-4CAA-B6B1-6087158DB4C9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A692E9E9-9ADD-4E75-806C-035E417DA12B"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent lacks an active per-user binding to any of the user's connected Inbox accounts."
+          },
+          "primaryKey": {
+            "ID": "7F3FE3C8-722F-490A-B727-8339CA86BD18"
           }
         }
       ]

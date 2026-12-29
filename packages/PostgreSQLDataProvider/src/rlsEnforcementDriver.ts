@@ -19,6 +19,11 @@ import {
     type RLSOperationEnforcementRule,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
+import {
+    RLS_DIGEST_SEARCH_PATH_DECLARE,
+    RLS_DIGEST_SEARCH_PATH_RESTORE,
+    RLS_DIGEST_SEARCH_PATH_SET,
+} from './rlsDigestSearchPath.js';
 
 /**
  * Planner cost declared on every generated `fn_rls_*_check` helper (`COST` in `CREATE FUNCTION`).
@@ -624,7 +629,9 @@ function buildPGPolicyCommentWithExprMd5Block(
         `DO $mj_rls_comment$`,
         `DECLARE`,
         `    v_expr_md5 TEXT;`,
+        RLS_DIGEST_SEARCH_PATH_DECLARE,
         `BEGIN`,
+        RLS_DIGEST_SEARCH_PATH_SET,
         `    SELECT md5(`,
         `        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\\x1f' ||`,
         `        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\\x1f' ||`,
@@ -644,6 +651,7 @@ function buildPGPolicyCommentWithExprMd5Block(
         `    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid`,
         `    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`,
         `    WHERE n.nspname = '${s}' AND c.relname = '${t}' AND p.polname = '${p}';`,
+        RLS_DIGEST_SEARCH_PATH_RESTORE,
         `    EXECUTE format(`,
         `        'COMMENT ON POLICY %I ON %I.%I IS %L',`,
         `        '${p}', '${s}', '${t}',`,
@@ -673,7 +681,9 @@ function buildPGViewCommentWithExprMd5Block(
         `DO $mj_rls_view_comment$`,
         `DECLARE`,
         `    v_view_md5 TEXT;`,
+        RLS_DIGEST_SEARCH_PATH_DECLARE,
         `BEGIN`,
+        RLS_DIGEST_SEARCH_PATH_SET,
         `    SELECT md5(`,
         `        COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') || E'\\x1f' ||`,
         `        COALESCE(array_to_string(c.reloptions, ','), '')`,
@@ -682,6 +692,7 @@ function buildPGViewCommentWithExprMd5Block(
         `    FROM pg_catalog.pg_class c`,
         `    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`,
         `    WHERE n.nspname = '${s}' AND c.relname = '${v}' AND c.relkind = 'v';`,
+        RLS_DIGEST_SEARCH_PATH_RESTORE,
         `    EXECUTE format(`,
         `        'COMMENT ON VIEW %I.%I IS %L',`,
         `        '${s}', '${v}',`,

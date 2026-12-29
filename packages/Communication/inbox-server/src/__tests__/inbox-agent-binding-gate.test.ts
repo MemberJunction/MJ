@@ -10,6 +10,7 @@ import {
 } from '@memberjunction/core';
 import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 import {
+  ApplyInboxTriagePlanAction,
   AttachInboxMessageToRecordAction,
   BaseInboxChannelProvider,
   CategorizeAndTagInboxThreadAction,
@@ -22,6 +23,7 @@ import {
   InboxService,
   LoadInboxServer,
   ResolveAgentAccessibleInboxAccounts,
+  RollbackInboxTriagePlanAction,
   SearchInboxMessagesAction,
   SendInboxMessageAction,
   SimulateInboxTriagePlanAction,
@@ -882,12 +884,32 @@ describe('2-Layer Agent Inbox Binding Gate', () => {
     expect(explainResult.ResultCode).toBe('AGENT_NOT_BOUND');
     expect(readOutputParam(explainParams, 'ProvenanceJSON')).toBeUndefined();
 
-    // 7. Simulate Inbox Triage Plan Action
+    // 7. Simulate, Apply & Rollback Inbox Triage Plan Actions
     const simParams = buildActionParams(harness.Provider, alice, { SampleSize: 10 }, AGENT_SAGE_ID);
     const simResult = await new SimulateInboxTriagePlanAction().Run(simParams);
     expect(simResult.Success).toBe(false);
     expect(simResult.ResultCode).toBe('AGENT_NOT_BOUND');
     expect(readOutputParam(simParams, 'SimulationResultJSON')).toBeUndefined();
+
+    const applyParams = buildActionParams(
+      harness.Provider,
+      alice,
+      { ProposedRulesJSON: '{not-valid-json', ProposedSteeringText: 'Always flag VIP threads.' },
+      AGENT_SAGE_ID,
+    );
+    const applyResult = await new ApplyInboxTriagePlanAction().Run(applyParams);
+    expect(applyResult.Success).toBe(false);
+    // Gate runs BEFORE ProposedRulesJSON validation so unbound agents get AGENT_NOT_BOUND, not INVALID_RULES.
+    expect(applyResult.ResultCode).toBe('AGENT_NOT_BOUND');
+    expect(readOutputParam(applyParams, 'PlanRevisionID')).toBeUndefined();
+    expect(readOutputParam(applyParams, 'BindingRequestJSON')).toBeDefined();
+
+    const rollbackParams = buildActionParams(harness.Provider, alice, {}, AGENT_SAGE_ID);
+    const rollbackResult = await new RollbackInboxTriagePlanAction().Run(rollbackParams);
+    expect(rollbackResult.Success).toBe(false);
+    expect(rollbackResult.ResultCode).toBe('AGENT_NOT_BOUND');
+    expect(readOutputParam(rollbackParams, 'RollbackResultJSON')).toBeUndefined();
+    expect(readOutputParam(rollbackParams, 'BindingRequestJSON')).toBeDefined();
 
     // 8. Categorize, Snooze, Attach Actions
     const catParams = buildActionParams(harness.Provider, alice, { ThreadID: THR_OUTLOOK_ID, Priority: 'High' }, AGENT_SAGE_ID);
@@ -1159,6 +1181,45 @@ describe('2-Layer Agent Inbox Binding Gate', () => {
     const searchRes = await svc.Search(failingHarness.Provider, alice, { Query: 'Confidential', TrustedAgentID: AGENT_PEPPER_ID });
     expect(searchRes.ErrorCode).toBe('AGENT_NOT_BOUND');
     expect(searchRes.Threads).toHaveLength(0);
+  });
+
+  it('refuses user-wide Apply and Rollback Inbox Triage Plan when an agent has only partial OAuth account bindings (M1)', async () => {
+    const alice = makeUser(USER_ALICE_ID);
+    const harness = createBindingTestHarness({
+      // Bind M365 ONLY; leave Alice's Gmail connected account UNBOUND!
+      Bindings: [
+        {
+          ID: '83000000-0000-4000-8000-000000000099',
+          UserConnectedAccountID: UCA_M365_ID,
+          UserID: USER_ALICE_ID,
+          TargetEntityID: ENTITY_AI_AGENTS_ID,
+          TargetEntity: 'MJ: AI Agents',
+          TargetRecordID: AGENT_PARTIAL_ID,
+          IsEnabled: true,
+          AllowedScopesJSON: null,
+        },
+      ],
+    });
+
+    const applyParams = buildActionParams(
+      harness.Provider,
+      alice,
+      { ProposedSteeringText: 'Auto-archive newsletters across all accounts' },
+      AGENT_PARTIAL_ID,
+    );
+    const applyRes = await new ApplyInboxTriagePlanAction().Run(applyParams);
+    expect(applyRes.Success).toBe(false);
+    expect(applyRes.ResultCode).toBe('AGENT_NOT_BOUND');
+    const applyBindingReq = readOutputParam(applyParams, 'BindingRequestJSON') as {
+      UnboundAccounts: Array<{ AccountID: string }>;
+    };
+    expect(applyBindingReq.UnboundAccounts.some((a) => UUIDsEqual(a.AccountID, ACCT_GMAIL_ID))).toBe(true);
+
+    const rollbackParams = buildActionParams(harness.Provider, alice, {}, AGENT_PARTIAL_ID);
+    const rollbackRes = await new RollbackInboxTriagePlanAction().Run(rollbackParams);
+    expect(rollbackRes.Success).toBe(false);
+    expect(rollbackRes.ResultCode).toBe('AGENT_NOT_BOUND');
+    expect(harness.SaveSpy).not.toHaveBeenCalled();
   });
 
   it('Layer 1 metadata audit: Chief of Staff owns Inbox Management skill, Sage holds zero direct Inbox actions, and M365 includes ChatMessage.Send', () => {
