@@ -423,7 +423,7 @@ describe('MediaStudioViewerPlugin & VideoProductionViewerPlugin compatibility', 
     click(fixture, '[data-testid="media-studio-open-in-video-studio-btn"]');
     expect(navRequests).toEqual([
       {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: spec.ProjectID },
       },
@@ -2494,12 +2494,12 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
     });
     expect(navEvents).toEqual([
       {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: videoSpec.ProjectID, produce: '1' },
       },
       {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: videoSpec.ProjectID },
       },
@@ -2539,5 +2539,125 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
     expect(audioOpened).toHaveLength(1);
     expect(audioOpened[0]).toMatchObject({ ArtifactID: audioSpec.ProjectID, OpenCopilot: true });
     audioFixture.destroy();
+  });
+
+  it('never displays Rendered badge without playable media and provides primary leftmost 1-click Render CTAs in both Media Studio and Library', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    // 1. Unrendered video spec falsely marked Status='Rendered' with NO playable FileID -> must show 'Draft'
+    const unrenderedVideo = createSampleVideoSpec();
+    unrenderedVideo.Video.Status = 'Rendered';
+    unrenderedVideo.Video.OutputManifest = undefined;
+    unrenderedVideo.RenditionsById = {};
+
+    const studioFixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(unrenderedVideo), {
+          ID: 'ver-unrendered-1',
+          ArtifactID: unrenderedVideo.ProjectID,
+        }),
+        ArtifactTypeName: 'Video Production',
+        ShowOpenInStudioButton: false,
+        CanRunGeneration: true,
+        ActiveBrandKitsOverride: [createSampleBrandKits()[0]],
+      },
+    });
+    await studioFixture.whenStable();
+    studioFixture.detectChanges();
+
+    const studioInstance = studioFixture.componentInstance;
+    expect(studioInstance.HasPlayableVideo).toBe(false);
+    expect(studioInstance.StatusText).toBe('Draft');
+    expect(text(studioFixture, '[data-testid="media-studio-status-badge"]')).toContain('Draft');
+    expect(text(studioFixture, '[data-testid="media-studio-status-badge"]')).not.toContain('Rendered');
+
+    // Primary leftmost button in header actions AND inside empty stage
+    const headerActions = query(studioFixture, '.ms-header__actions');
+    const firstHeaderBtn = headerActions?.querySelector('button');
+    expect(firstHeaderBtn?.getAttribute('data-testid')).toBe('media-studio-header-render-btn');
+    expect(firstHeaderBtn?.textContent).toContain('Render Video');
+
+    const stageRenderBtn = query(studioFixture, '[data-testid="video-stage-render-btn"]');
+    expect(stageRenderBtn).not.toBeNull();
+    expect(stageRenderBtn?.textContent).toContain('Render Video');
+
+    const generationRequests: Array<{ MediaKind: string; Prompt: string }> = [];
+    studioInstance.GenerationRequested.subscribe((evt) => generationRequests.push(evt));
+    click(studioFixture, '[data-testid="video-stage-render-btn"]');
+    studioFixture.detectChanges();
+    expect(generationRequests).toHaveLength(1);
+    expect(generationRequests[0].MediaKind).toBe('video');
+    expect(generationRequests[0].Prompt).toContain(unrenderedVideo.Video.Brief.OneSentence);
+    studioFixture.destroy();
+    TestBed.resetTestingModule();
+
+    // 2. Inside Library (no generation host, ShowOpenInStudioButton=true): stage + header show "Render in Media Studio"
+    const libraryFixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(unrenderedVideo), {
+          ID: 'ver-unrendered-lib-1',
+          ArtifactID: unrenderedVideo.ProjectID,
+        }),
+        ArtifactTypeName: 'Video Production',
+        ShowOpenInStudioButton: true,
+        CanRunGeneration: false,
+        ActiveBrandKitsOverride: [createSampleBrandKits()[0]],
+      },
+    });
+    await libraryFixture.whenStable();
+    libraryFixture.detectChanges();
+
+    expect(text(libraryFixture, '[data-testid="media-studio-status-badge"]')).toContain('Draft');
+    const libStageBtn = query(libraryFixture, '[data-testid="video-stage-render-in-studio-btn"]');
+    expect(libStageBtn).not.toBeNull();
+    expect(libStageBtn?.textContent).toContain('Render in Media Studio');
+
+    const openedFromLib: Array<{ ArtifactID: string; OpenCopilot?: boolean }> = [];
+    libraryFixture.componentInstance.OpenInVideoStudio.subscribe((e) => openedFromLib.push(e));
+    click(libraryFixture, '[data-testid="video-stage-render-in-studio-btn"]');
+    expect(openedFromLib).toEqual([
+      expect.objectContaining({
+        ArtifactID: unrenderedVideo.ProjectID,
+        OpenCopilot: true,
+      }),
+    ]);
+    libraryFixture.destroy();
+    TestBed.resetTestingModule();
+
+    // 3. Rendered video spec WITH real playable FileID -> shows 'Rendered' badge (success variant)
+    const renderedVideo = createSampleVideoSpec();
+    renderedVideo.Video.Status = 'Rendered';
+    const renderedFixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(renderedVideo), {
+          ID: 'ver-rendered-1',
+          ArtifactID: renderedVideo.ProjectID,
+        }),
+        ArtifactTypeName: 'Video Production',
+        ShowOpenInStudioButton: false,
+        CanRunGeneration: true,
+        ActiveBrandKitsOverride: [createSampleBrandKits()[0]],
+      },
+    });
+    await renderedFixture.whenStable();
+    renderedFixture.detectChanges();
+
+    expect(renderedFixture.componentInstance.HasPlayableVideo).toBe(true);
+    expect(renderedFixture.componentInstance.StatusText).toBe('Rendered');
+    expect(renderedFixture.componentInstance.StatusVariant).toBe('success');
+    expect(text(renderedFixture, '[data-testid="media-studio-status-badge"]')).toContain('Rendered');
+    renderedFixture.destroy();
   });
 });

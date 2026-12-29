@@ -5,6 +5,9 @@ export type VideoBadgeVariant = 'neutral' | 'success' | 'warning' | 'error' | 'i
 
 const SUCCESS_STATUSES: ReadonlySet<string> = new Set([
   'delivered',
+  'rendered',
+  'ready',
+  'published',
   'complete',
   'completed',
   'approved',

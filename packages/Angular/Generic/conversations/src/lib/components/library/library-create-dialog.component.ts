@@ -331,7 +331,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
                           [(ngModel)]="MediaVideoArchetypeId"
                           data-testid="library-create-video-archetype-select"
                         >
-                          <option value="">Auto / Choose in Video Studio</option>
+                          <option value="">Auto / Choose in Media Studio</option>
                           @for (arch of AvailableVideoArchetypes; track arch.ID) {
                             <option [value]="arch.ID">{{ arch.Name }}</option>
                           }
@@ -713,7 +713,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               data-testid="library-create-open-video-studio-btn"
             >
               <i class="fa-solid fa-wand-magic-sparkles"></i>
-              Create &amp; Produce in Video Studio
+              Create &amp; Produce in Media Studio
             </button>
           }
           <button type="button" mjButton [disabled]="IsSubmitting" (click)="Cancel()">

@@ -127,6 +127,11 @@ import {
 const DEFAULT_COMMENT_RANGE_TICKS = 3_000; // Default 3-second highlight span for newly anchored TimelineRange comments
 const MAX_COMMENT_THREADS_FETCH = 100; // Upper bound on anchored comment conversations loaded for one artifact
 const DRAFT_COMMIT_DEBOUNCE_MS = 450; // 450ms debounce before committing free-text/number draft edits to the host
+const UNRENDERED_PASSTHROUGH_STATUSES: ReadonlySet<string> = new Set([
+  'rendering',
+  'blocked',
+  'failed',
+]);
 
 /**
  * Unified reusable L2 `<mj-media-studio>` workspace supporting all three Media artifact modalities:
@@ -137,7 +142,7 @@ const DRAFT_COMMIT_DEBOUNCE_MS = 450; // 450ms debounce before committing free-t
  * - **Video Production**: integrated `<mj-storage-media-player>` with WebVTT captions & transcript,
  *   format switcher, beat strip + typed zero-LLM slot inspector (`SlotSchema`/`SlotValues`),
  *   timecode-anchored `@Agent` comments (`TimelineRange`), Brand Kit badge/picker, source picker,
- *   1-click Publish Video / Audio Cut modal, and `'Open in Video Studio'` host callback.
+ *   1-click Publish Video / Audio Cut modal, and `'Open in Media Studio'` host callback.
  * - **Audio Production**: waveform `<mj-storage-media-player>` (`peaks.json` + chapters + synced WebVTT
  *   transcript), narration script & speaker editor, timecode-anchored `@Agent` comments (`TimelineRange`),
  *   Brand Kit style/voice badge, and 1-click Publish Audio Cut modal.
@@ -324,6 +329,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public DraftPrompt = '';
   public DraftNegativePrompt = '';
   private pendingGenerationAfterBrandKitPick = false;
+  private pendingRenderAfterBrandKitPick = false;
 
   public readonly ImageStylePresets: readonly ImageStylePreset[] = [
     'photorealistic',
@@ -459,21 +465,82 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     );
   }
 
+  public get HasPlayableImage(): boolean {
+    if (!this.ImageSpec) {
+      return false;
+    }
+    return GetActiveImageVariants(this.ImageSpec).some((v) =>
+      Boolean(v.FileID && !v.FileID.startsWith('inline:')),
+    );
+  }
+
+  public get HasPlayableVideo(): boolean {
+    return Boolean(this.SelectedVideoFileID || this.InlineVideoTracks.length > 0);
+  }
+
+  public get HasPlayableAudio(): boolean {
+    return Boolean(this.AudioFileID);
+  }
+
+  public get HasPlayableMedia(): boolean {
+    if (!this.Spec) {
+      return false;
+    }
+    if (this.Spec.MediaKind === 'image') {
+      return this.HasPlayableImage;
+    }
+    if (this.Spec.MediaKind === 'audio') {
+      return this.HasPlayableAudio;
+    }
+    return this.HasPlayableVideo;
+  }
+
+  public get CanRequestDirectRender(): boolean {
+    return this.IsGenerationAvailable;
+  }
+
+  public get CanJumpToRenderInStudio(): boolean {
+    return !this._readonly && !this.IsGenerationAvailable && this.ShowOpenInStudioButton;
+  }
+
+  public get RenderActionLabel(): string {
+    if (this.MediaKind === 'image') {
+      return this.HasPlayableImage ? 'Regenerate Image' : 'Generate Image';
+    }
+    if (this.MediaKind === 'audio') {
+      return this.HasPlayableAudio ? 'Re-render Audio' : 'Render Audio';
+    }
+    return this.HasPlayableVideo ? 'Re-render Video' : 'Render Video';
+  }
+
+  public get RenderActionIcon(): string {
+    return this.MediaKind === 'image' ? 'fa-solid fa-wand-magic-sparkles' : 'fa-solid fa-play';
+  }
+
   public get StatusText(): string {
     if (!this.Spec) {
       return '';
     }
     if (this.Spec.MediaKind === 'video') {
-      return this.Spec.Video.Status || 'Draft';
+      const rawStatus = (this.Spec.Video.Status ?? '').trim();
+      if (!this.HasPlayableVideo) {
+        return rawStatus && UNRENDERED_PASSTHROUGH_STATUSES.has(rawStatus.toLowerCase())
+          ? rawStatus
+          : 'Draft';
+      }
+      return rawStatus.toLowerCase() === 'delivered' ? rawStatus : 'Rendered';
     }
     if (this.Spec.MediaKind === 'image') {
+      if (!this.HasPlayableImage) {
+        return 'Draft';
+      }
       const variants = GetActiveImageVariants(this.Spec);
-      if (variants.some((v) => v.IsPublished)) {
+      if (variants.some((v) => v.IsPublished && Boolean(v.FileID && !v.FileID.startsWith('inline:')))) {
         return 'Published';
       }
-      return variants.length > 0 ? 'Ready' : 'Briefing';
+      return 'Rendered';
     }
-    return this.AudioFileID ? 'Ready' : 'Draft';
+    return this.HasPlayableAudio ? 'Rendered' : 'Draft';
   }
 
   public get StatusVariant(): VideoBadgeVariant {
@@ -747,6 +814,9 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (this.pendingGenerationAfterBrandKitPick) {
       this.pendingGenerationAfterBrandKitPick = false;
       this.submitImageIterationInternal();
+    } else if (this.pendingRenderAfterBrandKitPick) {
+      this.pendingRenderAfterBrandKitPick = false;
+      this.executeRenderRequestInternal();
     }
     this.cdr.markForCheck();
   }
@@ -754,6 +824,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public OnBrandKitPickerCancelled(): void {
     this.ShowBrandKitPickerModal = false;
     this.pendingGenerationAfterBrandKitPick = false;
+    this.pendingRenderAfterBrandKitPick = false;
     this.cdr.markForCheck();
   }
 
@@ -1399,13 +1470,78 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.cdr.markForCheck();
   }
 
+  public RequestRender(): void {
+    if (!this.Spec || this._readonly) {
+      return;
+    }
+    this.FlushPendingSpecCommit();
+    if (!this.IsGenerationAvailable) {
+      if (this.ShowOpenInStudioButton) {
+        this.RequestOpenInVideoStudio(true);
+      } else {
+        this.StatusNotice =
+          'Rendering requires an active Media Studio agent host. Open in Media Studio to render this production.';
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (this.BrandKitPolicy?.Mode === 'selection-required') {
+      this.pendingRenderAfterBrandKitPick = true;
+      this.OpenBrandKitPicker(this.BrandKitPolicy.Notice);
+      return;
+    }
+    this.executeRenderRequestInternal();
+  }
+
+  private executeRenderRequestInternal(): void {
+    if (!this.Spec || this._readonly || !this.IsGenerationAvailable) {
+      return;
+    }
+    if (this.Spec.MediaKind === 'image') {
+      if (!this.DraftPrompt.trim()) {
+        const brief = this.Spec.Image.CreativeBrief;
+        this.DraftPrompt =
+          brief.Objective?.trim() || brief.Subject?.trim() || this.Spec.Title || 'Generate image variant';
+      }
+      this.submitImageIterationInternal();
+      return;
+    }
+
+    const requestId = `render-${Date.now().toString(36)}`;
+    const prompt = this.buildTimelineRenderPrompt(this.Spec);
+    this.GenerationRequested.emit({
+      ArtifactID: this._artifactVersion?.ArtifactID || this.Spec.ProjectID,
+      MediaKind: this.Spec.MediaKind,
+      EditMode: 'generate',
+      Prompt: prompt,
+      BrandKitID: this.Spec.BrandKitID,
+      IterationID: requestId,
+    });
+    const mediaWord = this.Spec.MediaKind === 'audio' ? 'audio' : 'video';
+    this.StatusNotice = `Queued ${mediaWord} render request (${requestId}) for Media Studio agent.`;
+    this.cdr.markForCheck();
+  }
+
+  private buildTimelineRenderPrompt(spec: VideoMediaProjectSpec | AudioMediaProjectSpec): string {
+    if (spec.MediaKind === 'video') {
+      const brief = spec.Video.Brief;
+      return (
+        brief.OneSentence?.trim() ||
+        brief.Purpose?.trim() ||
+        spec.Title ||
+        'Render video production'
+      );
+    }
+    return spec.Audio.Brief.Objective?.trim() || spec.Title || 'Render audio briefing';
+  }
+
   public SubmitImagePrompt(): void {
     if (!this.ImageSpec || this._readonly) {
       return;
     }
     if (!this.IsGenerationAvailable) {
       this.StatusNotice =
-        'Image generation is unavailable in this host. Open in Video Studio or mention @Agent in a comment.';
+        'Image generation is unavailable in this host. Open in Media Studio or mention @Agent in a comment.';
       this.cdr.markForCheck();
       return;
     }

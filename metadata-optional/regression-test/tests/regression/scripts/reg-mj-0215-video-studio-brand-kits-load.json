@@ -12,7 +12,7 @@
   "Steps": [
     {
       "Instruction": "There is a 'Welcome to MemberJunction' tour modal covering Video Studio. I will click 'Not now' to dismiss it so I can switch to the Brand Kits tab.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -33,12 +33,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       }
     },
     {
       "Instruction": "The welcome modal is dismissed and we are in Video Studio on the Productions tab. Now I will click the 'Brand Kits' tab (element [5]) to switch to Brand Kits.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -58,17 +58,17 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits",
+      "UrlPattern": "http://localhost:4200/app/media-studio/Brand%20Kits",
       "Description": "final URL of the passing run"
     }
   ]
