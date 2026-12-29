@@ -22,7 +22,7 @@ import {
 export const INBOX_PREFETCH_PAGE_SIZE = 20; // balanced 15-25 thread prefetch batch for instant scroll appending
 
 /** Maximum cached view+channel buckets per user to bound browser memory. */
-const MAX_CACHED_VIEW_BUCKETS = 24; // covers all 6 standard views + custom views across channel filters
+const MAX_CACHED_VIEW_BUCKETS = 32; // covers all 7 standard views + HasAttachmentsOnly quick-filter + custom views across channel filters
 
 /** Client freshness TTL for cached view slices (2 minutes) before background delta refresh. */
 const VIEW_CACHE_TTL_MS = 2 * 60 * 1000; // 2-minute staleness threshold for silent background refresh
@@ -68,17 +68,19 @@ function normalizeUserId(provider: IMetadataProvider, explicitUserID?: string | 
   return raw.length > 0 ? raw : null;
 }
 
-/** Build a stable cache key for a standard or custom view + optional channel filter. */
+/** Build a stable cache key for a standard or custom view + optional attachment & channel filters. */
 export function BuildInboxViewCacheKey(
   view: InboxViewKey,
   userViewID: string | null,
   channelTypeID: string | null,
+  hasAttachmentsOnly = false,
 ): string {
   const viewPart = userViewID?.trim()
     ? `uv:${userViewID.trim().toLowerCase()}`
     : `std:${view}`;
+  const attPart = hasAttachmentsOnly && view !== 'attachments' ? '::att:1' : '';
   const channelPart = channelTypeID?.trim() ? channelTypeID.trim().toLowerCase() : 'all';
-  return `${viewPart}::ch:${channelPart}`;
+  return `${viewPart}${attPart}::ch:${channelPart}`;
 }
 
 function buildChannelCountsKey(channelTypeID: string | null): string {
@@ -134,10 +136,11 @@ export class InboxEngine {
     channelTypeID: string | null,
     nowMs = Date.now(),
     explicitUserID?: string | null,
+    hasAttachmentsOnly = false,
   ): { Snapshot: InboxCachedViewSnapshot; IsStale: boolean } | null {
     const bucket = this.getOrCreateBucket(provider, explicitUserID);
     if (!bucket) return null;
-    const key = BuildInboxViewCacheKey(view, userViewID, channelTypeID);
+    const key = BuildInboxViewCacheKey(view, userViewID, channelTypeID, hasAttachmentsOnly);
     const hit = bucket.Views.get(key);
     if (!hit) return null;
     // Promote LRU recency
@@ -163,10 +166,11 @@ export class InboxEngine {
     snapshot: { Threads: ReadonlyArray<InboxThreadModel>; TotalCount: number; LoadedOffset: number },
     nowMs = Date.now(),
     explicitUserID?: string | null,
+    hasAttachmentsOnly = false,
   ): void {
     const bucket = this.getOrCreateBucket(provider, explicitUserID);
     if (!bucket) return;
-    const key = BuildInboxViewCacheKey(view, userViewID, channelTypeID);
+    const key = BuildInboxViewCacheKey(view, userViewID, channelTypeID, hasAttachmentsOnly);
     if (bucket.Views.has(key)) {
       bucket.Views.delete(key);
     } else if (bucket.Views.size >= MAX_CACHED_VIEW_BUCKETS) {
@@ -195,10 +199,11 @@ export class InboxEngine {
     startRow: number,
     loader: () => Promise<{ Threads: InboxThreadModel[]; TotalCount: number }>,
     explicitUserID?: string | null,
+    hasAttachmentsOnly = false,
   ): Promise<InboxPrefetchedPage | null> {
     const bucket = this.getOrCreateBucket(provider, explicitUserID);
     if (!bucket) return Promise.resolve(null);
-    const cacheKey = BuildInboxViewCacheKey(view, userViewID, channelTypeID);
+    const cacheKey = BuildInboxViewCacheKey(view, userViewID, channelTypeID, hasAttachmentsOnly);
     const prefetchKey = `${cacheKey}::row:${startRow}`;
 
     const existingReady = bucket.PrefetchedPages.get(prefetchKey);
@@ -247,10 +252,11 @@ export class InboxEngine {
     channelTypeID: string | null,
     startRow: number,
     explicitUserID?: string | null,
+    hasAttachmentsOnly = false,
   ): Promise<InboxPrefetchedPage | null> {
     const bucket = this.getOrCreateBucket(provider, explicitUserID);
     if (!bucket) return null;
-    const cacheKey = BuildInboxViewCacheKey(view, userViewID, channelTypeID);
+    const cacheKey = BuildInboxViewCacheKey(view, userViewID, channelTypeID, hasAttachmentsOnly);
     const prefetchKey = `${cacheKey}::row:${startRow}`;
 
     const ready = bucket.PrefetchedPages.get(prefetchKey);

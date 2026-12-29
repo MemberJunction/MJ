@@ -22,7 +22,14 @@ const USER_VIEWS_ENTITY = 'MJ: User Views';
 const INBOX_THREADS_ENTITY = 'MJ: Inbox Threads';
 
 /** Standard Inbox view keys matching the left rail. */
-export type InboxStandardViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent';
+export type InboxStandardViewKey =
+  | 'inbox'
+  | 'needsReply'
+  | 'starred'
+  | 'snoozed'
+  | 'archive'
+  | 'sent'
+  | 'attachments';
 
 /** Structured filter operator supported by the Inbox Custom View Filter Builder. */
 export type InboxUserViewFilterOperator = 'eq' | 'neq' | 'contains' | 'startswith' | 'gt' | 'lt';
@@ -63,6 +70,7 @@ export interface InboxUserViewSummary {
   IsShared: boolean;
   IsDefault: boolean;
   HasSentOnly: boolean;
+  HasAttachmentsOnly?: boolean;
   SmartFilterEnabled: boolean;
   SmartFilterPrompt: string | null;
   FilterStateJSON: string | null;
@@ -129,10 +137,11 @@ const STANDARD_VIEW_KEYS: ReadonlySet<string> = new Set([
   'snoozed',
   'archive',
   'sent',
+  'attachments',
 ]);
 
 /**
- * Compiles canonical SQL predicates for the 6 standard Inbox views using exact effective-snooze
+ * Compiles canonical SQL predicates for the standard Inbox views using exact effective-snooze
  * semantics (expired snoozes belong in Inbox / Needs Reply and NOT in Snoozed, R1-M5).
  */
 export function BuildStandardInboxViewWhereClause(key: InboxStandardViewKey): string {
@@ -149,6 +158,8 @@ export function BuildStandardInboxViewWhereClause(key: InboxStandardViewKey): st
       return `DeletionState = 'Active' AND (IsArchived = 1 OR Status = 'Archived')`;
     case 'sent':
       return `DeletionState = 'Active'`;
+    case 'attachments':
+      return `DeletionState = 'Active' AND Status <> 'Trash'`;
   }
 }
 
@@ -1249,6 +1260,7 @@ function mapUserViewToSummary(view: MJUserViewEntity, callerUserId: string): Inb
     IsShared: Boolean(view.IsShared),
     IsDefault: Boolean(view.IsDefault),
     HasSentOnly: hasSentOnly,
+    HasAttachmentsOnly: standardKey === 'attachments',
     SmartFilterEnabled: Boolean(view.SmartFilterEnabled),
     SmartFilterPrompt: view.SmartFilterPrompt ?? null,
     FilterStateJSON: view.FilterState ?? null,
