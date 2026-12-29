@@ -1,0 +1,152 @@
+/**
+ * Failing-first unit tests for MUST FIX 1 (hotfix-drift check on RefreshIfNeeded)
+ * and Lower Priority (c) (recovery after a failed RLS runtime health verification).
+ */
+import { describe, it, expect, vi } from 'vitest';
+import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
+
+vi.mock('sql-formatter', () => ({
+    format: (sql: string) => sql,
+}));
+
+import {
+    DatabasePlatform,
+    DatabaseProviderBase,
+    DeleteSQLResult,
+    EntityInfo,
+    ProviderConfigDataBase,
+    SaveSQLResult,
+} from '@memberjunction/core';
+import { BuildRLSViewGraph, type RLSViewGraphRawData } from '../rlsViewGraph';
+
+class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
+    override get PlatformKey(): DatabasePlatform { return 'sqlserver'; }
+    protected get UUIDFunctionPattern(): RegExp { return /^$/; }
+    protected get DBDefaultFunctionPattern(): RegExp { return /^$/; }
+    public QuoteIdentifier(name: string): string { return `[${name}]`; }
+    public QuoteSchemaAndView(schema: string, obj: string): string { return `[${schema}].[${obj}]`; }
+    protected BuildChildDiscoverySQL(): string { return ''; }
+    protected BuildHardLinkDependencySQL(): string { return ''; }
+    protected BuildSoftLinkDependencySQL(): string { return ''; }
+    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: '' }; }
+    protected GenerateDeleteSQL(): DeleteSQLResult { return { fullSQL: '' }; }
+    protected BuildRecordChangeSQL(): { sql: string; parameters?: unknown[] } | null { return null; }
+    protected BuildSiblingRecordChangeSQL(): string { return ''; }
+    protected BuildPaginationSQL(maxRows: number, startRow: number): string {
+        return `OFFSET ${startRow} ROWS FETCH NEXT ${maxRows} ROWS ONLY`;
+    }
+    async BeginTransaction(): Promise<void> {}
+    async CommitTransaction(): Promise<void> {}
+    async RollbackTransaction(): Promise<void> {}
+
+    public StampToReturn: string | null = 'stamp-v1';
+    public GraphLoads = 0;
+    public StampProbes = 0;
+    public HealthChecks = 0;
+    public FailHealthCheck = false;
+    public NeedsMetadataRefresh = false;
+
+    private entities: EntityInfo[] = [];
+    public SeedEntities(entities: EntityInfo[]): void { this.entities = entities; }
+    public override get Entities(): EntityInfo[] { return this.entities; }
+
+    protected override async LoadRLSCatalogStamp(): Promise<string | null> {
+        this.StampProbes++;
+        return this.StampToReturn;
+    }
+
+    protected override async LoadRLSViewGraph(): Promise<RLSViewGraphRawData | null> {
+        this.GraphLoads++;
+        return {
+            Platform: 'sqlserver',
+            CatalogStamp: this.StampToReturn ?? 'stamp-v1',
+            Edges: [
+                { SrcSchema: '__mj', SrcObject: 'vwPublic', SrcType: 'V', RefSchema: '__mj', RefObject: 'Public', RefType: 'U' },
+            ],
+            Policies: [],
+            Annotations: [],
+        };
+    }
+
+    public override async CheckToSeeIfRefreshNeeded(): Promise<boolean> {
+        return this.NeedsMetadataRefresh;
+    }
+
+    public override async VerifyRLSEnforcementRuntimeHealth(): Promise<never> {
+        this.HealthChecks++;
+        if (this.FailHealthCheck) {
+            throw new Error('simulated DB hiccup during verification');
+        }
+        return {} as never;
+    }
+
+    public SeedInitialGraph(stamp: string): void {
+        const graph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: stamp,
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublic', SrcType: 'V', RefSchema: '__mj', RefObject: 'Public', RefType: 'U' },
+                ],
+                Policies: [],
+                Annotations: [],
+            },
+            this.entities
+        );
+        (this as unknown as { _rlsViewGraph: unknown })._rlsViewGraph = graph;
+    }
+
+    public async SimulateConfigRefresh(): Promise<void> {
+        // Spy on DatabaseProviderBase.prototype.Config so GenericDatabaseProvider.Config's
+        // post-super hook runs without hitting a real DB.
+        const spy = vi.spyOn(DatabaseProviderBase.prototype, 'Config').mockResolvedValueOnce(true);
+        try {
+            await this.Config(new ProviderConfigDataBase({}, '__mj'));
+        } finally {
+            spy.mockRestore();
+        }
+    }
+}
+
+describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run', () => {
+    it('probes catalog stamp when base RefreshIfNeeded reports no refresh needed (returns true)', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedInitialGraph('stamp-v1');
+        provider.NeedsMetadataRefresh = false;
+        provider.StampToReturn = 'stamp-v2';
+
+        const ok = await provider.RefreshIfNeeded();
+        expect(ok).toBe(true);
+        expect(provider.StampProbes).toBe(1);
+        expect(provider.GraphLoads).toBe(1);
+        expect(provider.GetRLSViewGraph()?.CatalogStamp).toBe('stamp-v2');
+    });
+
+    it('re-runs VerifyRLSEnforcementRuntimeHealth when catalog stamp moves on a hotfix', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedInitialGraph('stamp-v1');
+        provider.StampToReturn = 'stamp-v2';
+
+        const reloaded = await provider.RefreshRLSViewGraphIfCatalogChanged();
+        expect(reloaded).toBe(true);
+        expect(provider.GraphLoads).toBe(1);
+        expect(provider.HealthChecks).toBe(1);
+    });
+
+    it('Lower Priority (c): still re-attempts VerifyRLSEnforcementRuntimeHealth on refresh after an earlier failure', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedEntities([
+            new EntityInfo({ ID: 'e1', Name: 'MJ: Public', SchemaName: '__mj', BaseTable: 'Public', BaseView: 'vwPublic' }),
+        ]);
+
+        // Simulate a first verification that failed and left _verifiedNativeOpsByEntityRef = null
+        (provider as unknown as { _rlsHealthVerificationAttempted?: boolean })._rlsHealthVerificationAttempted = true;
+        (provider as unknown as { _verifiedNativeOpsByEntityRef: unknown })._verifiedNativeOpsByEntityRef = null;
+
+        await provider.SimulateConfigRefresh();
+        expect(provider.HealthChecks).toBe(1);
+    });
+});

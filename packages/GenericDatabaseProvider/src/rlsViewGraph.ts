@@ -33,6 +33,7 @@ export interface RLSViewGraphAnnotationRow {
     ObjectName: string;
     IsRLSWrapper: boolean | number;
     HasSessionOrVolatileFn: boolean | number;
+    IsUnresolvable?: boolean | number | null;
 }
 
 /**
@@ -100,7 +101,7 @@ export function NormalizeCatalogObjectKey(schema: string, objectName: string): s
  * Strips SQL comments and single-quoted string literals so function-name checks do not
  * false-positive on text inside literals or comments.
  */
-function stripSQLStringsAndComments(sql: string): string {
+export function StripSQLStringsAndComments(sql: string): string {
     let result = '';
     let i = 0;
     while (i < sql.length) {
@@ -144,7 +145,7 @@ export function ContainsSessionOrVolatileFunction(sql: string | null | undefined
     if (!sql || sql.trim().length === 0) {
         return false;
     }
-    return SESSION_OR_VOLATILE_FN_PATTERN.test(stripSQLStringsAndComments(sql));
+    return SESSION_OR_VOLATILE_FN_PATTERN.test(StripSQLStringsAndComments(sql));
 }
 
 /**
@@ -399,6 +400,9 @@ export function BuildRLSViewGraph(
     for (const ann of raw.Annotations) {
         const key = NormalizeCatalogObjectKey(ann.SchemaName, ann.ObjectName);
         knownObjects.add(key);
+        if (isTruthyFlag(ann.IsUnresolvable)) {
+            unresolvableObjects.add(key);
+        }
         if (isTruthyFlag(ann.IsRLSWrapper)) {
             rlsWrapperViews.add(key);
         } else if (isTruthyFlag(ann.HasSessionOrVolatileFn)) {

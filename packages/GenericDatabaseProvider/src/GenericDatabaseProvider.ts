@@ -1014,6 +1014,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         this._verifiedNativeOpsByEntity = clonedOps;
         this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
+        this._rlsHealthVerificationAttempted = source._rlsHealthVerificationAttempted;
         this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
         return true;
     }
@@ -1351,6 +1352,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _verifiedNativeReadEntitiesRef: readonly EntityInfo[] | null = null;
     private _verifiedNativeOpsByEntity: Map<string, ReadonlySet<RLSOperationType>> = new Map<string, ReadonlySet<RLSOperationType>>();
     private _verifiedNativeOpsByEntityRef: readonly EntityInfo[] | null = null;
+    private _rlsHealthVerificationAttempted = false;
+    private _rlsViewGraphFullRefreshCount = 0;
     private _verifiedViewReadEntities: Set<string> = new Set<string>();
     private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
     private _rlsViewGraph: RLSViewGraph | null = null;
@@ -1751,6 +1754,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public async VerifyRLSEnforcementRuntimeHealth(
         bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE
     ): Promise<RLSEnforcementHealthReport> {
+        this._rlsHealthVerificationAttempted = true;
         const cfg = this.RLSEnforcementRolloutConfig;
         const errors: string[] = [];
         const warnings: string[] = [];
@@ -2371,8 +2375,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
             await this.RefreshDeclaredQueryRelationReferences();
             await this.RefreshRLSViewGraph();
+            this._rlsViewGraphFullRefreshCount++;
             this.validateRLSEnforcementRolloutIfChanged();
-            if (this.EnableRLSSessionStamping && this._verifiedNativeOpsByEntityRef !== null && this._verifiedNativeOpsByEntityRef !== this.Entities) {
+            if (this.EnableRLSSessionStamping && this._rlsHealthVerificationAttempted && this._verifiedNativeOpsByEntityRef !== this.Entities) {
                 try {
                     await this.VerifyRLSEnforcementRuntimeHealth();
                 } catch (err) {
@@ -2388,13 +2393,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Checks metadata staleness and, when metadata did not reload, also checks whether the live
-     * database view/policy catalog stamp changed so hotfix `ALTER VIEW` / policy edits refresh the
-     * RLS view graph on the existing refresh timer.
+     * Checks metadata staleness and, when no full metadata reload ran on this tick, also checks
+     * whether the live database view/policy catalog stamp changed so hotfix `ALTER VIEW` / policy
+     * edits refresh the RLS view graph and re-verify entities on the existing refresh timer.
      */
     public override async RefreshIfNeeded(providerToUse?: IMetadataProvider, bypassMinCheckInterval?: boolean): Promise<boolean> {
+        const fullRefreshBefore = this._rlsViewGraphFullRefreshCount;
         const refreshed = await super.RefreshIfNeeded(providerToUse, bypassMinCheckInterval);
-        if (!refreshed && !providerToUse && this._rlsViewGraph !== null) {
+        if (!providerToUse && this._rlsViewGraphFullRefreshCount === fullRefreshBefore && (this._rlsViewGraph !== null || this.EnableRLSSessionStamping)) {
             await this.RefreshRLSViewGraphIfCatalogChanged();
         }
         return refreshed;
@@ -2445,6 +2451,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (!this._rlsViewGraph || this._rlsViewGraph.CatalogStamp !== stamp) {
                 await this.RefreshRLSViewGraph();
+                if (this.EnableRLSSessionStamping) {
+                    try {
+                        await this.VerifyRLSEnforcementRuntimeHealth();
+                    } catch (err) {
+                        LogStatusEx({
+                            message: `RLS live verification after catalog stamp change failed (${err instanceof Error ? err.message : String(err)}) — verified maps cleared until next check.`,
+                            verboseOnly: true,
+                        });
+                    }
+                }
                 return true;
             }
             return false;
@@ -12514,7 +12530,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!query) {
             return;
         }
-        this.auditQueryExecution(query, params, '', result.RowCount, result.TotalRowCount, 0, contextUser);
+        this.auditQueryExecution(query, params, result.RenderedSQL ?? '', result.RowCount, result.TotalRowCount, 0, contextUser, true);
     }
 
     /**
@@ -12529,6 +12545,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         totalRowCount: number,
         executionTime: number,
         contextUser?: UserInfo,
+        cacheHit?: boolean,
     ): void {
         if (!params.ForceAuditLog && !query.AuditQueryRuns) {
             return;
@@ -12553,6 +12570,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 TotalRowCount: totalRowCount,
                 ExecutionTime: executionTime,
                 SQL: finalSQL,
+                ...(cacheHit ? { CacheHit: true } : {}),
             }),
             queriesEntityId,
             query.ID,

@@ -6,6 +6,18 @@
  * protected table). PostgreSQL system catalogs are readable by every role.
  */
 
+const PG_POLICY_STAMP_SQL = `
+        SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+            schemaname || '.' || tablename || ':' || policyname
+            || ':' || COALESCE(permissive, '')
+            || ':' || COALESCE(array_to_string(roles, ','), '')
+            || ':' || COALESCE(cmd, '')
+            || ':' || COALESCE(qual, '')
+            || ':' || COALESCE(with_check, ''),
+            '|' ORDER BY schemaname, tablename, policyname
+        )), 'none')
+        FROM pg_catalog.pg_policies`;
+
 /**
  * Returns a cheap single-row catalog stamp over all non-system views and RLS policies.
  */
@@ -19,9 +31,7 @@ SELECT
         WHERE c.relkind = 'v'
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
           AND n.nspname NOT LIKE 'pg_toast%'
-    ) || '|p:' || (
-        SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(schemaname || '.' || tablename || ':' || policyname || ':' || COALESCE(qual, ''), '|' ORDER BY schemaname, tablename, policyname)), 'none')
-        FROM pg_catalog.pg_policies
+    ) || '|p:' || (${PG_POLICY_STAMP_SQL}
     ) AS "CatalogStamp";`;
 }
 
@@ -90,16 +100,28 @@ annotations AS (
         v.view_name AS "ObjectName",
         (COALESCE(obj_description(v.oid, 'pg_class'), '') LIKE '%@mj-rls-rule-hash%') AS "IsRLSWrapper",
         (
-            lower(COALESCE(v.view_def, '')) LIKE '%current_setting(%'
-            OR lower(COALESCE(v.view_def, '')) LIKE '%pg_has_role(%'
-            OR lower(COALESCE(v.view_def, '')) LIKE '%now(%'
+            regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%session_context(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%current_setting(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getdate(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getutcdate(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysutcdatetime(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%now(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%is_member(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%pg_has_role(%'
             OR lower(COALESCE(v.view_def, '')) LIKE '%current_timestamp%'
-        ) AS "HasSessionOrVolatileFn"
+        ) AS "HasSessionOrVolatileFn",
+        (v.view_def IS NULL) AS "IsUnresolvable"
     FROM view_objs v
     WHERE COALESCE(obj_description(v.oid, 'pg_class'), '') LIKE '%@mj-rls-rule-hash%'
-       OR lower(COALESCE(v.view_def, '')) LIKE '%current_setting(%'
-       OR lower(COALESCE(v.view_def, '')) LIKE '%pg_has_role(%'
-       OR lower(COALESCE(v.view_def, '')) LIKE '%now(%'
+       OR v.view_def IS NULL
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%session_context(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%current_setting(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getdate(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getutcdate(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysutcdatetime(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%now(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%is_member(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%pg_has_role(%'
        OR lower(COALESCE(v.view_def, '')) LIKE '%current_timestamp%'
 ),
 stamp AS (
@@ -107,9 +129,7 @@ stamp AS (
         'v:' || (
             SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(schema_name || '.' || view_name || ':' || COALESCE(view_def, ''), '|' ORDER BY schema_name, view_name)), 'none')
             FROM view_objs
-        ) || '|p:' || (
-            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(schemaname || '.' || tablename || ':' || policyname || ':' || COALESCE(qual, ''), '|' ORDER BY schemaname, tablename, policyname)), 'none')
-            FROM pg_catalog.pg_policies
+        ) || '|p:' || (${PG_POLICY_STAMP_SQL}
         ) AS "CatalogStamp"
 )
 SELECT

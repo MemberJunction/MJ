@@ -3862,6 +3862,21 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
+     * Deep-clones cached RunQuery values so callers get mutable rows/metadata identical to a miss
+     * while the underlying cache slot remains frozen and uncorrupted.
+     */
+    private static cloneForRunQueryCache<T>(value: T): T {
+        if (value === null || value === undefined || typeof value !== 'object') {
+            return value;
+        }
+        try {
+            return structuredClone(value);
+        } catch {
+            return JSON.parse(JSON.stringify(value)) as T;
+        }
+    }
+
+    /**
      * Render-free predicate indicating whether the saved query named by `params` has
      * `CacheEnabled === true` in metadata so server-side runs opt into `CacheLocal` automatically
      * unless the caller explicitly sets `CacheLocal: false`.
@@ -3968,21 +3983,36 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const cached = queryFingerprint ? await LocalCacheManager.Instance.GetRunQueryResult(queryFingerprint, queryDefinition) : null;
             if (queryFingerprint) {
                 const serveFromSlot = cached
-                    ? (): RunQueryResult => ({
-                        QueryID: cached.queryId ?? params.QueryID ?? '',
-                        QueryName: params.QueryName ?? '',
-                        Success: true,
-                        // Transport boundary: `cached.results` is readonly (shared, deep-frozen cache
-                        // rows) while the outbound Results is mutable — the runtime freeze is the
-                        // enforcement. Same cast as the RunView hit paths above.
-                        Results: cached.results as RunQueryResult['Results'],
-                        RowCount: cached.results.length,
-                        TotalRowCount: cached.rowCount ?? cached.results.length,
-                        ExecutionTime: 0,
-                        ErrorMessage: '',
-                        CacheHit: true,
-                        CacheKey: queryFingerprint
-                    })
+                    ? (): RunQueryResult => {
+                        const hit: RunQueryResult = {
+                            QueryID: cached.queryId ?? queryAuth.queryId ?? params.QueryID ?? '',
+                            QueryName: cached.queryName || queryAuth.queryName || params.QueryName || '',
+                            Success: true,
+                            Results: ProviderBase.cloneForRunQueryCache(cached.results) as RunQueryResult['Results'],
+                            RowCount: cached.results.length,
+                            TotalRowCount: cached.rowCount ?? cached.results.length,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            CacheHit: true,
+                            CacheKey: queryFingerprint,
+                        };
+                        if (cached.pageNumber !== undefined) {
+                            hit.PageNumber = cached.pageNumber;
+                        }
+                        if (cached.pageSize !== undefined) {
+                            hit.PageSize = cached.pageSize;
+                        }
+                        if (cached.fields !== undefined) {
+                            hit.Fields = ProviderBase.cloneForRunQueryCache(cached.fields);
+                        }
+                        if (cached.appliedParameters !== undefined) {
+                            hit.AppliedParameters = ProviderBase.cloneForRunQueryCache(cached.appliedParameters);
+                        }
+                        if (cached.renderedSQL !== undefined) {
+                            hit.RenderedSQL = cached.renderedSQL;
+                        }
+                        return hit;
+                    }
                     : undefined;
                 const checker = (this as IRunQueryProvider).RunQueriesWithCacheCheck?.bind(this);
                 if (!checker || this.TrustLocalCacheCompletely) {
@@ -4128,10 +4158,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // or the LocalCacheManager default). maxUpdatedAt is unknown for a plain run —
         // the smart-validation path stamps it when the Query has CacheValidationSQL.
         if (queryCacheEngaged && !skipCacheForQuery && queryFingerprint && result.Success) {
+            // Clone rows/metadata before handing to LocalCacheManager so its in-place deep-freeze
+            // never freezes the caller's returned miss result.
             LocalCacheManager.Instance.SetRunQueryResult(
-                queryFingerprint, result.QueryName, result.Results,
+                queryFingerprint, result.QueryName, ProviderBase.cloneForRunQueryCache(result.Results),
                 '', result.TotalRowCount, result.QueryID, effectiveCacheTTLMs,
-                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition
+                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition,
+                {
+                    appliedParameters: result.AppliedParameters !== undefined
+                        ? ProviderBase.cloneForRunQueryCache(result.AppliedParameters)
+                        : undefined,
+                    fields: result.Fields !== undefined
+                        ? ProviderBase.cloneForRunQueryCache(result.Fields)
+                        : undefined,
+                    pageNumber: result.PageNumber,
+                    pageSize: result.PageSize,
+                    renderedSQL: result.RenderedSQL,
+                }
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
 

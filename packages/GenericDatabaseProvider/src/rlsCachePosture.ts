@@ -13,6 +13,7 @@ import {
 import {
     ContainsSessionOrVolatileFunction,
     NormalizeCatalogObjectKey,
+    StripSQLStringsAndComments,
     type RLSViewGraph,
 } from './rlsViewGraph.js';
 
@@ -141,6 +142,76 @@ function perUser(reason: string, protectedEntities: readonly string[] = []): RLS
     return { Kind: 'per-user', PerUserReason: reason, ProtectedEntities: protectedEntities };
 }
 
+const SYSTEM_FUNCTION_SCHEMAS = new Set(['pg_catalog', 'sys', 'information_schema']);
+
+function stripIdentifierQuotes(ident: string): string {
+    const trimmed = ident.trim();
+    if (
+        (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+        (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ) {
+        return trimmed.slice(1, -1);
+    }
+    return trimmed;
+}
+
+/**
+ * Extracts non-system `schema.function(` calls from SQL text (after stripping strings/comments).
+ * Adding these to the view-graph roots ensures scalar functions not present in `RLSViewGraph`
+ * fail closed to per-user instead of being silently ignored.
+ */
+function extractSchemaQualifiedFunctionCalls(sql: string): string[] {
+    const cleaned = StripSQLStringsAndComments(sql);
+    const pattern = /(\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+    const calls = new Set<string>();
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(cleaned)) !== null) {
+        const schema = stripIdentifierQuotes(match[1]).toLowerCase();
+        const fnName = stripIdentifierQuotes(match[2]).toLowerCase();
+        if (!schema || !fnName || SYSTEM_FUNCTION_SCHEMAS.has(schema)) {
+            continue;
+        }
+        calls.add(NormalizeCatalogObjectKey(schema, fnName));
+    }
+    return Array.from(calls);
+}
+
+/**
+ * Replaces `{{...}}` RLS filter tokens with a syntactically valid literal so the SQL parser can
+ * parse both quoted (`'{{UserID}}'`) and unquoted (`{{UserID}}`) tokens cleanly.
+ */
+function neutralizeFilterTokens(filterText: string): string {
+    const placeholder = '00000000-0000-0000-0000-000000000000';
+    let out = '';
+    let i = 0;
+    let inString = false;
+    while (i < filterText.length) {
+        const ch = filterText[i];
+        if (ch === "'") {
+            if (inString && filterText[i + 1] === "'") {
+                out += "''";
+                i += 2;
+                continue;
+            }
+            inString = !inString;
+            out += ch;
+            i++;
+            continue;
+        }
+        if (ch === '{' && filterText[i + 1] === '{') {
+            const closeIdx = filterText.indexOf('}}', i + 2);
+            if (closeIdx !== -1) {
+                out += inString ? placeholder : `'${placeholder}'`;
+                i = closeIdx + 2;
+                continue;
+            }
+        }
+        out += ch;
+        i++;
+    }
+    return out;
+}
+
 function collectSQLRoots(
     renderedSQL: string,
     entities: readonly EntityInfo[],
@@ -187,28 +258,39 @@ function collectSQLRoots(
         const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
         roots.add(NormalizeCatalogObjectKey(schema, objName));
     }
+    for (const fnCall of extractSchemaQualifiedFunctionCalls(renderedSQL)) {
+        roots.add(fnCall);
+    }
     return Array.from(roots);
 }
 
 function collectFilterReferencedRoots(
     entity: EntityInfo,
+    platform: DatabasePlatform,
     dialect: SQLParserDialect,
     defaultSchema: string
-): string[] {
+): string[] | null {
     const roots = new Set<string>();
     for (const perm of entity.Permissions ?? []) {
         if (!perm.CanRead || !perm.ReadRLSFilterID) {
             continue;
         }
-        const filterText = perm.ReadRLSFilterObject?.FilterText;
-        if (!filterText || filterText.trim().length === 0) {
+        const filterObj = perm.ReadRLSFilterObject;
+        const rawFilterText = filterObj
+            ? (typeof filterObj.GetPlatformFilterText === 'function'
+                ? filterObj.GetPlatformFilterText(platform)
+                : filterObj.FilterText)
+            : undefined;
+        if (!rawFilterText || rawFilterText.trim().length === 0) {
             continue;
         }
-        const parser = new SQLParser(`SELECT 1 FROM __mj_dummy WHERE ${filterText}`, dialect);
+        const neutralized = neutralizeFilterTokens(rawFilterText);
+        const parser = new SQLParser(`SELECT 1 FROM __mj_dummy WHERE ${neutralized}`, dialect);
         const reads = ClientClauseScreen.CollectStatementReads(parser);
         if (!reads) {
-            continue;
+            return null;
         }
+        const filterRoots = new Set<string>();
         for (const rel of reads.Relations) {
             if (rel.IsCTEReference) {
                 continue;
@@ -218,7 +300,19 @@ function collectFilterReferencedRoots(
                 continue;
             }
             const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
-            roots.add(NormalizeCatalogObjectKey(schema, objName));
+            filterRoots.add(NormalizeCatalogObjectKey(schema, objName));
+        }
+        for (const fnCall of extractSchemaQualifiedFunctionCalls(neutralized)) {
+            filterRoots.add(fnCall);
+        }
+        const strippedFilter = StripSQLStringsAndComments(neutralized);
+        const subquerySelectMatches = strippedFilter.match(/\bselect\b/gi);
+        const expectedSelects = 1 + (subquerySelectMatches?.length ?? 0);
+        if (reads.SelectCount < expectedSelects || ((subquerySelectMatches?.length ?? 0) > 0 && filterRoots.size === 0)) {
+            return null;
+        }
+        for (const root of filterRoots) {
+            roots.add(root);
         }
     }
     return Array.from(roots);
@@ -342,7 +436,10 @@ export function ComputeRLSCachePosture(input: ComputeRLSCachePostureInput): RLSC
                 continue;
             }
             expanded.add(current.Name);
-            const filterRoots = collectFilterReferencedRoots(current, Dialect, defaultSchema);
+            const filterRoots = collectFilterReferencedRoots(current, Platform, Dialect, defaultSchema);
+            if (filterRoots === null) {
+                return perUser('pg-cascade:unparseable-filter');
+            }
             if (filterRoots.length === 0) {
                 continue;
             }

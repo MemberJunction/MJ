@@ -145,20 +145,28 @@ SELECT
             o.SchemaName,
             o.ObjName AS ObjectName,
             CASE WHEN OBJECT_DEFINITION(o.ObjectId) LIKE N'%@mj-rls-rule-hash%' THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsRLSWrapper,
-            CASE WHEN LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%session_context(%'
-                   OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_setting(%'
-                   OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%is_member(%'
-                   OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%getdate(%'
-                   OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%sysutcdatetime(%'
+            CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%session_context(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%current_setting(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%is_member(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%pg_has_role(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getdate(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getutcdate(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysutcdatetime(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%now(%'
                    OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_timestamp%'
-                 THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS HasSessionOrVolatileFn
+                 THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS HasSessionOrVolatileFn,
+            CASE WHEN OBJECT_DEFINITION(o.ObjectId) IS NULL THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsUnresolvable
         FROM @objs o
-        WHERE OBJECT_DEFINITION(o.ObjectId) LIKE N'%@mj-rls-rule-hash%'
-           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%session_context(%'
-           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_setting(%'
-           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%is_member(%'
-           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%getdate(%'
-           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%sysutcdatetime(%'
+        WHERE OBJECT_DEFINITION(o.ObjectId) IS NULL
+           OR OBJECT_DEFINITION(o.ObjectId) LIKE N'%@mj-rls-rule-hash%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%session_context(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%current_setting(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%is_member(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%pg_has_role(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getdate(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getutcdate(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysutcdatetime(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%now(%'
            OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_timestamp%'
         FOR JSON PATH
     ), N'[]') AS AnnotationsJson;`;

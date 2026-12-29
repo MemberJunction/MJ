@@ -170,4 +170,63 @@ describe('Phase 5: Query.CacheEnabled and CacheTTLMinutes server-side wiring', (
         expect(second.CacheHit).not.toBe(true);
         expect(provider.Executed).toHaveLength(2);
     });
+
+    it('Still Open: RunQueriesWithCacheCheck works end to end when Query.CacheEnabled is true', async () => {
+        const q = makeQuery('EEEEEEEE-0000-4000-8000-000000000004', true, 10);
+        (q as unknown as { CacheValidationSQL: string }).CacheValidationSQL =
+            "SELECT '2026-12-29T00:00:00.000Z' AS MaxUpdatedAt, 1 AS TotalRowCount";
+        provider.SeedQueries([q]);
+
+        // Override ExecuteSQL so validation SQL returns MaxUpdatedAt + TotalRowCount
+        const origExec = provider.ExecuteSQL.bind(provider);
+        vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async <T>(sql: string): Promise<Array<T>> => {
+            if (sql.includes('MaxUpdatedAt')) {
+                return [{ MaxUpdatedAt: '2026-12-29T00:00:00.000Z', RowCount: 1 }] as unknown as Array<T>;
+            }
+            return origExec<T>(sql);
+        });
+
+        const first = await provider.RunQueriesWithCacheCheck([{ params: { QueryID: q.ID } }], caller);
+        expect(first.success).toBe(true);
+        expect(first.results).toHaveLength(1);
+        expect(first.results[0].status).toBe('stale');
+        expect(first.results[0].results).toHaveLength(1);
+
+        const second = await provider.RunQueriesWithCacheCheck(
+            [{
+                params: { QueryID: q.ID },
+                cacheStatus: {
+                    maxUpdatedAt: first.results[0].maxUpdatedAt ?? '',
+                    rowCount: first.results[0].rowCount ?? 0,
+                    definitionHash: first.results[0].definitionHash,
+                },
+            }],
+            caller
+        );
+        expect(second.success).toBe(true);
+        expect(second.results).toHaveLength(1);
+        expect(second.results[0].status).toBe('current');
+    });
+
+    it('Lower Priority (d): AuditCachedQueryHit records CacheHit: true and cached RenderedSQL', async () => {
+        const q = makeQuery('EEEEEEEE-0000-4000-8000-000000000005', true, 10);
+        (q as unknown as { AuditQueryRuns: boolean }).AuditQueryRuns = true;
+        provider.SeedQueries([q]);
+
+        const auditSpy = vi.spyOn(
+            provider as unknown as { CreateAuditLogRecord: (...args: unknown[]) => Promise<unknown> },
+            'CreateAuditLogRecord'
+        ).mockResolvedValue(undefined);
+
+        await provider.RunQuery({ QueryID: q.ID }, caller);
+        await new Promise(r => setTimeout(r, 0));
+        const hit = await provider.RunQuery({ QueryID: q.ID }, caller);
+
+        expect(hit.CacheHit).toBe(true);
+        expect(auditSpy).toHaveBeenCalledTimes(2);
+        const hitDetails = JSON.parse(auditSpy.mock.calls[1][4] as string) as Record<string, unknown>;
+        expect(hitDetails['CacheHit']).toBe(true);
+        expect(typeof hitDetails['SQL']).toBe('string');
+        expect((hitDetails['SQL'] as string).length).toBeGreaterThan(0);
+    });
 });
