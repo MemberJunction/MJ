@@ -110,8 +110,8 @@ interface ParsedPipelineOutput {
     }>;
 }
 
-/** Normalized action names that execute database queries and return row data. */
-const QUERY_EXECUTION_ACTION_NAMES: ReadonlySet<string> = new Set([
+/** Default normalized action names that execute database queries and return row data. */
+export const DEFAULT_QUERY_EXECUTION_ACTION_NAMES: ReadonlySet<string> = new Set([
     'run ad-hoc query',
     'run stored query',
 ]);
@@ -134,7 +134,8 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
     agentRun: MJAIAgentRunEntityExtended | null | undefined,
     currentStepId: string | null | undefined,
     dialect: QueryGroundingDialect,
-    initialPayload?: unknown
+    initialPayload?: unknown,
+    queryExecutionActionNames: ReadonlySet<string> = DEFAULT_QUERY_EXECUTION_ACTION_NAMES
 ): QueryGroundingValidationResult {
     const claims = extractPayloadDataClaims(effectivePayload);
 
@@ -156,10 +157,12 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
         return { Valid: true, Reasons: [], GroundedExecutions: [] };
     }
 
+    const normalizedActionNames = normalizeQueryExecutionActionNames(queryExecutionActionNames);
     const { Executions: executions, UnrecoveredFailedSqls: failedSqls } = collectTurnQueryEvidence(
         agentRun,
         currentStepId,
-        dialect
+        dialect,
+        normalizedActionNames
     );
     const groundedExecutions = executions.filter((e) => !e.IsSyntheticSQL);
 
@@ -199,9 +202,15 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
 export function ExtractTurnQueryExecutions(
     agentRun: MJAIAgentRunEntityExtended | null | undefined,
     currentStepId: string | null | undefined,
-    dialect: QueryGroundingDialect
+    dialect: QueryGroundingDialect,
+    queryExecutionActionNames: ReadonlySet<string> = DEFAULT_QUERY_EXECUTION_ACTION_NAMES
 ): QueryExecutionEvidence[] {
-    return collectTurnQueryEvidence(agentRun, currentStepId, dialect).Executions;
+    return collectTurnQueryEvidence(
+        agentRun,
+        currentStepId,
+        dialect,
+        normalizeQueryExecutionActionNames(queryExecutionActionNames)
+    ).Executions;
 }
 
 /**
@@ -257,15 +266,30 @@ export function ResolveTurnStartPayload(
     return null;
 }
 
+function normalizeQueryExecutionActionNames(actionNames?: ReadonlySet<string>): ReadonlySet<string> {
+    if (!actionNames || actionNames === DEFAULT_QUERY_EXECUTION_ACTION_NAMES) {
+        return DEFAULT_QUERY_EXECUTION_ACTION_NAMES;
+    }
+    const normalized = new Set<string>();
+    for (const name of actionNames) {
+        const key = name.trim().toLowerCase();
+        if (key.length > 0) {
+            normalized.add(key);
+        }
+    }
+    return normalized;
+}
+
 function collectTurnQueryEvidence(
     agentRun: MJAIAgentRunEntityExtended | null | undefined,
     currentStepId: string | null | undefined,
-    dialect: QueryGroundingDialect
+    dialect: QueryGroundingDialect,
+    actionNames: ReadonlySet<string>
 ): { Executions: QueryExecutionEvidence[]; UnrecoveredFailedSqls: Set<string> } {
     const executions: QueryExecutionEvidence[] = [];
     const failedSqls = new Set<string>();
     const visitedRunIds = new UUIDSet();
-    collectTurnQueryExecutions(agentRun, currentStepId, dialect, true, visitedRunIds, executions, failedSqls);
+    collectTurnQueryExecutions(agentRun, currentStepId, dialect, actionNames, true, visitedRunIds, executions, failedSqls);
 
     // Any failed SQL that also succeeded in the same turn (e.g. after fixing or retrying a timeout) is recovered.
     for (const exec of executions) {
@@ -280,6 +304,7 @@ function collectTurnQueryExecutions(
     agentRun: MJAIAgentRunEntityExtended | null | undefined,
     currentStepId: string | null | undefined,
     dialect: QueryGroundingDialect,
+    actionNames: ReadonlySet<string>,
     stopAtChatStep: boolean,
     visitedRunIds: UUIDSet,
     out: QueryExecutionEvidence[],
@@ -316,20 +341,21 @@ function collectTurnQueryExecutions(
         }
         if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
             // Child sub-agent runs finish with their own trailing Chat step; inspect all child steps.
-            collectTurnQueryExecutions(step.SubAgentRun, null, dialect, false, visitedRunIds, out, failedSqlOut);
+            collectTurnQueryExecutions(step.SubAgentRun, null, dialect, actionNames, false, visitedRunIds, out, failedSqlOut);
             continue;
         }
         if (step.StepType === 'Tool') {
-            collectPipelineQueryEvidence(step, dialect, out, failedSqlOut);
+            collectPipelineQueryEvidence(step, dialect, actionNames, out, failedSqlOut);
             continue;
         }
-        collectActionStepEvidence(step, dialect, out, failedSqlOut);
+        collectActionStepEvidence(step, dialect, actionNames, out, failedSqlOut);
     }
 }
 
 function collectActionStepEvidence(
     step: MJAIAgentRunStepEntityExtended,
     dialect: QueryGroundingDialect,
+    actionNames: ReadonlySet<string>,
     out: QueryExecutionEvidence[],
     failedSqlOut: Set<string>
 ): void {
@@ -341,7 +367,7 @@ function collectActionStepEvidence(
         return;
     }
     const normalizedName = actionName.toLowerCase();
-    if (!QUERY_EXECUTION_ACTION_NAMES.has(normalizedName)) {
+    if (!actionNames.has(normalizedName)) {
         return;
     }
 
@@ -371,6 +397,7 @@ function collectActionStepEvidence(
 function collectPipelineQueryEvidence(
     step: MJAIAgentRunStepEntityExtended,
     dialect: QueryGroundingDialect,
+    actionNames: ReadonlySet<string>,
     out: QueryExecutionEvidence[],
     failedSqlOut: Set<string>
 ): void {
@@ -400,7 +427,7 @@ function collectPipelineQueryEvidence(
                 const isZeroIterationMap =
                     stage.toolName === 'map' && isEmptyArrayPreview(stage.logRef?.preview);
                 if (!isZeroIterationMap) {
-                    collectNestedPipelineInputQueries(nestedStages, stage.success === true, step.ID ?? null, dialect, out, failedSqlOut);
+                    collectNestedPipelineInputQueries(nestedStages, stage.success === true, step.ID ?? null, dialect, actionNames, out, failedSqlOut);
                 }
             }
             continue;
@@ -411,7 +438,7 @@ function collectPipelineQueryEvidence(
         }
         const actionName = stage.toolName.trim();
         const normalizedName = actionName.toLowerCase();
-        if (!QUERY_EXECUTION_ACTION_NAMES.has(normalizedName)) {
+        if (!actionNames.has(normalizedName)) {
             continue;
         }
 
@@ -443,6 +470,7 @@ function collectNestedPipelineInputQueries(
     parentSucceeded: boolean,
     stepId: string | null,
     dialect: QueryGroundingDialect,
+    actionNames: ReadonlySet<string>,
     out: QueryExecutionEvidence[],
     failedSqlOut: Set<string>
 ): void {
@@ -453,7 +481,7 @@ function collectNestedPipelineInputQueries(
         if (typeof sub.tool === 'string') {
             const actionName = sub.tool.trim();
             const normalizedName = actionName.toLowerCase();
-            if (QUERY_EXECUTION_ACTION_NAMES.has(normalizedName)) {
+            if (actionNames.has(normalizedName)) {
                 const rawAdhocSql = normalizedName === 'run ad-hoc query' ? extractQueryParamFromBag(sub.with) : null;
                 const executedSql = rawAdhocSql !== null ? normalizeSqlWhitespace(rawAdhocSql) : null;
                 if (!parentSucceeded) {
@@ -475,7 +503,7 @@ function collectNestedPipelineInputQueries(
         }
         const deeper = sub.map?.do ?? sub.let?.do;
         if (Array.isArray(deeper) && deeper.length > 0) {
-            collectNestedPipelineInputQueries(deeper, parentSucceeded, stepId, dialect, out, failedSqlOut);
+            collectNestedPipelineInputQueries(deeper, parentSucceeded, stepId, dialect, actionNames, out, failedSqlOut);
         }
     }
 }

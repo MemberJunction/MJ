@@ -2,6 +2,7 @@ import { BaseAgent } from './base-agent';
 import { PayloadManager } from './PayloadManager';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
+    DEFAULT_QUERY_EXECUTION_ACTION_NAMES,
     ResolveTurnStartPayload,
     ValidateQueryBuilderPayloadGrounding,
     type QueryGroundingDialect,
@@ -90,6 +91,15 @@ export class QueryBuilderAgent extends BaseAgent {
         return this.postProcessQueryBuilderStep(params, baseResult, currentPayload, agentRun, currentStep);
     }
 
+    /**
+     * Returns the action names treated as database query-execution actions for execution-grounding
+     * checks (matched case-insensitively after trimming). Subclasses that expose custom query
+     * actions can override this method to extend the recognized set.
+     */
+    protected GetQueryExecutionActionNames(): ReadonlySet<string> {
+        return DEFAULT_QUERY_EXECUTION_ACTION_NAMES;
+    }
+
     private postProcessQueryBuilderStep<P>(
         params: ExecuteAgentParams,
         baseResult: BaseAgentNextStep<P>,
@@ -109,7 +119,8 @@ export class QueryBuilderAgent extends BaseAgent {
             agentRun,
             currentStep?.ID,
             this.resolveSqlDialect(params),
-            params.payload
+            params.payload,
+            this.GetQueryExecutionActionNames()
         );
         if (!groundingResult.Valid) {
             return this.buildGroundingFailureStep<P>(params, agentRun, currentStep, groundingResult);
@@ -158,7 +169,6 @@ export class QueryBuilderAgent extends BaseAgent {
         // Roll back any ungrounded mutation already applied to finalPayload (e.g., on Chat steps)
         // and discard held completion changes so fabricated rows never survive into retries or FinalPayload.
         const rollbackPayload = (ResolveTurnStartPayload(agentRun, params.payload, currentStep?.ID) ?? {}) as P;
-        this._discardHeldCompletionChangeForTurn = true;
         this._heldCompletionChanges = [];
 
         if (currentStep) {
@@ -173,6 +183,7 @@ export class QueryBuilderAgent extends BaseAgent {
                 errorMessage: summary,
                 message: `${summary} Maximum query grounding retries (${maxRetries}) exceeded.`,
                 newPayload: rollbackPayload,
+                discardHeldCompletionChange: true,
             };
         }
 
@@ -182,6 +193,7 @@ export class QueryBuilderAgent extends BaseAgent {
             errorMessage: summary,
             retryInstructions: `${validation.RetryInstructions ?? summary}\n\nRetry attempt ${this.groundingRetryCount} of ${maxRetries}.`,
             newPayload: rollbackPayload,
+            discardHeldCompletionChange: true,
         };
     }
 

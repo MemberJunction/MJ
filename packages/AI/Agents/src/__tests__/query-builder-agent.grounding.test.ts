@@ -52,10 +52,6 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
         return this.validateSuccessNextStep(params, nextStep, currentPayload, agentRun, currentStep);
     }
 
-    public GetDiscardHeldCompletionChangeFlag(): boolean {
-        return this._discardHeldCompletionChangeForTurn;
-    }
-
     public SetHeldCompletionChangesForTest(entries: unknown[]): void {
         this._heldCompletionChanges = entries as typeof this._heldCompletionChanges;
     }
@@ -703,12 +699,12 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
             promptStep
         );
         expect(rejectedSuccess.step).toBe('Retry');
-        expect(agent.GetDiscardHeldCompletionChangeFlag()).toBe(true);
+        expect(rejectedSuccess.discardHeldCompletionChange).toBe(true);
         expect(agent.GetHeldCompletionChangesCount()).toBe(0);
 
         const stepHelper = new AgentStepExecutionHelper();
         const noted = stepHelper.NoteHeldCompletionChange(
-            { DiscardHeldCompletionChangeForTurn: true } as AgentRunContext,
+            {} as AgentRunContext,
             { replaceElements: mutatedFabricatedPayload },
             rejectedSuccess
         );
@@ -747,6 +743,7 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const rejectedStep: BaseAgentNextStep<Record<string, unknown>> = {
             step: 'Retry',
             terminate: false,
+            discardHeldCompletionChange: true,
             errorMessage: 'Payload contains 2 result row(s), but no real database query succeeded.',
             retryInstructions: 'Query result grounding check failed (NO_SUCCEEDED_QUERY_EXECUTION): do not fabricate rows.',
         };
@@ -763,16 +760,12 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const mockCtx = {
             AgentRun: { ID: 'run-native-1', Steps: [] },
             PromptTurnCount: 1,
-            DiscardHeldCompletionChangeForTurn: false,
             ActionsHelper: {
                 LastToolCallTurnIndex: () => 0,
                 ToolCallIdsAnsweredAfter: () => new Set<string>(answeredIds),
             },
             Hooks: {
-                ValidateNextStep: vi.fn().mockImplementation(async () => {
-                    mockCtx.DiscardHeldCompletionChangeForTurn = true;
-                    return rejectedStep;
-                }),
+                ValidateNextStep: vi.fn().mockResolvedValue(rejectedStep),
                 CheckExecutionGuardrails: vi.fn().mockImplementation(async (_p, s) => s),
                 LogStatus: vi.fn(),
                 AppendNativeAssistantTurn: vi.fn(),
@@ -1132,9 +1125,14 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
             turn2Prompt
         );
         expect(processedSuccessFail.step).toBe('Retry');
-        expect(ctx.DiscardHeldCompletionChangeForTurn).toBe(true);
+        expect(processedSuccessFail.discardHeldCompletionChange).toBe(true);
         const resolvedSuccessFail = payloadHelper.ResolveTurnPayload(ctx, processedSuccessFail, turn1Payload, draft);
-        payloadHelper.UpdateHeldCompletionChanges(ctx, fabricatedSuccess, resolvedSuccessFail.committedDraft, true);
+        payloadHelper.UpdateHeldCompletionChanges(
+            ctx,
+            fabricatedSuccess,
+            resolvedSuccessFail.committedDraft || Boolean(processedSuccessFail.discardHeldCompletionChange),
+            true
+        );
         expect(resolvedSuccessFail.payload).toEqual(turn1Payload);
         expect(ctx.HeldCompletionChanges).toHaveLength(0);
     });
@@ -1432,5 +1430,159 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const resMap = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), fakeRows, {}, emptyMapRun, chatStep);
         expect(resMap.step).toBe('Retry');
         expect(resMap.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+    });
+
+    it('rejects payload_change_request alongside ask_user on native-tool Retry and preserves discardHeldCompletionChange across guardrails', async () => {
+        const stepHelper = new AgentStepExecutionHelper();
+        const runScenario = async (
+            guardrailOverride?: (s: BaseAgentNextStep<Record<string, unknown>>) => BaseAgentNextStep<Record<string, unknown>>
+        ) => {
+            const messages: AgentChatMessage[] = [
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [
+                        { id: 'tc_pcr_combo', name: 'payload_change_request', arguments: '{}' },
+                        { id: 'tc_ask_combo', name: 'ask_user', arguments: '{}' },
+                    ],
+                } as unknown as AgentChatMessage,
+            ];
+            const insertedTurns: AgentChatMessage[] = [];
+            const answeredIds = new Set<string>();
+            const recordTurn = (turnMsg: AgentChatMessage): void => {
+                insertedTurns.push(turnMsg);
+                if (Array.isArray(turnMsg.content)) {
+                    for (const block of turnMsg.content as Array<{ toolCallId?: string }>) {
+                        if (block.toolCallId) {
+                            answeredIds.add(block.toolCallId);
+                        }
+                    }
+                }
+            };
+            const incomingStep: BaseAgentNextStep<Record<string, unknown>> = {
+                step: 'Chat',
+                terminate: true,
+                payloadToolCallId: 'tc_pcr_combo',
+                stepToolCall: { toolCallId: 'tc_ask_combo', toolName: 'ask_user' },
+                payloadChangeRequest: { replaceElements: { rows: [{ Status: 'Fake', Count: 9 }] } },
+                nativeTurn: {
+                    sendResultsNatively: true,
+                    toolCalls: [
+                        { id: 'tc_pcr_combo', name: 'payload_change_request', arguments: '{}' },
+                        { id: 'tc_ask_combo', name: 'ask_user', arguments: '{}' },
+                    ],
+                } as unknown as BaseAgentNextStep<Record<string, unknown>>['nativeTurn'],
+            };
+            const rejectedStep: BaseAgentNextStep<Record<string, unknown>> = {
+                step: 'Retry',
+                terminate: false,
+                discardHeldCompletionChange: true,
+                errorMessage: 'Payload contains 1 result row(s), but no real database query succeeded.',
+                retryInstructions: 'Query result grounding check failed (NO_SUCCEEDED_QUERY_EXECUTION): do not fabricate rows.',
+            };
+            const mockCtx = {
+                AgentRun: { ID: 'run-native-combo', Steps: [] },
+                PromptTurnCount: 1,
+                ActionsHelper: {
+                    LastToolCallTurnIndex: () => 0,
+                    ToolCallIdsAnsweredAfter: () => new Set<string>(answeredIds),
+                },
+                Hooks: {
+                    ValidateNextStep: vi.fn().mockResolvedValue(rejectedStep),
+                    CheckExecutionGuardrails: vi.fn().mockImplementation(async (_p, s) => (guardrailOverride ? guardrailOverride(s) : s)),
+                    LogStatus: vi.fn(),
+                    AppendNativeAssistantTurn: vi.fn(),
+                    AppendAgentToolResults: vi.fn(),
+                    InsertToolResultsAfterCallTurn: vi.fn((_msgs: AgentChatMessage[], _at: number, turnMsg: AgentChatMessage) => {
+                        recordTurn(turnMsg);
+                    }),
+                    PushToolResultTurn: vi.fn((_p: ExecuteAgentParams, turnMsg: AgentChatMessage) => {
+                        recordTurn(turnMsg);
+                    }),
+                },
+            } as unknown as AgentRunContext;
+
+            const result = await stepHelper.ProcessNextStep(
+                mockCtx,
+                incomingStep,
+                { ...makeParams(), conversationMessages: messages },
+                {} as never,
+                {} as never,
+                {},
+                makeChatStep('step-native-combo')
+            );
+            const blocks = insertedTurns.flatMap((t) =>
+                Array.isArray(t.content) ? (t.content as Array<{ toolCallId: string; isError: boolean; content: string }>) : []
+            );
+            return { result, blocks };
+        };
+
+        // 1. Retry turn with both payload_change_request and ask_user: BOTH must be answered with isError: true
+        const retryOutcome = await runScenario();
+        expect(retryOutcome.result.step).toBe('Retry');
+        expect(retryOutcome.result.discardHeldCompletionChange).toBe(true);
+        const pcrBlock = retryOutcome.blocks.find((b) => b.toolCallId === 'tc_pcr_combo');
+        const askBlock = retryOutcome.blocks.find((b) => b.toolCallId === 'tc_ask_combo');
+        expect(pcrBlock).toBeDefined();
+        expect(pcrBlock?.isError).toBe(true);
+        expect(pcrBlock?.content).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+        expect(pcrBlock?.content).not.toContain('Payload change applied.');
+        expect(askBlock).toBeDefined();
+        expect(askBlock?.isError).toBe(true);
+        expect(askBlock?.content).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        // 2. When CheckExecutionGuardrails replaces the step with a new Failed object without discardHeldCompletionChange,
+        // preserveTurnMetadata must retain discardHeldCompletionChange: true so payload_change_request is still rejected.
+        const guardrailFailed = await runScenario(() => ({
+            step: 'Failed',
+            terminate: true,
+            errorMessage: 'Max iterations exceeded',
+        }));
+        expect(guardrailFailed.result.step).toBe('Failed');
+        expect(guardrailFailed.result.discardHeldCompletionChange).toBe(true);
+        expect(guardrailFailed.result.errorMessage).not.toContain('it is held');
+        const failedPcr = guardrailFailed.blocks.find((b) => b.toolCallId === 'tc_pcr_combo');
+        expect(failedPcr).toMatchObject({ isError: true, content: 'Max iterations exceeded' });
+    });
+
+    it('allows QueryBuilderAgent subclasses to extend recognized query actions via GetQueryExecutionActionNames()', async () => {
+        stubProvider('postgresql');
+        class CustomWarehouseQueryBuilderAgent extends TestableQueryBuilderAgent {
+            protected override GetQueryExecutionActionNames(): ReadonlySet<string> {
+                return new Set([...super.GetQueryExecutionActionNames(), 'Run Custom Warehouse Query']);
+            }
+        }
+
+        const customAgent = new CustomWarehouseQueryBuilderAgent();
+        const warehouseStep = makeActionStep({
+            id: 'a0000025-0000-4000-8000-000000000001',
+            actionName: 'Run Custom Warehouse Query',
+            success: true,
+            rowCount: 4,
+        });
+        const chatStep = makeChatStep('a0000025-0000-4000-8000-000000000099');
+        const run = makeRun('b0000025-0000-4000-8000-000000000001', [warehouseStep, chatStep], {});
+
+        const realNext = makeResultNextStep(
+            [{ WarehouseRegion: 'EMEA', Total: 42 }],
+            'SELECT "WarehouseRegion", COUNT(*) AS "Total" FROM analytics."vwWarehouseOrders" GROUP BY "WarehouseRegion"'
+        );
+
+        // Default QueryBuilderAgent does NOT recognize the custom action; subclass DOES (case-insensitively)
+        const baseRejected = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), realNext, {}, run, chatStep);
+        expect(baseRejected.step).toBe('Retry');
+        expect(baseRejected.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        const customAllowed = await customAgent.RunValidateChatNextStep(makeParams(), realNext, {}, run, chatStep);
+        expect(customAllowed.step).toBe('Chat');
+
+        // Subclass still rejects synthetic VALUES SQL in metadata.sql even when the custom query action succeeded
+        const syntheticNext = makeResultNextStep(
+            [{ WarehouseRegion: 'EMEA', Total: 42 }],
+            `SELECT * FROM (VALUES ('EMEA', 42)) AS v(region, total)`
+        );
+        const customStillBlocksSynthetic = await customAgent.RunValidateChatNextStep(makeParams(), syntheticNext, {}, run, chatStep);
+        expect(customStillBlocksSynthetic.step).toBe('Retry');
+        expect(customStillBlocksSynthetic.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
     });
 });

@@ -908,7 +908,7 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         committedDraft: boolean,
         isUnmodifiedInheritedPayload: boolean
     ): void {
-        if (committedDraft || ctx.DiscardHeldCompletionChangeForTurn) {
+        if (committedDraft) {
             ctx.HeldCompletionChanges = [];
             return;
         }

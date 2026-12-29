@@ -463,7 +463,6 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         currentPayload: P,
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
-        ctx.DiscardHeldCompletionChangeForTurn = false;
         const heldCompletionChange = AgentPayloadHelper.CarriesCompletionChange(nextStep)
             ? nextStep.payloadChangeRequest
             : undefined;
@@ -475,20 +474,17 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         }
         const validatedNextStep = this.preserveTurnMetadata(nextStep, validatedRaw);
 
-        const guardrailCheckedStep = this.preserveTurnMetadata(
+        const rawGuardrailStep = this.preserveTurnMetadata(
             validatedNextStep,
-            this.NoteHeldCompletionChange(
-                ctx,
-                heldCompletionChange,
-                await ctx.Hooks.CheckExecutionGuardrails<P>(
-                    params,
-                    validatedNextStep,
-                    currentPayload,
-                    ctx.AgentRun!,
-                    currentStep
-                )
+            await ctx.Hooks.CheckExecutionGuardrails<P>(
+                params,
+                validatedNextStep,
+                currentPayload,
+                ctx.AgentRun!,
+                currentStep
             )
         );
+        const guardrailCheckedStep = this.NoteHeldCompletionChange(ctx, heldCompletionChange, rawGuardrailStep);
 
         ctx.Hooks.LogStatus(
             `📌 Next step determined: ${guardrailCheckedStep.step}${guardrailCheckedStep.terminate ? ' (terminating)' : ''}`,
@@ -539,7 +535,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                 guardrailCheckedStep.errorMessage || guardrailCheckedStep.message || 'Step validation failed.';
             if (guardrailCheckedStep.payloadToolCallId && guardrailCheckedStep.nativeTurn?.sendResultsNatively) {
                 const toolName = this.NativeToolNameForCall(ctx, guardrailCheckedStep, guardrailCheckedStep.payloadToolCallId);
-                const failedPayload = toolName === COMPLETE_TASK_TOOL || Boolean(ctx.DiscardHeldCompletionChangeForTurn);
+                const failedPayload = toolName === COMPLETE_TASK_TOOL || Boolean(guardrailCheckedStep.discardHeldCompletionChange);
                 this.answerNativePayloadToolCall(
                     ctx,
                     params,
@@ -567,7 +563,8 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         const needNativeTurn = Boolean(original.nativeTurn && !candidate.nativeTurn);
         const needPayloadCall = Boolean(original.payloadToolCallId && !candidate.payloadToolCallId);
         const needStepCall = Boolean(original.stepToolCall && !candidate.stepToolCall);
-        if (!needNativeTurn && !needPayloadCall && !needStepCall) {
+        const needDiscardHeld = Boolean(original.discardHeldCompletionChange && !candidate.discardHeldCompletionChange);
+        if (!needNativeTurn && !needPayloadCall && !needStepCall && !needDiscardHeld) {
             return candidate;
         }
         return {
@@ -575,6 +572,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             ...(needNativeTurn ? { nativeTurn: original.nativeTurn } : {}),
             ...(needPayloadCall ? { payloadToolCallId: original.payloadToolCallId } : {}),
             ...(needStepCall ? { stepToolCall: original.stepToolCall } : {}),
+            ...(needDiscardHeld ? { discardHeldCompletionChange: original.discardHeldCompletionChange } : {}),
         };
     }
 
@@ -587,9 +585,11 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             return false;
         }
         const toolName = this.NativeToolNameForCall(ctx, step, step.payloadToolCallId);
-        const refusedCompletion = toolName === COMPLETE_TASK_TOOL;
-        if (refusedCompletion) {
-            const feedback = step.retryInstructions || step.message || step.errorMessage || 'The task is not complete yet.';
+        const refusedPayload = toolName === COMPLETE_TASK_TOOL || Boolean(step.discardHeldCompletionChange);
+        if (refusedPayload) {
+            const defaultFeedback =
+                toolName === COMPLETE_TASK_TOOL ? 'The task is not complete yet.' : 'Payload change rejected.';
+            const feedback = step.retryInstructions || step.message || step.errorMessage || defaultFeedback;
             return this.answerNativePayloadToolCall(ctx, params, step, feedback, true);
         }
         const isPayloadOnlyTurn =
@@ -600,7 +600,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             !step.subAgents?.length;
         const isRejectedPayloadOnlyTurn =
             !step.stepToolCall &&
-            (Boolean(step.errorMessage) || ctx.DiscardHeldCompletionChangeForTurn) &&
+            Boolean(step.errorMessage) &&
             !step.actions?.length &&
             !step.subAgent &&
             !step.subAgents?.length;
@@ -658,7 +658,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         heldChange: AgentPayloadChangeRequest<P> | undefined,
         step: BaseAgentNextStep<P>
     ): BaseAgentNextStep<P> {
-        if (!heldChange || step.step === 'Success' || ctx.DiscardHeldCompletionChangeForTurn) {
+        if (!heldChange || step.step === 'Success' || step.discardHeldCompletionChange) {
             return step;
         }
         const native =

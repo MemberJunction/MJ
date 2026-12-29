@@ -825,9 +825,9 @@ export class AgentPromptExecutionHelper {
 
             const resolved = ctx.PayloadHelper.ResolveTurnPayload(ctx, updatedNextStep, finalPayload, draft);
             finalPayload = resolved.payload;
-            const heldCompletionChange = !ctx.DiscardHeldCompletionChangeForTurn && holdsCompletionChange && !resolved.committedDraft;
-            ctx.PayloadHelper.UpdateHeldCompletionChanges(ctx, initialNextStep, resolved.committedDraft, finalPayload === params.payload);
-            if ((heldCompletionChange || ctx.DiscardHeldCompletionChangeForTurn) && currentStepPayloadChangeResult) {
+            const heldCompletionChange = !updatedNextStep.discardHeldCompletionChange && holdsCompletionChange && !resolved.committedDraft;
+            ctx.PayloadHelper.UpdateHeldCompletionChanges(ctx, initialNextStep, resolved.committedDraft || Boolean(updatedNextStep.discardHeldCompletionChange), finalPayload === params.payload);
+            if ((heldCompletionChange || updatedNextStep.discardHeldCompletionChange) && currentStepPayloadChangeResult) {
                 currentStepPayloadChangeResult = {
                     ...currentStepPayloadChangeResult,
                     applied: { additions: 0, updates: 0, deletions: 0 },
