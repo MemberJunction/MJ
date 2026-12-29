@@ -136,3 +136,13 @@ describe('AIConfidenceSignal adapters and helpers', () => {
         });
     });
 });
+
+describe('DeriveConfidenceBand threshold validation (M4)', () => {
+    it('falls back to defaults when custom thresholds are negative, NaN, >1, or inverted', () => {
+        expect(DeriveConfidenceBand(0, { high: -1 }).band).toBe('low');
+        expect(DeriveConfidenceBand(0.5, { high: Number.NaN, medium: 0.4 }).band).toBe('low');
+        expect(DeriveConfidenceBand(0.9, { high: 1.5, medium: 0.5 }).band).toBe('high');
+        expect(DeriveConfidenceBand(0.7, { high: 0.5, medium: 0.8 }).band).toBe('medium');
+        expect(DeriveConfidenceBand(0.86, { high: 0.85, medium: 0.60 }).band).toBe('high');
+    });
+});

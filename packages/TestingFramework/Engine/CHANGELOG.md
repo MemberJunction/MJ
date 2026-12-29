@@ -1,5 +1,1460 @@
 # @memberjunction/testing-engine
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 6365e92: Add Contract A Slice A/S-1 of the Unified MJ Testing & Evaluation Epic: deterministic Run Tape types and builder with SHA-256 digest provenance, keyset-paginated agent step loading, configurable PII scrubber (including object keys and stringified JSON) with post-scrub verification, zero-side-effect `ReplayInterpreter` and `RecordedReplayDriver` (strict pure-oracle allowlist, `Data` output type with `artifactKind: 'Tape'`, and declarative `Recorded Replay` test type metadata), `Testing.InspectEvidence` `BaseRemotableOperation` (magic-link disallowed, explicit entity read authorization, fail-closed `GetScopeResourceIds()`, and FLS projection) registered in both `ServerBootstrap` and `ServerBootstrapLite`, and the standalone L1/L2 `<mj-run-tape-viewer>` Angular widget using semantic `--mj-*` tokens, `mjButton`, and `UserInfoEngine.Instance` preference persistence.
+- 5fdec2c: `Default Decision` now asks Gemini Decision 2 (Google) first, then Jev, then LLM Decision. A new prompt, `Calibrated Decision` (Jev, then LLM Decision), serves the features that act on fitted calibrations: conversation routing, agent discovery, the Memory Manager note gate and duplicate detection. Gemini Decision 2 has no calibrations yet.
+
+  On a host with a Google credential for `GeminiDecision` (for example `AI_VENDOR_API_KEY__GEMINIDECISION`), every other decision use (Run Decision, inline agent decisions, flow Decision steps, rubrics, content tagging, the decision reranker, the wake gate) is now answered by Gemini Decision 2. On text-only work it costs about twice what Jev does. The runner also counts a credential bound to the Google vendor, or a default `API Key` credential, as a Google credential. If that default key belongs to another vendor, each decision tries Google first, fails, and then moves to Jev; set a Google key or deactivate the Gemini Decision 2 binding in that case. Hosts with no such credential still get Jev, then LLM Decision; only the order of the power-matched fallbacks after them changes.
+
+  New loop agent prompt param `calibratedDecisionPromptName` (default `Calibrated Decision`). `decisionPromptName` no longer changes the prompt used by agent discovery or the note gate.
+
+  Applications outside this repo that compare a decision probability to a calibrated threshold must ask `Calibrated Decision`. BizApps Collaboration's space chat routing needs that change before a host takes this release.
+
+### Patch Changes
+
+- c4d4cf1: Implement Contract B Slice B/S-2 for live production AI canary experiments:
+  - Add browser-safe `IAIExperimentInterceptor` contract, `AIExperimentContextManager`, `AIExperimentInterceptorRegistry`, origin-exclusion helpers, and error-code sanitization to `@memberjunction/ai-core-plus` (100% model-agnostic, zero hardcoded models).
+  - Instrument root `AgentRunner.RunAgent()` and `AIPromptRunner.ExecutePrompt()` to invoke the optional interceptor cleanly (preserving normal behavior when absent, excluding nested/child/test executions, and swallowing telemetry failures without blocking production AI runs).
+  - Install `NodeAsyncAIExperimentContextTracker` (`AsyncLocalStorage`) and `ServerAIExperimentInterceptor` in `@memberjunction/server` with authoritative `BypassCache: true` kill-switch checks and `ServerOperationScopeManager.Instance.RunWithAuthority(...)` for all `MJ: Split Test Run Observations` writes.
+  - Register `Testing.CreateCanaryDraft` and `Testing.ControlCanary` as `BaseRemotableOperation` classes in `@memberjunction/server` (`DisallowMagicLinkScope: true`, explicit `Authorize()`, fail-closed `GetScopeResourceIds()`, zero custom GraphQL resolvers).
+
+- 0205a1a: Give the PII scrubber's linear-time tests a one-second limit so a busy CI machine no longer fails them.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [d374cd5]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/credentials@6.3.0-edge.7
+  - @memberjunction/testing-engine-base@6.3.0-edge.7
+  - @memberjunction/rubrics@6.3.0-edge.7
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.7
+  - @memberjunction/rubrics-base@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 2ce2a05: Rebalance integration workers using observed test durations. Report missing SQL Server fixture capabilities before setup and distinguish failed agent runs from model compliance errors. Request JSON for scripted agent fixtures and verify proposed payload writes against the model response.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [0563a5e]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+  - @memberjunction/rubrics-base@6.3.0-edge.6
+  - @memberjunction/rubrics@6.3.0-edge.6
+  - @memberjunction/testing-engine-base@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/interactive-component-types@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.5
+  - @memberjunction/credentials@6.3.0-edge.5
+  - @memberjunction/rubrics-base@6.3.0-edge.5
+  - @memberjunction/rubrics@6.3.0-edge.5
+  - @memberjunction/testing-engine-base@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- b2939c5: Harden Computer Use & DOM Replay for fast, reliable local execution and integration-world-model UI regression suites:
+  - **Configurable MJAPI healthcheck (`@memberjunction/computer-use-engine`)**: Added `ResolveMjapiHealthcheckUrl` resolving `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `apiUrl` variable → `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` outside Docker (and `http://mjapi:...` inside Docker), eliminating spurious `fetch failed` warnings during local runs.
+  - **Auto-register `ComputerUseTestDriver` & expose `--var` in CLI (`@memberjunction/testing-cli`, `@memberjunction/cli`, `@memberjunction/testing-engine`)**: Statically imported `LoadMJComputerUse` in `@memberjunction/testing-cli` so `mj test run` / `mj test suite` / `mj test scripts` register `ComputerUseTestDriver` without requiring `NODE_OPTIONS` shims; exposed repeatable `--var name=value` flags on `mj test run` and `mj test suite`; preserved ad-hoc CLI/suite/test variables in `VariableResolver` when a test type declares no `VariablesSchema`.
+  - **Local credential fallbacks & `baseUrl` parameterization (`@memberjunction/computer-use-engine`, `@memberjunction/computer-use`)**: Added local auth env fallbacks (`HEADLESS_AUTH0_TEST_UID`/`PWD`, then `TEST_UID`/`PWD`) beneath `MJ_TEST_VAR_auth*`, added `ApplyBaseUrlOverride` / `ApplyBaseUrlOverrideToTrace` to rewrite hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, domain allowlists, and loaded replay scripts when `--var baseUrl=...` or `MJ_TEST_VAR_baseUrl` is supplied, and substituted `%var%` tokens inside replay URL preconditions, postconditions, and goal postconditions.
+  - **Accurate `totalCost` propagation (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `TotalCost` on `ComputerUseResult`, flushed pending `AIPromptRun` saves in `MJComputerUseEngine.Run()` / `Replay()` to aggregate actual controller, judge, and heal prompt costs, summed costs across replay→LLM fallback, and propagated `totalCost` onto `DriverExecutionResult` so `mj test run --format json` and `TestRun.CostUSD` report real spend instead of `0`.
+  - **DOM element grounding & recording reliability (`@memberjunction/computer-use`, `@memberjunction/ng-dashboards`)**: Added missing WAI-ARIA interactive roles (`treeitem`, `menuitemcheckbox`, `menuitemradio`, `searchbox`, `spinbutton`, `slider`) to `INTERACTIVITYPROBE`, added live DOM element-at-point capture (`ExtractElementAtPoint` / `ELEMENTATPOINTPROBE`) and point-in-box fallback (`ResolveElementAtPoint` / `ResolveElementForClick`) before rejecting coordinate clicks as unrecordable, and added semantic `role="button"`, `tabindex="0"`, keyboard handlers, and `data-testid` attributes to Data Explorer navigation panel items.
+  - **Local shared session seeding (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `HeadlessBrowserEngine.SaveWorkerStorageStateToFile` and `Configuration.authStateFile` / `--var authStateFile=...` / `MJ_TEST_AUTH_STATE_FILE` auto-persistence after first login, plus documentation for local execution and the Integration-World-Model UI Regression pattern.
+
+- 9240cb4: Add a cross-repo Performance Benchmarking Engine to the MemberJunction Testing Framework: automatic machine capability fingerprinting (`CaptureMachineProfile`, `ComputeMachineProfileKey`) with same-run CPU and optional DB `SELECT 1` calibration, multi-profile `baselines.json` and append-only `history.jsonl` storage (`PerfBaselineStore`) with cross-machine isolation and Layer 1 structural + Layer 2 calibrated latency gating, native `MJ: Test Runs` `ResultDetails` / `RunContextDetails` persistence, and the `mj test benchmark` CLI command.
+- 6cc2e49: Fix rubric subject budget truncation, custom content shapers, JSON evidence quote matching, unregistered oracle silent-pass, suite repeatCountOverride, and persisted payload/cost accounting in TestingFramework & Rubrics (BlueCypress/Skip-Brain#750 Phase 1: G-B, G-C2, G-J, G-F1, G-I).
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [cf964fe]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [d14a61c]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [b473051]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [7322840]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [32469cb]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [a1b86fd]
+- Updated dependencies [b122654]
+- Updated dependencies [26982e7]
+- Updated dependencies [ada1a82]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [89009c8]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [a116cdc]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [f6745b1]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [2e9a707]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [f5cef60]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [070a396]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [9240cb4]
+- Updated dependencies [6cc2e49]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/ai-agents@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/ai-prompts@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/testing-engine-base@6.3.0-edge.4
+  - @memberjunction/rubrics@6.3.0-edge.4
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.4
+  - @memberjunction/credentials@6.3.0-edge.4
+  - @memberjunction/interactive-component-types@6.3.0-edge.4
+  - @memberjunction/rubrics-base@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [8cf37fa]
+- Updated dependencies [4984822]
+- Updated dependencies [a122940]
+- Updated dependencies [f493540]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [87d85c0]
+- Updated dependencies [b399524]
+- Updated dependencies [d1db07c]
+- Updated dependencies [bc966ce]
+- Updated dependencies [2ec5505]
+- Updated dependencies [42f4bda]
+- Updated dependencies [66ef76e]
+- Updated dependencies [758370f]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [ac297da]
+- Updated dependencies [f386d68]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [45773bc]
+- Updated dependencies [1ff8a97]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/aiengine@6.3.0-edge.3
+  - @memberjunction/ai-agents@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/ai-prompts@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/credentials@6.3.0-edge.3
+  - @memberjunction/rubrics@6.3.0-edge.3
+  - @memberjunction/testing-engine-base@6.3.0-edge.3
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.3
+  - @memberjunction/rubrics-base@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- 31f66b3: Docs only: guides, READMEs and two doc comments now describe what the code does (semantic graphs and Canon, search-scope permissions, taxonomy tagging, the Classify and Tags dashboards, the hierarchy tree, AI providers, testing oracles, SQL Server binary saves, and draft workflows). No code logic changes.
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [061fa06]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [e6b15b9]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [1b3ae5f]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [17406fc]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [7df9dfd]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [f3e942f]
+- Updated dependencies [59afb5f]
+- Updated dependencies [9499d4b]
+- Updated dependencies [8369c1c]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [18a02db]
+- Updated dependencies [3d5adab]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [c63e493]
+- Updated dependencies [96bf010]
+- Updated dependencies [b7ee801]
+- Updated dependencies [93dbc99]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+- Updated dependencies [9fa004a]
+  - @memberjunction/ai-agents@6.3.0-edge.2
+  - @memberjunction/ai-core-plus@6.3.0-edge.2
+  - @memberjunction/aiengine@6.3.0-edge.2
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/ai@6.3.0-edge.2
+  - @memberjunction/ai-prompts@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/rubrics@6.3.0-edge.2
+  - @memberjunction/credentials@6.3.0-edge.2
+  - @memberjunction/testing-engine-base@6.3.0-edge.2
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.2
+  - @memberjunction/interactive-component-types@6.3.0-edge.2
+  - @memberjunction/rubrics-base@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Minor Changes
+
+- bc39181: Decision adoption: closed-set calls move onto decision models, each behind one switch.
+  - **`RunDecisionUse` (ai-prompts)** answers a closed-set call in one of three modes: `Prompt` (the existing path), `Shadow` (the existing path answers; the decision runs beside it and its run records the agreement) or `Decision` (the decision answers; the existing path runs when it fails, cannot be asked, or is unsure). A use defaults to `Decision` only when it needs no threshold or ships a calibration; otherwise `Shadow`, whose runs are the data for its calibration fit.
+  - **Conversation routing is on by default.** The routing fits are shifted to a chat's 90%-continue mix, so routing leaves the last agent only when it is at least 70% likely the person moved on. `EnableDecisionRouting` defaults to `true`; `ConversationAgentService.CheckAgentContinuityIntent` is deprecated.
+  - **Rubrics** ask numeric criteria, add a `DecisionThenLLM` evaluator (alias `hybrid`) that sends the LLM only what the decision cannot settle, and calibrate per criterion. `LLM` stays the default.
+  - **Agents:** the Memory Manager's note gate is on by default; memory dedupe, contradiction detection and the realtime turn moderator run in `Shadow`; Sage turns on decision discovery.
+  - **Server:** the restricted-field classifier (`Shadow`) and `ClassifyFeedback` (`Decision`) use decisions; `decisions.restrictedFieldClassifier` and `decisions.tagMatch` configure them. Search scopes get an opt-in `DecisionReRanker`.
+  - **Tags:** a keyword just under the match threshold asks a `tag-match` decision (`Shadow`); `Decision` mode applies the tag at a calibrated 0.8.
+  - **CodeGen:** Smart Field Identification gets an opt-in decision mode (`advancedGeneration.smartFieldDecisionMode`, default `Prompt`).
+
+- 09cdf29: Decision foundation:
+  - **Calibration is model metadata.** Platt fits move from four hard-coded tables (conversation routing, agent discovery, the memory note gate, duplicate detection) to `ModelConfiguration.Decision.Calibrations` on the `Jev` and `LLM Decision` AI models, keyed by use, question and exact resolved model, with identical values. `AIEngineBase` gains `GetDecisionCalibrations`, `FindDecisionCalibration({ Use, Question }, answeredBy)` and `CalibrateDecisionProbability(...)`, wrapped by the same names on `AIEngine`; they replace the table form. Breaking for direct callers: `InterpretRoutingAnswers` and `CalibratedContinuesProbability` take the resolved fit (`RoutingAnsweredBy(result)` names the model to look it up for); `CalibrateDiscoveryAnswers`, `DecisionDiscoveryFromResult` and `JudgeMemoryNotes` read the engine themselves; `ROUTING_CONTINUES_CALIBRATION`, `DECISION_DISCOVERY_CALIBRATION`, `MEMORY_NOTE_DECISION_CALIBRATION` and `DUPLICATE_DECISION_CALIBRATION` are replaced by key constants.
+  - **`AIDecisionRunner` fits requests to the model.** A request over `MaxQuestionsPerCall` is split into several calls and merged instead of failing over; `MaxStateTokens` is now enforced (estimated); every decision call has a default 60 s timeout (`DEFAULT_DECISION_TIMEOUT_MS`).
+  - **Multimodal decisions.** `DecisionParams.Media` / `AIDecisionParams.Media` carry images, audio, video and PDFs; drivers declare `SupportedMediaTypes`, and the runner skips with failover the models that cannot read a request's media. `GeminiDecision` reads all four.
+  - **`LLMDecision` reports the chat model that answered** after a failover inside its chat prompt, so the right calibration is applied.
+  - **Shadow decisions.** `StartShadowDecision` runs a decision beside an existing path without changing its outcome and records the agreement on the decision's run (`RunName = 'Shadow: <use>'`, comparison JSON in `Comments`).
+  - **Fitting is one rig run.** `FitDecisionCalibrations` (testing-engine) fits Platt calibrations for any use, question and model from labelled points or labelled decision prompt runs, out of fold, with an optional prior shift to production's mix, and the `fit-decision-calibration` rig prints ready-to-paste `Calibrations` entries and a report.
+  - **Typed decisions in the browser and in interactive components.** `RunDecision` takes up to 1,000 questions (was 32; the character caps still bound a request), and interactive components get `utilities.ai.Decide` (optional on `SimpleAITools`), allowed by the component linter and documented in the component spec guide.
+
+### Patch Changes
+
+- Updated dependencies [13a71da]
+- Updated dependencies [d4350c0]
+- Updated dependencies [1be3915]
+- Updated dependencies [ae69eec]
+- Updated dependencies [2b07be4]
+- Updated dependencies [019fd49]
+- Updated dependencies [8e41e43]
+- Updated dependencies [1618217]
+- Updated dependencies [a1d83dc]
+- Updated dependencies [367a259]
+- Updated dependencies [49731ee]
+- Updated dependencies [b5c4a3c]
+- Updated dependencies [2f64a46]
+- Updated dependencies [e5a392f]
+- Updated dependencies [5c0fba9]
+- Updated dependencies [2d938cf]
+- Updated dependencies [a1c367b]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [0f4d357]
+- Updated dependencies [1351528]
+- Updated dependencies [236ecf3]
+- Updated dependencies [3abebb3]
+- Updated dependencies [b076358]
+- Updated dependencies [4ba5642]
+- Updated dependencies [44b885a]
+- Updated dependencies [e768fd4]
+- Updated dependencies [e912249]
+- Updated dependencies [acd082e]
+- Updated dependencies [e73f729]
+- Updated dependencies [7b84db6]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [c5a5197]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [0fdcb51]
+- Updated dependencies [880a114]
+- Updated dependencies [fa811cc]
+- Updated dependencies [c75494d]
+- Updated dependencies [bc39181]
+- Updated dependencies [09cdf29]
+- Updated dependencies [c67470e]
+- Updated dependencies [1f24d8a]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [35bffba]
+- Updated dependencies [86326f2]
+- Updated dependencies [a9e640a]
+- Updated dependencies [46173bd]
+- Updated dependencies [31c2439]
+- Updated dependencies [9d82caa]
+- Updated dependencies [4262206]
+- Updated dependencies [0fcfce3]
+- Updated dependencies [f53f828]
+- Updated dependencies [346a8d6]
+- Updated dependencies [2b4969f]
+- Updated dependencies [dc30912]
+- Updated dependencies [116cb9a]
+- Updated dependencies [1864853]
+- Updated dependencies [d1bf1c9]
+- Updated dependencies [442014c]
+- Updated dependencies [0af123e]
+- Updated dependencies [cdcbfd1]
+- Updated dependencies [05100bd]
+- Updated dependencies [fff3a52]
+- Updated dependencies [f5ccd44]
+- Updated dependencies [38ca94f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [7ad8b8a]
+- Updated dependencies [9066253]
+- Updated dependencies [e781aec]
+- Updated dependencies [1197598]
+- Updated dependencies [ce32cbf]
+- Updated dependencies [64cc6f4]
+- Updated dependencies [7747b73]
+- Updated dependencies [3e9d745]
+- Updated dependencies [687393c]
+  - @memberjunction/ai-core-plus@6.3.0-edge.1
+  - @memberjunction/ai-agents@6.3.0-edge.1
+  - @memberjunction/core@6.3.0-edge.1
+  - @memberjunction/core-entities@6.3.0-edge.1
+  - @memberjunction/ai-prompts@6.3.0-edge.1
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/ai@6.3.0-edge.1
+  - @memberjunction/credentials@6.3.0-edge.1
+  - @memberjunction/rubrics@6.3.0-edge.1
+  - @memberjunction/aiengine@6.3.0-edge.1
+  - @memberjunction/interactive-component-types@6.3.0-edge.1
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.1
+  - @memberjunction/rubrics-base@6.3.0-edge.1
+  - @memberjunction/testing-engine-base@6.3.0-edge.1
+
+## 6.3.0-edge.0
+
+### Patch Changes
+
+- d073171: Computer Use and Agent Eval tests accept weighted judge criteria (`{ criterion, weight }`) in `judgeValidationCriteria`. The Computer Use driver reads them with the judge oracles' rules (`ReadJudgeCriteriaList`, now exported with `JudgeCriterionInput`) and passes their texts to the in-run judge; the oracles apply the weights.
+- d87bb40: Declare the repo-root data (metadata/, migrations/, metadata-optional/ and other repo-root files) that these packages' tests read as a turbo `test` input, so a change to that data re-runs them instead of replaying a cached pass. Adds a package `turbo.json` to each; no runtime change.
+- Updated dependencies [2cc0cb9]
+- Updated dependencies [62eca59]
+- Updated dependencies [4d2c52d]
+- Updated dependencies [7ed32af]
+- Updated dependencies [567d7b9]
+- Updated dependencies [c07f654]
+- Updated dependencies [9ec4dce]
+- Updated dependencies [0d484c2]
+- Updated dependencies [03bb8b6]
+- Updated dependencies [a01e840]
+- Updated dependencies [6555a44]
+- Updated dependencies [3c4de2b]
+- Updated dependencies [0ebebfe]
+- Updated dependencies [16ac431]
+- Updated dependencies [9eb002d]
+- Updated dependencies [1dd1af1]
+- Updated dependencies [87ac205]
+- Updated dependencies [18bb8fa]
+- Updated dependencies [6049806]
+- Updated dependencies [3f95ef5]
+- Updated dependencies [63636e0]
+- Updated dependencies [abb285b]
+- Updated dependencies [4884a47]
+- Updated dependencies [5c3d369]
+- Updated dependencies
+- Updated dependencies [b2789ee]
+- Updated dependencies [31cc053]
+- Updated dependencies [2641e47]
+- Updated dependencies [0693b9b]
+- Updated dependencies [b332459]
+- Updated dependencies [100b9c2]
+- Updated dependencies [6bd8271]
+- Updated dependencies [6fd9fb7]
+- Updated dependencies [70b5e38]
+- Updated dependencies [755b210]
+- Updated dependencies [7eff627]
+- Updated dependencies [b5df80e]
+- Updated dependencies [28cec7d]
+- Updated dependencies [b9fda3f]
+- Updated dependencies [9c4f458]
+- Updated dependencies [b68d388]
+- Updated dependencies [5c4fa7c]
+- Updated dependencies [8c3c8a4]
+- Updated dependencies [fbbc06a]
+- Updated dependencies [7ace3ee]
+- Updated dependencies [2b349b9]
+- Updated dependencies [07b7840]
+- Updated dependencies [d87bb40]
+- Updated dependencies [c889b72]
+  - @memberjunction/ai-agents@6.3.0-edge.0
+  - @memberjunction/core@6.3.0-edge.0
+  - @memberjunction/core-entities@6.3.0-edge.0
+  - @memberjunction/global@6.3.0-edge.0
+  - @memberjunction/aiengine@6.3.0-edge.0
+  - @memberjunction/credentials@6.3.0-edge.0
+  - @memberjunction/ai-core-plus@6.3.0-edge.0
+  - @memberjunction/ai@6.3.0-edge.0
+  - @memberjunction/rubrics@6.3.0-edge.0
+  - @memberjunction/ai-prompts@6.3.0-edge.0
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.0
+  - @memberjunction/interactive-component-types@6.3.0-edge.0
+  - @memberjunction/rubrics-base@6.3.0-edge.0
+  - @memberjunction/testing-engine-base@6.3.0-edge.0
+
+## 6.2.0
+
+### Minor Changes
+
+- 28fdf22: Add a `Decision Eval` test type that measures typed decisions against labels inside MJ's test harness, with a suite generator and a scorecard for agreement, repeatability and calibration. The conversation-routing decision's builders (and `IsAgentAllowed`) move from `@memberjunction/ng-conversations` to `@memberjunction/ai-core-plus`, so the chat and the harness build the decision with the same code; import them from there.
+- d122a41: DOM-grounded selection and replay scripts for Computer Use tests.
+
+  A Computer Use test currently pays full vision-model price on every run, re-deriving
+  the same sequence of clicks against a build that changed nothing it touches. This makes
+  the first passing run _compile_ a replay script that later runs _execute_ through the
+  same browser adapter — no screenshots, no model calls — with the model returning only
+  when replay stops working, which is exactly when a fresh derivation is worth paying for.
+
+  **DOM selection.** Element grounding hands the model an indexed list of the page's
+  interactive elements (role, accessible name, selector) so it acts by index instead of by
+  coordinate; a recorded target is then the element the model actually chose rather than
+  where its bounding box happened to be. `resolveActionLocator` narrows an ambiguous
+  selector to a single locator before acting — preferring visible matches, then the
+  smallest by area, which for a `:has-text()` ancestor chain is the element the model
+  meant. A multi-match is a guaranteed strict-mode throw today (and worse than a lost
+  click: the page does not change, so the loop detector ends the run as `LoopDetected`), so
+  disambiguating cannot regress any action that currently works.
+
+  **Replay.** Each step carries a multi-signal locator (selector primary; role + name as
+  the heal fallback), a fail-fast precondition, and a postcondition that confirms the step
+  advanced the page the way the recording did. Scripts are keyed by build hash, app
+  version, and goal hash: an exact build match replays with no healing expected, any
+  mismatch replays with healing, and a changed goal falls back to the model. Variable
+  _values_ are never stored — recording tokenizes them to `%name%` and replay substitutes
+  fresh values — so a script holds no credentials and stays valid when the values change.
+  A replayed run is scored by deterministic goal postconditions distilled from the passing
+  run, not by a model verdict, which is what keeps the tier free.
+
+  **Storage.** Scripts live in the test row, at `Configuration.ReplayScript` on
+  `MJ: Tests`. That column already exists, so there is **no migration** — this registers
+  JSONType metadata on it (`ITestConfiguration`, alongside the ~20 JSONType columns already
+  registered this way) and CodeGen emits a typed `ConfigurationObject` accessor. Reads are
+  free because the TestingEngine already caches the entity. `ITestConfiguration` declares
+  only framework-level properties over an index signature, so each driver's own
+  configuration passes through untouched and a future framework option is an interface edit
+  rather than a migration. The script shape necessarily exists twice — once as
+  `ComputerUseTrace`, once as the JSONType, because CodeGen emits the definition into
+  `core-entities`, which sits below the engine package. `__tests__/script-store.test-d.ts`
+  holds the two field-for-field with vitest `expectTypeOf`, checked by tsc through
+  `typecheck` in `vitest.config.ts` — the same idiom as the related-record-collection type
+  tests in `core-entities`. The assertions were confirmed to fail on injected drift rather
+  than assumed to work, since that precedent's own typecheck program was once empty and
+  every assertion passing for free.
+
+  **Fallback and review.** A diverged replay falls back to the model within the same
+  attempt. The re-derived script does not take effect on its own: it lands in
+  `PendingReplayScript` and replay keeps using the promoted `ReplayScript` until someone
+  runs `mj test scripts`, sees what changed, and promotes it — so a UI change can never
+  rewrite the suite unnoticed. The listing separates routine selector churn from a moved
+  target, verb, or URL. A test's first script skips the gate, having no baseline to be
+  diffed against. Until a pending script is promoted, the affected tests fall back on
+  every run: they stay green and pay full model price, which is the cost of not letting
+  the suite rewrite itself. The fallback restarts clean rather than inheriting
+  the failed replay's memo, and a replay is never re-recorded (that would launder healed
+  selectors into storage without re-deriving them). A test can refuse the pathway with
+  `Configuration.AllowLLMFallback: false`, which makes a divergence the result instead —
+  the right setting wherever a silent re-derivation would paper over the regression the
+  test exists to catch. Defaults to `true`.
+
+  Also adds `tier` and `ReplayTelemetry` (healed/diverged counts) to the testing-framework
+  result types, so drift is visible per attempt and survives a green fallback. Design doc:
+  `plans/regression-testing/dom-selection-and-replay-design.md`.
+
+  **MetadataSync — JSON sub-property externalization.** `pull.externalizeFields` accepted
+  entity fields only, so it could move a whole column into a side file but not a single
+  property inside a JSON column. An entry may now be a dotted path (`Configuration.ReplayScript`),
+  which externalizes that leaf and leaves an `@file:` reference in its place; push already
+  resolves nested references, so there is no push-side change. A property the record does not
+  carry is skipped entirely, and a whole-field config wins over its dotted paths. Pull's
+  existing-file discovery moved to `lib/existing-record-files.ts`.
+
+  **MJExplorer — a readiness beacon for automation.** The shell publishes `data-mj-ready="true"`
+  on `<html>` when the active route's resource has finished loading, so a browser-driven suite
+  can poll a fact instead of comparing screenshot hashes. The attribute is inert — nothing in
+  the product reads it and no styling keys off it — and it is published from the `loading`
+  accessor so all ~22 assignment sites stay correct.
+
+  **Prompt model change.** The Computer Use controller and judge prompts in core `metadata/prompts`
+  move from `Gemini 3.1 Flash-Lite` to `Gemini 3.6 Flash` and gain `Temperature`/`Seed` for
+  determinism. This applies to every instance that syncs `metadata/`, not only the regression suite.
+
+- b545842: Rubric evaluators are pluggable. `RubricEngine` creates the evaluator a call names through the class factory (`BaseRubricEvaluator`), so a host can register its own and run it from `EvaluateRecord`, an agent-rubric link's `EvaluatorConfig`, a calibration test, the Evaluate Record Against Rubric action, or `mj rubric evaluate`. Adds a `Decision` evaluator that scores every level-scale criterion as a typed Score question on a Decision-type model (Default Decision: Jev, then LLM Decision) in one call. The LLM evaluator now honors `PromptID`/`PromptName`, `ModelID`, `Mode`, and `Samples`. Self-check, production sampling, and the rubric test oracle honor the link's whole evaluator selection. Evaluations record the evaluator's own type and name, and `AIPromptRunID`/`AIAgentRunID` now point at the run that produced the evaluation instead of the subject. The minor bump is for the updated Evaluate Record Against Rubric action metadata.
+
+  The LLM evaluator's prompts are now metadata. It builds template data and composes three stored prompts into one call: **Rubric Evaluator** (the parent, which owns the JSON reply contract), a **judge** rendered into its `judgePrompt` slot through the prompt runner's child-prompt composition, and **Rubric Criterion**, which renders each criterion (the Decision evaluator asks the same text). The subject is a separate, nonce-delimited user message. `PromptID`/`PromptName` now name the judge; `SystemPromptID`/`Name`, `CriterionPromptID`/`Name`, and `ModelSelection` are new settings. The packaged template copy and `RenderRubricEvaluatorPrompt`, `BuildRubricEvaluatorMessages`, and `FillRubricEvaluatorTemplate` are removed; `BuildCriteriaPromptData`, `PromptData`, `RenderCriteriaText`, and `BuildSubjectMessage` replace them, and `RubricPromptService` gains `RenderCriteria` and `Preview`. Sixteen judge prompts ship, a default and one per core agent (Research Agent and its sub-agents, Sage, Query Builder, Query Strategist, ActionSmith, SkillSmith, Codesmith, Database Designer, Duplicate Resolution, Infographic), every core agent's rubric link names its own, and Sage gains an **Assistant reply** rubric and a Core agent rubrics test. The `llm-judge` oracle runs through the same prompts and accepts a `judgePrompt` config. Agent evaluation tests now propagate the agent link's evaluator configuration to implicit rubric oracles, conversational agent responses fall back to `Message` when `FinalPayload` is empty, and `TraceValidatorOracle` orders step records by `StepNumber` instead of `Sequence`.
+
+- 31057d8: Fix the Rubric Evaluator template's required parameter name: the v6.2 release seed shipped it as `criteria`, but the template iterates `Criteria` and the rubric/LLM-judge oracles pass `Criteria`, so every LLM-judge evaluation failed with "Parameter criteria is required". Metadata now declares the parameter as `Criteria`, so the next release seed corrects existing installs.
+- 4d647e6: Add Rubrics, a core way to score any record against a published set of weighted criteria.
+
+  What ships:
+  - Schema for rubrics, versions, criteria, scales, anchors, bands, evaluations, and score rows, plus layered consensus views. Published versions are frozen. Raw writes to a frozen row throw 51101–51110. A draft version delete is an `INSTEAD OF DELETE` trigger. `MJ: Test Rubrics` is deprecated in metadata.
+  - `RubricScoring` and `RubricVersionDiff` in `@memberjunction/rubrics-base`. The outcome ladder is Incomplete, NotApplicableFailure, GateFailed, Passed or BelowThreshold, then Scored. The publish base is the highest Published or Retired version.
+  - `@memberjunction/rubrics`: LLM, agent, deterministic, and human evaluators. Actions are Evaluate Record Against Rubric, Get Rubric, Get Rubric Subject, Get Rubric Consensus, Create Rubric Draft, and Submit Human Rubric. Create Rubric Draft and the architect import do not publish. The evaluation agent does not call Get Rubric Consensus.
+  - Presentational widgets in `@memberjunction/ng-rubrics`, Explorer forms, and a Rubrics application. The agent form has a Rubrics tab.
+  - Six guide-example rubrics stay Draft. Seven agent rubrics publish at 1.0.0 and bind to their agents. Marketing Agent is not bound. Shipped self-check links and the sampling job stay Disabled. A test that already has an `llm-judge` oracle keeps it.
+  - Testing: rubric resolution, a `rubric` oracle, judge calibration, per-criterion spread on `--flaky-check`, `mj rubric`, and `mj test promote-criteria`. `Test.RubricID` and `TestSuite.RubricID` select a rubric. `TestSuiteRun.Score` is stored.
+  - The deterministic integration bundle is IT98 at sequence 49.
+
+  `GeneratePluralName` keeps the head of a name verbatim and pluralizes only the tail, preserving that tail's case. A linear scan finds the tail, so `user_profile` and `userProfile` no longer produce the same view name, a leading character such as Ä stays on the head, and `Contact Person` pluralizes to `Contact People`. The base view for a criterion is `vwRubricCriteria`.
+
+### Patch Changes
+
+- 72d8a40: Add the `decision-judge` oracle, which scores a test's criteria as Likelihood questions to a typed decision model in one call, and reports each criterion's probability, a weighted score and a configurable pass threshold. It reads the same criteria and trace as the `llm-judge` oracle, so the two can run side by side. Like the `llm-judge`, it reports its call's cost as `llmCost` in the result details; neither judge's cost is added to the test run's `CostUSD`.
+
+  Both judges now read criteria through one parser. The `llm-judge` accepts weighted criteria (`{ "criterion": "...", "weight": 2 }`) and sends their text, and it fails with a clear message, without calling the model, when a criterion is malformed.
+
+  Both judges now bound each model call with the oracle config's `timeoutMS`, two minutes by default, so a hung judge call fails the oracle instead of hanging the test. Before this the `llm-judge` call had no timeout.
+
+- f3c6161: Conversation routing acts on calibrated probabilities (plan Task 2.4). `ApplyPlattCalibration` and `PlattCalibration` in `@memberjunction/ai` map a decision model's raw probability to a calibrated one. Routing calibrates the thread Likelihood only for the exact model each fit was made on (`ROUTING_CONTINUES_CALIBRATION`: Jev at `typesafe/jev-1.13-20260917`, and LLM Decision when GPT-OSS-120B answered, fitted by the Phase 2 Decision Eval), and treats any other model's answer as unsure. `FindDecisionCalibration` in `@memberjunction/ai-core-plus` looks a calibration up by the decision model and the model behind it, for any consumer that calibrates. The `RunDecision` mutation and `GraphQLAIClient.RunDecision` return that model as `resolvedModel` / `ResolvedModel`. Routing waits 350 ms instead of 250 ms, which covers about 95% of Jev's answers in-process. The Decision Eval records production's routing verdict with the model that answered and the policy it was reached under, and its scorecard scores that verdict end to end, per run.
+- 50ba290: Sage's agent-discovery decision now judges its answers calibrated per decision model, at a threshold set from the agent-discovery Decision Eval: `DECISION_DISCOVERY_MIN_CONFIDENCE` is 0.85, and `DECISION_DISCOVERY_CALIBRATION` holds the fitted Platt parameters for Jev and LLM Decision. Each calibration applies only to the exact model it was fitted on, through `FindDecisionCalibration` (`@memberjunction/ai-core-plus`): Jev at its pinned `typesafe/jev-1.13-20260917`, and LLM Decision only when its GPT-OSS-120B chat model answered. An answer from a model with no calibration is treated as unsure, and discovery warns once per such model. The Decision Eval records whether production would inject through the same calibrated path.
+- ffb3c0f: The Decision Eval harness can now measure Sage's agent-discovery decision (`agent-discovery`), beside a `semantic-search` baseline of what `Find Candidate Agents` ranked first, with a labelled-corpus generator and discovery metrics in the scorecard. `@memberjunction/ai-agents` now exports the discovery helpers, including `BuildDecisionDiscoveryOptionSet`, which `BaseAgent` and the harness both use to build the options. The discovery eval times the whole discovery, options and semantic search included, as production's 1,500 ms timeout does, and counts an answer that arrives later as not injected.
+- e533f99: Agent Eval judges now see the agent's final message and output artifacts, not just its final payload. When a run has both a payload and a message, or produced artifacts, the llm-judge, decision-judge and rubric oracles receive a labeled, size-bounded evidence block (message, payload, each artifact). An artifact that is a `location: "registry"` component manifest is replaced by the full spec (code, data requirements, dependencies) fetched from its component registry. Runs whose payload alone is the answer are judged exactly as before; `actualOutput` is unchanged for structural oracles. Configure with `Configuration.judgeEvidence` (`enabled`, `includeArtifacts`, `resolveRegistryComponents`, `maxCharsPerItem`, `maxTotalChars`).
+- fe39606: Memory-leak audit round 17 fixes.
+  - **Core entity forms:** twelve custom form components (Lists, Tests, Entities, Templates, AI Agent Runs, Search Scopes, AI Agents, AI Prompt Runs, Queries) overrode `ngOnDestroy` without calling `super.ngOnDestroy()`, so every opened form stayed subscribed to the root-singleton form-state stream. They now call `super`.
+  - **Testing engine:** the per-suite rubric version pins and labels grew on every run on a process-lifetime driver. They are now bounded LRU caches with a TTL.
+  - **CodeGen:** `RunCommand` now clears its timeout timer when the command finishes first, so it no longer kills a recycled PID later or holds the event loop open.
+  - **Code execution:** a sandbox worker that fails to start is now killed instead of orphaned, and `Shutdown()` decides whether a worker has exited from `exitCode`/`signalCode` rather than `killed`.
+
+- 6779eed: Extend conversation context assembly and Jev decision routing for multi-party, multi-agent conversations (`MentionOnly` / `MentionPeople`). `ConversationEngine.AssembleContextWindow` and `GetAgentContextWindow` now include author/agent/reply fields (`UserID`, `User`, `AgentID`, `Agent`, `ParentID`) and support `speakerAttribution` (`'off' | 'auto' | 'always'`) plus `speakerLabels` so agents can distinguish human and AI speakers without altering single-user/single-agent transcripts. `BuildRoutingQuestions` and `InterpretRoutingAnswers` support `AllowNoAgentOption` (`ROUTING_NO_AGENT = 'no_agent'`) and host-allowed restricted agents (`AllowedAgentIDs`), while `ResolveAgentTurn`, `ShouldRunRoutingDecision`, and `MessageInputComponent` short-circuit human `@Person` mentions and `ParentID` thread replies (`Route: 'ThreadReply'`) and route subsequent untagged turns in active `MentionOnly` chats via Jev decision routing (`Route: 'DecisionRouted'`) while keeping cold conversations silent until an agent is `@`-mentioned.
+- 29b6ec3: fix: native tool calling — object action params, a one-turn `complete_task` finish, an implicit-mode Loop prompt, and Gemini thought signatures across failover
+
+  Found running Skip's Query Writer on Gemini 3 Flash with native implicit control flow. `Simple Object` action params are declared as `object` and a JSON-string argument is decoded before the Action runs (`Other` stays `string`). A new `complete_task` control tool applies the final payload change and completes in one turn; its `payloadChangeRequest` is a JSON string because the forced final turn is schema-constrained and an open object decodes as `{}`, and the final permitted turn now forces `complete_task` instead of `'none'` (downgraded to `'none'` for hybrid models). The Loop system prompt's implicit mode no longer tells the model to answer in a JSON envelope, and unreadable JSON text is a Retry rather than a final answer that drops its payload. The Gemini driver records where a thought signature was minted and replays it only there, so a failover between Google AI Studio and Vertex AI no longer fails with a 400 "Corrupted thought signature." A model that rejects a forced tool choice gets `'auto'` instead: Claude Opus 5.5 and Sonnet 5.5 through a new catalog flag, `LLM.SupportsForcedToolChoice: false`, and any Claude request using budget thinking in the Anthropic driver. Envelope and hybrid prompts render byte-identically.
+
+- 365e3a1: Add `--transport=server|client|all` and `--shard=<index>/<total>` options to `mj test suite` and `TestEngine.RunSuite`, enabling deterministic Longest Processing Time (LPT) sharding and parallel multi-DB execution in the SQL Server deterministic integration CI workflow.
+- 80905a1: Rename public class members and exported functions to PascalCase, per MJ's naming convention,
+  **without breaking a single consumer**.
+
+  Every renamed symbol keeps its old name beside the new one as a `@deprecated` stub that forwards to
+  it — a delegating method or function, a getter/setter pair for a property, and for Angular a
+  readable accessor pair for an `@Input` and a second `@Output` sharing the same `EventEmitter`, so a
+  template still binding the old name keeps receiving events. Old names still compile, still resolve,
+  and still behave identically; the deprecation tag rides through to the published `.d.ts`, so editors
+  point callers at the replacement. Where a package re-exports through an explicit `export { … }`
+  list, the new name is added alongside the old, so the correct name is actually on the public surface
+  rather than merely declared.
+
+  The rename is deliberately refused wherever a mechanical stub would not be equivalent, because
+  several of those shapes change a type contract while still compiling in the package that declares
+  them:
+  - an **optional** property or parameter property — TypeScript has no optional accessor, so a stub
+    would promote `foo?` to a required member and break every object literal that omits it;
+  - a class that is a **data shape** (no methods, or `@ObjectType`/`@InputType`) — object literals are
+    assigned to it, and an accessor stub changes what they must supply;
+  - a property whose **subclass redeclares it**, since TypeScript forbids a property overriding an
+    accessor (TS2610);
+  - a name whose PascalCase form is **already bound** in that file or class;
+  - decorated members, `get`/`set` pairs behind a decorator, generators, destructured parameters,
+    overload sets and abstract members.
+
+  **One wire-visible consequence, for version skew only.** `BaseInfo.toJSON` walks `_`-prefixed
+  backing fields and emits them through their public getter, preferring the PascalCase one. Renaming
+  the 23 field aliases in `MJCore/src/generic` therefore changes what `AllMetadata` carries:
+  `EntityInfo.spCreate` and friends now serialize as `SpCreate`. A same-version client is unaffected —
+  `copyInitData` accepts a value through a settable accessor, so either spelling lands on the right
+  field. An OLDER client against a newer server has no such path in its `copyInitData` and drops those
+  fields silently. Same-version deployments, which is the supported configuration, see no change.
+
+  Each package was verified against its own pre-change baseline rather than against zero, because
+  several packages in this repo do not typecheck cleanly to begin with. Angular packages were verified
+  with `ngc`, not `tsc`: a plain typecheck does not compile templates, and an earlier write-only
+  `@Input` alias passed `tsc` while breaking six template reads.
+
+- b8a9e5e: Remove nested `UUIDsEqual` scans where both lists grow with the data or the code runs on every render. Fix one cross-database lookup bug.
+  - **Rubric publish validation could miss advisory parents.** `ValidateRubricTree` looked a raw `parentId` up in a map with normalized keys. On SQL Server (upper-case IDs) the advisory-ancestor walk silently stopped, so a non-advisory criterion under an advisory group was not reported. The map is now a `UUIDMap`.
+  - **Per-render getters no longer rescan the entity list.** The Entity form's `FormChromeCandidates`, the Data Explorer's `RecentEntities` / `FavoriteEntities` and the storage admin's `FilteredAccountRows` now read cached or once-built indexes.
+  - **Entity lookups by ID** in the ERD, the get-entity-details and list-entities actions, recent-access and the form builder now use the provider's indexed `EntityByID`. The application dialog uses a once-built index.
+  - **Other once-built indexes:** tag lookups, permission grantee names, orphaned-conversation owners and flow-editor node moves.
+  - `createFakeProvider` (`ng-test-utils`) now implements `EntityByID`, like a real provider.
+  - **New helper:** `GroupByUUID(items, getId?)` in `@memberjunction/global` groups items by a UUID in one pass, each group in input order.
+  - **Server sites that matched two growing lists:** the user cache (users × user roles), resource-permission deduplication, user/role sync, default-app user applications, scheduled-job statistics, MCP action discovery, REST connector schema introspection and rubric calibration.
+  - **Offline tools:** CodeGen relationship sync and CHECK-constraint value lists, CodeGen's related-entity form lookups, and `mj artifacts reclassify`.
+  - **Angular screens that scale with the data:** the AI Agent form's linked prompts and actions, the prompt priority matrix, the Testing explorer, the conversations message cache, the Query Browser tree, the Actions overview and categories, the dashboard browser, list-form bulk remove and credentials bulk actions.
+
+  Behaviour is unchanged otherwise, and each site has a test that also passes against the old code.
+
+- Updated dependencies [0d81c53]
+- Updated dependencies [abf8778]
+- Updated dependencies [ddcd666]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [622f166]
+- Updated dependencies [68bb7e4]
+- Updated dependencies [ca853fc]
+- Updated dependencies [f555162]
+- Updated dependencies [54f6563]
+- Updated dependencies [043f418]
+- Updated dependencies [1419ba7]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [96d6ec2]
+- Updated dependencies [fd780a9]
+- Updated dependencies [a709bb6]
+- Updated dependencies [39b35f1]
+- Updated dependencies [d17de94]
+- Updated dependencies [7ada797]
+- Updated dependencies [e97d95c]
+- Updated dependencies [ff3097d]
+- Updated dependencies [79279f2]
+- Updated dependencies [3fbda62]
+- Updated dependencies [eaa9455]
+- Updated dependencies [ff00d60]
+- Updated dependencies [38c4a81]
+- Updated dependencies [e51296c]
+- Updated dependencies [a50948e]
+- Updated dependencies [2552b1e]
+- Updated dependencies [25bb295]
+- Updated dependencies [432cb73]
+- Updated dependencies [3080e83]
+- Updated dependencies [4c6a28b]
+- Updated dependencies [c93c0f8]
+- Updated dependencies [6c36fb6]
+- Updated dependencies [293c316]
+- Updated dependencies [b518dfa]
+- Updated dependencies [0eeb89d]
+- Updated dependencies [ecf36eb]
+- Updated dependencies [52b9fd5]
+- Updated dependencies [cc36de5]
+- Updated dependencies [9cb815b]
+- Updated dependencies [709de1a]
+- Updated dependencies [c159e2f]
+- Updated dependencies [29129bd]
+- Updated dependencies [37891d3]
+- Updated dependencies [6ad6434]
+- Updated dependencies [155aa45]
+- Updated dependencies [6cd23e1]
+- Updated dependencies [51634e7]
+- Updated dependencies [1d6e3e8]
+- Updated dependencies [de2dc2f]
+- Updated dependencies [15a4333]
+- Updated dependencies [d2db108]
+- Updated dependencies [dfe40a4]
+- Updated dependencies [1da00cb]
+- Updated dependencies [d43d86e]
+- Updated dependencies [b699a37]
+- Updated dependencies [bd0ee83]
+- Updated dependencies [fd2a410]
+- Updated dependencies [0dbd455]
+- Updated dependencies [a3539d2]
+- Updated dependencies [db39145]
+- Updated dependencies [41274aa]
+- Updated dependencies [a4b23b7]
+- Updated dependencies [91cba84]
+- Updated dependencies [b14c72f]
+- Updated dependencies [cc41d33]
+- Updated dependencies [281724a]
+- Updated dependencies [29b16ee]
+- Updated dependencies [a6a4656]
+- Updated dependencies [c671f85]
+- Updated dependencies [49f26d9]
+- Updated dependencies [660ef45]
+- Updated dependencies [961d529]
+- Updated dependencies [5e4205c]
+- Updated dependencies [10c2311]
+- Updated dependencies [8fd1c46]
+- Updated dependencies [5da3ad2]
+- Updated dependencies [8f370b3]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [7be1684]
+- Updated dependencies [db50c6b]
+- Updated dependencies [afc1e0e]
+- Updated dependencies [21f9e15]
+- Updated dependencies [1090caa]
+- Updated dependencies [c8c48e1]
+- Updated dependencies [f2248d5]
+- Updated dependencies [81aea34]
+- Updated dependencies [7384dd6]
+- Updated dependencies [6849b00]
+- Updated dependencies [67f6c85]
+- Updated dependencies [ac9b00b]
+- Updated dependencies [eb3a8d3]
+- Updated dependencies [5465489]
+- Updated dependencies [3bace5a]
+- Updated dependencies [88e6902]
+- Updated dependencies [b1a656b]
+- Updated dependencies [953086f]
+- Updated dependencies [e8e6cd6]
+- Updated dependencies [142d524]
+- Updated dependencies [bb3028a]
+- Updated dependencies [6dc3aa9]
+- Updated dependencies [c87f87a]
+- Updated dependencies [f4cd5fb]
+- Updated dependencies [e1fd4c1]
+- Updated dependencies [28fdf22]
+- Updated dependencies [4248fb3]
+- Updated dependencies [e1dd673]
+- Updated dependencies [672b4c6]
+- Updated dependencies [f3c6161]
+- Updated dependencies [0e5ad68]
+- Updated dependencies [01fafc6]
+- Updated dependencies [9b8a84e]
+- Updated dependencies [35ffb95]
+- Updated dependencies [5148534]
+- Updated dependencies [d29b5c2]
+- Updated dependencies [c261eb8]
+- Updated dependencies [59e32e0]
+- Updated dependencies [50ba290]
+- Updated dependencies [ffb3c0f]
+- Updated dependencies [d122a41]
+- Updated dependencies [0a7c255]
+- Updated dependencies [0adaf76]
+- Updated dependencies [0ff7523]
+- Updated dependencies [ce1a5c3]
+- Updated dependencies [64b6fa5]
+- Updated dependencies [d86bcbc]
+- Updated dependencies [307da67]
+- Updated dependencies [42df19d]
+- Updated dependencies [4283a82]
+- Updated dependencies [af6f892]
+- Updated dependencies [aaf74ca]
+- Updated dependencies [a65dfb8]
+- Updated dependencies [7110019]
+- Updated dependencies [d6b39c4]
+- Updated dependencies [5f0baf7]
+- Updated dependencies [f65fec7]
+- Updated dependencies [ef43cf3]
+- Updated dependencies [6e6e3f1]
+- Updated dependencies [b03a928]
+- Updated dependencies [9b5b489]
+- Updated dependencies [cb205de]
+- Updated dependencies [b44c7cf]
+- Updated dependencies [0d61b53]
+- Updated dependencies [0ab85d7]
+- Updated dependencies [9d1eb6a]
+- Updated dependencies [0c634ba]
+- Updated dependencies [a6f8c1c]
+- Updated dependencies [432fe69]
+- Updated dependencies [56d7614]
+- Updated dependencies [223669e]
+- Updated dependencies [683f652]
+- Updated dependencies [26c0178]
+- Updated dependencies [e3db74f]
+- Updated dependencies [594f2e0]
+- Updated dependencies [914e6ff]
+- Updated dependencies [4889fb2]
+- Updated dependencies [a8be410]
+- Updated dependencies [b87e4ac]
+- Updated dependencies [b2441c3]
+- Updated dependencies [69e19c5]
+- Updated dependencies [d665a6e]
+- Updated dependencies [7316ac3]
+- Updated dependencies [8ef5e86]
+- Updated dependencies [596855c]
+- Updated dependencies [fdf6669]
+- Updated dependencies [4c682c1]
+- Updated dependencies [f325baa]
+- Updated dependencies [2274f42]
+- Updated dependencies [9ce7cf4]
+- Updated dependencies [0fb3649]
+- Updated dependencies [131f3c4]
+- Updated dependencies [896334a]
+- Updated dependencies [861cbf0]
+- Updated dependencies [902d086]
+- Updated dependencies [62c91ea]
+- Updated dependencies [705ab4e]
+- Updated dependencies [a7da50b]
+- Updated dependencies [0f04590]
+- Updated dependencies [5fed75a]
+- Updated dependencies [e51ce8a]
+- Updated dependencies [4c0eaec]
+- Updated dependencies [1cb1d52]
+- Updated dependencies [96daca8]
+- Updated dependencies [aa912ca]
+- Updated dependencies [1d43161]
+- Updated dependencies [bbca6b6]
+- Updated dependencies [f3fa01e]
+- Updated dependencies [0a75bb2]
+- Updated dependencies [f26084f]
+- Updated dependencies [08a4cfc]
+- Updated dependencies [b09fe34]
+- Updated dependencies [542795b]
+- Updated dependencies [3276daa]
+- Updated dependencies [db39145]
+- Updated dependencies [f48dffc]
+- Updated dependencies [41c2c08]
+- Updated dependencies [630bb88]
+- Updated dependencies [e69634e]
+- Updated dependencies [7658d68]
+- Updated dependencies [7110019]
+- Updated dependencies [f2a4171]
+- Updated dependencies [e482249]
+- Updated dependencies [37e2f6b]
+- Updated dependencies [6779eed]
+- Updated dependencies [b73e3bc]
+- Updated dependencies [08be974]
+- Updated dependencies [fcc3f03]
+- Updated dependencies [6d5c6ad]
+- Updated dependencies [29b6ec3]
+- Updated dependencies [0b406e8]
+- Updated dependencies [1141164]
+- Updated dependencies [44faf83]
+- Updated dependencies [230cdad]
+- Updated dependencies [17cc774]
+- Updated dependencies [dae1d31]
+- Updated dependencies [bfd67c6]
+- Updated dependencies [8bac4d6]
+- Updated dependencies [575bfae]
+- Updated dependencies [c018cb9]
+- Updated dependencies [365e3a1]
+- Updated dependencies [80905a1]
+- Updated dependencies [d0cea53]
+- Updated dependencies [4c97994]
+- Updated dependencies [397ae9a]
+- Updated dependencies [08b3d7b]
+- Updated dependencies [35d3c95]
+- Updated dependencies [7e72c86]
+- Updated dependencies [dbc3462]
+- Updated dependencies [b545842]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [a17a228]
+- Updated dependencies [6b08ebf]
+- Updated dependencies [4e4c82d]
+- Updated dependencies [5fed75a]
+- Updated dependencies [ee1f0d9]
+- Updated dependencies [ce758af]
+- Updated dependencies [89a5b59]
+- Updated dependencies [5a3de97]
+- Updated dependencies [0d0ba18]
+- Updated dependencies [b6fcb30]
+- Updated dependencies [f73e192]
+- Updated dependencies [7177e09]
+- Updated dependencies [8704df6]
+- Updated dependencies [5345e3d]
+- Updated dependencies [1ea4085]
+- Updated dependencies [975948b]
+- Updated dependencies [22c9074]
+- Updated dependencies [88b85fc]
+- Updated dependencies [24ddecc]
+- Updated dependencies [45359c6]
+- Updated dependencies [d7e95b9]
+- Updated dependencies [373b180]
+- Updated dependencies [6b0de38]
+- Updated dependencies [aee2d53]
+- Updated dependencies [279b93e]
+- Updated dependencies [5dc3752]
+- Updated dependencies [8420f36]
+- Updated dependencies [8ed4049]
+- Updated dependencies [6c8798b]
+- Updated dependencies [f0c78c3]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [72dd65c]
+- Updated dependencies [25f7b82]
+- Updated dependencies [8b90b41]
+- Updated dependencies [35ed7b5]
+- Updated dependencies [d0df5a1]
+- Updated dependencies [d853bf8]
+- Updated dependencies [e293b68]
+- Updated dependencies [02bb563]
+- Updated dependencies [104125c]
+- Updated dependencies [7e57b48]
+- Updated dependencies [7e57b48]
+- Updated dependencies [d296edd]
+- Updated dependencies [66fd011]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [509d2aa]
+- Updated dependencies [68f5c01]
+- Updated dependencies [a66f4b0]
+- Updated dependencies [196160a]
+- Updated dependencies [afe9eb4]
+- Updated dependencies [5513c2a]
+- Updated dependencies [90829e3]
+- Updated dependencies [1d29837]
+- Updated dependencies [14e2a3a]
+- Updated dependencies [5986939]
+- Updated dependencies [200e634]
+- Updated dependencies [4d647e6]
+- Updated dependencies [7bcba8c]
+- Updated dependencies [c35f7e5]
+- Updated dependencies [8c120db]
+- Updated dependencies [57096ab]
+- Updated dependencies [bea2386]
+- Updated dependencies [9a2d7cc]
+- Updated dependencies [bb33c77]
+- Updated dependencies [3ab85f9]
+- Updated dependencies [aac148b]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [f2f6f4b]
+- Updated dependencies [a28ce42]
+- Updated dependencies [17a4137]
+- Updated dependencies [bc0e36f]
+- Updated dependencies [b4afc13]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [539dfe3]
+- Updated dependencies [c65f754]
+- Updated dependencies [49d0d3c]
+- Updated dependencies [5931f0d]
+- Updated dependencies [d2cb42e]
+- Updated dependencies [cbddadb]
+- Updated dependencies [60bd774]
+- Updated dependencies [0a348e2]
+- Updated dependencies [33226e0]
+- Updated dependencies [ac18db8]
+- Updated dependencies [35da130]
+- Updated dependencies [c4645bc]
+- Updated dependencies [5b41d48]
+- Updated dependencies [4b9542c]
+- Updated dependencies [28c92e0]
+- Updated dependencies [5f707d1]
+- Updated dependencies [369e229]
+- Updated dependencies [ba00ac7]
+- Updated dependencies [8a5d2c0]
+- Updated dependencies [d13cf6b]
+- Updated dependencies [aca4317]
+- Updated dependencies [d52f9ba]
+- Updated dependencies [4840fff]
+- Updated dependencies [ec97ad4]
+- Updated dependencies [0e5a4cd]
+- Updated dependencies [e962151]
+- Updated dependencies [b968642]
+- Updated dependencies [68a7e3b]
+- Updated dependencies [718b01c]
+- Updated dependencies [57fea6a]
+- Updated dependencies [374b1a4]
+- Updated dependencies [2c590b0]
+- Updated dependencies [1ba9315]
+- Updated dependencies [b8a9e5e]
+- Updated dependencies [e8258a1]
+- Updated dependencies [2854a2e]
+- Updated dependencies [28df136]
+- Updated dependencies [d2ccfef]
+- Updated dependencies [6b487b8]
+- Updated dependencies [b0b2cc9]
+- Updated dependencies [dc38250]
+- Updated dependencies [c4993f3]
+- Updated dependencies [fc3da91]
+- Updated dependencies [49e0bd8]
+  - @memberjunction/core-entities@6.2.0
+  - @memberjunction/ai-agents@6.2.0
+  - @memberjunction/ai-prompts@6.2.0
+  - @memberjunction/ai@6.2.0
+  - @memberjunction/aiengine@6.2.0
+  - @memberjunction/ai-core-plus@6.2.0
+  - @memberjunction/global@6.2.0
+  - @memberjunction/core@6.2.0
+  - @memberjunction/credentials@6.2.0
+  - @memberjunction/rubrics@6.2.0
+  - @memberjunction/testing-engine-base@6.2.0
+  - @memberjunction/interactive-component-types@6.2.0
+  - @memberjunction/component-registry-client-sdk@6.2.0
+  - @memberjunction/rubrics-base@6.2.0
+
+## 6.2.0-edge.8
+
+### Patch Changes
+
+- 365e3a1: Add `--transport=server|client|all` and `--shard=<index>/<total>` options to `mj test suite` and `TestEngine.RunSuite`, enabling deterministic Longest Processing Time (LPT) sharding and parallel multi-DB execution in the SQL Server deterministic integration CI workflow.
+- Updated dependencies [6c36fb6]
+- Updated dependencies [9cb815b]
+- Updated dependencies [d2db108]
+- Updated dependencies [c671f85]
+- Updated dependencies [6849b00]
+- Updated dependencies [59e32e0]
+- Updated dependencies [5f0baf7]
+- Updated dependencies [a6f8c1c]
+- Updated dependencies [56d7614]
+- Updated dependencies [9ce7cf4]
+- Updated dependencies [902d086]
+- Updated dependencies [62c91ea]
+- Updated dependencies [e69634e]
+- Updated dependencies [365e3a1]
+- Updated dependencies [373b180]
+- Updated dependencies [539dfe3]
+- Updated dependencies [ac18db8]
+  - @memberjunction/core@6.2.0-edge.8
+  - @memberjunction/core-entities@6.2.0-edge.8
+  - @memberjunction/aiengine@6.2.0-edge.8
+  - @memberjunction/global@6.2.0-edge.8
+  - @memberjunction/ai-core-plus@6.2.0-edge.8
+  - @memberjunction/ai-agents@6.2.0-edge.8
+  - @memberjunction/testing-engine-base@6.2.0-edge.8
+  - @memberjunction/ai-prompts@6.2.0-edge.8
+  - @memberjunction/component-registry-client-sdk@6.2.0-edge.8
+  - @memberjunction/credentials@6.2.0-edge.8
+  - @memberjunction/interactive-component-types@6.2.0-edge.8
+  - @memberjunction/rubrics-base@6.2.0-edge.8
+  - @memberjunction/rubrics@6.2.0-edge.8
+  - @memberjunction/ai@6.2.0-edge.8
+
+## 6.2.0-edge.7
+
+### Patch Changes
+
+- 6779eed: Extend conversation context assembly and Jev decision routing for multi-party, multi-agent conversations (`MentionOnly` / `MentionPeople`). `ConversationEngine.AssembleContextWindow` and `GetAgentContextWindow` now include author/agent/reply fields (`UserID`, `User`, `AgentID`, `Agent`, `ParentID`) and support `speakerAttribution` (`'off' | 'auto' | 'always'`) plus `speakerLabels` so agents can distinguish human and AI speakers without altering single-user/single-agent transcripts. `BuildRoutingQuestions` and `InterpretRoutingAnswers` support `AllowNoAgentOption` (`ROUTING_NO_AGENT = 'no_agent'`) and host-allowed restricted agents (`AllowedAgentIDs`), while `ResolveAgentTurn`, `ShouldRunRoutingDecision`, and `MessageInputComponent` short-circuit human `@Person` mentions and `ParentID` thread replies (`Route: 'ThreadReply'`) and route subsequent untagged turns in active `MentionOnly` chats via Jev decision routing (`Route: 'DecisionRouted'`) while keeping cold conversations silent until an agent is `@`-mentioned.
+- Updated dependencies [54f6563]
+- Updated dependencies [1419ba7]
+- Updated dependencies [c93c0f8]
+- Updated dependencies [ecf36eb]
+- Updated dependencies [91cba84]
+- Updated dependencies [29b16ee]
+- Updated dependencies [a6a4656]
+- Updated dependencies [8f370b3]
+- Updated dependencies [c8c48e1]
+- Updated dependencies [3bace5a]
+- Updated dependencies [b1a656b]
+- Updated dependencies [953086f]
+- Updated dependencies [f4cd5fb]
+- Updated dependencies [42df19d]
+- Updated dependencies [4283a82]
+- Updated dependencies [d6b39c4]
+- Updated dependencies [f65fec7]
+- Updated dependencies [0fb3649]
+- Updated dependencies [896334a]
+- Updated dependencies [4c0eaec]
+- Updated dependencies [bbca6b6]
+- Updated dependencies [6779eed]
+- Updated dependencies [0b406e8]
+- Updated dependencies [c018cb9]
+- Updated dependencies [397ae9a]
+- Updated dependencies [89a5b59]
+- Updated dependencies [d7e95b9]
+- Updated dependencies [6b0de38]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [8b90b41]
+- Updated dependencies [509d2aa]
+- Updated dependencies [9a2d7cc]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [4b9542c]
+- Updated dependencies [ba00ac7]
+- Updated dependencies [aca4317]
+- Updated dependencies [b0b2cc9]
+  - @memberjunction/ai-agents@6.2.0-edge.7
+  - @memberjunction/ai-core-plus@6.2.0-edge.7
+  - @memberjunction/global@6.2.0-edge.7
+  - @memberjunction/ai@6.2.0-edge.7
+  - @memberjunction/aiengine@6.2.0-edge.7
+  - @memberjunction/core-entities@6.2.0-edge.7
+  - @memberjunction/core@6.2.0-edge.7
+  - @memberjunction/ai-prompts@6.2.0-edge.7
+  - @memberjunction/interactive-component-types@6.2.0-edge.7
+  - @memberjunction/rubrics@6.2.0-edge.7
+  - @memberjunction/component-registry-client-sdk@6.2.0-edge.7
+  - @memberjunction/credentials@6.2.0-edge.7
+  - @memberjunction/rubrics-base@6.2.0-edge.7
+  - @memberjunction/testing-engine-base@6.2.0-edge.7
+
+## 6.2.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [622f166]
+- Updated dependencies [68bb7e4]
+- Updated dependencies [4c6a28b]
+- Updated dependencies [cc36de5]
+- Updated dependencies [709de1a]
+- Updated dependencies [d43d86e]
+- Updated dependencies [cc41d33]
+- Updated dependencies [281724a]
+- Updated dependencies [1090caa]
+- Updated dependencies [f2248d5]
+- Updated dependencies [e8e6cd6]
+- Updated dependencies [142d524]
+- Updated dependencies [0ff7523]
+- Updated dependencies [a65dfb8]
+- Updated dependencies [cb205de]
+- Updated dependencies [914e6ff]
+- Updated dependencies [f26084f]
+- Updated dependencies [1141164]
+- Updated dependencies [dae1d31]
+- Updated dependencies [4c97994]
+- Updated dependencies [d296edd]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [68f5c01]
+- Updated dependencies [c65f754]
+- Updated dependencies [49d0d3c]
+- Updated dependencies [5931f0d]
+- Updated dependencies [0a348e2]
+- Updated dependencies [33226e0]
+- Updated dependencies [c4645bc]
+- Updated dependencies [5b41d48]
+- Updated dependencies [718b01c]
+- Updated dependencies [374b1a4]
+  - @memberjunction/ai-core-plus@6.2.0-edge.6
+  - @memberjunction/ai-agents@6.2.0-edge.6
+  - @memberjunction/ai@6.2.0-edge.6
+  - @memberjunction/aiengine@6.2.0-edge.6
+  - @memberjunction/core-entities@6.2.0-edge.6
+  - @memberjunction/core@6.2.0-edge.6
+  - @memberjunction/global@6.2.0-edge.6
+  - @memberjunction/credentials@6.2.0-edge.6
+  - @memberjunction/ai-prompts@6.2.0-edge.6
+  - @memberjunction/rubrics@6.2.0-edge.6
+  - @memberjunction/testing-engine-base@6.2.0-edge.6
+  - @memberjunction/component-registry-client-sdk@6.2.0-edge.6
+  - @memberjunction/interactive-component-types@6.2.0-edge.6
+  - @memberjunction/rubrics-base@6.2.0-edge.6
+
+## 6.2.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d81c53]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [fd780a9]
+- Updated dependencies [39b35f1]
+- Updated dependencies [3080e83]
+- Updated dependencies [52b9fd5]
+- Updated dependencies [c159e2f]
+- Updated dependencies [29129bd]
+- Updated dependencies [db39145]
+- Updated dependencies [b14c72f]
+- Updated dependencies [5e4205c]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [db50c6b]
+- Updated dependencies [afc1e0e]
+- Updated dependencies [81aea34]
+- Updated dependencies [ac9b00b]
+- Updated dependencies [5465489]
+- Updated dependencies [d29b5c2]
+- Updated dependencies [0ab85d7]
+- Updated dependencies [9d1eb6a]
+- Updated dependencies [0c634ba]
+- Updated dependencies [223669e]
+- Updated dependencies [2274f42]
+- Updated dependencies [5fed75a]
+- Updated dependencies [1cb1d52]
+- Updated dependencies [542795b]
+- Updated dependencies [db39145]
+- Updated dependencies [b73e3bc]
+- Updated dependencies [08be974]
+- Updated dependencies [fcc3f03]
+- Updated dependencies [230cdad]
+- Updated dependencies [7e72c86]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [4e4c82d]
+- Updated dependencies [5fed75a]
+- Updated dependencies [ce758af]
+- Updated dependencies [8420f36]
+- Updated dependencies [72dd65c]
+- Updated dependencies [1d29837]
+- Updated dependencies [8c120db]
+- Updated dependencies [3ab85f9]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [0cc6b08]
+- Updated dependencies [17a4137]
+- Updated dependencies [b4afc13]
+- Updated dependencies [5f707d1]
+- Updated dependencies [dc38250]
+  - @memberjunction/core-entities@6.2.0-edge.5
+  - @memberjunction/ai-agents@6.2.0-edge.5
+  - @memberjunction/ai-prompts@6.2.0-edge.5
+  - @memberjunction/ai@6.2.0-edge.5
+  - @memberjunction/ai-core-plus@6.2.0-edge.5
+  - @memberjunction/aiengine@6.2.0-edge.5
+  - @memberjunction/core@6.2.0-edge.5
+  - @memberjunction/global@6.2.0-edge.5
+  - @memberjunction/credentials@6.2.0-edge.5
+  - @memberjunction/rubrics@6.2.0-edge.5
+  - @memberjunction/testing-engine-base@6.2.0-edge.5
+  - @memberjunction/component-registry-client-sdk@6.2.0-edge.5
+  - @memberjunction/interactive-component-types@6.2.0-edge.5
+  - @memberjunction/rubrics-base@6.2.0-edge.5
+
 ## 6.2.0-edge.4
 
 ### Minor Changes

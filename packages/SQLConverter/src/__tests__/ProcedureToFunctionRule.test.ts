@@ -185,7 +185,7 @@ END`;
       expect(result).toContain('p_Name VARCHAR(100) DEFAULT NULL');
     });
 
-    it('should convert OUTPUT params to IN', () => {
+    it('keeps OUTPUT params as IN when the procedure returns rows', () => {
       const input = `CREATE PROCEDURE [__mj].[spTest]
     @ID uniqueidentifier OUTPUT
 AS
@@ -197,6 +197,36 @@ END`;
       const result = convert(input);
       expect(result).toContain('IN p_ID UUID');
       expect(result).not.toContain('INOUT');
+    });
+
+    it('parses tab-separated params, defaults with OUTPUT, and a default that ends in OUT', () => {
+      const input = `CREATE PROCEDURE [__mj].[spTest]
+    @Count\t\tint\t=\t5 OUTPUT,
+    @Mode nvarchar(20) = 'TIMEOUT',
+    @Amount decimal(18, 2) OUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT 1
+END`;
+
+      const result = convert(input);
+      expect(result).toContain('p_Count INTEGER DEFAULT 5');
+      expect(result).toContain("p_Mode VARCHAR(20) DEFAULT 'TIMEOUT'");
+      expect(result).toMatch(/p_Amount NUMERIC\(18,\s?2\)/);
+    });
+
+    it('parses a long whitespace run in a param quickly', () => {
+      const input = `CREATE PROCEDURE [__mj].[spTest]
+    @A ${'\t'.repeat(50000)}int
+AS
+BEGIN
+    SELECT 1
+END`;
+
+      const started = Date.now();
+      convert(input);
+      expect(Date.now() - started).toBeLessThan(2000);
     });
 
     it('should convert BIT default 0 to FALSE', () => {
@@ -446,6 +476,60 @@ END`;
       expect(result).toContain('_v_row_count');
       expect(result).toContain('_v_row_count INTEGER;');
       expect(result).not.toContain('@@ROWCOUNT');
+    });
+
+    it('should convert uncommented spUpdate IF @@ROWCOUNT = 0 SELECT TOP 0 ... ELSE SELECT ... to IF NOT FOUND THEN ... END IF;', () => {
+      const input = `CREATE PROCEDURE [__mj].[spUpdateUser]
+    @ID uniqueidentifier,
+    @Name nvarchar(100) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [__mj].[User]
+    SET
+        [Name] = ISNULL(@Name, [Name]),
+        [__mj_UpdatedAt] = GETUTCDATE()
+    WHERE
+        [ID] = @ID
+
+    IF @@ROWCOUNT = 0
+        SELECT TOP 0 * FROM [__mj].[vwUsers] WHERE 1=0
+    ELSE
+        SELECT * FROM [__mj].[vwUsers] WHERE [ID] = @ID
+END`;
+
+      const result = convert(input);
+      expect(result).toContain('IF NOT FOUND THEN');
+      expect(result).toContain('RETURN;');
+      expect(result).toContain('RETURN QUERY SELECT * FROM __mj."vwUsers" WHERE "ID" = p_ID;');
+      expect(result).toContain('END IF;');
+      expect(result).not.toContain('LIMIT 0');
+      expect(result).not.toContain('WHERE 1=0');
+      expect(result).not.toContain('_v_row_count');
+      expect(result).toMatch(/WHERE\s+"ID"\s*=\s*p_ID;\s*\n\s*IF NOT FOUND THEN/);
+    });
+
+    it('should convert uncommented spDelete IF @@ROWCOUNT = 0 SELECT NULL AS [ID] ELSE SELECT @ID AS [ID] to IF NOT FOUND THEN ... END IF;', () => {
+      const input = `CREATE PROCEDURE [__mj].[spDeleteUser]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DELETE FROM [__mj].[User] WHERE [ID] = @ID
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID]
+    ELSE
+        SELECT @ID AS [ID]
+END`;
+
+      const result = convert(input);
+      expect(result).toContain('WHERE "ID" = p_ID;');
+      expect(result).toContain('IF NOT FOUND THEN');
+      expect(result).toContain('RETURN QUERY SELECT NULL::UUID AS "_result_id";');
+      expect(result).toContain('RETURN QUERY SELECT p_ID::UUID AS "_result_id";');
+      expect(result).toContain('END IF;');
+      expect(result).not.toContain('_v_row_count');
     });
 
     it('should convert PRINT to RAISE NOTICE', () => {
@@ -734,7 +818,8 @@ END`;
       const result = convert(input);
       // Named-arg PERFORM (`p_X => value`) — NOT positional
       expect(result).toContain('p_ID => p_ID');
-      expect(result).toContain('p_IsActive => 0');
+      // User.IsActive is BOOLEAN, so the BIT literal becomes FALSE
+      expect(result).toContain('p_IsActive => FALSE');
       // The bug pattern would have been positional `(p_ID, 0)` — verify
       // we don't emit that.
       expect(result).not.toMatch(/PERFORM\s+__mj\."spUpdateUser"\(p_ID,\s*0\)/);
@@ -762,5 +847,396 @@ END`;
       const result = convert(input);
       expect(result).toContain(`PERFORM __mj."spCleanupOrphans"()`);
     });
+  });
+
+  // ─── Cascade EXEC calls into CRUD sprocs ────
+  //
+  // CodeGen's spDelete cascades call the child's spUpdate with `@FK_Clear = 1`.
+  // On PostgreSQL the `_Clear` param is BOOLEAN and a wide child's spUpdate takes
+  // a single `p_data JSONB` argument, so the call must fit either shape.
+  describe('cascade EXEC calls into CRUD sprocs', () => {
+    const cascadeInput = `CREATE PROCEDURE [__mj].[spDeleteConversationDetail]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- Cascade update on AIAgentNote using cursor to call spUpdateAIAgentNote
+    DECLARE @Notes_ID uniqueidentifier
+    DECLARE @Notes_Note nvarchar(MAX)
+    DECLARE @Notes_SourceConversationDetailID uniqueidentifier
+    DECLARE cascade_update_Notes_cursor CURSOR FOR
+        SELECT [ID], [Note], [SourceConversationDetailID]
+        FROM [__mj].[AIAgentNote]
+        WHERE [SourceConversationDetailID] = @ID
+
+    OPEN cascade_update_Notes_cursor
+    FETCH NEXT FROM cascade_update_Notes_cursor INTO @Notes_ID, @Notes_Note, @Notes_SourceConversationDetailID
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @Notes_SourceConversationDetailID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [__mj].[spUpdateAIAgentNote] @ID = @Notes_ID, @Note = @Notes_Note, @SourceConversationDetailID_Clear = 1, @SourceConversationDetailID = @Notes_SourceConversationDetailID
+
+        FETCH NEXT FROM cascade_update_Notes_cursor INTO @Notes_ID, @Notes_Note, @Notes_SourceConversationDetailID
+    END
+
+    CLOSE cascade_update_Notes_cursor
+    DEALLOCATE cascade_update_Notes_cursor
+
+    DELETE FROM [__mj].[ConversationDetail] WHERE [ID] = @ID
+END`;
+
+    it('passes a _Clear flag literal as BOOLEAN', () => {
+      const result = convert(cascadeInput);
+      expect(result).toContain('p_SourceConversationDetailID_Clear => TRUE');
+      expect(result).not.toMatch(/_Clear\s*=>\s*1\b/);
+    });
+
+    it('calls the single-JSONB shape when the callee has it', () => {
+      const result = convert(cascadeInput);
+      expect(result).toContain(
+        `IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace ` +
+        `WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentNote' ` +
+        `AND p.pronargs = 1 AND p.proargtypes[0] = 'jsonb'::regtype) THEN`,
+      );
+      const jsonArg = result.match(/PERFORM __mj\."spUpdateAIAgentNote"\(p_data := (jsonb_build_object\([\s\S]*?\))\);/);
+      expect(jsonArg).not.toBeNull();
+      expect(jsonArg![1]).toContain(`'SourceConversationDetailID', p_Notes_SourceConversationDetailID`);
+      expect(jsonArg![1]).not.toContain('_Clear');
+    });
+  });
+
+  describe('OUTPUT parameters set by SELECT assignment', () => {
+    const outputInput = `CREATE PROC [__mj].[spGetAuthenticationDataByExternalSystemID]
+	@IntegrationName NVARCHAR(100),
+	@ExternalSystemID NVARCHAR(100),
+	@AccessToken NVARCHAR(255)=NULL OUTPUT,
+	@RefreshToken NVARCHAR(255)=NULL OUTPUT,
+	@TokenExpirationDate DATETIME=NULL OUTPUT,
+	@APIKey NVARCHAR(255)=NULL OUTPUT
+AS
+
+SET @IntegrationName = TRIM(@IntegrationName)
+SET @ExternalSystemID = TRIM(@ExternalSystemID)
+
+SELECT
+	@AccessToken = ci.AccessToken,
+	@RefreshToken = ci.RefreshToken,
+	@TokenExpirationDate = ci.TokenExpirationDate,
+	@APIKey = ci.APIKey
+FROM
+	__mj.CompanyIntegration ci
+JOIN __mj.Integration i
+	ON i.ID = ci.IntegrationID
+WHERE
+	i.Name = @IntegrationName
+	AND ci.ExternalSystemID = @ExternalSystemID
+	AND ci.IsActive = 1`;
+
+    it('returns OUTPUT params as INOUT when the procedure returns no rows', () => {
+      const result = convert(outputInput);
+      expect(result).toContain('INOUT p_AccessToken VARCHAR(255) DEFAULT NULL');
+      expect(result).toContain('INOUT p_APIKey VARCHAR(255) DEFAULT NULL');
+      expect(result).not.toContain('RETURNS VOID');
+    });
+
+    it('assigns the selected values with SELECT ... INTO', () => {
+      const result = convert(outputInput);
+      expect(result).toContain('INTO p_AccessToken, p_RefreshToken, p_TokenExpirationDate, p_APIKey');
+      expect(result).not.toMatch(/p_AccessToken\s*=\s*ci\./);
+    });
+
+    it('compares a known boolean column with TRUE, not 1', () => {
+      const result = convert(outputInput);
+      expect(result).toContain('ci."IsActive" = TRUE');
+    });
+
+    it('assigns a single variable on one line with SELECT ... INTO', () => {
+      const result = convert(`CREATE PROCEDURE [__mj].[spCountOpenTasks]
+    @UserID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Count INT;
+    SELECT @Count = COUNT(*) FROM [__mj].[Task] WHERE [UserID] = @UserID;
+    UPDATE [__mj].[User] SET [Title] = CAST(@Count AS NVARCHAR(10)) WHERE [ID] = @UserID;
+END`);
+      expect(result).toContain('SELECT COUNT(*) INTO p_Count FROM __mj."Task"');
+    });
+  });
+});
+
+// Regression: V202611111351 — MJ 6.3's single-write spUpdate returns named columns from the BASE
+// TABLE through an unbraced IF/ELSE with comment lines. The legacy path emitted `IF _v_row_count = 0`
+// with no THEN, bare SELECTs and RETURNS SETOF RECORD, and PG refused to create the function.
+describe('ProcedureToFunctionRule — single-write spUpdate', () => {
+  const input = `CREATE PROCEDURE [__mj].[spUpdateWidget]
+    @ID uniqueidentifier,
+    @Name nvarchar(100) = NULL,
+    @Notes_Clear bit = 0,
+    @Notes nvarchar(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [__mj].[Widget]
+    SET
+        [Name] = ISNULL(@Name, [Name]),
+        [Notes] = CASE WHEN @Notes_Clear = 1 THEN NULL ELSE ISNULL(@Notes, [Notes]) END
+    WHERE
+        [ID] = @ID
+
+    -- Check if the update was successful
+    IF @@ROWCOUNT = 0
+        -- Nothing was updated, return no rows, but column structure from base view intact, semantically correct this way.
+        SELECT TOP 0 [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [__mj].[Widget] WHERE 1=0
+    ELSE
+        -- Return the updated record so the caller can see the updated values and any calculated fields
+        SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [__mj].[Widget] WHERE [ID] = @ID
+END`;
+
+  it('declares a typed RETURNS TABLE matching native PG CodeGen', () => {
+    const result = convert(input);
+    expect(result).toContain('RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ) AS');
+    expect(result).not.toContain('SETOF RECORD');
+  });
+
+  it('lets column references win over the RETURNS TABLE OUT variables', () => {
+    const result = convert(input);
+    expect(result).toMatch(/\$\$\n#variable_conflict use_column\n/);
+  });
+
+  it('emits a well-formed IF ... THEN ... END IF and a RETURN QUERY', () => {
+    const result = convert(input);
+    expect(result).toContain('IF _v_row_count = 0 THEN\n        RETURN;\n    END IF;');
+    expect(result).toContain('RETURN QUERY SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM __mj."Widget" WHERE "ID" = p_ID;');
+    expect(result).not.toMatch(/IF _v_row_count = 0\s*\n\s*--/);
+    expect(result).not.toContain('LIMIT 0');
+    expect(result).not.toContain('WHERE 1=0');
+  });
+
+  it('leaves a hand-written procedure that selects table columns on its old path', () => {
+    const handWritten = `CREATE PROCEDURE [__mj].[spUpdateThing]
+    @ID uniqueidentifier
+AS
+BEGIN
+    UPDATE [__mj].[Thing] SET [Name] = 'x' WHERE [ID] = @ID
+    IF @@ROWCOUNT = 0
+        SELECT [ID] FROM [__mj].[Thing] WHERE [ID] = @ID
+END`;
+    const result = convert(handWritten);
+    expect(result).not.toContain('#variable_conflict');
+    expect(result).not.toContain('RETURNS TABLE("ID"');
+  });
+});
+
+// Regression: V202611140845 — the single-write spUpdate written by hand, without CodeGen's
+// `-- Check if the update was successful` marker, reached PG as `IF _v_row_count = 0` with no THEN,
+// a bare SELECT and a stray `LIMIT 0`. (The view-returning shape of the unmarked block is covered by
+// the `body conversion` test that expects IF NOT FOUND THEN.)
+describe('ProcedureToFunctionRule — hand-written rowcount IF/ELSE', () => {
+  it('converts an unmarked base-table IF @@ROWCOUNT = 0 ... ELSE ... block', () => {
+    const input = `CREATE PROCEDURE [__mj].[spUpdateWidget]
+    @ID uniqueidentifier,
+    @Name nvarchar(100) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [__mj].[Widget]
+    SET
+        [Name] = ISNULL(@Name, [Name])
+    WHERE
+        [ID] = @ID
+
+    IF @@ROWCOUNT = 0
+        SELECT TOP 0 [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [__mj].[Widget] WHERE 1=0
+    ELSE
+        SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [__mj].[Widget] WHERE [ID] = @ID
+END`;
+    const result = convert(input);
+    expect(result).toContain('GET DIAGNOSTICS _v_row_count = ROW_COUNT;');
+    expect(result).toContain('IF _v_row_count = 0 THEN\n        RETURN;\n    END IF;');
+    expect(result).toContain('RETURN QUERY SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM __mj."Widget" WHERE "ID" = p_ID;');
+    expect(result).toContain('RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ) AS');
+    expect(result).not.toContain('LIMIT 0');
+    expect(result).not.toContain('WHERE 1=0');
+  });
+});
+
+describe('ProcedureToFunctionRule — ReDoS resistance (#6479)', () => {
+  // Catastrophic backtracking on a 55 KB input takes seconds, so 200 ms still catches it while
+  // leaving room for shared CI runners, where a linear conversion has measured just over 50 ms.
+  const MAX_CONVERT_MS = 200;
+
+  it(`handles 55 KB+ crafted non-matching procedure inputs in under ${MAX_CONVERT_MS}ms each`, () => {
+    const pad = ' '.repeat(55000);
+    const wrap = (body: string, params = ''): string =>
+      `CREATE PROCEDURE [__mj].[spAdversarial]${params ? `\n    ${params}` : ''}\nAS\nBEGIN\n${body}\nEND`;
+
+    const cases: string[] = [
+      // Unmatched header without AS (L81 / L87)
+      `CREATE PROCEDURE [__mj].[spNoAs]${pad}!`,
+      // Boolean parameter extraction (L385)
+      wrap('    SELECT 1', `@Flag${pad}bit`),
+      // Scalar DECLARE patterns (L439 / L463)
+      wrap(`    DECLARE @X${pad}NVARCHAR(100) = ${pad}1`),
+      // SET assignment (L479)
+      wrap(`    SET @X = ${pad}1`),
+      // TRY_CONVERT / CONVERT unmatched parens (L649 / L657)
+      wrap(`    SELECT TRY_CONVERT(${pad}INT, @X\n    SELECT CONVERT(${pad}INT, @X`),
+      // Semicolon-adding DELETE / UPDATE / WHERE / RETURN QUERY (L671 / L676 / L689 / L701 / L707)
+      wrap(`    DELETE FROM [__mj].[T] WHERE [ID] = @X${pad}\n    UPDATE [__mj].[T] SET [A] = 1${pad}`),
+      // Return-type view & AS [ID] detection (L756 / L778)
+      wrap(`    SELECT ${'a, '.repeat(18500)}b`),
+      wrap(`    SELECT ${pad}1`),
+      // IF block conversion (L1174 / L1180)
+      wrap(`    IF ${pad}1 = 1\n        SELECT 1`),
+      // EXEC call conversion (L1382)
+      wrap(`    EXEC [__mj].[spOther]${pad}`),
+      // Base-table return select (L1453)
+      wrap(`    IF @@ROWCOUNT = 0\n        SELECT TOP 0 [ID], [__mj_UpdatedAt] FROM [__mj].[T] WHERE 1=0\n    ELSE\n        SELECT [ID], [__mj_UpdatedAt] FROM [__mj].[T] WHERE [ID] = @ID${pad}`),
+    ];
+
+    for (const input of cases) {
+      expect(input.length).toBeGreaterThan(50000);
+      const start = performance.now();
+      convert(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(MAX_CONVERT_MS);
+    }
+  });
+});
+
+describe('ProcedureToFunctionRule — multi-line CodeGen IF/ELSE/BEGIN and DML semicolons (#6479)', () => {
+  it('converts multi-line CodeGen spCreateEntity IF/BEGIN/END/ELSE/BEGIN layout without stray BEGIN', () => {
+    const input = `CREATE PROCEDURE [__mj].[spCreateEntity]
+    @ID uniqueidentifier = NULL,
+    @Name nvarchar(255),
+    @AllowMultipleSubtypes bit = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [__mj].[Entity]
+            (
+                [ID],
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default
+        INSERT INTO [__mj].[Entity]
+            (
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    -- return the new record from the base view
+    SELECT * FROM [__mj].[vwEntities] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END`;
+
+    const result = convert(input);
+    expect(result).toContain('IF p_ID IS NOT NULL THEN');
+    expect(result).not.toMatch(/IF p_ID IS NOT NULL\s*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bELSE\s*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bEND\s*\n\s*ELSE\b/i);
+    expect(result).toContain('ELSE');
+    expect(result).toContain('END IF;');
+    // Both INSERT ... VALUES (...) statements must be terminated before ELSE / END IF
+    expect(result).toMatch(/\);\s*\n\s*ELSE\b/);
+    expect(result).toMatch(/\);\s*\n\s*END IF;/);
+    expect(result).toContain('RETURN QUERY SELECT * FROM __mj."vwEntities" WHERE "ID" = p_ID;');
+  });
+
+  it('adds trailing semicolon after multi-line DELETE ... WHERE\\n"ID" = p_ID before GET DIAGNOSTICS (spDeleteEntity)', () => {
+    const input = `CREATE PROCEDURE [__mj].[spDeleteEntity]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [__mj].[Entity]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END`;
+
+    const result = convert(input);
+    expect(result).toMatch(/WHERE\s*\n\s*"ID" = p_ID;\s*\n\s*\n\s*GET DIAGNOSTICS _v_row_count = ROW_COUNT;/);
+    expect(result).toContain('IF _v_row_count = 0 THEN');
+    expect(result).toContain('RETURN QUERY SELECT NULL::UUID AS "_result_id";');
+    expect(result).toContain('RETURN QUERY SELECT p_ID::UUID AS "_result_id";');
+  });
+
+  it('handles multi-line ELSE IF ... BEGIN, same-line END ELSE BEGIN, and multi-line DML before IF/RETURN', () => {
+    const input = `CREATE PROCEDURE [__mj].[spMultiBranch]
+    @ID uniqueidentifier,
+    @Mode int
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF @Mode = 1
+    BEGIN
+        UPDATE
+            [__mj].[Entity]
+        SET
+            [Name] = 'A'
+        WHERE
+            [ID] = @ID
+    END
+    ELSE IF @Mode = 2
+    BEGIN
+        DELETE FROM
+            [__mj].[Entity]
+        WHERE
+            [ID] = @ID
+    END ELSE BEGIN
+        UPDATE [__mj].[Entity]
+        SET [Name] = 'C'
+        WHERE [ID] = @ID
+    END
+END`;
+
+    const result = convert(input);
+    expect(result).toContain('IF p_Mode = 1 THEN');
+    expect(result).toContain('ELSIF p_Mode = 2 THEN');
+    expect(result).toContain('ELSE');
+    expect(result).toContain('END IF;');
+    expect(result).not.toMatch(/(?:IF|ELSIF|ELSE)[^\n]*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bELSE\s+BEGIN\b/i);
+    expect(result).toMatch(/"ID" = p_ID;\s*\n\s*ELSIF p_Mode = 2 THEN/);
+    expect(result).toMatch(/"ID" = p_ID;\s*\n\s*ELSE\b/);
+    expect(result).toMatch(/WHERE "ID" = p_ID;\s*\n\s*END IF;/);
   });
 });

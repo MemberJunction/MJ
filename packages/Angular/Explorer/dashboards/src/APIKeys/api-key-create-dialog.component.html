@@ -110,7 +110,16 @@
         @if (IsLoadingScopes) {
           <mj-loading text="Loading scopes..."></mj-loading>
         }
-        @if (!IsLoadingScopes) {
+        @if (!IsLoadingScopes && ScopeCategories.length === 0) {
+          <mj-alert Variant="warning" Title="No API scopes configured" class="no-scopes-configured">
+            <p>No permission scopes exist yet. Scopes are created on the <strong>Scopes</strong> tab. You can still generate a key now and assign scopes later, or go create scopes first.</p>
+            <button mjButton variant="outline" size="sm" class="go-to-scopes-btn" (click)="OpenScopesTab()">
+              <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+              Go to Scopes tab
+            </button>
+          </mj-alert>
+        }
+        @if (!IsLoadingScopes && ScopeCategories.length > 0) {
           <div class="scope-categories">
             @for (category of ScopeCategories; track category) {
               <div class="scope-category">
@@ -155,12 +164,12 @@
               </div>
             }
           </div>
+          <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-lightbulb" class="scope-hint-spacing">
+            <span>Tip: Use wildcards like <code>entities:*</code> for broad access within a category</span>
+          </mj-alert>
         }
-        <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-lightbulb" class="scope-hint-spacing">
-          <span>Tip: Use wildcards like <code>entities:*</code> for broad access within a category</span>
-        </mj-alert>
         <!-- No Scopes Warning -->
-        @if (!IsLoadingScopes && getSelectedScopeCount() === 0) {
+        @if (!IsLoadingScopes && ScopeCategories.length > 0 && getSelectedScopeCount() === 0) {
           <mj-alert Variant="warning" Title="No permissions selected" class="noscope-spacing">
             <p>API keys without any assigned scopes will have <strong>no permissions</strong> and cannot perform any operations. This key will be rejected by all API endpoints until scopes are assigned.</p>
           </mj-alert>

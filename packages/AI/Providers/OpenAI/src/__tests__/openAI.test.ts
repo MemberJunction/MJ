@@ -36,20 +36,61 @@ vi.mock('@memberjunction/global', () => ({
 // on chat.types. The helpers are pure functions, so the real ones are what the driver should
 // be tested against — a mocked copy would be the second implementation the shared module exists to prevent.
 import * as actualToolMapping from '../../../../Core/src/generic/openAICompatibleTools';
-// The cancellation classification is likewise pure and shared, so the stand-in BaseLLM below builds
-// its cancelled results from the real module rather than from a hand-copied shape.
+// The cancellation classification and thinking stream extractor are pure and shared, so the stand-in BaseLLM below uses the real modules.
 import * as actualCancellation from '../../../../Core/src/generic/cancellation';
+import { ThinkingStreamExtractor } from '../../../../Core/src/generic/thinkingStreamExtractor';
+
+const mockCustomFetch = vi.hoisted(() => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined));
 
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
+        protected _thinkingExtractor: ThinkingStreamExtractor | null = null;
         public get SupportsStreaming(): boolean { return false; }
+        protected getThinkingTagFormat(): { open: string; close: string } {
+            return { open: '<think>', close: '</think>' };
+        }
+        protected CreateThinkingStreamExtractor(tags?: { open: string; close: string }): ThinkingStreamExtractor {
+            return new ThinkingStreamExtractor(tags ?? this.getThinkingTagFormat());
+        }
+        protected get thinkingStreamState() {
+            if (!this._thinkingExtractor) return null;
+            return {
+                accumulatedThinking: this._thinkingExtractor.AccumulatedThinking,
+                inThinkingBlock: this._thinkingExtractor.InThinkingBlock,
+                pendingContent: this._thinkingExtractor.PendingContent,
+                thinkingComplete: this._thinkingExtractor.ThinkingComplete,
+            };
+        }
+        protected initializeThinkingStreamState(): void {
+            this._thinkingExtractor = this.CreateThinkingStreamExtractor();
+        }
+        protected resetThinkingStreamState(): void {
+            this._thinkingExtractor?.Reset();
+            this._thinkingExtractor = null;
+        }
+        protected resetStreamingState(): void {
+            this.resetThinkingStreamState();
+        }
+        protected processStreamChunkWithThinking(rawContent: string): string {
+            return this._thinkingExtractor ? this._thinkingExtractor.ProcessChunk(rawContent).contentDelta : rawContent;
+        }
+        protected flushThinkingStreamRemainder(): string {
+            return this._thinkingExtractor ? this._thinkingExtractor.Flush() : '';
+        }
         protected extractThinkingFromContent(content: string): { content: string; thinking: string | undefined } {
             if (content.startsWith('<think>') && content.includes('</think>')) {
                 const thinkStart = content.indexOf('<think>') + '<think>'.length;
@@ -60,6 +101,44 @@ vi.mock('@memberjunction/ai', () => {
                 };
             }
             return { content, thinking: undefined };
+        }
+        protected BuildNormalizedModelUsage(p: {
+            rawPromptTokens: number;
+            completionTokens: number;
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            thinkingTokens?: number;
+            cost?: number;
+            costCurrency?: string;
+            promptTokensAlreadyExcludesCache?: boolean;
+        }) {
+            const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
+            const cacheWrite = Math.max(0, p.cacheWriteTokens ?? 0);
+            const netPrompt = p.promptTokensAlreadyExcludesCache
+                ? Math.max(0, p.rawPromptTokens ?? 0)
+                : Math.max(0, (p.rawPromptTokens ?? 0) - cacheRead);
+            const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
+            u.cacheReadTokens = cacheRead;
+            u.cacheWriteTokens = cacheWrite;
+            if (p.thinkingTokens !== undefined) u.thinkingTokens = Math.max(0, p.thinkingTokens);
+            if (p.cost !== undefined) u.cost = p.cost;
+            if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
+            return u;
+        }
+        protected FormatOpenAICompatibleTools(p: { tools?: unknown[] }) {
+            return p.tools && p.tools.length > 0 ? actualToolMapping.BuildOpenAICompatibleTools(p.tools as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolChoice(p: { toolChoice?: unknown }) {
+            return p.toolChoice !== undefined ? actualToolMapping.BuildOpenAICompatibleToolChoice(p.toolChoice as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolCalls(calls: unknown[]) {
+            return actualToolMapping.BuildOpenAICompatibleToolCalls(calls as never);
+        }
+        protected FormatOpenAICompatibleToolResults(msg: unknown, providerName?: string) {
+            return actualToolMapping.BuildOpenAICompatibleToolResults(msg as never, providerName ?? this.constructor.name);
+        }
+        protected ParseOpenAICompatibleToolCalls(raw: unknown, providerName?: string) {
+            return actualToolMapping.ReadOpenAICompatibleToolCalls(raw as never, providerName ?? this.constructor.name);
         }
         /** Mirrors BaseLLM.IsCancellationError: an aborted signal or an abort-named error. */
         protected IsCancellationError(error: unknown, signal?: AbortSignal | null): boolean {
@@ -80,6 +159,10 @@ vi.mock('@memberjunction/ai', () => {
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
+        cacheReadTokens: number = 0;
+        cacheWriteTokens: number = 0;
+        cost?: number;
+        costCurrency?: string;
         constructor(promptTokens: number, completionTokens: number) {
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
@@ -133,6 +216,8 @@ vi.mock('@memberjunction/ai', () => {
         buildOpenAICompatibleToolCalls: actualToolMapping.buildOpenAICompatibleToolCalls,
         buildOpenAICompatibleToolResults: actualToolMapping.buildOpenAICompatibleToolResults,
         extractOpenAICompatibleToolCalls: actualToolMapping.extractOpenAICompatibleToolCalls,
+        ReadOpenAICompatibleToolCalls: actualToolMapping.ReadOpenAICompatibleToolCalls,
+        CHAT_FINISH_REASON_MALFORMED_TOOL_CALL: 'malformed_tool_call',
         BaseLLM,
         ModelUsage,
         ChatResult,
@@ -211,6 +296,17 @@ describe('OpenAILLM', () => {
         it('should expose the OpenAI client via getter', () => {
             expect(instance.OpenAI).toBeDefined();
             expect(instance.OpenAI.chat).toBeDefined();
+        });
+
+        it('should forward BaseModel.CustomFetch to the OpenAI SDK constructor when configured (B6 / R2-15)', () => {
+            const scopedFetch = vi.fn(async () => new Response('ok'));
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            vi.clearAllMocks();
+            new OpenAILLM('test-key');
+            expect(MockOpenAI).toHaveBeenCalledWith({
+                apiKey: 'test-key',
+                fetch: scopedFetch,
+            });
         });
     });
 
@@ -445,25 +541,18 @@ describe('OpenAILLM', () => {
     });
 
     describe('resetStreamingState', () => {
-        it('should reset all streaming state fields', () => {
-            // Access private method
+        it('should reset ThinkingStreamExtractor state cleanly', () => {
+            const initMethod = (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState'].bind(instance);
+            const processChunk = (instance as ReturnType<typeof Object.create>)['processStreamingChunk'].bind(instance);
             const resetMethod = (instance as ReturnType<typeof Object.create>)['resetStreamingState'].bind(instance);
-            const getState = () => (instance as ReturnType<typeof Object.create>)['_streamingState'];
+            const getState = () => (instance as ReturnType<typeof Object.create>)['thinkingStreamState'];
 
-            // Modify the state first
-            const state = getState();
-            state.accumulatedThinking = 'some thinking';
-            state.inThinkingBlock = true;
-            state.pendingContent = 'some content';
-            state.thinkingComplete = true;
+            initMethod();
+            processChunk({ choices: [{ delta: { reasoning_content: 'some thinking' } }] });
+            expect(getState().accumulatedThinking).toBe('some thinking');
 
-            // Reset and verify
             resetMethod();
-            const resetState = getState();
-            expect(resetState.accumulatedThinking).toBe('');
-            expect(resetState.inThinkingBlock).toBe(false);
-            expect(resetState.pendingContent).toBe('');
-            expect(resetState.thinkingComplete).toBe(false);
+            expect(getState()).toBeNull();
         });
     });
 
@@ -505,6 +594,17 @@ describe('OpenAILLM', () => {
             await internals.createStreamingRequest(buildChatParams(controller.signal));
 
             expect(mockCreate).toHaveBeenCalledWith(expect.anything(), { signal: controller.signal });
+        });
+
+        it('asks for the trailing usage chunk on the streaming path, so streamed calls record tokens and cache reads', async () => {
+            mockCreate.mockResolvedValueOnce({});
+
+            await internals.createStreamingRequest(buildChatParams());
+
+            expect(mockCreate).toHaveBeenCalledWith(
+                expect.objectContaining({ stream: true, stream_options: { include_usage: true } }),
+                expect.anything()
+            );
         });
 
         it('returns a Cancelled, non-failover-able result when the non-streaming request is aborted', async () => {
@@ -632,6 +732,112 @@ describe('OpenAILLM — native tool calling', () => {
         });
     });
 
+    describe('a model that accepts function tools only with reasoning off', () => {
+        /** The SDK error OpenAI raises for tools with reasoning on such a model (status 400). */
+        const toolsWithReasoningRejection = (model: string): Error & { status: number } =>
+            Object.assign(new Error(
+                `400 Function tools with reasoning_effort are not supported for ${model} in /v1/chat/completions. ` +
+                `To use function tools, use /v1/responses or set reasoning_effort to 'none'.`
+            ), { status: 400 });
+        const ok = {
+            choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '{"city":"NYC"}' } }] } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+            model: 'm'
+        };
+        const sent = (i: number): Record<string, unknown> => mockCreate.mock.calls[i][0];
+        const user = [{ role: ChatMessageRole.user, content: 'weather?' }];
+
+        it("resends a rejected request once with reasoning_effort 'none', keeping the tools, and returns the tool call", async () => {
+            mockCreate.mockReset();
+            mockCreate.mockRejectedValueOnce(toolsWithReasoningRejection('luna-a')).mockResolvedValueOnce(ok);
+
+            const result = await run({ model: 'luna-a', messages: user, tools: [WEATHER_TOOL] }) as unknown as ChatResult;
+
+            expect(mockCreate).toHaveBeenCalledTimes(2);
+            expect(sent(0).reasoning_effort).toBeUndefined();
+            expect(sent(1).reasoning_effort).toBe('none');
+            expect(sent(1).tools).toHaveLength(1);
+            expect(result.success).toBe(true);
+            expect(result.data.choices[0].message.toolCalls?.[0]).toMatchObject({ name: 'get_weather', arguments: { city: 'NYC' } });
+        });
+
+        it("sends 'none' on the model's later requests with tools without another rejection, and nothing extra without tools", async () => {
+            mockCreate.mockReset();
+            mockCreate.mockRejectedValueOnce(toolsWithReasoningRejection('luna-b')).mockResolvedValue(ok);
+            await run({ model: 'luna-b', messages: user, tools: [WEATHER_TOOL] });
+
+            await run({ model: 'luna-b', messages: user, tools: [WEATHER_TOOL] });
+            await run({ model: 'luna-b', messages: user });
+
+            expect(mockCreate).toHaveBeenCalledTimes(4);
+            expect(sent(2).reasoning_effort).toBe('none');
+            expect(sent(3).reasoning_effort).toBeUndefined();
+            expect(sent(3).tools).toBeUndefined();
+        });
+
+        it('drops a requested effort level with a warning, since the model refuses tools at any level', async () => {
+            mockCreate.mockReset();
+            mockCreate.mockRejectedValueOnce(toolsWithReasoningRejection('luna-c')).mockResolvedValueOnce(ok);
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await run({ model: 'luna-c', messages: user, tools: [WEATHER_TOOL], effortLevel: 'high' });
+
+            expect(sent(0).reasoning_effort).toBe('high');
+            expect(sent(1).reasoning_effort).toBe('none');
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("instead of the requested 'high'"));
+            warn.mockRestore();
+        });
+
+        it('leaves a model that accepts tools with reasoning unchanged', async () => {
+            mockCreate.mockReset();
+            mockCreate.mockResolvedValue(ok);
+
+            await run({ model: 'gpt-reasoner', messages: user, tools: [WEATHER_TOOL] });
+            await run({ model: 'gpt-reasoner', messages: user, tools: [WEATHER_TOOL], effortLevel: 'high' });
+
+            expect(mockCreate).toHaveBeenCalledTimes(2);
+            expect(sent(0).reasoning_effort).toBeUndefined();
+            expect(sent(1).reasoning_effort).toBe('high');
+        });
+
+        it('rethrows the rejection without a resend when the request declared no tools', async () => {
+            mockCreate.mockReset();
+            mockCreate.mockRejectedValueOnce(toolsWithReasoningRejection('luna-d'));
+
+            await expect(run({ model: 'luna-d', messages: user })).rejects.toThrow(/Function tools with reasoning_effort/);
+            expect(mockCreate).toHaveBeenCalledTimes(1);
+        });
+
+        it("sends 'none' on the first request when the catalog marks the model (toolsRequireNoReasoning), one call", async () => {
+            mockCreate.mockReset();
+            mockCreate.mockResolvedValue(ok);
+
+            await run({ model: 'luna-f', messages: user, tools: [WEATHER_TOOL], toolsRequireNoReasoning: true });
+
+            expect(mockCreate).toHaveBeenCalledTimes(1);
+            expect(sent(0).reasoning_effort).toBe('none');
+            expect(sent(0).tools).toHaveLength(1);
+        });
+
+        it('ignores the catalog flag on a request without tools', async () => {
+            mockCreate.mockReset();
+            mockCreate.mockResolvedValue(ok);
+
+            await run({ model: 'luna-g', messages: user, effortLevel: 'high', toolsRequireNoReasoning: true });
+
+            expect(mockCreate).toHaveBeenCalledTimes(1);
+            expect(sent(0).reasoning_effort).toBe('high');
+        });
+
+        it('rethrows any other 400 without a resend', async () => {
+            mockCreate.mockReset();
+            mockCreate.mockRejectedValueOnce(Object.assign(new Error("400 Invalid schema for function 'get_weather'"), { status: 400 }));
+
+            await expect(run({ model: 'luna-e', messages: user, tools: [WEATHER_TOOL] })).rejects.toThrow(/Invalid schema/);
+            expect(mockCreate).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('conversation round-tripping (§5.3)', () => {
         it('replays a prior assistant turn with tool_calls, stringifying the arguments', async () => {
             await run({
@@ -715,7 +921,7 @@ describe('OpenAILLM — native tool calling', () => {
             expect(result.data.choices[0].finish_reason).toBe('tool_calls');
         });
 
-        it('surfaces a call with malformed arguments rather than dropping it', async () => {
+        it('reports a call with malformed arguments as a malformed tool call rather than dropping it or running it with {}', async () => {
             stubResponse({
                 message: {
                     role: 'assistant',
@@ -727,9 +933,9 @@ describe('OpenAILLM — native tool calling', () => {
 
             const result = await run({ messages: [{ role: ChatMessageRole.user, content: 'x' }], tools: [WEATHER_TOOL] });
 
-            expect(result.data.choices[0].message.toolCalls).toEqual([
-                { id: 'call_1', name: 'get_weather', arguments: {} }
-            ]);
+            expect(result.data.choices[0].message.toolCalls).toBeUndefined();
+            expect(result.data.choices[0].finish_reason).toBe('malformed_tool_call');
+            expect(result.data.choices[0].finishMessage).toContain('get_weather');
         });
 
         it('leaves toolCalls undefined and finish_reason untouched on an ordinary turn', async () => {
@@ -737,6 +943,142 @@ describe('OpenAILLM — native tool calling', () => {
 
             expect(result.data.choices[0].message.toolCalls).toBeUndefined();
             expect(result.data.choices[0].finish_reason).toBe('stop');
+        });
+    });
+
+    describe('SupportsResponseFormatWithTools', () => {
+        class GatewayWithoutFormatWithTools extends OpenAILLM {
+            protected override get SupportsResponseFormatWithTools(): boolean {
+                return false;
+            }
+        }
+
+        it('keeps response_format alongside tools on standard OpenAILLM', async () => {
+            await run({ messages: [{ role: ChatMessageRole.user, content: 'x' }], responseFormat: 'JSON', tools: [WEATHER_TOOL] });
+
+            expect(sentRequest().response_format).toEqual({ type: 'json_object' });
+            expect(sentRequest().tools).toBeDefined();
+        });
+
+        it('drops JSON and ModelSpecific response_format when a subclass sets SupportsResponseFormatWithTools=false', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            const gateway = new GatewayWithoutFormatWithTools('test-key');
+            const gatewayCreate = mockCreate;
+            gatewayCreate.mockClear();
+
+            const callNonStreaming = (gateway as unknown as Record<string, (p: unknown) => Promise<unknown>>)['nonStreamingChatCompletion'].bind(gateway);
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON',
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[0][0] as Record<string, unknown>).response_format).toBeUndefined();
+            expect((gatewayCreate.mock.calls[0][0] as Record<string, unknown>).tools).toBeDefined();
+
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'ModelSpecific',
+                modelSpecificResponseFormat: { type: 'json_schema' },
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[1][0] as Record<string, unknown>).response_format).toBeUndefined();
+
+            // Without tools, response_format still goes through.
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON'
+            });
+            expect((gatewayCreate.mock.calls[2][0] as Record<string, unknown>).response_format).toEqual({ type: 'json_object' });
+
+            // Streaming path respects the same guard.
+            const callStream = (gateway as unknown as Record<string, (p: unknown) => Promise<unknown>>)['createStreamingRequest'].bind(gateway);
+            await callStream({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON',
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[3][0] as Record<string, unknown>).response_format).toBeUndefined();
+
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('response_format'));
+            warn.mockRestore();
+        });
+    });
+
+    describe('thinkingTokens extraction (non-streaming, streaming, and inherited gateway)', () => {
+        it('extracts completion_tokens_details.reasoning_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockCreate.mockResolvedValueOnce({
+                id: 'chatcmpl-think',
+                object: 'chat.completion',
+                created: 1700000000,
+                model: 'o3-mini',
+                choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 250,
+                    completion_tokens_details: { reasoning_tokens: 180 },
+                },
+            });
+            const callNonStreaming = (instance as unknown as Record<string, (p: unknown) => Promise<{ data: { usage: { promptTokens: number; completionTokens: number; thinkingTokens?: number } } }>>)['nonStreamingChatCompletion'].bind(instance);
+            const withReasoning = await callNonStreaming({
+                model: 'o3-mini',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withReasoning.data.usage.promptTokens).toBe(100);
+            expect(withReasoning.data.usage.completionTokens).toBe(250);
+            expect(withReasoning.data.usage.thinkingTokens).toBe(180);
+
+            mockCreate.mockResolvedValueOnce({
+                id: 'chatcmpl-no-think',
+                object: 'chat.completion',
+                created: 1700000000,
+                model: 'gpt-4o',
+                choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 100, completion_tokens: 40 },
+            });
+            const withoutReasoning = await callNonStreaming({
+                model: 'gpt-4o',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withoutReasoning.data.usage.completionTokens).toBe(40);
+            expect(withoutReasoning.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('extracts reasoning_tokens on streaming and preserves usage_details on modelSpecificResponseDetails', () => {
+            const processChunk = (instance as unknown as Record<string, (c: unknown) => { usage: Record<string, unknown> | null }>)['processStreamingChunk'].bind(instance);
+            const finalize = (instance as unknown as Record<string, (c: string, l: unknown, u: unknown) => { data: { usage: { completionTokens: number; thinkingTokens?: number } }; modelSpecificResponseDetails?: Record<string, unknown> }>)['finalizeStreamingResponse'].bind(instance);
+
+            const finalChunk = {
+                model: 'o3-mini',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 150,
+                    completion_tokens_details: { reasoning_tokens: 110 },
+                },
+            };
+            const { usage } = processChunk(finalChunk);
+            expect(usage).toMatchObject({ promptTokens: 80, completionTokens: 150, thinkingTokens: 110 });
+            const finalized = finalize('answer', finalChunk, usage);
+            expect(finalized.data.usage.completionTokens).toBe(150);
+            expect(finalized.data.usage.thinkingTokens).toBe(110);
+            expect(finalized.modelSpecificResponseDetails).toMatchObject({
+                usage_details: { reasoning_tokens: 110 },
+            });
+
+            // Inherited gateway subclass preserves thinkingTokens cleanly
+            class InheritedGateway extends OpenAILLM {}
+            const gateway = new InheritedGateway('gw-key', 'https://openrouter.ai/api/v1');
+            const gwChunk = (gateway as unknown as Record<string, (c: unknown) => { usage: Record<string, unknown> | null }>)['processStreamingChunk'].bind(gateway);
+            const gwFinalize = (gateway as unknown as Record<string, (c: string, l: unknown, u: unknown) => { data: { usage: { thinkingTokens?: number } } }>)['finalizeStreamingResponse'].bind(gateway);
+            const gwProcessed = gwChunk({
+                choices: [],
+                usage: { prompt_tokens: 40, completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 0 } },
+            });
+            expect(gwFinalize('ok', { choices: [] }, gwProcessed.usage).data.usage.thinkingTokens).toBe(0);
         });
     });
 });

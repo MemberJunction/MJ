@@ -26,8 +26,9 @@ graph TD
 
         subgraph Clustering["Clustering"]
             KM["K-Means (K-Means++)"]
+            XM["X-Means (BIC Splitting)"]
             DBS["DBSCAN"]
-            EM["Elbow Method"]
+            SK["SuggestK (Silhouette / Elbow / X-Means)"]
         end
 
         subgraph Evaluation["Evaluation"]
@@ -102,10 +103,13 @@ classDiagram
         +FindAboveThreshold(query, threshold, metric?, filter?) VectorSearchResult[]
         +Similarity(key1, key2) number
         +CalculateDistance(a, b, metric?) number
-        +KMeansCluster(k, maxIter?, metric?, tolerance?) ClusterResult
-        +DBSCANCluster(epsilon, minPoints, metric?, filter?) ClusterResult
-        +ElbowMethod(minK, maxK, metric?) Map
-        +SilhouetteScore(result, metric?) number
+        +KMeansCluster(k, maxIter?, metric?, tolerance?, options?) ClusterResult
+        +XMeansCluster(metric?, options?) ClusterResult
+        +DBSCANCluster(epsilon, minPoints, metric?, filter?, options?) ClusterResult
+        +SuggestK(options?) number
+        +ElbowMethod(minK, maxK, metric?, options?) Map
+        +SilhouetteScore(result, metric?, options?) number
+        +ComputeSilhouetteScore(result, metric?, options?) SilhouetteScoreResult
         +WithinClusterDistance(result, metric?) number
         +BetweenClusterDistance(result, metric?) number
         +FindCentroid(vectors) number[]
@@ -232,42 +236,74 @@ Every input accepts a `VectorValues` value — `number[]`, `Float32Array` or `Fl
 
 ### K-Means (with K-Means++ Initialization)
 
-Partitions vectors into K clusters by minimizing within-cluster variance.
+Partitions vectors into K clusters by minimizing within-cluster variance. Supply an optional `Seed` in `ClusteringRunOptions` to make K-Means++ centroid initialization and sampled silhouette evaluation completely deterministic across runs.
 
 ```typescript
-const result = service.KMeansCluster(3, 100, 'euclidean', 0.0001);
+const result = service.KMeansCluster(3, 100, 'euclidean', 0.0001, {
+    Seed: 42,
+    SilhouetteSampleSize: 2500,
+});
 
 result.clusters.forEach((members, clusterId) => {
     const centroid = result.centroids.get(clusterId);
     console.log(`Cluster ${clusterId}: ${members.length} members`);
 });
 
-console.log(`Silhouette: ${result.metadata.silhouetteScore.toFixed(3)}`);
+console.log(`Silhouette: ${result.metadata.silhouetteScore.toFixed(3)} (sampled=${result.metadata.silhouetteSampled})`);
 console.log(`Converged in ${result.metadata.iterations} iterations`);
 ```
 
 ### DBSCAN
 
-Density-based clustering that automatically determines the number of clusters and identifies outliers.
+Density-based clustering that automatically determines the number of clusters and identifies outliers. When `Seed` is supplied, point-visitation order and equal-score neighbor ties are resolved deterministically with the seeded PRNG (`CreateSeededRandom`); when omitted, insertion order is preserved.
 
 ```typescript
 const result = service.DBSCANCluster(
-    0.3,            // epsilon (max distance for neighbors)
-    3,              // minPoints (minimum cluster density)
-    'euclidean',    // metric
-    (meta) => meta.active  // optional pre-filter
+    0.3,                    // epsilon (max distance for neighbors)
+    3,                      // minPoints (minimum cluster density)
+    'euclidean',            // metric
+    (meta) => meta.active,  // optional pre-filter
+    { Seed: 42 }            // optional deterministic seed & silhouette sample cap
 );
 
 console.log(`Found ${result.clusters.size} clusters`);
 console.log(`Outliers: ${result.outliers?.length ?? 0}`);
 ```
 
-### Elbow Method
+### Deterministic PRNG (`CreateSeededRandom`)
 
-Find the optimal number of clusters by testing a range of K values.
+For standalone reproducible sampling or custom workflows, use the zero-dependency Mulberry32 generator:
 
 ```typescript
-const elbowData = service.ElbowMethod(2, 10, 'euclidean');
+import { CreateSeededRandom } from '@memberjunction/ai-vectors-memory';
+
+const rng = CreateSeededRandom(42);
+const sample = rng(); // deterministic value in [0, 1)
+```
+
+### Automatic K Selection (`SuggestK` and `XMeansCluster`)
+
+Find the optimal number of clusters automatically using sampled silhouette evaluation (`Strategy: 'silhouette'`, default), BIC-guided recursive binary splitting (`Strategy: 'xmeans'`), or the legacy elbow heuristic (`Strategy: 'elbow'`):
+
+```typescript
+// Sampled silhouette K-selection (default)
+const bestK = service.SuggestK({
+    Strategy: 'silhouette',
+    MinK: 2,
+    MaxK: 10,
+    SampleSize: 2500,
+    Seed: 42,
+});
+
+// BIC-guided X-means recursive splitting without specifying K
+const xmeansResult = service.XMeansCluster('cosine', {
+    MinK: 1,
+    MaxK: 25,
+    Seed: 42,
+});
+
+// Legacy elbow method
+const elbowData = service.ElbowMethod(2, 10, 'euclidean', { Seed: 42 });
 elbowData.forEach((inertia, k) => {
     console.log(`k=${k}: inertia=${inertia.toFixed(2)}`);
 });
@@ -277,7 +313,7 @@ elbowData.forEach((inertia, k) => {
 
 ```mermaid
 graph LR
-    CR["ClusterResult"] --> SIL["SilhouetteScore<br/>-1 to 1<br/>(higher = better)"]
+    CR["ClusterResult"] --> SIL["SilhouetteScore / ComputeSilhouetteScore<br/>-1 to 1<br/>(higher = better)"]
     CR --> WCD["WithinClusterDistance<br/>0 to 1<br/>(lower = tighter)"]
     CR --> BCD["BetweenClusterDistance<br/>0 to 1<br/>(higher = more separated)"]
     CR --> CENT["FindCentroid<br/>mean vector"]
@@ -292,9 +328,17 @@ graph LR
 | Method | Returns | Interpretation |
 |---|---|---|
 | `SilhouetteScore` | -1 to 1 | > 0.7 strong, 0.5-0.7 reasonable, < 0.25 no structure |
+| `ComputeSilhouetteScore` | `{ Score, Sampled, SampleSize }` | Exact when `n <= SilhouetteSampleSize`, `O(sampleSize²)` sampled above cap |
 | `WithinClusterDistance` | 0 to 1 | Lower = tighter clusters (more cohesive) |
 | `BetweenClusterDistance` | 0 to 1 | Higher = better separated clusters |
 | `FindCentroid` | number[] | Mean position of a vector set |
+
+### Sampled Silhouette Scoring
+
+Computing exact silhouette scores requires `O(n²)` pairwise distances. When total clustered points exceed `SilhouetteSampleSize` (default `2,500`, clamped to `[2, 10,000]`), `ComputeSilhouetteScore` draws a bounded sample of `SilhouetteSampleSize` points (ensuring every non-empty cluster is represented when cluster count fits within the cap) and evaluates pairwise distances strictly within that sample in `O(sampleSize²)` time.
+
+- For small datasets (`n <= SilhouetteSampleSize`): `silhouetteSampled` is `false` and `silhouetteSampleSize` equals `n` (exact score).
+- For large datasets (`n > SilhouetteSampleSize`): `silhouetteSampled` is `true` and `silhouetteSampleSize` records the applied sample cap.
 
 ## Typed Metadata
 
@@ -412,7 +456,7 @@ const result = await provider.QueryIndex(
 // result.data.matches[i].metadata.RecordID is the parent record's ID
 ```
 
-**Incrementally maintained cache:** one loaded index per `EntityDocumentID`, held at float32. Saves and deletes of `MJ: Entity Record Documents` rows — local, or on another server via `remote-invalidate` — are applied to the loaded index **row by row**; the index is never thrown away because one row changed. Remote changes use the broadcast record when the host opts the entity into record-data broadcast, otherwise only the changed rows are re-read (batched), once per user an index was loaded as, and each read is applied only to that user's indexes. Once the TTL (default 15 minutes) passes, the index keeps serving while it reloads in the background. Call `SimpleVectorServiceProvider.InvalidateIndex(entityDocumentId)` only after writing `VectorBinary` / `VectorJSON` by a path that bypasses `BaseEntity` (raw SQL, external tools); it forces the next query to reload first, even if a load was already running when you called it.
+**Incrementally maintained cache:** one loaded index per `EntityDocumentID` and **permission class**, held at float32. A permission class is everything that narrows the load for a user — entity-level Read on `MJ: Entity Record Documents`, the effective row filter (role row-level security plus API-key row filters) and any denied vector column — so all unrestricted users share one index and no user is served rows they cannot read. At most `SimpleVectorIndexCache.Instance.MaxIndexes` indexes (default 64) are held; past that the least recently queried is dropped. Saves and deletes of `MJ: Entity Record Documents` rows — local, or on another server via `remote-invalidate` — are applied to the loaded index **row by row**; the index is never thrown away because one row changed. A saved row goes straight into the indexes of unnarrowed classes; for a row-filtered class it is re-read as that class's user and lands only if the re-read returns it. Remote changes use the broadcast record when the host opts the entity into record-data broadcast, otherwise only the changed rows are re-read (batched), once per permission class, and each read is applied only to that class's indexes. Once the TTL (default 15 minutes) passes, the index keeps serving while it reloads in the background. Call `SimpleVectorServiceProvider.InvalidateIndex(entityDocumentId)` only after writing `VectorBinary` / `VectorJSON` by a path that bypasses `BaseEntity` (raw SQL, external tools); it forces the next query to reload first, even if a load was already running when you called it.
 
 **Read-only:** ingestion methods (`CreateRecord`, `UpdateRecord`, etc.) throw via the `unsupported()` path. The vector-sync pipeline writes `EntityRecordDocument.VectorBinary` and `VectorJSON` directly; this driver just rehydrates from those rows.
 

@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="dashboardIdentityDescription"
         SectionName="Dashboard Identity & Description"
-        Icon="fa fa-id-card"
+        Icon="fa-solid fa-id-card"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -48,7 +48,7 @@
     <mj-collapsible-panel
         SectionKey="accessScopeSettings"
         SectionName="Access & Scope Settings"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -102,7 +102,7 @@
     <mj-collapsible-panel
         SectionKey="technicalConfiguration"
         SectionName="Technical Configuration"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -140,11 +140,62 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ApprovalStatus"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ApprovalComments"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ApprovedByUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ApprovedAt"
+            Type="datepicker"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ApprovedFingerprint"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -176,7 +227,7 @@
     <mj-collapsible-panel
         SectionKey="mJDashboardCategoryLinks"
         SectionName="Dashboard Category Links"
-        Icon="fa fa-folder-open"
+        Icon="fa-solid fa-folder-open"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -201,7 +252,7 @@
     <mj-collapsible-panel
         SectionKey="mJDashboardUserStates"
         SectionName="Dashboard User States"
-        Icon="fa fa-tachometer-alt"
+        Icon="fa-solid fa-tachometer-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -226,7 +277,7 @@
     <mj-collapsible-panel
         SectionKey="mJDashboardPermissions"
         SectionName="Dashboard Permissions"
-        Icon="fa fa-tachometer-alt"
+        Icon="fa-solid fa-tachometer-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -251,7 +302,7 @@
     <mj-collapsible-panel
         SectionKey="mJDashboardUserPreferences"
         SectionName="Dashboard User Preferences"
-        Icon="fa fa-tachometer-alt"
+        Icon="fa-solid fa-tachometer-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

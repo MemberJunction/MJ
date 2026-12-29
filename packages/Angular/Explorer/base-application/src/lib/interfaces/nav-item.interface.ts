@@ -2,6 +2,12 @@
  * Navigation item displayed in the app header
  */
 export interface NavItem {
+  /**
+   * Optional stable identifier for this nav item (used by Guided Tours `NavItem` anchors,
+   * resolved before `DriverClass` and never matched by `Label` which hosts may rename).
+   */
+  Key?: string;
+
   /** Display label for the nav item */
   Label: string;
 
@@ -40,12 +46,26 @@ export interface NavItem {
   isDefault?: boolean;
 
   /**
+   * Position in the nav bar; lower comes first. Optional: an application's own items default to
+   * (position + 1) × 10, and items added through `NavItem.*` application settings default to 1000
+   * (see `MergeNavItemExtensions`).
+   */
+  Sequence?: number;
+
+  /**
    * Status of the nav item. Only 'Active' items are displayed.
    * - 'Active': Displayed and functional (default if not specified)
    * - 'Pending': Hidden, reserved for features in development
    * - 'Disabled': Hidden, explicitly disabled
    */
   Status?: 'Active' | 'Pending' | 'Disabled';
+
+  /**
+   * Optional name of an `MJ: Authorizations` record required to display this nav item.
+   * Evaluated via `UserHasNavItemAuthorization` in `BaseApplication.GetNavItems()` (supports
+   * parent authorization inheritance and explicit Deny). Omit for ungated nav items.
+   */
+  AuthorizationName?: string;
 
   /**
    * Client tools that become available when this nav item is active.

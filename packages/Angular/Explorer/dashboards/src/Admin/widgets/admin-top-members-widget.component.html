@@ -1,0 +1,57 @@
+<div class="top-members-widget">
+    <div class="top-members-widget__subrow">
+        <span class="top-members-widget__sub">Click any row to inspect dashboards, collections, and recent sessions</span>
+        @if (IsAuthorized) {
+            <button type="button" class="top-members-widget__link" (click)="OpenAllMembers()">
+                All {{ TotalMembers }} Users <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
+    </div>
+
+    @if (ErrorMessage) {
+        <p class="top-members-widget__error">{{ ErrorMessage }}</p>
+    } @else if (Members.length > 0) {
+        <div class="top-members-widget__table-wrap">
+            <table class="top-members-widget__table">
+                <thead>
+                    <tr>
+                        <th>User</th>
+                        <th>Last Login</th>
+                        <th class="num">Dashboards</th>
+                        <th class="num">Collections</th>
+                        <th class="num">AI Spend</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (m of Members; track m.UserID) {
+                        <tr class="top-members-widget__row" (click)="OpenAllMembers(m.UserID)">
+                            <td>
+                                <button
+                                    type="button"
+                                    class="top-members-widget__user-btn"
+                                    [attr.aria-label]="'Inspect activity for ' + m.Name"
+                                    (click)="OpenAllMembers(m.UserID); $event.stopPropagation()">
+                                    <span class="top-members-widget__avatar" [class]="'top-members-widget__avatar--' + m.AvatarIndex" aria-hidden="true">
+                                        {{ m.Initials }}
+                                    </span>
+                                    <span class="top-members-widget__user-text">
+                                        <span class="top-members-widget__name">{{ m.Name }}</span>
+                                        <span class="top-members-widget__role">{{ m.Role }}</span>
+                                    </span>
+                                </button>
+                            </td>
+                            <td class="top-members-widget__login">{{ FormatLastLogin(m.LastLoginAt) }}</td>
+                            <td class="num">{{ m.DashboardsAccessed }}</td>
+                            <td class="num">{{ m.CollectionsAccessed }}</td>
+                            <td class="num top-members-widget__spend">${{ m.AISpend.toFixed(2) }}</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    } @else if (!IsLoading) {
+        <p class="top-members-widget__muted">No user activity found in this window.</p>
+    } @else {
+        <p class="top-members-widget__muted">Loading user activity...</p>
+    }
+</div>

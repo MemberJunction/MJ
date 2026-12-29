@@ -27,8 +27,17 @@ import {
     FormatWorkflowValidationErrors,
     ValidateWorkflowSpec,
     type WorkflowSpec,
+    type SaveAsWorkflowLoss,
 } from '@memberjunction/ai-core-plus';
 import { WorkflowSpecSync, type WorkflowAgentWriter } from '../WorkflowSpecSync';
+
+/**
+ * Stub base class matching the `WorkflowAgentWriterBase` class name used in
+ * `@RegisterClass(WorkflowAgentWriterBase, 'WorkflowAgentWriter')` inside `@memberjunction/ai-agent-manager`.
+ * `ClassFactory` indexes registrations by `baseClass.name`, so passing `Object` (`Object.name === 'Object'`)
+ * previously missed the registration and instantiated `new Object()`.
+ */
+class WorkflowAgentWriterBase {}
 
 /**
  * Resolves the host's agent writer, or null.
@@ -38,12 +47,11 @@ import { WorkflowSpecSync, type WorkflowAgentWriter } from '../WorkflowSpecSync'
  * failure rather than a half-saved workflow.
  */
 function resolveAgentWriter(): WorkflowAgentWriter | null {
-    return MJGlobal.Instance.ClassFactory.CreateInstance<WorkflowAgentWriter>(
-        // The base class is declared in the agent-manager; resolving by key alone keeps this package
-        // free of that import while still finding whatever the host registered.
-        Object as unknown as new () => WorkflowAgentWriter,
+    const candidate = MJGlobal.Instance.ClassFactory.CreateInstance<WorkflowAgentWriter>(
+        WorkflowAgentWriterBase as unknown as new () => WorkflowAgentWriter,
         'WorkflowAgentWriter',
     );
+    return candidate && typeof candidate.PersistFlowAgent === 'function' ? candidate : null;
 }
 
 /** `Workflow.Save` — validate a workflow and reconcile every substrate it owns. */
@@ -53,7 +61,7 @@ export class WorkflowSaveServerOperation extends WorkflowSaveOperation {
         input: WorkflowSaveInput,
         provider: IMetadataProvider,
         user: UserInfo,
-    ): Promise<WorkflowSaveOutput> {
+    ): Promise<WorkflowSaveOutput & { Losses: SaveAsWorkflowLoss[] }> {
         if (!input?.spec) throw new Error('spec is required');
 
         const spec: WorkflowSpec = input.spec;
@@ -65,6 +73,7 @@ export class WorkflowSaveServerOperation extends WorkflowSaveOperation {
         return {
             success: result.Success,
             agentID: result.AgentID,
+            Losses: result.Losses,
             scheduledJobIDs: result.ScheduledJobIDs,
             // Surfaced, not swallowed: a user who asked for "run this when an invoice changes" and
             // got a workflow that never fires has no way to discover why from the UI alone.

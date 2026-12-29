@@ -28,7 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const KNOWN_JS_PREFIXES = ['main-', 'polyfills-', 'chunk-', 'styles-'];
+const KNOWN_JS_PREFIXES = ['main-', 'polyfills-', 'chunk-', 'worker-', 'styles-'];
 const KNOWN_CSS_PREFIXES = ['styles-'];
 
 // SW-infrastructure files that the SW itself manages — NOT application assets.
@@ -36,6 +36,7 @@ const KNOWN_CSS_PREFIXES = ['styles-'];
 const SW_INFRASTRUCTURE_FILES = new Set([
   'ngsw-worker.js',
   'ngsw.json',
+  'mj-push-sw.js',
   'safety-worker.js',
   'worker-basic.min.js',
 ]);

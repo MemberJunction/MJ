@@ -1,10 +1,17 @@
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
+import { GRID_DENSITY_ROW_HEIGHT, type GridDensityMode } from '@memberjunction/viewing-core';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
+import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditStudioComponent } from './grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { ExportService } from '@memberjunction/ng-export-service';
+import { ExcelAddinClient } from '@memberjunction/excel-addin';
 
 // The grid checks, per entity, whether Send Message applies. These specs cover toolbar chrome with a
 // stub provider that has no RunViews, so the communication engine is stubbed to "no message types".
@@ -34,11 +41,23 @@ class PaginationStub { @Input() IsLoading = false; @Input() PageNumber = 1; @Inp
 @Component({ standalone: true, selector: 'mj-export-dialog', template: '' })
 class ExportDialogStub { @Input() config: unknown; @Input() visible = false; }
 @Component({ standalone: true, selector: 'mj-recycle-bin-chip', template: '<div class="recycle-stub"></div>' })
-class RecycleChipStub { @Input() EntityName: string | null = null; }
+class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string | null = null; }
 @Component({ standalone: true, selector: 'mj-entity-action-ux-host', template: '' })
 class ActionHostStub { @Input() Context: unknown; @Input() DriverClass = ''; }
 
-const CHILDREN = [AgGridStub, PaginationStub, ExportDialogStub, RecycleChipStub, ActionHostStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [
+  AgGridStub,
+  PaginationStub,
+  ExportDialogStub,
+  RecycleChipStub,
+  ActionHostStub,
+  StubEmptyStateComponent,
+  StubLoadingComponent,
+  MJButtonDirective,
+  GridContextMenuComponent,
+  GridBulkActionBarComponent,
+  GridBulkEditStudioComponent,
+];
 type RefreshProto = { Refresh: () => Promise<void> };
 
 function render(inputs: Record<string, unknown> = {}, rowCount = 0, entityInfo: EntityInfo | null = null) {
@@ -61,7 +80,132 @@ type Fx = ReturnType<typeof render>;
 
 afterEach(() => vi.restoreAllMocks());
 
+@Component({
+  standalone: false,
+  template: '<mj-entity-data-grid (AfterRowDoubleClick)="opened.push(1)" /><mj-entity-data-grid (AfterRowDoubleClick)="opened.push(2)" />'
+})
+class TwoGridDashboard {
+  public readonly opened: number[] = [];
+}
+
+describe('Grid agent discovery', () => {
+  it('addresses only the requested grid on a dashboard with no agent declarations', async () => {
+    vi.spyOn(EntityDataGridComponent.prototype, 'Refresh').mockResolvedValue(undefined);
+    const fixture = renderComponentFixture(TwoGridDashboard, {
+      imports: CHILDREN,
+      declarations: [TwoGridDashboard, EntityDataGridComponent],
+      providers: [{ provide: ExportService, useValue: {} }]
+    });
+    const grids = fixture.debugElement.queryAll(node => node.providerTokens.includes(EntityDataGridComponent));
+    expect(grids).toHaveLength(2);
+    for (const child of grids) {
+      const grid = child.injector.get(EntityDataGridComponent);
+      Object.defineProperty(grid, 'CurrentGridUser', { value: null });
+      Object.defineProperty(grid, '_entityInfo', { value: ANIMALS });
+      const [data] = grid['buildGridRows']([{ Name: 'Private name' }], 0);
+      Object.defineProperty(grid, 'gridApi', { value: {
+        isDestroyed: () => false, getEditingCells: () => [], getDisplayedRowCount: () => 1,
+        getDisplayedRowAtIndex: () => ({ data }), getAllDisplayedColumns: () => []
+      } });
+    }
+    const directory = fixture.debugElement.injector.get(AgentComponentDirectory);
+    const entries = (await directory.Dispatch({ operation: 'describe' })).Data?.Components;
+    if (!Array.isArray(entries)) throw new Error('Expected a directory');
+    expect(entries).toMatchObject([{ Type: 'grid' }, { Type: 'grid' }]);
+    expect(entries[0].ID).not.toEqual(entries[1].ID);
+    const result = await directory.Dispatch({
+      operation: 'execute', component: String(entries[1].ID), action: 'openRow', parameters: { row: 1 }
+    });
+    expect(result.Success).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('Private name');
+    expect(fixture.componentInstance.opened).toEqual([2]);
+  });
+});
+
 describe('EntityDataGridComponent (DOM)', () => {
+  it('only materializes the selection for an open bulk editor', () => {
+    const f = render();
+    const grid = f.componentInstance;
+    const read = vi.spyOn(grid, 'SelectedRowDataForBulk', 'get').mockReturnValue([{ ID: 'one' }]);
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+    grid.OnBulkEditCancelled();
+    read.mockClear();
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    read.mockReturnValue([{ ID: 'replacement' }]);
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+  });
+
+  it('preserves AG Grid pagination page (clamped to valid range) and viewport scrollTop across OnBulkEditCompleted', async () => {
+    interface FakeBulkEditGridApi {
+      isDestroyed(): boolean;
+      getGridOption(k: string): boolean | undefined;
+      paginationGetCurrentPage(): number;
+      paginationGetTotalPages(): number;
+      paginationGoToPage(p: number): void;
+    }
+    const f = render();
+    const grid = f.componentInstance;
+    const viewport = document.createElement('div');
+    viewport.className = 'ag-body-viewport';
+    viewport.scrollTop = 320;
+    f.nativeElement.appendChild(viewport);
+
+    const goToPage = vi.fn();
+    let totalPages = 5;
+    const fakeGridApi: FakeBulkEditGridApi = {
+      isDestroyed: () => false,
+      getGridOption: (k: string) => (k === 'pagination' ? true : undefined),
+      paginationGetCurrentPage: () => 3,
+      paginationGetTotalPages: () => totalPages,
+      paginationGoToPage: goToPage,
+    };
+    Object.defineProperty(grid, 'gridApi', { value: fakeGridApi, writable: true, configurable: true });
+    const refreshSpy = vi.spyOn(grid, 'Refresh').mockImplementation(async () => {
+      viewport.scrollTop = 0; // Simulate AG Grid resetting viewport scroll on rowData replace
+    });
+
+    await grid.OnBulkEditCompleted({ success: true, totalAttempted: 2, updatedCount: 2, batchCount: 1, failedBatchIndices: [] });
+    await Promise.resolve();
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(goToPage).toHaveBeenCalledWith(3);
+    expect(viewport.scrollTop).toBe(320);
+
+    // Clamps to last valid page when total pages shrank after bulk edit
+    goToPage.mockClear();
+    totalPages = 2;
+    await grid.OnBulkEditCompleted({
+      Success: true,
+      Mode: 'apply',
+      TotalAttempted: 2,
+      ChangedRecordCount: 2,
+      UpdatedCount: 2,
+      SkippedCount: 0,
+      FailedCount: 0,
+      FailedRecordKeys: [],
+      Diffs: [],
+      ValidationErrors: [],
+      Warnings: [],
+    });
+    await Promise.resolve();
+    expect(goToPage).toHaveBeenCalledWith(1);
+    expect(viewport.scrollTop).toBe(320);
+  });
+
+  it('renders <mj-grid-bulk-edit-studio> (not legacy dialog) when bulk edit is opened', () => {
+    const f = render();
+    f.componentInstance.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(query(f, 'mj-grid-bulk-edit-studio')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-dialog')).toBeNull();
+  });
+
   // Pinned because a broken template expression still type-checks and would pass a presence check.
   it('names the entity in the empty-state title once metadata is set', () => {
     const named = { DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;
@@ -172,5 +316,215 @@ describe('EntityDataGridComponent (DOM) — stale cross-entity grid state (#4244
     const r = renderWithGridState(['CareType', 'CareDate']);
     expect(r.agGridRendered).toBe(true);
     expect(r.fields).toEqual(['CareType', 'CareDate']);
+  });
+});
+
+/**
+ * Unified Export / Open in Excel toolbar control:
+ * - Combines static snapshot Export and live Open in Excel behind a single toolbar button when both apply.
+ * - Supports both saved views (`Kind: 'View'`) and unscoped `(Default)` entity grids (`Kind: 'Entity'`).
+ * - Falls back to a 1-click Export button when Open in Excel does not apply (add-in off, or scoped subgrid).
+ */
+const SAVED_VIEW_ID = '6C0E0E8B-1F2A-4B3C-9D4E-5F6A7B8C9D0E';
+const PEOPLE = entity('9B8A7C6D-5E4F-4321-8765-1A2B3C4D5E6F', 'MJ_BizApps_Common: People', ['FirstName', 'LastName', 'Email']);
+
+function renderForExcel(
+  viewID: string | null,
+  addinEnabled: boolean,
+  inputs: Record<string, unknown> = {},
+  entityMetadata: EntityInfo | null = null,
+) {
+  vi.spyOn(EntityDataGridComponent.prototype as unknown as RefreshProto, 'Refresh').mockResolvedValue(undefined);
+  return renderComponentFixture(EntityDataGridComponent, {
+    imports: CHILDREN,
+    declarations: [EntityDataGridComponent],
+    providers: [{ provide: ExportService, useValue: {} }],
+    inputs: { ShowToolbar: true, ...inputs },
+    setup: (c) => {
+      const priv = c as unknown as {
+        _viewEntity: { ID: string } | null;
+        _entityInfo: EntityInfo | null;
+        _excelAddinEnabled: boolean;
+      };
+      priv._viewEntity = viewID ? { ID: viewID } : null;
+      if (entityMetadata) {
+        priv._entityInfo = entityMetadata;
+      }
+      priv._excelAddinEnabled = addinEnabled;
+    },
+  });
+}
+
+describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolbar button', () => {
+  it('consolidates Export and Open in Excel into a single disclosure button for a saved view', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    const trigger = query(f, '.excel-menu-trigger') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute('aria-expanded')).toBe('false');
+    // Menu starts closed — no separate side-by-side Open in Excel button in the toolbar
+    expect(query(f, '.excel-action-menu')).toBeNull();
+    expect(query(f, '.open-in-excel-button')).toBeNull();
+
+    trigger!.click();
+    f.detectChanges();
+    expect(trigger!.getAttribute('aria-expanded')).toBe('true');
+    expect(query(f, '.excel-action-menu')).not.toBeNull();
+    expect(query(f, '.excel-action-menu .open-in-excel-button')).not.toBeNull();
+    expect(query(f, '.excel-action-menu .export-snapshot-button')).not.toBeNull();
+  });
+
+  it('offers Open in Excel on an unscoped (Default) entity grid and sends Kind: Entity', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'People.xlsx' });
+    const f = renderForExcel(null, true, { AllowLoad: false, AutoRefreshOnParamsChange: false }, PEOPLE);
+    const trigger = query(f, '.excel-menu-trigger') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    f.detectChanges();
+
+    const openBtn = query(f, '.excel-action-menu .open-in-excel-button') as HTMLButtonElement | null;
+    expect(openBtn).not.toBeNull();
+    openBtn!.click();
+    await f.whenStable();
+
+    expect(query(f, '.excel-action-menu')).toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'Entity', ID: PEOPLE.ID }]);
+  });
+
+  it('keeps a 1-click Export button (no Excel dropdown) for a scoped subgrid with ExtraFilter and no saved view', () => {
+    const f = renderForExcel(
+      null,
+      true,
+      {
+        AllowLoad: false,
+        AutoRefreshOnParamsChange: false,
+        Provider: { Entities: [PEOPLE], CurrentUser: null } as unknown as IMetadataProvider,
+        Params: { EntityName: PEOPLE.Name, ExtraFilter: "OrganizationID = '1'" },
+      },
+      PEOPLE,
+    );
+    f.detectChanges();
+    expect(query(f, '.excel-menu-trigger')).toBeNull();
+    expect(query(f, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('keeps a 1-click Export button when the host does not serve the add-in', () => {
+    const offHost = renderForExcel(SAVED_VIEW_ID, false);
+    expect(query(offHost, '.excel-menu-trigger')).toBeNull();
+    expect(query(offHost, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('keeps a 1-click Export button when ShowOpenInExcelButton is false', () => {
+    const hiddenInput = renderForExcel(SAVED_VIEW_ID, true, { ShowOpenInExcelButton: false });
+    expect(query(hiddenInput, '.excel-menu-trigger')).toBeNull();
+    expect(query(hiddenInput, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('asks the add-in client for a workbook of the saved view from the unified menu', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'View.xlsx' });
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    (query(f, '.excel-action-menu .open-in-excel-button') as HTMLElement).click();
+    await f.whenStable();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'View', ID: SAVED_VIEW_ID }]);
+    expect(f.componentInstance.IsOpeningInExcel).toBe(false);
+  });
+
+  it('opens the saved view when SavedViewID is passed via entity-viewer (_viewEntity is null)', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'View.xlsx' });
+    open.mockClear();
+    const f = renderForExcel(null, true, { SavedViewID: SAVED_VIEW_ID }, PEOPLE);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    (query(f, '.excel-action-menu .open-in-excel-button') as HTMLElement).click();
+    await f.whenStable();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'View', ID: SAVED_VIEW_ID }]);
+  });
+
+  it('dismisses the unified menu on Escape', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    expect(query(f, '.excel-action-menu')).not.toBeNull();
+
+    const wrapper = query(f, '.toolbar-excel-dropdown') as HTMLElement;
+    wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    f.detectChanges();
+    expect(query(f, '.excel-action-menu')).toBeNull();
+  });
+
+  it('renders a direct Open in Excel button when ShowExportButton is explicitly false', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true, { ShowExportButton: false });
+    expect(query(f, '.excel-menu-trigger')).toBeNull();
+    expect(query(f, '.open-in-excel-button')).not.toBeNull();
+  });
+
+  it('wraps the toolbar in a container-query host with semantic toolbar ARIA and primary/secondary responsive classes', () => {
+    const f = render({
+      ShowToolbar: true,
+      ShowNewButton: true,
+      ShowRefreshButton: true,
+      ShowExportButton: true,
+      ShowAddToListButton: true,
+    });
+    const host = query(f, '.mj-grid-toolbar-host');
+    const toolbar = query(f, '.mj-grid-toolbar-host > .mj-grid-toolbar');
+    expect(host).not.toBeNull();
+    expect(toolbar?.getAttribute('role')).toBe('toolbar');
+    expect(toolbar?.getAttribute('aria-label')).toBe('Grid actions');
+
+    const newBtn = query(f, '.toolbar-btn-primary');
+    expect(newBtn?.getAttribute('aria-label')).toBe('Create new record');
+    const secondaryBtns = f.nativeElement.querySelectorAll('.toolbar-btn-secondary');
+    expect(secondaryBtns.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('hides the row density selector in the grid toolbar by default', () => {
+    const hidden = render({ ShowToolbar: true });
+    expect(query(hidden, '[data-testid="grid-density-selector"]')).toBeNull();
+  });
+
+  it('renders the row density selector in the grid toolbar when ShowDensitySelector is true', () => {
+    const shown = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const selector = query(shown, '.mj-grid-toolbar [data-testid="grid-density-selector"]');
+    expect(selector).not.toBeNull();
+    expect(shown.nativeElement.querySelectorAll('[data-testid="grid-density-selector"] [data-density]').length).toBe(3);
+    expect(query(shown, '[data-density="comfortable"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(query(shown, '[data-density="compact"]')?.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('updates Density, RowHeight, and emits DensityChange when a grid toolbar density button is clicked', () => {
+    const f = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const comp = f.componentInstance;
+    const densityChanges = capture<GridDensityMode>(comp.DensityChange);
+    const setGridOption = vi.fn();
+    const resetRowHeights = vi.fn();
+    (comp as unknown as { gridApi: { setGridOption: typeof setGridOption; resetRowHeights: typeof resetRowHeights } }).gridApi = {
+      setGridOption,
+      resetRowHeights,
+    };
+
+    const compactBtn = query(f, '[data-testid="grid-density-selector"] [data-density="compact"]') as HTMLButtonElement;
+    compactBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('compact');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(densityChanges).toEqual(['compact']);
+    expect(setGridOption).toHaveBeenCalledWith('rowHeight', GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(resetRowHeights).toHaveBeenCalledTimes(1);
+    expect(compactBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const spaciousBtn = query(f, '[data-testid="grid-density-selector"] [data-density="spacious"]') as HTMLButtonElement;
+    spaciousBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('spacious');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.spacious);
+    expect(densityChanges).toEqual(['compact', 'spacious']);
+    expect(spaciousBtn.getAttribute('aria-pressed')).toBe('true');
   });
 });

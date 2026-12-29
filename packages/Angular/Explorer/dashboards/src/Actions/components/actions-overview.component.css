@@ -10,22 +10,13 @@
   gap: 1.5rem;
 }
 .actions-overview .metrics-grid .metric-card {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: 1.5rem;
-  border-radius: var(--mj-radius-lg);
-  background: var(--mj-bg-surface-card);
-  border: 1px solid var(--mj-border-default);
-  box-shadow: var(--mj-shadow-sm);
-  transition: all var(--mj-transition-base);
+  width: 100%;
 }
 .actions-overview .metrics-grid .metric-card.clickable {
   cursor: pointer;
 }
 .actions-overview .metrics-grid .metric-card.clickable:hover {
   transform: translateY(-2px);
-  box-shadow: var(--mj-shadow-md);
 }
 .actions-overview .metrics-grid .metric-card .metric-icon {
   display: flex;

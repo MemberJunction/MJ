@@ -1,9 +1,28 @@
 import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessage, ChatMessageRole, toClassicChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage,
-    buildOpenAICompatibleTools, buildOpenAICompatibleToolChoice, buildOpenAICompatibleToolCalls, buildOpenAICompatibleToolResults, extractOpenAICompatibleToolCalls,
-    type OpenAICompatibleMessage, type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
+    CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, type OpenAICompatibleMessage, type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import { Cerebras } from '@cerebras/cerebras_cloud_sdk';
 import { Chat, ChatCompletion } from '@cerebras/cerebras_cloud_sdk/resources/chat';
+
+/**
+ * Narrow shape for OpenAI-compatible usage detail fields not declared on `@cerebras/cerebras_cloud_sdk`.
+ */
+interface CerebrasUsageWithDetails {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_tokens_details?: {
+        cached_tokens?: number | null;
+    } | null;
+    completion_tokens_details?: {
+        reasoning_tokens?: number | null;
+    } | null;
+}
+
+/** Reads `completion_tokens_details.reasoning_tokens` when present and finite numeric. */
+function readCerebrasReasoningTokens(usage: CerebrasUsageWithDetails | null | undefined): number | undefined {
+    const raw = usage?.completion_tokens_details?.reasoning_tokens;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
 
 /**
  * Cerebras implementation of the BaseLLM class
@@ -19,7 +38,10 @@ export class CerebrasLLM extends BaseLLM {
      */
     constructor(apiKey: string) {
         super(apiKey);
-        this._client = new Cerebras({ apiKey });
+        this._client = new Cerebras({
+            apiKey,
+            ...this.BuildTransportClientOptions(),
+        });
     }
 
     /**
@@ -60,7 +82,7 @@ export class CerebrasLLM extends BaseLLM {
      * Two Cerebras-specific caveats, both handled by callers rather than here. Its catalog rotates
      * aggressively, so a model that supports tools today may not be served tomorrow — verify at
      * integration time. And it has a documented tool-hallucination quirk: it can emit a call to a
-     * tool that was never declared. {@link extractOpenAICompatibleToolCalls} surfaces such a call
+     * tool that was never declared. {@link ReadOpenAICompatibleToolCalls} surfaces such a call
      * rather than dropping it, which is deliberate — the agent loop must be able to see a bad call
      * and reject it by name, not receive silence.
      */
@@ -124,7 +146,7 @@ export class CerebrasLLM extends BaseLLM {
         const out: OpenAICompatibleMessage[] = [];
         for (const m of params.messages) {
             if (m.role === ChatMessageRole.tool) {
-                out.push(...buildOpenAICompatibleToolResults(m, 'Cerebras provider'));
+                out.push(...this.FormatOpenAICompatibleToolResults(m, 'Cerebras provider'));
                 continue;
             }
             const content = typeof m.content === 'string'
@@ -133,7 +155,7 @@ export class CerebrasLLM extends BaseLLM {
                 : m.content.filter(block => block.type === 'text').map(block => block.content).join('\n\n');
             const role = toClassicChatMessageRole(m.role);
             out.push(role === 'assistant'
-                ? { role, content, ...(m.toolCalls?.length ? { tool_calls: buildOpenAICompatibleToolCalls(m.toolCalls) } : {}) }
+                ? { role, content, ...(m.toolCalls?.length ? { tool_calls: this.FormatOpenAICompatibleToolCalls(m.toolCalls) } : {}) }
                 : { role, content });
         }
         return out;
@@ -147,13 +169,15 @@ export class CerebrasLLM extends BaseLLM {
      * default the caller never chose on a catalog that rotates.
      */
     protected applyToolParams(request: Chat.ChatCompletionCreateParams, params: ChatParams): void {
-        if (!params.tools || params.tools.length === 0) {
+        const tools = this.FormatOpenAICompatibleTools(params);
+        if (!tools) {
             return;
         }
         const body = request as unknown as Record<string, unknown>;
-        body.tools = buildOpenAICompatibleTools(params.tools);
-        if (params.toolChoice !== undefined) {
-            body.tool_choice = buildOpenAICompatibleToolChoice(params.toolChoice);
+        body.tools = tools;
+        const toolChoice = this.FormatOpenAICompatibleToolChoice(params);
+        if (toolChoice !== undefined) {
+            body.tool_choice = toolChoice;
         }
         if (params.parallelToolCalls !== undefined) {
             body.parallel_tool_calls = params.parallelToolCalls;
@@ -257,8 +281,9 @@ export class CerebrasLLM extends BaseLLM {
             // Extract thinking content if present using base class helper
             const extracted = this.extractThinkingFromContent(rawMessage);
 
-            const toolCalls = extractOpenAICompatibleToolCalls(
+            const read = this.ParseOpenAICompatibleToolCalls(
                 choice.message?.tool_calls as RawOpenAICompatibleToolCall[] | undefined, 'Cerebras provider');
+            const toolCalls = read.Calls;
             const res: ChatResultChoice = {
                 message: {
                     role: ChatMessageRole.assistant,
@@ -268,7 +293,8 @@ export class CerebrasLLM extends BaseLLM {
                 },
                 // Normalize the one value the tool surface defines; everything else passes through
                 // untouched (MJ#4335 tracks normalizing the rest).
-                finish_reason: toolCalls ? 'tool_calls' : choice.finish_reason,
+                finish_reason: toolCalls ? 'tool_calls' : read.Malformed ? CHAT_FINISH_REASON_MALFORMED_TOOL_CALL : choice.finish_reason,
+                ...(read.Malformed ? { finishMessage: read.Malformed } : {}),
                 index: choice.index
             };
             return res;
@@ -279,16 +305,21 @@ export class CerebrasLLM extends BaseLLM {
         // member, and the reads below assume it is present. This package compiles without
         // strictNullChecks, so dropping the cast would look clean and merely hide that assumption
         // until the day strict is turned on. `choices` needs no such cast — it is a required field.
-        const usage = chatResponse.usage as ChatCompletion.ChatCompletionResponse.Usage
+        const usage = chatResponse.usage as ChatCompletion.ChatCompletionResponse.Usage;
+        const usageDetails = usage as CerebrasUsageWithDetails;
         // OpenAI-compatible cache reporting (if Cerebras enables prompt caching for the model): the
         // cache-read count is nested at prompt_tokens_details.cached_tokens and is INCLUDED in
         // prompt_tokens. Normalize to the uniform ModelUsage contract: promptTokens must be
         // UNCACHED/net-new only, so subtract the cache-read count (clamped at 0) and record it
         // disjointly. Cerebras does not bill cache writes separately, so cacheWriteTokens stays 0.
-        const cerebrasCached = (usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens ?? 0;
-        const cerebrasNetPromptTokens = Math.max(0, (usage.prompt_tokens ?? 0) - cerebrasCached);
-        const modelUsage = new ModelUsage(cerebrasNetPromptTokens, usage.completion_tokens);
-        modelUsage.cacheReadTokens = cerebrasCached;
+        const cerebrasCached = usageDetails.prompt_tokens_details?.cached_tokens ?? 0;
+        const cerebrasReasoningTokens = readCerebrasReasoningTokens(usageDetails);
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: usage.prompt_tokens ?? 0,
+            completionTokens: usage.completion_tokens,
+            cacheReadTokens: cerebrasCached,
+            thinkingTokens: cerebrasReasoningTokens,
+        });
         return {
             success: true,
             statusText: "OK",
@@ -384,10 +415,15 @@ export class CerebrasLLM extends BaseLLM {
         
         // Cerebras sends usage metrics in the final chunk 
         if (chunk?.usage) {
-            usage = new ModelUsage(
-                chunk.usage.prompt_tokens,
-                chunk.usage.completion_tokens
-            );
+            const chunkUsage = chunk.usage as CerebrasUsageWithDetails;
+            const streamCached = chunkUsage.prompt_tokens_details?.cached_tokens ?? 0;
+            const streamReasoning = readCerebrasReasoningTokens(chunkUsage);
+            usage = this.BuildNormalizedModelUsage({
+                rawPromptTokens: chunkUsage.prompt_tokens ?? 0,
+                completionTokens: chunkUsage.completion_tokens ?? 0,
+                cacheReadTokens: streamCached,
+                thinkingTokens: streamReasoning,
+            });
         }
         
         return {
@@ -417,6 +453,17 @@ export class CerebrasLLM extends BaseLLM {
         // For Cerebras, usage metrics come in the final chunk
         const promptTokens = usage?.promptTokens || 0;
         const completionTokens = usage?.completionTokens || 0;
+        const cacheReadTokens = usage?.cacheReadTokens || 0;
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' && Number.isFinite(usage.thinkingTokens)
+            ? usage.thinkingTokens
+            : undefined;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            thinkingTokens,
+            promptTokensAlreadyExcludesCache: true,
+        });
         
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -434,7 +481,7 @@ export class CerebrasLLM extends BaseLLM {
                 finish_reason: finishReason,
                 index: 0
             }],
-            usage: new ModelUsage(promptTokens, completionTokens)
+            usage: modelUsage
         };
         
         result.statusText = 'success';

@@ -19,6 +19,20 @@ export class LiveKitParticipantAudioComponent implements AfterViewInit, OnDestro
   private participant: LiveKitParticipantView | null = null;
   private viewReady = false;
   private attached: { Track: Track; Element: HTMLAudioElement } | null = null;
+  private muted = false;
+
+  /**
+   * Plays this participant's voice muted (e.g. an AI agent the user muted, or a Silent Scribe). The track stays attached,
+   * so unmuting resumes at once.
+   */
+  @Input()
+  public set Muted(value: boolean) {
+    this.muted = Boolean(value);
+    this.applyMuted();
+  }
+  public get Muted(): boolean {
+    return this.muted;
+  }
 
   /** The participant whose voice to play. A different microphone track replaces the attached one. */
   @Input()
@@ -35,6 +49,14 @@ export class LiveKitParticipantAudioComponent implements AfterViewInit, OnDestro
   public ngAfterViewInit(): void {
     this.viewReady = true;
     this.sync();
+    this.applyMuted();
+  }
+
+  private applyMuted(): void {
+    const element = this.audioRef?.nativeElement;
+    if (element) {
+      element.muted = this.muted;
+    }
   }
 
   public ngOnDestroy(): void {
@@ -45,7 +67,8 @@ export class LiveKitParticipantAudioComponent implements AfterViewInit, OnDestro
   private sync(): void {
     const element = this.audioRef?.nativeElement;
     const participant = this.participant;
-    const track = element && participant && !participant.IsLocal ? participant.Raw.getTrackPublication(Track.Source.Microphone)?.track : undefined;
+    const isHoldBot = participant?.Identity?.startsWith('hold-') ?? false;
+    const track = element && participant && !participant.IsLocal && !isHoldBot ? participant.Raw.getTrackPublication(Track.Source.Microphone)?.track : undefined;
     if (this.attached?.Track === track) {
       return;
     }

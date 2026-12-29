@@ -17,6 +17,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { BehaviorSubject, Subscription } from 'rxjs';
+import { ComputeCardProps } from '@memberjunction/ui-primitives-core/core';
 
 let nextCardId = 0;
 
@@ -24,7 +25,7 @@ let nextCardId = 0;
  * Directive to provide a custom template for the Card Title.
  */
 @Directive({
-    selector: '[mjCardTitle]',
+    selector: '[mjGridCardTitle], [mjCardTitle]',
     standalone: true,
 })
 export class MJCardTitleDirective {
@@ -35,7 +36,7 @@ export class MJCardTitleDirective {
  * Directive to provide custom action controls in the Card Header.
  */
 @Directive({
-    selector: '[mjCardActions]',
+    selector: '[mjGridCardActions], [mjCardActions]',
     standalone: true,
 })
 export class MJCardActionsDirective {
@@ -46,7 +47,7 @@ export class MJCardActionsDirective {
  * Directive to provide custom tools/badges in the Card Header.
  */
 @Directive({
-    selector: '[mjCardTools]',
+    selector: '[mjGridCardTools], [mjCardTools]',
     standalone: true,
 })
 export class MJCardToolsDirective {
@@ -55,194 +56,16 @@ export class MJCardToolsDirective {
 
 /**
  * Directive to provide a custom template for the Card Footer.
+ * Scoped to `ng-template[mjCardFooter]` for legacy compatibility so it never collides
+ * with `@memberjunction/ui-primitives-core/angular`'s `[mjCardFooter]` slot directive.
  */
 @Directive({
-    selector: '[mjCardFooter]',
+    selector: '[mjGridCardFooter], ng-template[mjCardFooter]',
     standalone: true,
 })
 export class MJCardFooterDirective {
     constructor(public templateRef: TemplateRef<unknown>) {}  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 }
-
-const CARD_GRID_CSS = `
-:host {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-}
-
-.mj-card-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: stretch;
-    gap: var(--mj-card-grid-gap, var(--mj-space-4, 16px));
-    width: 100%;
-    position: relative;
-    box-sizing: border-box;
-    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.mj-card-grid--has-maximized {
-    grid-template-columns: 1fr !important;
-}
-
-@media (max-width: 640px) {
-    .mj-card-grid {
-        grid-template-columns: 1fr !important;
-    }
-}
-
-mj-card {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-width: 0;
-    width: 100%;
-    box-sizing: border-box;
-}
-
-.mj-card {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 100%;
-    height: 100%;
-    min-height: 290px;
-    background: var(--mj-bg-surface-card, var(--mj-bg-surface, #141f33));
-    border: 1px solid var(--mj-border-default, #2a3852);
-    border-radius: var(--mj-radius-xl, 16px);
-    box-shadow: var(--mj-shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.08));
-    padding: var(--mj-space-4, 16px) var(--mj-space-5, 20px);
-    box-sizing: border-box;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
-    position: relative;
-    min-width: 0;
-}
-
-.mj-card:hover {
-    border-color: color-mix(in srgb, var(--mj-brand-primary, #38bdf8) 40%, var(--mj-border-default, #2a3852));
-}
-
-.mj-card--maximized {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-height: 480px;
-    box-shadow: var(--mj-shadow-lg, 0 10px 25px rgba(0, 0, 0, 0.25));
-    border-color: var(--mj-brand-primary, #38bdf8);
-    z-index: 10;
-}
-
-.mj-card--hidden {
-    display: none !important;
-}
-
-.mj-card__header {
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--mj-space-3, 12px);
-    margin-bottom: var(--mj-space-3, 12px);
-    min-height: 28px;
-    width: 100%;
-}
-
-.mj-card__title-group {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex: 1 1 auto;
-}
-
-.mj-card__title-row {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--mj-space-2, 8px);
-    min-width: 0;
-}
-
-.mj-card__icon {
-    color: var(--mj-brand-primary, #38bdf8);
-    font-size: 14px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-
-.mj-card__title {
-    font-size: 14px;
-    font-weight: 700;
-    color: var(--mj-text-primary, #ffffff);
-    letter-spacing: -0.01em;
-    margin: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.mj-card__subtitle {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--mj-text-muted, #94a3b8);
-    margin: 0;
-    padding-left: 22px;
-}
-
-.mj-card__actions {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--mj-space-2, 8px);
-    flex-shrink: 0;
-    margin-left: auto;
-}
-
-.mj-card__toggle-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--mj-radius-sm, 6px);
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--mj-text-muted, #94a3b8);
-    cursor: pointer;
-    padding: 0;
-    font-size: 12px;
-    transition: all 0.15s ease;
-}
-
-.mj-card__toggle-btn:hover {
-    color: var(--mj-text-primary, #ffffff);
-    background: var(--mj-bg-surface-sunken, rgba(255, 255, 255, 0.06));
-    border-color: var(--mj-border-default, #2a3852);
-}
-
-.mj-card__toggle-btn:focus-visible {
-    outline: 2px solid var(--mj-brand-primary, #38bdf8);
-    outline-offset: 1px;
-}
-
-.mj-card__body {
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-width: 0;
-}
-
-.mj-card__footer {
-    margin-top: auto;
-    padding-top: var(--mj-space-3, 12px);
-    border-top: 1px solid var(--mj-border-default, #2a3852);
-}
-`;
 
 /**
  * Responsive Card Grid container that manages responsive layout and card maximization state.
@@ -252,7 +75,6 @@ mj-card {
     standalone: true,
     imports: [CommonModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
-    styles: [CARD_GRID_CSS],
     template: `
         <div class="mj-card-grid"
              [class.mj-card-grid--has-maximized]="!!MaximizedCardId"
@@ -332,20 +154,26 @@ export class MJCardGridComponent implements OnChanges {
 }
 
 /**
- * Modular card component with header title, icon, actions, and maximize/restore capability.
+ * Modular expandable card component (`<mj-grid-card>`) for use inside `<mj-card-grid>`,
+ * with header title, icon, actions, and maximize/restore capability.
+ *
+ * Delegates base card surface classes and ARIA attributes to `@memberjunction/ui-primitives-core`'s
+ * `ComputeCardProps` while keeping `<mj-card>` reserved exclusively for `@memberjunction/ui-primitives-core/angular`.
  */
 @Component({
-    selector: 'mj-card',
+    selector: 'mj-grid-card',
     standalone: true,
     imports: [CommonModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
-    styles: [CARD_GRID_CSS],
     template: `
-        <div class="mj-card"
+        <div class="mj-grid-card"
+             [class]="CardSurfaceClass"
              [class.mj-card--maximized]="IsMaximized"
+             [class.mj-grid-card--maximized]="IsMaximized"
              [class.mj-card--hidden]="IsHidden"
-             role="region"
-             [attr.aria-label]="Title || 'Card'">
+             [class.mj-grid-card--hidden]="IsHidden"
+             [attr.role]="CardAriaRole"
+             [attr.aria-label]="CardAriaLabel">
             
             <!-- Card Header -->
             @if (ShowHeader) {
@@ -406,15 +234,17 @@ export class MJCardGridComponent implements OnChanges {
         </div>
     `,
 })
-export class MJCardComponent implements OnInit, OnDestroy {
+export class MJGridCardComponent implements OnInit, OnDestroy {
     private grid = inject(MJCardGridComponent, { optional: true });
     private cdr = inject(ChangeDetectorRef);
     private sub?: Subscription;
 
-    @Input() CardId = `mj-card-${++nextCardId}`;
+    @Input() CardId = `mj-grid-card-${++nextCardId}`;
     @Input() Title?: string;
     @Input() Subtitle?: string;
     @Input() Icon?: string;
+    @Input() Level = 'elevated';
+    @Input() Elevation = 'sm';
     @Input() AllowMaximize = true;
     @Input() MaximizeTooltip = 'Expand card';
     @Input() RestoreTooltip = 'Restore view';
@@ -427,6 +257,21 @@ export class MJCardComponent implements OnInit, OnDestroy {
     @ContentChild(MJCardActionsDirective) ActionsTemplate?: MJCardActionsDirective;
     @ContentChild(MJCardToolsDirective) ToolsTemplate?: MJCardToolsDirective;
     @ContentChild(MJCardFooterDirective) FooterTemplate?: MJCardFooterDirective;
+
+    /** Base card classes computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardSurfaceClass(): string {
+        return this.computePrimitiveProps().ClassName;
+    }
+
+    /** ARIA role computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardAriaRole(): string {
+        return this.computePrimitiveProps().AriaRole ?? 'region';
+    }
+
+    /** ARIA label computed by `@memberjunction/ui-primitives-core`'s `ComputeCardProps`. */
+    public get CardAriaLabel(): string {
+        return this.computePrimitiveProps().AriaLabel ?? 'Card';
+    }
 
     public get IsMaximized(): boolean {
         if (this.grid) {
@@ -444,10 +289,10 @@ export class MJCardComponent implements OnInit, OnDestroy {
 
     public ngOnInit(): void {
         if (!this.CardId) {
-            this.CardId = `mj-card-${++nextCardId}`;
+            this.CardId = `mj-grid-card-${++nextCardId}`;
         }
         if (this.grid) {
-            this.sub = this.grid.maximizedCard$.subscribe(() => {
+            this.sub = this.grid.MaximizedCard$.subscribe(() => {
                 this.cdr.markForCheck();
             });
         }
@@ -470,4 +315,18 @@ export class MJCardComponent implements OnInit, OnDestroy {
         }
         this.cdr.markForCheck();
     }
+
+    private computePrimitiveProps() {
+        return ComputeCardProps({
+            Level: this.Level,
+            Elevation: this.IsMaximized ? 'lg' : this.Elevation,
+            AriaLabel: this.Title || 'Card',
+        });
+    }
 }
+
+/**
+ * @deprecated Use {@link MJGridCardComponent} (`<mj-grid-card>`) for expandable grid cards.
+ * For the base card primitive (`<mj-card>`), import `MJCardComponent` from `@memberjunction/ui-primitives-core/angular`.
+ */
+export { MJGridCardComponent as MJCardComponent };

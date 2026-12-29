@@ -3,7 +3,8 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useQueryRun } from '@/hooks/useExplorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Query run / results screen.
@@ -17,11 +18,12 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * `{ columns, rows, rowCount, success, errorMessage }`. Runs automatically on
  * mount and can be re-run.
  * Interactions: header sliders button -> re-run the query; error state offers
- * "Try again"; on success a bottom bar "Ask Skip about these results" ->
+ * "Try again"; on success a bottom bar "Ask Agent about these results" ->
  * `/new-conversation`.
- * Mockup: `plans/mobile-app-react-native/html/query-run.html`.
  */
 export default function QueryRunScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { id } = useLocalSearchParams<{ id: string }>();
     const { result, loading, run } = useQueryRun(id);
 
@@ -42,9 +44,9 @@ export default function QueryRunScreen() {
 
             {loading && !result ? (
                 <View style={styles.loadingBlock}><ActivityIndicator color={Colors.brand} /><Text style={styles.loadingText}>Running query…</Text></View>
-            ) : result && !result.Success ? (
+            ) : result && !result.success ? (
                 <View style={styles.loadingBlock}>
-                    <Text style={styles.errorText}>{result.ErrorMessage}</Text>
+                    <Text style={styles.errorText}>{result.errorMessage}</Text>
                     <Pressable onPress={() => void run()}><Text style={styles.retry}>Try again</Text></Pressable>
                 </View>
             ) : result && result.Rows.length === 0 ? (
@@ -66,11 +68,11 @@ export default function QueryRunScreen() {
                 </ScrollView>
             ) : null}
 
-            {result?.Success ? (
+            {result?.success ? (
                 <View style={styles.askBar}>
                     <Pressable style={styles.askBtn} onPress={() => router.push('/new-conversation')}>
-                        <View style={styles.askAv}><Text style={styles.askAvText}>S</Text></View>
-                        <Text style={styles.askText}>Ask Skip about these results</Text>
+                        <View style={styles.askAv}><Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} /></View>
+                        <Text style={styles.askText}>Ask Agent about these results</Text>
                     </Pressable>
                 </View>
             ) : null}
@@ -78,7 +80,7 @@ export default function QueryRunScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },

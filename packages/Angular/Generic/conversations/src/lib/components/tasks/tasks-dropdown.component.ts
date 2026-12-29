@@ -159,7 +159,7 @@ import { takeUntil } from 'rxjs/operators';
 
     .task-count-badge {
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       padding: 2px 5px;
       border-radius: 10px;
       font-size: 11px;

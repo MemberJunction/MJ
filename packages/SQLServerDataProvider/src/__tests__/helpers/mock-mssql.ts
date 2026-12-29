@@ -12,13 +12,23 @@
  *
  * ```ts
  * vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMssqlModule());
+ * ```
+ *
+ * The driver's data types (`TYPES`, `NVarChar`, `MAX`, …) are the real ones, so a test sees the
+ * exact type each save parameter is bound with.
+ *
+ * ```ts
  * import { mssqlState, MockConnectionPool } from './helpers/mock-mssql';
  * ```
  */
 
+import { vi } from 'vitest';
+
 export interface RecordedInput {
   name: string;
   value: unknown;
+  /** The driver type when the input was bound as `input(name, type, value)`. */
+  type?: unknown;
 }
 
 export interface RecordedQuery {
@@ -113,6 +123,8 @@ export class MockTransaction {
   public readonly parent: MockConnectionPool;
   public begun = false;
   public aborted = false;
+  /** The request the driver is running on this transaction; it refuses commit and rollback meanwhile. */
+  public _activeRequest?: unknown;
   public readonly savepoints = new Set<string>();
 
   constructor(parent: MockConnectionPool) {
@@ -135,6 +147,7 @@ export class MockTransaction {
     if (!this.begun) {
       throw Object.assign(new Error('Transaction has not begun. Call begin() first.'), { code: 'ENOTBEGUN' });
     }
+    this.assertNoActiveRequest('commit');
     mssqlState.Events.push({ kind: 'commit' });
     this.begun = false;
   }
@@ -146,9 +159,16 @@ export class MockTransaction {
     if (!this.begun) {
       throw Object.assign(new Error('Transaction has not begun. Call begin() first.'), { code: 'ENOTBEGUN' });
     }
+    this.assertNoActiveRequest('rollback');
     mssqlState.Events.push({ kind: 'rollback' });
     this.begun = false;
     this.savepoints.clear();
+  }
+
+  private assertNoActiveRequest(action: string): void {
+    if (this._activeRequest) {
+      throw Object.assign(new Error(`Can't ${action} transaction. There is a request in progress.`), { code: 'EREQINPROG' });
+    }
   }
 
   /** Server-side abort (trigger THROW, deadlock, XACT_ABORT). Next statement is ENOTBEGUN; commit/rollback are EABORT. */
@@ -167,9 +187,18 @@ export class MockRequest {
     this.parent = parent;
   }
 
-  public input(name: string, value: unknown): this {
-    this.boundInputs.push({ name, value });
+  public input(name: string, typeOrValue: unknown, value?: unknown): this {
+    this.boundInputs.push(arguments.length >= 3 ? { name, type: typeOrValue, value } : { name, value: typeOrValue });
     return this;
+  }
+
+  /** Stops the request; the driver releases the transaction a moment later. */
+  public cancel(): boolean {
+    const tx = this.parent;
+    if (tx instanceof MockTransaction) {
+      setTimeout(() => { tx._activeRequest = null; }, 0);
+    }
+    return true;
   }
 
   public async query(sqlText: string): Promise<MockQueryResult> {
@@ -208,8 +237,13 @@ export class MockRequest {
  * and `import * as sql from 'mssql'` consumers see the same constructors (keeping
  * `instanceof` checks inside the provider working).
  */
-export function createMockMssqlModule(): Record<string, unknown> {
+export async function createMockMssqlModule(): Promise<Record<string, unknown>> {
+  const actual = await vi.importActual<{ default: Record<string, unknown> }>('mssql');
+  const types = actual.default.TYPES as Record<string, unknown>;
   const mod = {
+    ...types,
+    TYPES: types,
+    MAX: actual.default.MAX,
     ConnectionPool: MockConnectionPool,
     Transaction: MockTransaction,
     Request: MockRequest,

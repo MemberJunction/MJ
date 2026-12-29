@@ -431,7 +431,11 @@ if (engine.IsEncrypted(someValue)) {
 engine.ClearCaches();
 ```
 
-### Key Rotation
+### Reader-First Versioned Envelope Rollout
+
+By default (`on-rotation` mode), keys at version `1` emit rolling-upgrade-compatible envelopes (`$ENC$<keyId>$...`) while keys rotated to version `2+` always emit self-describing `$ENC$<keyId>:<keyVersion>$...` envelopes. Once all readers are upgraded, set `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` (or call `EncryptionEngine.Instance.SetVersionedEnvelopeWriteMode('always')`) to embed `:1` on version `1` writes as well.
+
+## Key Rotation
 
 Rotate keys without downtime using the `RotateEncryptionKeyAction`:
 

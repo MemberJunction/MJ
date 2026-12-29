@@ -1,0 +1,131 @@
+{
+  "TestId": "825A2CBA-61E2-4AEB-AE19-B4128C8F9F77",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "dad8db3a",
+  "RecordedAt": "2026-12-28T10:28:05.273Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the Admin navigation bar.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are in the Admin Overview. To reach System & Dev -> GraphQL Console, let's click 'More navigation items' in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 548,
+            "YMin": 13,
+            "XMax": 665,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown is open and shows 'System & Dev' (index 8). Clicking it will navigate to the System & Dev section.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "System & Dev",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 549,
+            "YMin": 98,
+            "XMax": 747,
+            "YMax": 136
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
+      }
+    },
+    {
+      "Instruction": "We are in System & Dev. The Interactive Elements list shows 'GraphQL Console' at index 22. Clicking it will navigate to the GraphQL Console.",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "GraphQL Console\nRun queries against the API",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[10]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 822,
+            "XMax": 231,
+            "YMax": 875
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=graphql"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=graphql",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

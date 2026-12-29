@@ -4,7 +4,7 @@
  * minting a new Test record — the checks share the bundle's transport, fixture, and threat
  * model: one principal's rows must never reach another).
  *
- * The mechanism under test (plans/api-key-row-filters.md, WS3): API-key row-filter bindings
+ * The mechanism under test (plans/complete/api-key-row-filters.md, WS3): API-key row-filter bindings
  * are stamped on the per-request UserInfo (`APIKeyRowFilters`, plain data — no APIKeys
  * package dependency), and EntityInfo.GetEffectiveRowFilterWhereClause AND-composes them
  * with role RLS, OUTSIDE the role-RLS exemption. These checks stamp bindings directly onto
@@ -54,11 +54,11 @@
  * any v5.30+ database independent of the integration-test seed.
  */
 import { RunView, LocalCacheManager, EntityPermissionType, UserInfo } from '@memberjunction/core';
-import type { IMetadataProvider, RunViewParams, RowLevelSecurityFilterInfo, EntityInfo, APIKeyRowFilterBinding } from '@memberjunction/core';
+import type { DatabasePlatform, IMetadataProvider, RunViewParams, RowLevelSecurityFilterInfo, EntityInfo, APIKeyRowFilterBinding } from '@memberjunction/core';
 import type { MJQueryCategoryEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 import { SEEDED_SCOPED_A_EMAIL, SEEDED_RLS_ENTITY, SEED_FIXTURES_COMMAND } from '@memberjunction/testing-integration';
@@ -69,6 +69,11 @@ const SMALL_ENTITY = 'MJ: Query Categories';
 /** ProviderBase exposes the per-instance connection string used in the fingerprint. */
 function connStrOf(provider: IMetadataProvider): string {
     return (provider as unknown as { InstanceConnectionString?: string }).InstanceConnectionString ?? '';
+}
+
+/** Database providers expose PlatformKey ('sqlserver' | 'postgresql') used for RLS PlatformVariants resolution. */
+function platformOf(provider: IMetadataProvider): DatabasePlatform | undefined {
+    return (provider as unknown as { PlatformKey?: DatabasePlatform }).PlatformKey;
 }
 
 /**
@@ -83,7 +88,7 @@ function coldFilter(tag: string): string {
  * Clone a UserInfo the way the server's per-request stamping path does: the spread captures
  * the enumerable `_`-prefixed backing fields (contexts survive), and UserRoles needs the
  * explicit dance because it is a prototype accessor the spread cannot see (CLAUDE §2.3 /
- * buildMagicLinkSessionUser). Bindings are then stamped ONLY on the clone — never on the
+ * BuildMagicLinkSessionUser). Bindings are then stamped ONLY on the clone — never on the
  * shared source instance, which other checks read concurrently.
  */
 function cloneUser(source: UserInfo): UserInfo {
@@ -102,12 +107,7 @@ function keyBinding(entity: EntityInfo, type: APIKeyRowFilterBinding['Permission
  * UserID column, which is what lets the live checks bind it to SMALL_ENTITY.
  */
 function findSelfScopedFilter(provider: IMetadataProvider): RowLevelSecurityFilterInfo | undefined {
-    return (provider.RowLevelSecurityFilters ?? []).find(f => /^\s*UserID\s*=\s*'\{\{UserID\}\}'\s*$/i.test(f.FilterText ?? ''));
-}
-
-/** Loud, uniform skip-as-pass note (mirrors the RLS8/9/10 style). */
-function skipNote(checkId: string, reason: string): void {
-    console.warn(`  ⚠ rls-isolation.${checkId} SKIPPED — ${reason}`);
+    return (provider.RowLevelSecurityFilters ?? []).find(f => /^\s*[\["]?UserID[\]"]?\s*=\s*'\{\{UserID\}\}'\s*$/i.test(f.FilterText ?? ''));
 }
 
 /**
@@ -121,8 +121,7 @@ function skipNote(checkId: string, reason: string): void {
 export async function CheckKf1KeyFilterIsolation(ctx: IntegrationCheckContext): Promise<void> {
     const seeded = ctx.RlsFixture?.SeededScopedA;
     if (!seeded) {
-        skipNote('KF1', `seeded scoped user ${SEEDED_SCOPED_A_EMAIL} not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
-        return;
+        SkipCheck(`seeded scoped user ${SEEDED_SCOPED_A_EMAIL} not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
     }
     const entity = ctx.Provider.EntityByName(SEEDED_RLS_ENTITY);
     Assert(entity != null, `seeded RLS entity '${SEEDED_RLS_ENTITY}' not found in provider metadata`);
@@ -135,17 +134,18 @@ export async function CheckKf1KeyFilterIsolation(ctx: IntegrationCheckContext): 
     // appears" is a real assertion, not satisfied by the role layer's own text. Any filter
     // qualifies — no SQL executes here — and one always exists on real DBs (the core
     // migration seeds three UI filters with different texts).
+    const platform = platformOf(ctx.Provider);
+    const markupOpts = { unresolvedBehavior: 'match-nothing' as const, ...(platform ? { platform } : {}) };
     const withKey = cloneUser(seeded);
     const keyFilter = (ctx.Provider.RowLevelSecurityFilters ?? []).find(f => {
         if (!f.FilterText || f.FilterText.trim() === '') {
             return false;
         }
-        const term = f.MarkupFilterText(withKey, { unresolvedBehavior: 'match-nothing' });
+        const term = f.MarkupFilterText(withKey, markupOpts);
         return term.trim() !== '' && !roleClause.includes(term);
     });
     if (!keyFilter) {
-        skipNote('KF1', 'no RLS filter in metadata with markup text distinct from the role clause; key-vs-role composition not demonstrable here.');
-        return;
+        SkipCheck('no RLS filter in metadata with markup text distinct from the role clause; key-vs-role composition not demonstrable here.');
     }
     withKey.APIKeyRowFilters = [keyBinding(entity!, 'Read', keyFilter)];
 
@@ -154,7 +154,7 @@ export async function CheckKf1KeyFilterIsolation(ctx: IntegrationCheckContext): 
     Assert(effWith !== effWithout,
         `KEY FILTER DROPPED: two principals differing ONLY in APIKeyRowFilters produced IDENTICAL effective clauses ('${effWith}') — the key layer is silently absent`);
 
-    const keyTerm = keyFilter.MarkupFilterText(withKey, { unresolvedBehavior: 'match-nothing' });
+    const keyTerm = keyFilter.MarkupFilterText(withKey, markupOpts);
     Assert(effWith.includes(keyTerm), `bound principal's clause must contain the key term '${keyTerm}', got: '${effWith}'`);
     Assert(!effWithout.includes(keyTerm), `unbound principal's clause must NOT contain the key term, got: '${effWithout}'`);
     Assert(effWith.includes(roleClause), `bound principal's clause must still contain the role term '${roleClause}', got: '${effWith}'`);
@@ -180,8 +180,7 @@ export async function CheckKf1_KeyFilterIsolation(ctx: IntegrationCheckContext):
 export async function CheckKf2ExemptionIndependence(ctx: IntegrationCheckContext): Promise<void> {
     const filter = findSelfScopedFilter(ctx.Provider);
     if (!filter) {
-        skipNote('KF2', "no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; key binding not constructible.");
-        return;
+        SkipCheck("no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; key binding not constructible.");
     }
     // Find an entity where the context user is role-EXEMPT (empty role clause). Admin/context
     // users are exempt nearly everywhere; probe a few known-cacheable candidates.
@@ -195,8 +194,7 @@ export async function CheckKf2ExemptionIndependence(ctx: IntegrationCheckContext
         }
     }
     if (!entity) {
-        skipNote('KF2', `context user ${ctx.User.Email} is not role-exempt on any candidate entity (${candidates.join(', ')}); exemption independence not demonstrable here.`);
-        return;
+        SkipCheck(`context user ${ctx.User.Email} is not role-exempt on any candidate entity (${candidates.join(', ')}); exemption independence not demonstrable here.`);
     }
 
     const bound = cloneUser(ctx.User);
@@ -209,7 +207,8 @@ export async function CheckKf2ExemptionIndependence(ctx: IntegrationCheckContext
     Assert(effective.trim() !== '',
         `FAIL-OPEN (§5.5): role-exempt principal with a key binding on '${entity.Name}' got an EMPTY effective clause — ` +
         `the key filter is silently absent for exactly the principals it exists to constrain`);
-    const keyTerm = filter.MarkupFilterText(bound, { unresolvedBehavior: 'match-nothing' });
+    const platform = platformOf(ctx.Provider);
+    const keyTerm = filter.MarkupFilterText(bound, { unresolvedBehavior: 'match-nothing', ...(platform ? { platform } : {}) });
     Assert(effective.includes(keyTerm), `effective clause must contain the key term '${keyTerm}', got: '${effective}'`);
 }
 
@@ -232,18 +231,15 @@ export async function CheckKf2_ExemptionIndependence(ctx: IntegrationCheckContex
 export async function CheckKf3CacheSlotSeparation(ctx: IntegrationCheckContext): Promise<void> {
     const filter = findSelfScopedFilter(ctx.Provider);
     if (!filter) {
-        skipNote('KF3', "no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; key binding not constructible.");
-        return;
+        SkipCheck("no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; key binding not constructible.");
     }
     const entity = ctx.Provider.EntityByName(SMALL_ENTITY);
     Assert(entity != null, `${SMALL_ENTITY} must exist in provider metadata`);
     if (!entity!.Fields.some(f => f.Name === 'UserID')) {
-        skipNote('KF3', `'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
-        return;
+        SkipCheck(`'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
     }
     if (!entity!.AllowCaching || entity!.TrustServerCacheCompletely === false) {
-        skipNote('KF3', `'${SMALL_ENTITY}' is not server-cacheable here (AllowCaching=${entity!.AllowCaching}, Trust=${entity!.TrustServerCacheCompletely}); slot separation not observable.`);
-        return;
+        SkipCheck(`'${SMALL_ENTITY}' is not server-cacheable here (AllowCaching=${entity!.AllowCaching}, Trust=${entity!.TrustServerCacheCompletely}); slot separation not observable.`);
     }
 
     const bound = cloneUser(ctx.User);
@@ -301,8 +297,7 @@ export async function CheckKf3_CacheSlotSeparation(ctx: IntegrationCheckContext)
 export async function CheckKf4FingerprintWhereAgreement(ctx: IntegrationCheckContext): Promise<void> {
     const filters = (ctx.Provider.RowLevelSecurityFilters ?? []).filter(f => !!f.FilterText && f.FilterText.trim() !== '');
     if (filters.length === 0) {
-        skipNote('KF4', 'no RLS filters in metadata; a key-filtered clause is not constructible.');
-        return;
+        SkipCheck('no RLS filters in metadata; a key-filtered clause is not constructible.');
     }
     const entity = ctx.Provider.EntityByName(SMALL_ENTITY);
     Assert(entity != null, `${SMALL_ENTITY} must exist in provider metadata`);
@@ -365,19 +360,16 @@ export async function CheckKf4_FingerprintWhereAgreement(ctx: IntegrationCheckCo
 export async function CheckKf5PostImageUpdateRejection(ctx: IntegrationCheckContext): Promise<void> {
     const filter = findSelfScopedFilter(ctx.Provider);
     if (!filter) {
-        skipNote('KF5', "no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; an Update key binding is not constructible.");
-        return;
+        SkipCheck("no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; an Update key binding is not constructible.");
     }
     const entity = ctx.Provider.EntityByName(SMALL_ENTITY);
     Assert(entity != null, `${SMALL_ENTITY} must exist in provider metadata`);
     if (!entity!.Fields.some(f => f.Name === 'UserID')) {
-        skipNote('KF5', `'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
-        return;
+        SkipCheck(`'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
     }
     const otherUser = (UserCache.Instance.Users ?? []).find(u => !UUIDsEqual(u.ID, ctx.User.ID));
     if (!otherUser) {
-        skipNote('KF5', 'only one user in the user cache; "move the row outside the filter" needs a second owner to move it to.');
-        return;
+        SkipCheck('only one user in the user cache; "move the row outside the filter" needs a second owner to move it to.');
     }
 
     const bound = cloneUser(ctx.User);
@@ -449,19 +441,16 @@ export async function CheckKf5_PostImageUpdateRejection(ctx: IntegrationCheckCon
 export async function CheckKf6LoadByPkEnforcement(ctx: IntegrationCheckContext): Promise<void> {
     const filter = findSelfScopedFilter(ctx.Provider);
     if (!filter) {
-        skipNote('KF6', "no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; a Read key binding is not constructible.");
-        return;
+        SkipCheck("no self-scoped RLS filter (UserID = '{{UserID}}') in metadata; a Read key binding is not constructible.");
     }
     const entity = ctx.Provider.EntityByName(SMALL_ENTITY);
     Assert(entity != null, `${SMALL_ENTITY} must exist in provider metadata`);
     if (!entity!.Fields.some(f => f.Name === 'UserID')) {
-        skipNote('KF6', `'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
-        return;
+        SkipCheck(`'${SMALL_ENTITY}' has no UserID column here; the self-scoped filter is not valid SQL against it.`);
     }
     const otherUser = (UserCache.Instance.Users ?? []).find(u => !UUIDsEqual(u.ID, ctx.User.ID));
     if (!otherUser) {
-        skipNote('KF6', 'only one user in the user cache; a row OUTSIDE the self-scoped filter needs a different owner.');
-        return;
+        SkipCheck('only one user in the user cache; a row OUTSIDE the self-scoped filter needs a different owner.');
     }
 
     // Fixture row owned by the OTHER user — outside the bound principal's self-scoped filter.

@@ -1,6 +1,7 @@
 @if (!HideToolbar) {
   <mj-page-layout>
     <mj-page-header
+      data-mj-tour-anchor="ai.vectors.header"
       Title="Vector Management"
       Icon="fa-solid fa-cubes"
       Subtitle="Vector index health, embeddings, and entity sync status">
@@ -39,7 +40,7 @@
     <!-- Main Content Area: Table + Sidebar -->
     <div class="content-area">
       <!-- Entity Sync Table -->
-      <div class="sync-table-panel">
+      <div class="sync-table-panel" data-mj-tour-anchor="ai.vectors.sync-table">
         <div class="panel-header">
           <h3 class="panel-title">
             <i class="fa-solid fa-table-list"></i>
@@ -95,9 +96,9 @@
                     <td class="text-center actions-cell">
                       <button
                         class="sync-btn"
-                        [disabled]="IsSyncing(row.EntityDocumentID)"
+                        [disabled]="!row.CanSync || IsSyncing(row.EntityDocumentID)"
                         (click)="SyncEntity(row.EntityDocumentID)"
-                        title="Sync now">
+                        [title]="row.CanSync ? 'Sync now' : 'This document has no vector index, so it cannot be synced from here'">
                         @if (IsSyncing(row.EntityDocumentID)) {
                           <i class="fa-solid fa-spinner fa-spin"></i>
                           {{ row.PercentComplete > 0 ? row.PercentComplete + '%' : 'Sync' }}
@@ -108,8 +109,9 @@
                       </button>
                       <button
                         class="schedule-btn"
+                        [disabled]="!row.CanSync"
                         (click)="OpenScheduleSyncDialog(row.EntityDocumentID)"
-                        title="Schedule recurring sync">
+                        [title]="row.CanSync ? 'Schedule recurring sync' : 'This document has no vector index, so a sync cannot be scheduled'">
                         <i class="fa-regular fa-clock"></i>
                       </button>
                       <button
@@ -128,7 +130,7 @@
       </div>
 
       <!-- Sidebar Panels -->
-      <div class="sidebar">
+      <div class="sidebar" data-mj-tour-anchor="ai.vectors.sidebar">
         <!-- Vector DB Health -->
         <div class="sidebar-card">
           <h4 class="sidebar-title">
@@ -253,7 +255,7 @@
             </div>
             <div class="suggest-field">
               <label class="suggest-label">Embedding Model</label>
-              <select class="suggest-select" [(ngModel)]="EditDocAIModelID">
+              <select class="suggest-select" [ngModel]="EditDocAIModelID" (ngModelChange)="OnEditEmbeddingModelChange($event)">
                 @for (model of AvailableEmbeddingModels; track model.ID) {
                   <option [value]="model.ID">{{ model.Name }}</option>
                 }
@@ -261,7 +263,7 @@
             </div>
             <div class="suggest-field">
               <label class="suggest-label">Vector Database</label>
-              <select class="suggest-select" [(ngModel)]="EditDocVectorDBID">
+              <select class="suggest-select" [ngModel]="EditDocVectorDBID" (ngModelChange)="OnEditVectorDBChange($event)">
                 @for (db of vectorDatabases; track db.ID) {
                   <option [value]="db.ID">{{ db.Name }}</option>
                 }
@@ -270,7 +272,7 @@
             <div class="suggest-field">
               <label class="suggest-label">Vector Index</label>
               @if (EditFilteredIndexes.length > 0) {
-                <select class="suggest-select" [(ngModel)]="EditDocVectorIndexID">
+                <select class="suggest-select" [ngModel]="EditDocVectorIndexID" (ngModelChange)="OnEditVectorIndexChange($event)">
                   <option value="">Auto (create/find matching index)</option>
                   @for (idx of EditFilteredIndexes; track idx.ID) {
                     <option [value]="idx.ID">{{ idx.Name }}</option>
@@ -540,7 +542,7 @@
                 </div>
                 <div class="suggest-field" style="margin-top: 0.75rem">
                   <label class="suggest-label">Embedding Model</label>
-                  <select class="suggest-select" [(ngModel)]="SelectedEmbeddingModelID">
+                  <select class="suggest-select" [ngModel]="SelectedEmbeddingModelID" (ngModelChange)="OnSuggestEmbeddingModelChange($event)">
                     @for (model of AvailableEmbeddingModels; track model.ID) {
                       <option [value]="model.ID">{{ model.Name }}</option>
                     }
@@ -548,7 +550,7 @@
                 </div>
                 <div class="suggest-field" style="margin-top: 0.75rem">
                   <label class="suggest-label">Vector Database</label>
-                  <select class="suggest-select" [(ngModel)]="SelectedVectorDBID">
+                  <select class="suggest-select" [ngModel]="SelectedVectorDBID" (ngModelChange)="OnSuggestVectorDBChange($event)">
                     @for (db of vectorDatabases; track db.ID) {
                       <option [value]="db.ID">{{ db.Name }}</option>
                     }
@@ -557,7 +559,7 @@
                 <div class="suggest-field" style="margin-top: 0.75rem">
                   <label class="suggest-label">Vector Index</label>
                   @if (FilteredIndexesForSelectedDB.length > 0) {
-                    <select class="suggest-select" [(ngModel)]="SelectedVectorIndexID">
+                    <select class="suggest-select" [ngModel]="SelectedVectorIndexID" (ngModelChange)="OnSuggestVectorIndexChange($event)">
                       <option value="">Auto (create/find matching index)</option>
                       @for (idx of FilteredIndexesForSelectedDB; track idx.ID) {
                         <option [value]="idx.ID">{{ idx.Name }}</option>

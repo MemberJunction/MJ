@@ -26,7 +26,10 @@ vi.mock('@memberjunction/ng-shared', () => ({
   NavigationService: class {},
 }));
 
+vi.mock('@memberjunction/ng-auth-services', () => ({ MJAuthBase: class {} }));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
+  LibraryPrefetchService: class {},
   ConversationChatAreaComponent: class {},
   ConversationListComponent: class {},
   ConversationStreamingService: class {},
@@ -139,5 +142,165 @@ describe('ChatConversationsResource.OnSearchResultSelected', () => {
 
     expect(h.selectConversation).toHaveBeenCalledWith('C1');
     expect(h.openMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatConversationsResource.handleActionableCommand (open:resource)', () => {
+  it('resolves kebab-case App slug ("data-explorer") to "Data Explorer" application and calls SwitchToApp', async () => {
+    const h = createHarness();
+    const open = h.resource as unknown as Record<string, unknown>;
+    const switchToApp = vi.fn().mockResolvedValue(undefined);
+    open['navigationService'] = {
+      SwitchToApp: switchToApp,
+      OpenNavItemByName: vi.fn().mockResolvedValue(null),
+    };
+    Object.defineProperty(h.resource, 'ProviderToUse', {
+      configurable: true,
+      get: () => ({
+        Applications: [
+          { ID: 'A1B2C3D4-0000-0000-0000-000000000001', Name: 'Data Explorer', Path: 'data-explorer' },
+        ],
+      }),
+    });
+
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown> }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    handle({
+      command: {
+        type: 'open:resource',
+        label: 'Open Data Explorer',
+        icon: 'fa-table',
+        resourceType: 'App',
+        resourceId: 'data-explorer',
+      },
+    });
+    await settle();
+
+    expect(switchToApp).toHaveBeenCalledWith(
+      'A1B2C3D4-0000-0000-0000-000000000001',
+      undefined,
+      undefined
+    );
+  });
+
+  it('finds a matching NavItem inside an application DefaultNavItems when target is a nav item', async () => {
+    const h = createHarness();
+    const open = h.resource as unknown as Record<string, unknown>;
+    const switchToApp = vi.fn().mockResolvedValue(undefined);
+    open['navigationService'] = {
+      SwitchToApp: switchToApp,
+      OpenNavItemByName: vi.fn().mockResolvedValue(null),
+    };
+    Object.defineProperty(h.resource, 'ProviderToUse', {
+      configurable: true,
+      get: () => ({
+        Applications: [
+          {
+            ID: 'A1B2C3D4-0000-0000-0000-000000000002',
+            Name: 'Home',
+            Path: 'home',
+            DefaultNavItems: JSON.stringify([{ Label: 'Data Explorer', Route: 'data-explorer' }]),
+          },
+        ],
+      }),
+    });
+
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown> }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    handle({
+      command: {
+        type: 'open:resource',
+        label: 'Open Data Explorer',
+        icon: 'fa-table',
+        resourceType: 'App',
+        resourceId: 'data-explorer',
+      },
+    });
+    await settle();
+
+    expect(switchToApp).toHaveBeenCalledWith(
+      'A1B2C3D4-0000-0000-0000-000000000002',
+      'Data Explorer',
+      undefined
+    );
+  });
+
+  it('delegates Artifact/File open:resource commands to ChatArea.OpenConversationArtifactForCommand', () => {
+    const h = createHarness();
+    const openArtifactForCommand = vi.fn().mockReturnValue(true);
+    (h.resource as unknown as Record<string, unknown>)['ChatArea'] = {
+      OpenConversationArtifactForCommand: openArtifactForCommand,
+    };
+
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown> }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    const cmd = {
+      type: 'open:resource',
+      label: 'Download CSV File',
+      resourceType: 'File',
+      resourceId: 'customers.csv',
+    };
+    handle({ command: cmd });
+
+    expect(openArtifactForCommand).toHaveBeenCalledWith(cmd);
+  });
+
+  it('opens a Dashboard record via OpenDashboard instead of falling back to a conversation artifact when resourceId is a UUID', async () => {
+    const h = createHarness();
+    const openArtifactForCommand = vi.fn().mockReturnValue(true);
+    const openDashboard = vi.fn();
+    const refreshDashboardEngine = vi.fn(async () => undefined);
+    (h.resource as unknown as Record<string, unknown>)['ChatArea'] = {
+      OpenConversationArtifactForCommand: openArtifactForCommand,
+    };
+    (h.resource as unknown as Record<string, unknown>)['navigationService'] = {
+      OpenDashboard: openDashboard,
+    };
+    (h.resource as unknown as Record<string, unknown>)['openDashboardAfterRefresh'] = async (id: string, label: string) => {
+      await refreshDashboardEngine();
+      openDashboard(id, label);
+    };
+
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown> }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    const dashboardId = '313DEFC7-C420-428B-9FE5-FA21918C57CF';
+    handle({
+      command: {
+        type: 'open:resource',
+        label: 'Open "MJ: Actions & Entities Explorer" Dashboard',
+        resourceType: 'Dashboard',
+        resourceId: dashboardId,
+      },
+    });
+    await settle();
+
+    expect(openArtifactForCommand).not.toHaveBeenCalled();
+    expect(refreshDashboardEngine).toHaveBeenCalledTimes(1);
+    expect(openDashboard).toHaveBeenCalledWith(dashboardId, 'Open "MJ: Actions & Entities Explorer" Dashboard');
+  });
+
+  it('leaves a Dashboard command that another surface already opened', async () => {
+    const h = createHarness();
+    const openDashboard = vi.fn(async () => undefined);
+    (h.resource as unknown as Record<string, unknown>)['openDashboardAfterRefresh'] = openDashboard;
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown>; Handled?: boolean }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    handle({
+      command: { type: 'open:resource', label: 'Open', resourceType: 'Dashboard', resourceId: '313DEFC7-C420-428B-9FE5-FA21918C57CF' },
+      Handled: true,
+    });
+    await settle();
+
+    expect(openDashboard).not.toHaveBeenCalled();
   });
 });

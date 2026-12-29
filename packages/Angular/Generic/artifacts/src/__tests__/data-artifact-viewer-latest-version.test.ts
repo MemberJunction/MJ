@@ -15,16 +15,20 @@ type SyncSeam = { initQuerySyncState: () => Promise<void> };
 
 const ARTIFACT_ID = 'a1';
 
+function stubEntity<T extends object>(fields: Partial<T>): T {
+    return Object.assign(Object.create(null) as T, fields);
+}
+
 function cachedVersions(numbers: number[]): MJArtifactVersionEntity[] {
     return [...numbers]
         .sort((a, b) => b - a)
-        .map((n) => ({ ID: `ver-${n}`, ArtifactID: ARTIFACT_ID, VersionNumber: n, Content: '{}' }) as unknown as MJArtifactVersionEntity);
+        .map((n) => stubEntity<MJArtifactVersionEntity>({ ID: `ver-${n}`, ArtifactID: ARTIFACT_ID, VersionNumber: n, Content: '{}' }));
 }
 
 function viewerAt(versionNumber: number, visible: number[] | null): DataArtifactViewerComponent {
-    const cdr = { detectChanges: () => undefined, markForCheck: () => undefined } as unknown as ChangeDetectorRef;
+    const cdr = stubEntity<ChangeDetectorRef>({ detectChanges: () => undefined, markForCheck: () => undefined });
     const viewer = new DataArtifactViewerComponent(cdr);
-    viewer.artifactVersion = { ID: `ver-${versionNumber}`, ArtifactID: ARTIFACT_ID, VersionNumber: versionNumber, Content: '{}' } as unknown as MJArtifactVersionEntity;
+    viewer.artifactVersion = stubEntity<MJArtifactVersionEntity>({ ID: `ver-${versionNumber}`, ArtifactID: ARTIFACT_ID, VersionNumber: versionNumber, Content: '{}' });
     viewer.VisibleVersionNumbers = visible;
     viewer.spec = {};
     return viewer;
@@ -40,16 +44,63 @@ describe('DataArtifactViewerComponent latest version', () => {
     });
 
     it('is the greatest visible version when the viewer passes visible version numbers', async () => {
+        const engine = ArtifactMetadataEngine.Instance;
         const viewer = viewerAt(4, [1, 2, 4]);
-        await (viewer as unknown as SyncSeam).initQuerySyncState();
+        await (Object.assign(viewer) as SyncSeam).initQuerySyncState();
         expect(viewer.LatestVersionNumber).toBe(4);
         expect(viewer.IsLatestVersion).toBe(true);
         expect(viewer.QuerySyncState).toBe('no-query-latest');
+        // Skips redundant full-Content LoadVersionsForArtifact when panel already passed VisibleVersionNumbers and there is no savedQueryId
+        expect(engine.LoadVersionsForArtifact).not.toHaveBeenCalled();
+    });
+
+    it('still loads versions when savedQueryId is set so EffectiveSavedAtVersion resolves across versions', async () => {
+        const engine = ArtifactMetadataEngine.Instance;
+        const viewer = viewerAt(4, [1, 2, 4]);
+        viewer.spec = { savedQueryId: 'q-123', savedAtVersionNumber: 2 };
+        await (Object.assign(viewer) as SyncSeam).initQuerySyncState();
+        expect(engine.LoadVersionsForArtifact).toHaveBeenCalledWith('a1', undefined, undefined);
+    });
+
+    it('overlaps initQuerySyncState and loadTableData(0) in ngOnInit instead of serializing SQL behind metadata sync', async () => {
+        const viewer = viewerAt(1, [1]);
+        let resolveSync!: () => void;
+        const syncGate = new Promise<void>(resolve => { resolveSync = resolve; });
+        const events: string[] = [];
+
+        const internals = Object.assign(viewer) as {
+            parseJsonContent: () => Record<string, unknown>;
+            initQuerySyncState: () => Promise<void>;
+            resolveExcelAddinAvailability: () => Promise<void>;
+            loadTableData: (idx: number) => Promise<void>;
+        };
+        internals.parseJsonContent = () => ({
+            title: 'Live Query',
+            columns: [{ field: 'ID' }],
+            metadata: { sql: 'SELECT 1 AS ID' },
+        });
+        internals.initQuerySyncState = vi.fn(async () => {
+            events.push('sync:start');
+            await syncGate;
+            events.push('sync:end');
+        });
+        internals.resolveExcelAddinAvailability = vi.fn(async () => undefined);
+        internals.loadTableData = vi.fn(async () => {
+            events.push('table:run');
+        });
+
+        const initPromise = viewer.ngOnInit();
+        await Promise.resolve();
+        // loadTableData must start BEFORE initQuerySyncState finishes waiting on metadata sync
+        expect(events).toEqual(['sync:start', 'table:run']);
+        resolveSync();
+        await initPromise;
+        expect(events).toEqual(['sync:start', 'table:run', 'sync:end']);
     });
 
     it('is the artifact-wide latest version without visible version numbers', async () => {
         const viewer = viewerAt(4, null);
-        await (viewer as unknown as SyncSeam).initQuerySyncState();
+        await (Object.assign(viewer) as SyncSeam).initQuerySyncState();
         expect(viewer.LatestVersionNumber).toBe(5);
         expect(viewer.IsLatestVersion).toBe(false);
         expect(viewer.QuerySyncState).toBe('no-query-older');
@@ -57,7 +108,7 @@ describe('DataArtifactViewerComponent latest version', () => {
 
     it('is the artifact-wide latest version when the visible list is empty', async () => {
         const viewer = viewerAt(4, []);
-        await (viewer as unknown as SyncSeam).initQuerySyncState();
+        await (Object.assign(viewer) as SyncSeam).initQuerySyncState();
         expect(viewer.LatestVersionNumber).toBe(5);
     });
 });

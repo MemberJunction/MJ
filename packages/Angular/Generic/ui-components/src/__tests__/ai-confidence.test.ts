@@ -79,7 +79,24 @@ describe('MJAIExplanationPanelComponent', () => {
         panel = new MJAIExplanationPanelComponent();
     });
 
+    it('does not expand when Signal is null', () => {
+        const emitted: boolean[] = [];
+        panel.ExpandedChange.subscribe((val: boolean) => emitted.push(val));
+
+        panel.Toggle();
+        expect(panel.Expanded).toBe(false);
+        expect(panel.IsExpanded).toBe(false);
+        expect(emitted).toEqual([]);
+    });
+
     it('toggles Expanded state and emits ExpandedChange on click and keyboard Enter/Space', () => {
+        panel.Signal = {
+            scale: 'probability',
+            confidence: 0.88,
+            band: 'high',
+            bandLabel: 'High confidence',
+            reasoning: 'Verified match.',
+        };
         const emitted: boolean[] = [];
         panel.ExpandedChange.subscribe((val: boolean) => emitted.push(val));
 
@@ -121,5 +138,43 @@ describe('MJAIExplanationPanelComponent', () => {
             { runType: 'agentRun', runID: 'agent-run-uuid-1' },
             { runType: 'promptRun', runID: 'prompt-run-uuid-2' },
         ]);
+    });
+});
+
+describe('MJAIConfidenceBadgeComponent & MJAIExplanationPanelComponent edge hardening', () => {
+    it('rejects non-finite gradeDots (Infinity / NaN) and clamps to [0, 5]', () => {
+        const badge = new MJAIConfidenceBadgeComponent();
+        badge.Signal = {
+            scale: 'grade',
+            confidence: null,
+            band: 'high',
+            bandLabel: 'Model reliability: Good',
+            gradeDots: Number.POSITIVE_INFINITY,
+            reasoning: 'Test',
+        };
+        expect(badge.FilledDotCount).toBe(0);
+        expect(badge.ShowGradeDots).toBe(false);
+
+        badge.Signal = { ...badge.Signal, gradeDots: Number.NaN };
+        expect(badge.FilledDotCount).toBe(0);
+        expect(badge.ShowGradeDots).toBe(false);
+
+        badge.Signal = { ...badge.Signal, gradeDots: 9 };
+        expect(badge.FilledDotCount).toBe(5);
+        expect(badge.ShowGradeDots).toBe(true);
+    });
+
+    it('provides a default GateMessage when canAct is false and gateReason is empty', () => {
+        const panel = new MJAIExplanationPanelComponent();
+        panel.Signal = {
+            scale: 'grade',
+            confidence: null,
+            band: 'low',
+            bandLabel: 'Model reliability: Poor',
+            reasoning: 'Insufficient validation coverage.',
+            canAct: false,
+            gateReason: '   ',
+        };
+        expect(panel.GateMessage).toContain('locked');
     });
 });

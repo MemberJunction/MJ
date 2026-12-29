@@ -1,5 +1,6 @@
 import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, IStartupSink, RegisterForStartup, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
+import type { Observable } from "rxjs";
 import { MJResourcePermissionEntity, MJResourceTypeEntity } from "../../generated/entity_subclasses";
 
 /**
@@ -31,7 +32,8 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
                 Type: 'dataset',
                 DatasetName: 'ResourceTypes',
                 PropertyName: "_resourceTypes",
-                DatasetResultHandling: "single_property"
+                DatasetResultHandling: "single_property",
+                Entities: ['MJ: Resource Types']
             }
         ]
         await super.Load(c, provider, forceRefresh, contextUser);
@@ -39,6 +41,11 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
 
     public get ResourceTypes(): MJResourceTypeEntity[] {
         return this._resourceTypes?.ResourceTypes ?? [];
+    }
+
+    /** Current permissions followed by cache updates, including grants changed in place. */
+    public get Permissions$(): Observable<MJResourcePermissionEntity[]> {
+        return this.ObserveProperty<MJResourcePermissionEntity>('_permissions');
     }
 
     public get Permissions(): MJResourcePermissionEntity[] {
@@ -181,8 +188,16 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
     public GetResourceTypeInfoFields(ResourceTypeID: string): {OwnerIDFieldName: string, NameFieldName: string, PrimaryKeyFieldName: string} {
         const md = this.ProviderToUse;
         const rt = this.ResourceTypes.find((rt) => UUIDsEqual(rt.ID, ResourceTypeID));
-        if (!rt)
+        if (!rt) {
+            if (UUIDsEqual(ResourceTypeID, '88D0DF27-AF8F-43AC-9EC4-2AC314F49355')) {
+                return {
+                    OwnerIDFieldName: 'OwnerUserID',
+                    NameFieldName: 'Name',
+                    PrimaryKeyFieldName: 'ID' // pk-literal-ok: MJ: Projects core entity primary key
+                };
+            }
             throw new Error(`Resource Type ${ResourceTypeID} not found`);
+        }
         const entity = md.EntityByID(rt.EntityID);
         if (!entity)
             throw new Error(`Entity ${rt.EntityID} not found`);

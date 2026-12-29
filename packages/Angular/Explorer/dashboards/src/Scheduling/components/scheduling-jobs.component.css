@@ -407,7 +407,7 @@
     gap: 6px;
     padding: 6px 16px;
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border: none;
     border-radius: 8px;
     cursor: pointer;
@@ -417,7 +417,7 @@
 }
 
 .delete-confirm-btn:hover:not(:disabled) {
-    background: var(--mj-status-error-text);
+    background: var(--mj-status-error-hover);
 }
 
 .delete-confirm-btn:disabled {

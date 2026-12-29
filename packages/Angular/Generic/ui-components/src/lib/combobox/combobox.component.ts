@@ -23,7 +23,7 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
 /**
  * mj-combobox — Editable dropdown with filtering and optional custom values.
  *
- * Replaces `<kendo-combobox>`. Unlike mj-dropdown, the trigger is a text input
+ * Unlike mj-dropdown, the trigger is a text input
  * that filters the list as you type. When AllowCustom is true, typed text that
  * doesn't match any item is emitted as the value.
  *
@@ -32,6 +32,9 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
  * label already exists and {@link MJNamedControlBase.AriaLabel} when none does. Here the trigger is
  * a real `<input>`, so {@link MJNamedControlBase.InputId} IS a valid `<label for>` target — unlike
  * `mj-dropdown`, whose trigger is a div.
+ *
+ * Escape with the list open closes the list and goes no further, so a dialog or popover around the
+ * field stays open. With the list closed, Escape goes on to the host as usual.
  *
  * @example With a visible label (preferred)
  * ```html
@@ -66,7 +69,8 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
       cdkOverlayOrigin
       #overlayOrigin="cdkOverlayOrigin"
       [class.mj-combobox--open]="IsOpen"
-      [class.mj-combobox--disabled]="IsDisabled">
+      [class.mj-combobox--disabled]="IsDisabled"
+      (keydown)="OnWrapperKeyDown($event)">
       <!--
         role="combobox" belongs on the INPUT, not on this wrapper. The wrapper is not focusable, so
         a screen reader never lands on it: its role, its name and its expanded state all went
@@ -128,6 +132,10 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
       </button>
     </div>
 
+    <!--
+      The overlay's own Escape close is off: it cancels the key but lets it go on to the page.
+      OnOverlayKeyDown closes the list on Escape instead and stops the key there.
+    -->
     <ng-template
       cdkConnectedOverlay
       [cdkConnectedOverlayOrigin]="overlayOrigin"
@@ -135,13 +143,16 @@ import { WarnIfUnnamed } from '../a11y/unnamed-control-guard';
       [cdkConnectedOverlayPositions]="Positions"
       [cdkConnectedOverlayWidth]="TriggerWidth"
       [cdkConnectedOverlayHasBackdrop]="true"
+      [cdkConnectedOverlayDisableClose]="true"
       cdkConnectedOverlayBackdropClass="mj-dropdown-backdrop"
       (backdropClick)="Close()"
-      (detach)="Close()">
+      (detach)="Close()"
+      (overlayKeydown)="OnOverlayKeyDown($event)">
       <div class="mj-dropdown-panel" role="listbox"
         [attr.id]="ListboxId"
         [attr.aria-label]="AriaLabel || null"
-        [attr.aria-labelledby]="AriaLabelledBy || null">
+        [attr.aria-labelledby]="AriaLabelledBy || null"
+        (keydown)="OnPanelKeyDown($event)">
         @for (item of FilteredItems; track TrackByIndex($index)) {
           <div
             class="mj-dropdown-option"
@@ -290,6 +301,7 @@ export class MJComboboxComponent extends MJNamedControlBase implements ControlVa
   private onChange: (value: unknown) => void = () => {};
   private onTouched: () => void = () => {};
   private isBlurring = false;
+  private suppressFocusOpen = false;
 
   get FilteredItems(): unknown[] {
     const data = (this.Data ?? []) as unknown[];
@@ -307,7 +319,7 @@ export class MJComboboxComponent extends MJNamedControlBase implements ControlVa
   }
 
   OnFocus(): void {
-    if (!this.IsOpen) this.Open();
+    if (!this.IsOpen && !this.suppressFocusOpen) this.Open();
   }
 
   OnToggleMouseDown(event: Event): void {
@@ -467,10 +479,57 @@ export class MJComboboxComponent extends MJNamedControlBase implements ControlVa
         }
         break;
       case 'Escape':
-        event.preventDefault();
-        this.InputText = this.getDisplayText();
-        this.Close();
+        if (this.IsOpen) {
+          this.closeListOnEscape(event);
+        }
         break;
+    }
+  }
+
+  /** Catches Escape from auxiliary buttons inside the field wrapper (toggle/clear) while open. */
+  OnWrapperKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.IsOpen) {
+      this.closeListOnEscape(event);
+    }
+  }
+
+  /** Catches Escape from focusable elements inside a custom item template while open. */
+  OnPanelKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.IsOpen) {
+      this.closeListOnEscape(event);
+    }
+  }
+
+  /**
+   * Keys the open list's overlay receives on the page body when focus left the input
+   * (for example after a click in the panel). Escape closes only the list and stops there.
+   */
+  OnOverlayKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.IsOpen) {
+      this.closeListOnEscape(event);
+    }
+  }
+
+  /**
+   * Escape with the list open closes the list and nothing else (#5415). The key is cancelled
+   * and stopped here so a surrounding dialog or popover stays open, uncommitted typing is
+   * reverted, and focus returns to the input without reopening the list.
+   */
+  private closeListOnEscape(event: KeyboardEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.isBlurring = false;
+    this.InputText = this.getDisplayText();
+    this.Close();
+    this.focusInputWithoutReopening();
+  }
+
+  private focusInputWithoutReopening(): void {
+    this.suppressFocusOpen = true;
+    try {
+      this.ComboInput?.nativeElement.focus();
+    } finally {
+      this.suppressFocusOpen = false;
     }
   }
 

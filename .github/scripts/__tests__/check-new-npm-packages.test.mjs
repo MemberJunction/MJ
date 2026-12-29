@@ -1,8 +1,11 @@
 // Tests for .github/scripts/check-new-npm-packages.mjs
 // Run with: npx vitest run --config .github/scripts/vitest.config.mts
 import { describe, it, expect } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+    parseArgs,
     parseManifest,
     publishableNames,
     diffNewPackages,
@@ -13,6 +16,10 @@ import {
     classifyPackage,
     fetchRegistryJson,
     formatGateFailure,
+    formatGateNotice,
+    formatStepSummary,
+    formatWarningAnnotation,
+    main,
     packumentUrl,
     attestationUrl,
     STATUS,
@@ -361,5 +368,104 @@ describe('formatGateFailure', () => {
 
     it('warns against silencing the gate with private: true', () => {
         expect(message).toContain('"private": true');
+    });
+});
+
+describe('parseArgs', () => {
+    it('parses baseRef with default non-strict mode', () => {
+        expect(parseArgs(['origin/next'])).toEqual({ baseRef: 'origin/next', strict: false, error: null });
+    });
+
+    it('parses --strict before or after baseRef', () => {
+        expect(parseArgs(['--strict', 'origin/next'])).toEqual({ baseRef: 'origin/next', strict: true, error: null });
+        expect(parseArgs(['origin/next', '--strict'])).toEqual({ baseRef: 'origin/next', strict: true, error: null });
+    });
+
+    it('reports errors on missing baseRef or unknown flags', () => {
+        expect(parseArgs([]).error).toMatch(/Missing required/);
+        expect(parseArgs(['--bogus', 'origin/next']).error).toMatch(/Unknown flag/);
+    });
+});
+
+describe('non-blocking notice and step summary formatting', () => {
+    const verdicts = [
+        { name: '@memberjunction/alpha', status: STATUS.MISSING, detail: 'package does not exist on npm' },
+        { name: '@memberjunction/beta', status: STATUS.NO_PROVENANCE, detail: '0.0.0 has no provenance — seed workflow not run' },
+        { name: '@memberjunction/ready', status: STATUS.READY, detail: 'fine' },
+    ];
+
+    it('formats a single-line GitHub Actions warning annotation with the seed command', () => {
+        const line = formatWarningAnnotation(verdicts);
+        expect(line.startsWith('::warning ')).toBe(true);
+        expect(line).not.toContain('\n');
+        expect(line).toContain(`${SEED_SCRIPT_PATH} @memberjunction/alpha @memberjunction/beta`);
+        expect(line).not.toContain('@memberjunction/ready');
+    });
+
+    it('formats a clear non-blocking notice for stdout', () => {
+        const notice = formatGateNotice(verdicts);
+        expect(notice).toContain('NOTICE (non-blocking)');
+        expect(notice).toContain('This PR is NOT blocked.');
+        expect(notice).toContain(`${SEED_SCRIPT_PATH} @memberjunction/alpha @memberjunction/beta`);
+        expect(notice).not.toContain('@memberjunction/ready');
+    });
+
+    it('formats a markdown summary table with pending packages and seed command', () => {
+        const summary = formatStepSummary(verdicts, { strict: false });
+        expect(summary).toContain('| Package | Status | Details |');
+        expect(summary).toContain('| `@memberjunction/alpha` | `NOT ON NPM` | package does not exist on npm |');
+        expect(summary).toContain('| `@memberjunction/beta` | `NOT SEEDED` | 0.0.0 has no provenance — seed workflow not run |');
+        expect(summary).not.toContain('@memberjunction/ready');
+        expect(summary).toContain(`${SEED_SCRIPT_PATH} @memberjunction/alpha @memberjunction/beta`);
+        expect(summary).toContain('does **not** block PR merges');
+    });
+});
+
+describe('main', () => {
+    const runMain = async (argv, classify) => {
+        const tmpDir = mkdtempSync(join(tmpdir(), 'mj-new-pkg-test-'));
+        const summaryPath = join(tmpDir, 'summary.md');
+        const out = [];
+        const err = [];
+        try {
+            const code = await main(argv, {
+                collectNames: (ref) =>
+                    ref === 'base'
+                        ? new Set(['@memberjunction/core'])
+                        : new Set(['@memberjunction/core', '@memberjunction/new-pkg']),
+                classify,
+                summaryPath,
+                stdout: (msg) => out.push(msg),
+                stderr: (msg) => err.push(msg),
+            });
+            const summary = existsSync(summaryPath) ? readFileSync(summaryPath, 'utf8') : '';
+            return { code, out: out.join('\n'), err: err.join('\n'), summary };
+        } finally {
+            rmSync(tmpDir, { recursive: true, force: true });
+        }
+    };
+
+    const missingClassify = async (name) => ({
+        name,
+        status: STATUS.MISSING,
+        detail: 'package does not exist on npm',
+    });
+
+    it('exits 0 with warning annotation and step summary in default PR mode', async () => {
+        const result = await runMain(['base'], missingClassify);
+        expect(result.code).toBe(0);
+        expect(result.out).toContain('::warning ');
+        expect(result.out).toContain(`${SEED_SCRIPT_PATH} @memberjunction/new-pkg`);
+        expect(result.err).toBe('');
+        expect(result.summary).toContain('| `@memberjunction/new-pkg` | `NOT ON NPM` |');
+        expect(result.summary).toContain(`${SEED_SCRIPT_PATH} @memberjunction/new-pkg`);
+    });
+
+    it('exits 1 with blocking failure details when --strict is passed', async () => {
+        const result = await runMain(['--strict', 'base'], missingClassify);
+        expect(result.code).toBe(1);
+        expect(result.out).not.toContain('::warning ');
+        expect(result.err).toContain('BLOCKED: 1 new package(s) are not ready to publish');
+        expect(result.summary).toContain('BLOCKED (`--strict` mode)');
     });
 });

@@ -17,10 +17,10 @@
  *        `<endpoint>/v1/systemone` (a bearer token only when the credential has one), maps the answers,
  *        and records the prompt run against the model and vendor, with no cost.
  *   KV4  `Default Decision`'s selection is what it was before Clef and Kev: with no Cloudflare or System
- *        One credential its candidates are Jev, then LLM Decision, then the fallbacks, every new model
- *        among the fallbacks, and the runner selects the first of Jev and LLM Decision it has a
+ *        One credential its candidates are Gemini Decision 2, Jev, LLM Decision, then the fallbacks, every new
+ *        model among the fallbacks, and the runner selects the first of the three bound models it has a
  *        credential for; with a System One credential bound to Kev-27B's row, Kev-27B is a credentialed
- *        candidate that still comes after both, and the selection does not change; and with every
+ *        candidate that still comes after all three, and the selection does not change; and with every
  *        driver but System One's unavailable, the run fails over from model to model (the prompt's
  *        `SameModelDifferentVendor` strategy does not hold it to one model) and Kev-27B answers.
  *   KV5  the credential fix, end to end: a real `API Key with Endpoint` credential, created through
@@ -100,6 +100,7 @@ import {
     RequireDefaultDecisionPrompt,
     RequireInferenceRowID,
     UnavailableDecision,
+    ExpectedSelection,
 } from './decision-fixtures';
 
 // ─── Constants ───────────────────────────────────────────────────────────────────────────────────
@@ -596,39 +597,32 @@ function isNewModel(candidate: ModelVendorCandidate): boolean {
 }
 
 /**
- * Asserts the candidate list keeps its pre-Clef/Kev shape: the two bound candidates first, every new
- * model among the fallbacks after them, and the list without the new models being Jev, LLM Decision and
- * the fallbacks of the other active Decision models.
+ * Asserts the candidate list keeps its pre-Clef/Kev shape: the three bound candidates first, every new
+ * model among the fallbacks after them, and the list without the new models being Gemini Decision 2, Jev,
+ * LLM Decision and the fallbacks of the other active Decision models.
  */
 function assertPreExistingOrder(candidates: ModelVendorCandidate[], label: string): void {
-    AssertEqual(candidates[0] ? describeCandidate(candidates[0]) : 'none', 'Jev / OpenRouter / OpenRouterDecision', `${label}: first candidate`);
-    AssertEqual(candidates[1] ? describeCandidate(candidates[1]) : 'none', 'LLM Decision / MemberJunction / LLMDecision', `${label}: second candidate`);
-    AssertEqual(candidates[0].source, 'prompt-model', `${label}: Jev's source`);
-    AssertEqual(candidates[1].source, 'prompt-model', `${label}: LLM Decision's source`);
+    AssertEqual(candidates.slice(0, 3).map(describeCandidate).join(', '),
+        'Gemini Decision 2 / Google / GeminiDecision, Jev / OpenRouter / OpenRouterDecision, LLM Decision / MemberJunction / LLMDecision', `${label}: the bound candidates`);
+    AssertEqual(candidates.slice(0, 3).map(c => c.source).join(', '), 'prompt-model, prompt-model, prompt-model', `${label}: the bound candidates' sources`);
 
     const newOnes = candidates.filter(isNewModel);
     Assert(newOnes.length > 0, `${label}: none of ${NEW_DECISION_MODELS.join(', ')} is a candidate, so the check would prove nothing`);
     for (const candidate of newOnes) {
-        Assert(candidates.indexOf(candidate) > 1, `${label}: ${describeCandidate(candidate)} is ahead of Jev or LLM Decision`);
+        Assert(candidates.indexOf(candidate) > 2, `${label}: ${describeCandidate(candidate)} is ahead of a bound model`);
         AssertEqual(candidate.source, 'power-match-fallback', `${label}: ${describeCandidate(candidate)} source`);
     }
 
     const before = candidates.filter(c => !isNewModel(c));
     const otherDecisionModels = AIEngine.Instance.Models
-        .filter(m => m.IsActive && m.AIModelType === 'Decision' && !NEW_DECISION_MODELS.includes(m.Name) && m.Name !== 'Jev' && m.Name !== 'LLM Decision')
+        .filter(m => m.IsActive && m.AIModelType === 'Decision' && !NEW_DECISION_MODELS.includes(m.Name) && m.Name !== 'Gemini Decision 2' && m.Name !== 'Jev' && m.Name !== 'LLM Decision')
         .map(m => m.Name)
         .sort();
-    const fallbacksBefore = before.slice(2);
+    const fallbacksBefore = before.slice(3);
     AssertEqual(JSON.stringify([...new Set(fallbacksBefore.map(c => c.model.Name))].sort()), JSON.stringify(otherDecisionModels), `${label}: the fallbacks other than Clef and Kev`);
     for (const candidate of fallbacksBefore) {
         AssertEqual(candidate.source, 'power-match-fallback', `${label}: ${describeCandidate(candidate)} source`);
     }
-}
-
-/** The first of Jev and LLM Decision the runner has a credential for: what it selected before Clef and Kev. */
-function expectedSelection(probe: DecisionRunnerProbe, candidates: ModelVendorCandidate[], prompt: MJAIPromptEntityExtended, params: AIDecisionParams): string {
-    const first = candidates.slice(0, 2).find(c => probe.HasCredentials(c, prompt, params));
-    return first ? first.model.Name : 'none';
 }
 
 /** Runs Default Decision through the scripted driver and returns which model it selected, and the candidates it considered. */
@@ -656,7 +650,7 @@ interface PristineSelection {
     Selected: string;
 }
 
-/** KV4 with no Cloudflare or System One credential: the pre-Clef/Kev order, and Jev or LLM Decision selected. */
+/** KV4 with no Cloudflare or System One credential: the pre-Clef/Kev order, and a bound model selected. */
 async function assertSelectionWithoutCredentials(
     ctx: IntegrationCheckContext,
     probe: DecisionRunnerProbe,
@@ -670,8 +664,8 @@ async function assertSelectionWithoutCredentials(
     const credentialedNew = candidates.filter(c =>
         (c.vendorName === CLOUDFLARE_VENDOR || c.vendorName === VENDOR_NAME) && probe.HasCredentials(c, prompt, params));
     AssertEqual(credentialedNew.map(describeCandidate).join(', '), '', `${label}: Cloudflare or System One candidates with a credential (this database must have none)`);
-    const expected = expectedSelection(probe, candidates, prompt, params);
-    Assert(expected === 'Jev' || expected === 'LLM Decision', `${label}: neither Jev nor LLM Decision has a credential (LLM Decision needs none): ${expected}`);
+    const expected = ExpectedSelection(probe, candidates, prompt, params);
+    Assert(['Gemini Decision 2', 'Jev', 'LLM Decision'].includes(expected), `${label}: no bound model has a credential (LLM Decision needs none): ${expected}`);
     const result = await selectOnDefaultDecision(ctx, probe, fixtures, label);
     AssertEqual(result.modelInfo?.modelName, expected, `${label}: the selected model`);
     AssertEqual(result.modelSelectionInfo?.ModelSelected?.Name, expected, `${label}: the selection info`);
@@ -679,7 +673,7 @@ async function assertSelectionWithoutCredentials(
     return { Candidates: candidates, Selected: expected };
 }
 
-/** KV4 with a System One credential bound to Kev-27B's row: a credentialed candidate, still behind both, not selected. */
+/** KV4 with a System One credential bound to Kev-27B's row: a credentialed candidate, still behind the bound models, not selected. */
 async function assertSelectionWithBoundKev(
     ctx: IntegrationCheckContext,
     probe: DecisionRunnerProbe,
@@ -731,18 +725,22 @@ async function assertFailoverReachesBoundKev(
     AssertEqual(prompt.FailoverStrategy, 'SameModelDifferentVendor', `${label}: Default Decision's FailoverStrategy`);
     const candidates = probe.Candidates(prompt, params);
     const kev = candidates.findIndex(c => c.model.Name === 'Kev-27B' && c.vendorName === VENDOR_NAME);
-    Assert(kev > 1, `${label}: Kev-27B on System One Endpoint is at ${kev}, not behind Jev and LLM Decision`);
+    Assert(kev > 2, `${label}: Kev-27B on System One Endpoint is at ${kev}, not behind the bound models`);
     const credentialedAhead = candidates.slice(0, kev).filter(c => probe.HasCredentials(c, prompt, params));
     const unexpected = credentialedAhead.filter(c => !UNAVAILABLE_DRIVER_CLASSES.includes(c.driverClass));
     AssertEqual(unexpected.map(describeCandidate).join(', '), '', `${label}: credentialed candidates ahead of Kev-27B that this leg cannot make unavailable`);
 
     const restores = UNAVAILABLE_DRIVER_CLASSES.map(name => RegisterDecisionStandIn(name, UnavailableDecision));
     const callsBefore = decider.Calls.length;
+    // With a Google key, two Gemini candidates sit ahead of LLM Decision, past the default of 3 attempts.
+    const maxAttempts = prompt.FailoverMaxAttempts;
+    prompt.FailoverMaxAttempts = kev + 1;
     const attemptsBefore = probe.Attempts.length;
     try {
         const result = await runDecision(probe, decisionParams(ctx, prompt), id => fixtures.TrackPromptRun(id));
         assertAnsweredBy(result, 'Kev-27B', VENDOR_NAME, DRIVER_CLASS, label);
     } finally {
+        prompt.FailoverMaxAttempts = maxAttempts;
         for (const restore of restores.reverse()) {
             restore();
         }
@@ -1174,7 +1172,7 @@ export const SystemOneKevChecks: NamedCheck[] = [
     },
     {
         Id: 'systemone-kev.KV4',
-        Name: "KV4: Default Decision's candidates and selection are unchanged by Clef and Kev: Jev, then LLM Decision, then the fallbacks; a bound Kev row stays behind both and is not selected, and is reached only by failing over from both",
+        Name: "KV4: Default Decision's candidates and selection are unchanged by Clef and Kev: Gemini Decision 2, Jev, LLM Decision, then the fallbacks; a bound Kev row stays behind all three and is not selected, and is reached only by failing over from them",
         Fn: checkDefaultDecisionSelection,
     },
     {

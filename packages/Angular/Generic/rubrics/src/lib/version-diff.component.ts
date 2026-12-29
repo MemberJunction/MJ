@@ -28,7 +28,11 @@ export class RubricVersionDiffComponent {
     }
 
     public get Heading(): string {
-        if (!this.Base) return this.DraftLabel;
+        if (!this.Base) {
+            return this.DraftLabel === 'This version'
+                ? 'Rubric Version'
+                : `Rubric Version · ${this.DraftLabel}`;
+        }
         return `Draft vs ${this.BaseLabel}`;
     }
 

@@ -62,7 +62,8 @@ import { EncryptionKeySourceBase } from './EncryptionKeySourceBase';
 import {
     EncryptedStoreRegistration,
     EncryptedValueParts,
-    KeyConfiguration
+    KeyConfiguration,
+    VersionedEnvelopeWriteMode
 } from './interfaces';
 import { EncryptionKeyUnavailableError } from './EncryptionKeyUnavailableError';
 
@@ -133,6 +134,14 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      * @private
      */
     private _registeredStores: Map<string, EncryptedStoreRegistration> = new Map();
+
+    /**
+     * Explicit override for versioned envelope emission mode. When `null`, reads
+     * `process.env.MJ_ENCRYPTION_VERSIONED_ENVELOPES` (`'always'` vs default `'on-rotation'`).
+     *
+     * @private
+     */
+    private _versionedEnvelopeWriteMode: VersionedEnvelopeWriteMode | null = null;
 
     /**
      * Cache TTL for key material in milliseconds.
@@ -372,32 +381,77 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      */
     async Decrypt(
         value: string,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        encryptionMarker?: string
     ): Promise<string> {
-        // If not encrypted, return as-is
-        if (!this.IsEncrypted(value)) {
-            return value;
+        const matchedMarker = encryptionMarker
+            ? (this.IsEncrypted(value, encryptionMarker) ? encryptionMarker : null)
+            : this.findMatchingMarker(value);
+
+        if (!matchedMarker) {
+            // Preserve sentinel rejection path while passing through non-encrypted plaintext
+            if (!this.IsEncrypted(value, encryptionMarker)) {
+                return value;
+            }
         }
 
-        // Parse the encrypted value
-        const parsed = this.ParseEncryptedValue(value);
+        const parsed = this.ParseEncryptedValue(value, matchedMarker ?? encryptionMarker);
 
-        // Ensure engine is configured
         await this.ensureConfigured(contextUser);
 
-        // Get key configuration from cached metadata
         const keyConfig = this.buildKeyConfiguration(parsed.keyId);
 
-        // An envelope naming a version that is no longer current was written before the key was
-        // rotated and never re-encrypted. Its material is resolved from the current lookup value
-        // through the source's historical lookup. Unversioned (pre-6.2) envelopes have nothing to
-        // go on and use the current version.
-        const keyMaterial = parsed.keyVersion && parsed.keyVersion !== keyConfig.keyVersion
-            ? await this.getHistoricalKeyMaterial(keyConfig, parsed.keyVersion)
-            : await this.getKeyMaterial(keyConfig);
+        if (parsed.marker !== keyConfig.marker) {
+            throw new Error(
+                `Encryption marker mismatch for key "${keyConfig.keyId}": ` +
+                `expected "${keyConfig.marker}", got "${parsed.marker}".`
+            );
+        }
 
-        // Perform decryption
-        return this.performDecryption(parsed, keyConfig, keyMaterial);
+        if (parsed.algorithm.toLowerCase() !== keyConfig.algorithm.name.toLowerCase()) {
+            throw new Error(
+                `Encryption algorithm mismatch for key "${keyConfig.keyId}": ` +
+                `expected "${keyConfig.algorithm.name}", got "${parsed.algorithm}".`
+            );
+        }
+
+        // Case 1: Self-describing versioned envelope.
+        if (parsed.keyVersion) {
+            const keyMaterial = parsed.keyVersion !== keyConfig.keyVersion
+                ? await this.getHistoricalKeyMaterial(keyConfig, parsed.keyVersion)
+                : await this.getKeyMaterial(keyConfig);
+            return this.performDecryption(parsed, keyConfig, keyMaterial);
+        }
+
+        // Case 2: Legacy unversioned envelope.
+        // Try current key material first (handles unrotated v1 keys and legacy values rotated prior
+        // to envelope versioning). When the key has rotated past v1 and uses an authenticated (AEAD)
+        // cipher (e.g. AES-256-GCM), fall back through historical versions descending down to v1;
+        // GCM's 128-bit authentication tag cryptographically rejects every wrong key.
+        // For non-AEAD ciphers (e.g. AES-256-CBC), never guess historical keys because CBC does not
+        // authenticate plaintext.
+        const currentMaterial = await this.getKeyMaterial(keyConfig);
+        try {
+            return this.performDecryption(parsed, keyConfig, currentMaterial);
+        } catch (currentErr) {
+            const currentVerNum = /^[1-9]\d*$/.test(keyConfig.keyVersion)
+                ? Number.parseInt(keyConfig.keyVersion, 10)
+                : 1;
+            if (!keyConfig.algorithm.isAEAD || currentVerNum <= 1) {
+                throw currentErr;
+            }
+
+            for (let v = currentVerNum - 1; v >= 1; v--) {
+                try {
+                    const historicalMaterial = await this.getHistoricalKeyMaterial(keyConfig, String(v));
+                    return this.performDecryption(parsed, keyConfig, historicalMaterial);
+                } catch {
+                    // Continue trying earlier historical versions; GCM auth tag ensures no false positives.
+                }
+            }
+
+            throw currentErr;
+        }
     }
 
     /**
@@ -427,38 +481,50 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      *
      * @throws Error if the format is invalid
      */
-    ParseEncryptedValue(value: string): EncryptedValueParts {
+    ParseEncryptedValue(value: string, expectedMarker?: string): EncryptedValueParts {
         if (!value || typeof value !== 'string') {
             throw new Error('Cannot parse encrypted value: input is null or not a string');
         }
 
-        // Split on $ and filter empty parts
-        // Format: $ENC$<keyId>[:<keyVersion>]$<algorithm>$<iv>$<ciphertext>[$<authTag>]
-        const parts = value.split('$').filter(p => p !== '');
-
-        if (parts.length < 5) {
+        const resolvedMarker = expectedMarker ?? this.findMatchingMarker(value);
+        if (!resolvedMarker || !value.startsWith(resolvedMarker)) {
+            const rawParts = value.split('$').filter(p => p !== '');
+            if (rawParts.length < 5) {
+                throw new Error(
+                    `Invalid encrypted value format: expected at least 5 parts ` +
+                    `(marker, keyId, algorithm, iv, ciphertext), got ${rawParts.length}. ` +
+                    `Value may be corrupted or not properly encrypted.`
+                );
+            }
+            const expectedLabel = expectedMarker ? expectedMarker.replace(/^\$|\$$/g, '') : 'ENC';
             throw new Error(
-                `Invalid encrypted value format: expected at least 5 parts ` +
-                `(marker, keyId, algorithm, iv, ciphertext), got ${parts.length}. ` +
-                `Value may be corrupted or not properly encrypted.`
-            );
-        }
-
-        // Validate marker
-        if (parts[0] !== 'ENC') {
-            throw new Error(
-                `Invalid encryption marker: expected "ENC", got "${parts[0]}". ` +
+                `Invalid encryption marker: expected "${expectedLabel}", got "${rawParts[0]}". ` +
                 `Value may not be a properly encrypted MemberJunction field.`
             );
         }
 
-        // Extract optional inline version from <keyId>:<keyVersion>
-        const rawKeySegment = parts[1];
+        // Strip marker and at most one optional legacy separator `$` (from older writers that joined
+        // `['$ENC$', ...]` with `'$'`, producing `$ENC$$<uuid>$...`). Do NOT globally filter empty
+        // segments so legitimate empty GCM ciphertexts (encrypting `""`) stay intact positionally.
+        let remainder = value.slice(resolvedMarker.length);
+        if (remainder.startsWith('$')) {
+            remainder = remainder.slice(1);
+        }
+
+        const restParts = remainder.split('$');
+        if (restParts.length < 4) {
+            throw new Error(
+                `Invalid encrypted value format: expected at least 5 parts ` +
+                `(marker, keyId, algorithm, iv, ciphertext), got ${restParts.length + 1}. ` +
+                `Value may be corrupted or not properly encrypted.`
+            );
+        }
+
+        const rawKeySegment = restParts[0];
         const colonIdx = rawKeySegment.indexOf(':');
         const keyId = colonIdx >= 0 ? rawKeySegment.slice(0, colonIdx) : rawKeySegment;
         const inlineVersion = colonIdx >= 0 ? rawKeySegment.slice(colonIdx + 1) : undefined;
 
-        // Validate key ID looks like a UUID
         if (!this.isValidUUID(keyId)) {
             throw new Error(
                 `Invalid key ID in encrypted value: "${rawKeySegment}". ` +
@@ -466,29 +532,59 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             );
         }
 
-        if (inlineVersion !== undefined && inlineVersion.trim() === '') {
+        if (inlineVersion !== undefined && !/^[1-9]\d*$/.test(inlineVersion)) {
             throw new Error(
                 `Invalid key version in encrypted value: "${rawKeySegment}". ` +
-                `Version suffix after ":" cannot be empty.`
+                `Expected a positive integer version after ":".`
             );
         }
 
-        // Also support explicit $v<version>$ segment if present
+        // Support optional explicit $v<version>$ segment if present; reject conflicting dual versions.
         let keyVersion = inlineVersion;
-        let offset = 2;
-        if (keyVersion === undefined && parts.length >= 6 && /^v(\d+)$/i.test(parts[2])) {
-            keyVersion = parts[2].slice(1);
-            offset = 3;
+        let offset = 1;
+        if (restParts.length >= 5 && /^v(\d+)$/i.test(restParts[1])) {
+            const explicitVersion = restParts[1].slice(1);
+            if (!/^[1-9]\d*$/.test(explicitVersion)) {
+                throw new Error(
+                    `Invalid key version segment in encrypted value: "${restParts[1]}". ` +
+                    `Expected a positive integer version.`
+                );
+            }
+            if (inlineVersion !== undefined) {
+                throw new Error(
+                    `Conflicting key version specifications in encrypted value: ` +
+                    `both inline ":${inlineVersion}" and segment "${restParts[1]}" were present.`
+                );
+            }
+            keyVersion = explicitVersion;
+            offset = 2;
+        }
+
+        if (restParts.length > offset + 4) {
+            throw new Error(
+                `Invalid encrypted value format: unexpected extra segments (got ${restParts.length - offset} payload parts after keyId).`
+            );
+        }
+
+        const algorithm = restParts[offset];
+        const iv = restParts[offset + 1];
+        const ciphertext = restParts[offset + 2];
+        const authTag = restParts[offset + 3];
+
+        if (!algorithm || !iv || ciphertext === undefined || (authTag !== undefined && authTag === '')) {
+            throw new Error(
+                `Invalid encrypted value format: missing required algorithm, IV, ciphertext, or auth tag component.`
+            );
         }
 
         return {
-            marker: ENCRYPTION_MARKER,
+            marker: resolvedMarker,
             keyId,
             ...(keyVersion !== undefined ? { keyVersion } : {}),
-            algorithm: parts[offset],
-            iv: parts[offset + 1],
-            ciphertext: parts[offset + 2],
-            authTag: parts[offset + 3] // May be undefined for non-AEAD
+            algorithm,
+            iv,
+            ciphertext,
+            authTag
         };
     }
 
@@ -592,6 +688,56 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      * or custom encrypted JSON columns) so `RotateEncryptionKeyAction` can rotate
      * its ciphertexts or explicitly report it in `RotateKeyResult.skippedStores`.
      */
+    /**
+     * Returns the active versioned envelope write mode (`'on-rotation'` by default, or
+     * `'always'` when explicitly set or `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always`).
+     */
+    public GetVersionedEnvelopeWriteMode(): VersionedEnvelopeWriteMode {
+        if (this._versionedEnvelopeWriteMode !== null) {
+            return this._versionedEnvelopeWriteMode;
+        }
+        const envMode = process.env.MJ_ENCRYPTION_VERSIONED_ENVELOPES?.trim().toLowerCase();
+        return envMode === 'always' ? 'always' : 'on-rotation';
+    }
+
+    /**
+     * Overrides the versioned envelope write mode for this process (pass `null` to restore
+     * environment-driven default behavior).
+     */
+    public SetVersionedEnvelopeWriteMode(mode: VersionedEnvelopeWriteMode | null): void {
+        this._versionedEnvelopeWriteMode = mode;
+    }
+
+    /**
+     * Verifies during rotation preflight that key material for `targetHistoricalVersion` remains
+     * resolvable from `newKeyLookupValue` through the key's configured source.
+     *
+     * Key material is validated for expected length and zeroed immediately after the check.
+     */
+    public async ValidateHistoricalKeyAccess(
+        encryptionKeyId: string,
+        newKeyLookupValue: string,
+        targetHistoricalVersion: string,
+        contextUser?: UserInfo
+    ): Promise<void> {
+        if (!newKeyLookupValue || typeof newKeyLookupValue !== 'string') {
+            throw new Error('Invalid lookup value: must be a non-empty string');
+        }
+        if (!/^[1-9]\d*$/.test(targetHistoricalVersion)) {
+            throw new Error(`Invalid historical key version "${targetHistoricalVersion}".`);
+        }
+
+        await this.ensureConfigured(contextUser);
+        const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
+        const source = await this.getOrCreateKeySource(keyConfig.source.driverClass);
+        const keyMaterial = await source.GetHistoricalKey(newKeyLookupValue, targetHistoricalVersion);
+        try {
+            this.validateKeyLength(keyMaterial, keyConfig);
+        } finally {
+            this.zeroBuffer(keyMaterial);
+        }
+    }
+
     public RegisterEncryptedStore(registration: EncryptedStoreRegistration): void {
         if (!registration || !registration.storeName || registration.storeName.trim() === '') {
             throw new Error('EncryptedStoreRegistration requires a non-empty storeName.');
@@ -656,6 +802,34 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
     // ========================================================================
     // PRIVATE METHODS
     // ========================================================================
+
+    /**
+     * Resolves the encryption marker prefix matching `value`, checking the default marker first
+     * and then any configured custom key markers (longest-first to prevent prefix collisions).
+     */
+    private findMatchingMarker(value: string): string | null {
+        if (!value || typeof value !== 'string') {
+            return null;
+        }
+        if (value.startsWith(ENCRYPTION_MARKER)) {
+            return ENCRYPTION_MARKER;
+        }
+        if (this.Loaded) {
+            const customMarkers: string[] = [];
+            for (const key of this.EncryptionKeys) {
+                if (key.Marker && key.Marker !== ENCRYPTION_MARKER && !customMarkers.includes(key.Marker)) {
+                    customMarkers.push(key.Marker);
+                }
+            }
+            customMarkers.sort((a, b) => b.length - a.length);
+            for (const marker of customMarkers) {
+                if (value.startsWith(marker)) {
+                    return marker;
+                }
+            }
+        }
+        return null;
+    }
 
     /**
      * Zeros all key material buffers and clears the cache.
@@ -792,13 +966,15 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             cipher.final()
         ] as unknown as Uint8Array[]);
 
-        // Build the serialized format with versioned key identifier (<keyId>:<keyVersion>)
-        const versionedKeyId = keyConfig.keyVersion
+        // Reader-first envelope emission: embed <keyId>:<keyVersion> whenever a key is rotated
+        // beyond version 1, or for all versions when versioned envelope write mode is 'always'.
+        const writeMode = this.GetVersionedEnvelopeWriteMode();
+        const includeVersion = Boolean(keyConfig.keyVersion) && (writeMode === 'always' || keyConfig.keyVersion !== '1');
+        const keySegment = includeVersion
             ? `${keyConfig.keyId}:${keyConfig.keyVersion}`
             : keyConfig.keyId;
-        const parts: string[] = [
-            keyConfig.marker,
-            versionedKeyId,
+        const body: string[] = [
+            keySegment,
             keyConfig.algorithm.name,
             iv.toString('base64'),
             ciphertext.toString('base64')
@@ -807,10 +983,13 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Add auth tag for AEAD algorithms
         if (keyConfig.algorithm.isAEAD) {
             const authTag = (cipher as crypto.CipherGCM).getAuthTag();
-            parts.push(authTag.toString('base64'));
+            body.push(authTag.toString('base64'));
         }
 
-        return parts.join('$');
+        const joinedBody = body.join('$');
+        return keyConfig.marker.endsWith('$')
+            ? `${keyConfig.marker}${joinedBody}`
+            : `${keyConfig.marker}$${joinedBody}`;
     }
 
     /**
@@ -1058,15 +1237,17 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Initialize the source
         await source.Initialize();
 
-        // Validate configuration
+        // Validate configuration — fail closed so misconfigured sources are never cached or used
         if (!source.ValidateConfiguration()) {
-            LogError(
+            const errorMessage =
                 `Key source "${driverClass}" configuration validation failed. ` +
-                'The source may not work correctly.'
-            );
+                'Ensure all required configuration settings are provided for this key source.';
+            LogError(errorMessage);
+            await source.Dispose().catch(() => {});
+            throw new Error(errorMessage);
         }
 
-        // Cache it
+        // Cache it only after initialization and configuration validation both succeed
         this._keySourceCache.set(driverClass, source);
 
         return source;

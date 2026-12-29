@@ -23,7 +23,7 @@
  */
 
 import type { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJGlobal, OptionalKeyedSpecialization } from '@memberjunction/global';
+import { MJGlobal, OptionalKeyedSpecialization, StampClassName } from '@memberjunction/global';
 
 /** A small marker rendered beside a row's name, e.g. "4 orders". */
 export interface FKLookupChip {
@@ -93,6 +93,17 @@ export interface FKLookupContext {
 }
 
 /**
+ * Thrown by a strategy when its query failed, as distinct from finding no rows. Carries the
+ * provider's error message for the log; the user sees a generic error with Retry.
+ */
+export class FKLookupFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FKLookupFailedError';
+  }
+}
+
+/**
  * Base class for a foreign-key lookup strategy. Subclass, implement {@link Lookup}, and register
  * it with `@RegisterClass(FKLookupStrategy, '<key>')` — see the module doc for the key forms.
  *
@@ -112,6 +123,10 @@ export abstract class FKLookupStrategy {
   /**
    * The rows for the current query and scope, in the order they should render. Called for the
    * empty query too — that is the browse list the user sees on focus.
+   *
+   * Return no rows only when nothing matched. When the query itself failed, throw (an
+   * {@link FKLookupFailedError} reads best): the field then shows an error with Retry instead of
+   * "No matches", which would tell the user the record does not exist.
    */
   public abstract Lookup(context: FKLookupContext): Promise<FKLookupGroup[]>;
 
@@ -139,6 +154,8 @@ export abstract class FKLookupStrategy {
   }
 }
 
+StampClassName(FKLookupStrategy, 'FKLookupStrategy');
+
 /** Trim + lowercase, so a registration can use whatever casing reads naturally. */
 function normalizeKeyPart(value: string): string {
   return (value ?? '').trim().toLowerCase();
@@ -146,8 +163,8 @@ function normalizeKeyPart(value: string): string {
 
 /**
  * Resolve the strategy for one foreign key: a `<HostEntity>.<FieldName>` registration wins over a
- * `<RelatedEntity>` one. Returns null when neither exists, so the caller can fall back to
- * `DefaultFKLookupStrategy` rather than this module depending on it.
+ * `<RelatedEntity>` one. Returns null when neither exists or when instantiating a registered
+ * strategy fails, so the caller can fall back to `DefaultFKLookupStrategy`.
  */
 export function ResolveFKLookupStrategy(
   hostEntityName: string,
@@ -163,9 +180,22 @@ export function ResolveFKLookupStrategy(
     if (!factory.GetRegistration(FKLookupStrategy, key)) {
       continue;
     }
-    const resolution = factory.TryCreateInstance<FKLookupStrategy>(FKLookupStrategy, key);
-    if (resolution.Resolved && resolution.Instance) {
-      return resolution.Instance;
+    try {
+      const resolution = factory.TryCreateInstance<FKLookupStrategy>(FKLookupStrategy, key);
+      if (resolution.Resolved && resolution.Instance) {
+        if (resolution.Instance instanceof FKLookupStrategy) {
+          return resolution.Instance;
+        }
+        console.warn(
+          `Resolved FKLookupStrategy for key '${key}' is not an instance of FKLookupStrategy; falling back to default lookup.`
+        );
+      }
+    } catch (err) {
+      console.error(
+        `Failed to instantiate FKLookupStrategy for key '${key}': ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+        err
+      );
     }
   }
   return null;

@@ -88,6 +88,7 @@ export class YourComponent {}
 | `TaskComponent` | `mj-task` | Composite wrapper with view toggle |
 | `SimpleTaskViewerComponent` | `mj-simple-task-viewer` | Hierarchical list view |
 | `GanttTaskViewerComponent` | `mj-gantt-task-viewer` | Gantt chart timeline |
+| `TaskDetailPanelComponent` | `mj-task-detail-panel` | Slide-over task inspector panel with separated instructions, agent output/error sections, progress bar, and AI Agent Run deep-link |
 
 ## TaskComponent API
 
@@ -117,4 +118,4 @@ export class YourComponent {}
 
 - [@memberjunction/core](../../../MJCore/readme.md) -- Core framework
 - [@memberjunction/core-entities](../../../MJCoreEntities/readme.md) -- TaskEntity
-- `frappe-gantt` -- Gantt chart rendering (peer dependency)
+- `@memberjunction/ng-gantt` -- Pure MJ L1A Gantt chart rendering

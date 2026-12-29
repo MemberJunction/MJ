@@ -1,18 +1,19 @@
-import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, HasVectorStore, IMetadataProvider, PickPreferredEntityDocument, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
 import {
     MJEntityDocumentEntity,
     MJVectorIndexEntity,
     MJContentSourceEntity,
     MJContentTypeEntity,
+    MJContentTypeAttributeEntity,
     MJContentSourceTypeEntity,
     MJContentFileTypeEntity,
     MJFeaturePipelineTypeEntity
 } from "../generated/entity_subclasses";
 
 /**
- * Caches Knowledge Hub metadata: entity documents, content sources, content types, content source
- * types, content file types, and feature pipeline types.
+ * Caches Knowledge Hub metadata: entity documents, content sources, content types, content type
+ * attributes, content source types, content file types, and feature pipeline types.
  *
  * Vector indexes are NOT cached here — `AIEngineBase` (`@memberjunction/ai-engine-base`) owns the single
  * `MJ: Vector Indexes` cache, and {@link VectorIndexes} / {@link GetVectorIndexByID} proxy it.
@@ -40,6 +41,7 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
     private _entityDocuments: MJEntityDocumentEntity[] = [];
     private _contentSources: MJContentSourceEntity[] = [];
     private _contentTypes: MJContentTypeEntity[] = [];
+    private _contentTypeAttributes: MJContentTypeAttributeEntity[] = [];
     private _contentSourceTypes: MJContentSourceTypeEntity[] = [];
     private _contentFileTypes: MJContentFileTypeEntity[] = [];
     private _featurePipelineTypes: MJFeaturePipelineTypeEntity[] = [];
@@ -69,6 +71,12 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
                 Type: 'entity',
                 EntityName: 'MJ: Content Types',
                 PropertyName: '_contentTypes',
+                CacheLocal: true
+            },
+            {
+                Type: 'entity',
+                EntityName: 'MJ: Content Type Attributes',
+                PropertyName: '_contentTypeAttributes',
                 CacheLocal: true
             },
             {
@@ -124,6 +132,11 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
         return this._contentTypes;
     }
 
+    /** All content type attributes (custom extraction attributes per content type) */
+    public get ContentTypeAttributes(): MJContentTypeAttributeEntity[] {
+        return this._contentTypeAttributes;
+    }
+
     /** All content source types (Web, RSS, Email, etc.) */
     public get ContentSourceTypes(): MJContentSourceTypeEntity[] {
         return this._contentSourceTypes;
@@ -149,6 +162,15 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
     /** Returns only entity documents with Status = 'Active' */
     public GetActiveEntityDocuments(): MJEntityDocumentEntity[] {
         return this._entityDocuments.filter(d => d.Status === 'Active');
+    }
+
+    /**
+     * The active entity documents whose vectors can be read through the document (see
+     * {@link HasVectorStore}). Use this, not {@link GetActiveEntityDocuments}, for anything that
+     * queries, clusters or compares vectors; the other is for uses that need only the template.
+     */
+    public GetVectorBackedEntityDocuments(): MJEntityDocumentEntity[] {
+        return this.GetActiveEntityDocuments().filter(HasVectorStore);
     }
 
     /**
@@ -189,6 +211,12 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
         return this.getIDIndex('contentTypes', this._contentTypes, t => t.ID).get(NormalizeUUID(id));
     }
 
+    /** Find all content type attributes configured for a content type (case-insensitive UUID comparison). */
+    public GetContentTypeAttributes(contentTypeID: string): MJContentTypeAttributeEntity[] {
+        if (!contentTypeID) return [];
+        return this._contentTypeAttributes.filter(a => UUIDsEqual(a.ContentTypeID, contentTypeID));
+    }
+
     /** Find a content source type by ID (case-insensitive UUID comparison). O(1) after first hit. */
     public GetContentSourceTypeByID(id: string): MJContentSourceTypeEntity | undefined {
         if (!id) return undefined;
@@ -206,6 +234,14 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
         if (!entityName) return [];
         const lower = entityName.trim().toLowerCase();
         return this._entityDocuments.filter(d => d.Entity?.trim().toLowerCase() === lower);
+    }
+
+    /**
+     * The active document to use for an entity when the user names none, chosen by
+     * {@link PickPreferredEntityDocument}; null when the entity has no active document.
+     */
+    public GetPreferredEntityDocument(entityName: string): MJEntityDocumentEntity | null {
+        return PickPreferredEntityDocument(this.GetEntityDocumentsForEntity(entityName).filter(d => d.Status === 'Active'));
     }
 
     /** Find a vector index by ID (case-insensitive UUID comparison). Proxies the `AIEngineBase` cache — see {@link VectorIndexes}. */

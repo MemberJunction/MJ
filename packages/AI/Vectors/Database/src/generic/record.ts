@@ -111,7 +111,9 @@ export type VectorRecord<T extends RecordMetadata = RecordMetadata> = {
 export type BaseRequestParams = {
     id: string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Provider-specific data
-    data?: any
+    data?: any;
+    /** Optional provider-specific configuration blob (e.g., `{ namespace }` for Pinecone). */
+    providerConfig?: Record<string, unknown>;
 }
 
 export type CreateIndexParams = BaseRequestParams & {
@@ -142,6 +144,12 @@ export type UpdateOptions<T extends RecordMetadata = RecordMetadata> = {
      * The metadata you would like to store with this record.
      */
     metadata?: T;
+    /**
+     * Per-record routing set by {@link VectorDBBase.BuildProviderDirectives}, exactly as on
+     * {@link VectorRecord}. An update has to reach the same namespace the record was written to —
+     * Pinecone updates are namespace-scoped, so an unrouted update of a namespaced vector fails.
+     */
+    providerTemporaryDirectives?: Record<string, unknown>;
 };
 
 export type BaseResponse = {

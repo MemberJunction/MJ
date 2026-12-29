@@ -10,6 +10,11 @@ import {
     SearchSource,
     SearchFilters
 } from "@memberjunction/search-engine";
+import {
+    DocumentOutlineHint,
+    FormatOutlineAdvisoryMessage,
+    ResolveDocumentOutlineHints
+} from "./document-outline-hint.helper";
 
 /**
  * Formatted result item returned via the action's output parameters.
@@ -31,6 +36,7 @@ interface FormattedSearchResult {
     RecordName?: string;
     MatchedAt: string;
     RawMetadata?: string;
+    DocumentOutline?: DocumentOutlineHint;
 }
 
 /** The result code the Search action returns, without searching, inside a tenant-scoped agent run. */
@@ -50,7 +56,8 @@ export const SEARCH_RUN_SCOPE_UNSUPPORTED = 'RUN_SCOPE_UNSUPPORTED';
  * **Not inside a tenant-scoped agent run.** It searches across every tenant the caller can reach — it takes no
  * tenant — so when `RunActionParams.RunScope` carries a tenant or a secondary dimension (`ActionRunScopeIsBounded`)
  * it refuses with {@link SEARCH_RUN_SCOPE_UNSUPPORTED} and points the model at Scoped Search, which searches the run's
- * tenant. Outside an agent run, or in an unscoped one, it searches as before.
+ * tenant. It refuses the same way when the host assigned the run's search scopes (`RunScope.SearchScopeIDs`), since
+ * it would search past them. Outside an agent run, or in an unscoped one, it searches as before.
  *
  * @example
  * ```typescript
@@ -105,8 +112,12 @@ export class SearchAction extends BaseAction {
                     "SEARCH_FAILED"
                 );
             }
-            // `!== undefined`: any audience at all — even a malformed one the engine refused — withholds SourceCounts.
-            return this.buildSuccessResult(result, checked.query, params.Audience !== undefined);
+            // `!== undefined` or structural audience: any audience at all — even a malformed one the engine refused — withholds SourceCounts and outline hints.
+            const underAudience = params.Audience !== undefined || params.IsStructuralAudience === true;
+            const outlineHints = underAudience
+                ? new Map<number, DocumentOutlineHint>()
+                : await ResolveDocumentOutlineHints(result.Results, params.ContextUser, params.Provider);
+            return this.buildSuccessResult(result, checked.query, underAudience, outlineHints);
         } catch (error) {
             LogError(`SearchAction error: ${error instanceof Error ? error.message : String(error)}`);
             return this.createErrorResult(
@@ -120,7 +131,8 @@ export class SearchAction extends BaseAction {
 
     /**
      * The query to search for, or the refusal: a tenant-scoped agent run (`RunActionParams.RunScope` carrying a tenant
-     * or a secondary dimension) — this action takes no tenant, so it would search across tenants; a missing query; or
+     * or a secondary dimension) — this action takes no tenant, so it would search across tenants; a run whose host
+     * assigned its search scopes (`RunScope.SearchScopeIDs`) — this action would search past them; a missing query; or
      * no user context.
      */
     private checkInputs(params: RunActionParams): { query: string } | { result: ActionResultSimple } {
@@ -128,6 +140,13 @@ export class SearchAction extends BaseAction {
             return { result: this.createErrorResult(
                 "Search is not available in this agent run: the run is scoped to a tenant, and Search takes none, so it would search " +
                 "across every tenant. Use the Scoped Search action instead — inside an agent run it searches the run's tenant.",
+                SEARCH_RUN_SCOPE_UNSUPPORTED
+            ) };
+        }
+        if (params.RunScope?.SearchScopeIDs?.length) {
+            return { result: this.createErrorResult(
+                "Search is not available in this agent run: the host assigned the scopes this run may search, and Search would " +
+                "search past them. Use the Scoped Search action instead — it searches the host's scopes.",
                 SEARCH_RUN_SCOPE_UNSUPPORTED
             ) };
         }
@@ -166,19 +185,25 @@ export class SearchAction extends BaseAction {
      * The success envelope: Results, TotalCount and ElapsedMs, and SourceCounts only with no audience — they are counted
      * before the permission and audience passes, so they reveal the caller's unfiltered reach: never shown to a room.
      */
-    private buildSuccessResult(result: SearchResult, query: string, withholdSourceCounts: boolean): ActionResultSimple {
+    private buildSuccessResult(
+        result: SearchResult,
+        query: string,
+        withholdSourceCounts: boolean,
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
+    ): ActionResultSimple {
         const outputParams: ActionParam[] = [
-            { Name: "Results",      Value: this.formatResults(result.Results), Type: "Output" },
-            { Name: "TotalCount",   Value: result.TotalCount,                  Type: "Output" },
-            { Name: "ElapsedMs",    Value: result.ElapsedMs,                   Type: "Output" }
+            { Name: "Results",      Value: this.formatResults(result.Results, outlineHints), Type: "Output" },
+            { Name: "TotalCount",   Value: result.TotalCount,                                Type: "Output" },
+            { Name: "ElapsedMs",    Value: result.ElapsedMs,                                 Type: "Output" }
         ];
         if (!withholdSourceCounts) {
             outputParams.push({ Name: "SourceCounts", Value: result.SourceCounts, Type: "Output" });
         }
+        const advisory = FormatOutlineAdvisoryMessage(outlineHints);
         return {
             Success: true,
             ResultCode: "SUCCESS",
-            Message: `Found ${result.TotalCount} result(s) for "${query}" in ${result.ElapsedMs}ms`,
+            Message: `Found ${result.TotalCount} result(s) for "${query}" in ${result.ElapsedMs}ms${advisory}`,
             Params: outputParams
         };
     }
@@ -270,28 +295,35 @@ export class SearchAction extends BaseAction {
     /**
      * Convert SearchResultItem objects into serialization-safe formatted results.
      */
-    private formatResults(items: SearchResultItem[]): FormattedSearchResult[] {
-        return items.map(item => ({
-            ID: item.ID,
-            EntityName: item.EntityName,
-            RecordID: item.RecordID,
-            SourceType: item.SourceType,
-            ResultType: item.ResultType,
-            Title: item.Title,
-            Snippet: item.Snippet,
-            Score: item.Score,
-            ScoreBreakdown: {
-                Vector: item.ScoreBreakdown.Vector,
-                FullText: item.ScoreBreakdown.FullText,
-                Entity: item.ScoreBreakdown.Entity,
-                Storage: item.ScoreBreakdown.Storage
-            },
-            Tags: item.Tags,
-            EntityIcon: item.EntityIcon,
-            RecordName: item.RecordName,
-            MatchedAt: item.MatchedAt instanceof Date ? item.MatchedAt.toISOString() : String(item.MatchedAt),
-            RawMetadata: item.RawMetadata
-        }));
+    private formatResults(
+        items: SearchResultItem[],
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
+    ): FormattedSearchResult[] {
+        return items.map((item, index) => {
+            const outline = outlineHints.get(index);
+            return {
+                ID: item.ID,
+                EntityName: item.EntityName,
+                RecordID: item.RecordID,
+                SourceType: item.SourceType,
+                ResultType: item.ResultType,
+                Title: item.Title,
+                Snippet: item.Snippet,
+                Score: item.Score,
+                ScoreBreakdown: {
+                    Vector: item.ScoreBreakdown.Vector,
+                    FullText: item.ScoreBreakdown.FullText,
+                    Entity: item.ScoreBreakdown.Entity,
+                    Storage: item.ScoreBreakdown.Storage
+                },
+                Tags: item.Tags,
+                EntityIcon: item.EntityIcon,
+                RecordName: item.RecordName,
+                MatchedAt: item.MatchedAt instanceof Date ? item.MatchedAt.toISOString() : String(item.MatchedAt),
+                RawMetadata: item.RawMetadata,
+                ...(outline ? { DocumentOutline: outline } : {})
+            };
+        });
     }
 
     // ─── Parameter extraction helpers ─────────────────────────────────

@@ -21,12 +21,15 @@
     ],
     "fields": {
       "Name": "Execute Agent",
-      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns the AgentRunID, final payload, and full AgentResult. Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
+      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns AgentRunID, final payload, and full AgentResult; when PersistArtifacts is true (default false), also persists and returns created artifacts (ArtifactID, ArtifactVersionNumber, CreatedArtifacts). Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
       "DriverClass": "Execute Agent",
       "Type": "Custom",
       "Status": "Active",
       "IconClass": "fa-solid fa-robot",
-      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -213,6 +216,62 @@
             "lastModified": "2026-08-05T18:34:35.617Z",
             "checksum": "4ac37cad6c4945d1f6d084cda8dbf4d057af0c1992e04c091983b254661a3469"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistArtifacts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, saves the payload and file artifacts that the invoked agent produced and returns ArtifactID, ArtifactVersionNumber, and CreatedArtifacts. Default false: nothing is saved.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "39909077-26CF-44FE-9A1B-BAD564F8777C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary MJ: Artifacts UUID created or updated by the executed agent, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAC49896-F67D-448F-9FA0-0424A294F741"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactVersionNumber",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Version number of the primary created artifact, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8BA09FB7-C855-4E2B-87F6-D6FF3CAA4ADE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedArtifacts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of artifacts created or updated during the agent run ({ artifactId, versionId, versionNumber, name, typeName }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAF0F7E8-B05B-4723-AB51-56CD0305FAB5"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -294,6 +353,21 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_ACTIVE",
+            "IsSuccess": false,
+            "Description": "The matched agent is not Active (e.g. Disabled or Pending) and cannot be invoked through Execute Agent."
+          },
+          "primaryKey": {
+            "ID": "D379185C-05A6-447C-AF45-EE8049C36305"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:02.131Z",
+            "checksum": "f54df4611e0cb940a755104d13a63ed4b93b035d7b9431152e090eecfea7ad22"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "AGENT_EXECUTION_FAILED",
             "IsSuccess": false,
             "Description": "The agent was invoked but its run did not complete successfully. See the AgentResult output for the underlying error message."
@@ -327,8 +401,8 @@
       "ID": "C277927C-DD97-48C9-B411-E897E519F62C"
     },
     "sync": {
-      "lastModified": "2026-04-23T13:09:35.108Z",
-      "checksum": "187bc2457f787f539a32154fe705bd03b605b5fbb6017439fb6d59366204f8ab"
+      "lastModified": "2026-11-10T23:41:29.226Z",
+      "checksum": "ea75878068280a1b5f9193c74eb9a1bf2d10bacedacde814ab1af67f74635925"
     }
   }
 ]

@@ -182,6 +182,32 @@ describe('RealtimeSessionService — narration timing (5s anchor + session-globa
     expect(h.client.SpokenUpdates[0]).toContain('warming up');
   });
 
+  it('drops the first spoken update delay to 400ms when a user turn triggers a silent tool call with zero pre-speech', async () => {
+    await h.i.onClientTranscript({ Role: 'User', Text: 'Check my calendar for tomorrow', IsFinal: true, Kind: 'normal' });
+    void beginDelegation(h, 'c-silent');
+    progress(h, 'c-silent', 'checking calendar');
+
+    vi.advanceTimersByTime(399);
+    expect(h.client.SpokenUpdates).toHaveLength(0);
+
+    vi.advanceTimersByTime(1);
+    expect(h.client.SpokenUpdates).toHaveLength(1);
+    expect(h.client.SpokenUpdates[0]).toContain('checking calendar');
+  });
+
+  it('keeps the 5s first-update anchor when the assistant spoke after the user turn before calling the tool', async () => {
+    await h.i.onClientTranscript({ Role: 'User', Text: 'Check my calendar for tomorrow', IsFinal: true, Kind: 'normal' });
+    await h.i.onClientTranscript({ Role: 'Assistant', Text: 'Sure, checking now.', IsFinal: false, Kind: 'normal' });
+    void beginDelegation(h, 'c-spoken');
+    progress(h, 'c-spoken', 'checking calendar');
+
+    vi.advanceTimersByTime(4999);
+    expect(h.client.SpokenUpdates).toHaveLength(0);
+
+    vi.advanceTimersByTime(1);
+    expect(h.client.SpokenUpdates).toHaveLength(1);
+  });
+
   it('anchors the 5s delay at burst START — progress arriving at 6s fires after the 250ms minimum', () => {
     void beginDelegation(h, 'c1');
     vi.advanceTimersByTime(6000); // burst is already 6s old when the first progress lands
@@ -784,18 +810,18 @@ describe('RealtimeSessionService — delegation lifecycle (thinking state, resul
   });
 
   it('TRUE BARGE-IN cancels pending narration (user took the floor) but leaves delegations in flight', () => {
-    // capture the OnInterruption handler through the real wiring path
+    // capture the OnInterruption handler through the real wiring path, on the session's current client
     let interrupt: (() => void) | null = null;
-    const wiringClient = {
+    h.i.wireClientHandlers(Object.assign(h.client, {
       OnStateChange: () => undefined,
       OnTranscript: () => undefined,
       OnToolCall: () => undefined,
       OnError: () => undefined,
       OnUsage: () => undefined,
       OnRemoteVideo: () => undefined,
+      OnUserSpeechStart: () => undefined,
       OnInterruption: (handler: () => void) => { interrupt = handler; }
-    };
-    h.i.wireClientHandlers(wiringClient);
+    }));
     expect(interrupt).not.toBeNull();
 
     void beginDelegation(h, 'c1');

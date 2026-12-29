@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Subject } from 'rxjs';
+import { EMPTY, Subject } from 'rxjs';
 import type { ChangeDetectorRef, ViewContainerRef } from '@angular/core';
 import type { ResolvedLayoutConfig } from 'golden-layout';
 import { LogError } from '@memberjunction/core';
 import type { RunViewParams } from '@memberjunction/core';
-import { SQLParser } from '@memberjunction/sql-parser';
+import { SQLParser, SqlDocument } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
-import type { SQLParserDialect } from '@memberjunction/sql-dialect';
+import type { SQLDialect } from '@memberjunction/sql-dialect';
 import type { RecentAccessService } from '@memberjunction/ng-shared';
 import type { DashboardUserPermissions, MJArtifactEntity, MJArtifactVersionEntity, MJDashboardEntity, ResourceData } from '@memberjunction/core-entities';
 import type { DashboardNavRequestEvent, PanelConfig } from '@memberjunction/ng-dashboard-viewer';
@@ -60,6 +60,7 @@ const doubles = vi.hoisted(() => ({
   artifactTypes: { Config: vi.fn(async () => undefined) },
   userInfo: { GetSetting: vi.fn((_key: string): string | undefined => undefined), SetSettingDebounced: vi.fn() },
   resolveAgent: vi.fn(async () => ({ ID: 'agent-dashboards', Name: 'Dashboards Expert' })),
+  isDashboardAuthorized: vi.fn(() => true),
   componentMeta: new Map<Function, { template?: string }>(),
 }));
 
@@ -85,6 +86,8 @@ vi.mock('@memberjunction/ng-shared', async () => ({
   ...(await vi.importActual<typeof import('@memberjunction/ng-shared/dist/lib/dashboard-pin.js')>('@memberjunction/ng-shared/dist/lib/dashboard-pin.js')),
   BaseResourceComponent: class {
     Data: any = {};
+    GetQueryParams = vi.fn(() => ({}));
+    ngOnInit(): void {}
     ProviderToUse = { CurrentUser: { ID: 'user-1' } };
     destroy$ = new Subject<void>();
     navigationService = {
@@ -119,9 +122,14 @@ vi.mock('@memberjunction/ng-notifications', () => ({
   MJNotificationService: { Instance: { CreateSimpleNotification: doubles.notify } },
 }));
 
+vi.mock('../guards/dashboard-authorization', () => ({
+  IsDashboardAuthorized: doubles.isDashboardAuthorized,
+}));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
   RealtimeSessionService: class { static double = doubles.realtime; },
   ArtifactPermissionService: class { static double = doubles.artifactPermissions; },
+  UICommandHandlerService: class { static double = { ActionableCommandRequested: new Subject() }; },
 }));
 
 /**
@@ -133,6 +141,7 @@ vi.mock('@memberjunction/conversations-runtime', () => ({
     static FALLBACK_AGENT_NAME = 'Sage';
     Resolve = doubles.resolveAgent;
   },
+  ConversationsRuntime: { Instance: { Streaming: { Initialize: () => undefined, CompletionEvents$: new Subject() } } },
 }));
 
 vi.mock('@memberjunction/core-entities', () => ({
@@ -187,6 +196,11 @@ vi.mock('@memberjunction/global', async importOriginal => {
       Instance: {
         ClassFactory: {
           GetRegistrationAsync: vi.fn(async () => ({ SubClass: class {} })),
+          DescribeMissingRegistration: vi.fn(
+            (_base: unknown, key: string) =>
+              `ClassFactory: no registration found for base class 'BaseDashboard' with key '${key}'. ` +
+              `Registered keys for 'BaseDashboard': 'HomeDashboard'.`,
+          ),
         },
       },
     },
@@ -461,6 +475,30 @@ describe('DashboardResource tab scoping of child dashboards', () => {
 });
 
 describe('DashboardResource code-based dashboard error surfacing', () => {
+  it('explains an unresolved DriverClass with the registered keys and the likely causes', async () => {
+    const { DashboardResource } = await import('./dashboard-resource.component');
+    const { MJGlobal } = await import('@memberjunction/global');
+    const getRegistration = MJGlobal.Instance.ClassFactory.GetRegistrationAsync as ReturnType<typeof vi.fn>;
+    getRegistration.mockResolvedValueOnce(null);
+
+    const resource = new DashboardResource(
+      { createComponent: vi.fn() } as any,
+      { detectChanges: vi.fn(), markForCheck: vi.fn() } as any,
+    ) as any;
+    resource.containerElement = { nativeElement: { innerHTML: '', appendChild: vi.fn() } };
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await resource.loadCodeBasedDashboard({ ID: 'dash-x', Name: 'Forms Home', DriverClass: 'FormsHomeDashboard' });
+    consoleError.mockRestore();
+
+    expect(MJGlobal.Instance.ClassFactory.DescribeMissingRegistration).toHaveBeenCalledWith(expect.anything(), 'FormsHomeDashboard');
+    expect(resource.errorMessage).toContain('Forms Home');
+    expect(resource.errorDetails).toContain("Dashboard class 'FormsHomeDashboard' is not registered.");
+    expect(resource.errorDetails).toContain("Registered keys for 'BaseDashboard': 'HomeDashboard'.");
+    expect(resource.errorDetails).toContain('not installed in this Explorer');
+    expect(resource.errorDetails).toContain('tree-shook it out');
+  });
+
   /**
    * BaseDashboard guarantees the loading screen is released when initDashboard()/loadData() throws
    * — it logs, emits its `Error` output, then fires NotifyLoadComplete() in a finally. The host must
@@ -810,6 +848,25 @@ describe('DashboardResource dashboard links', () => {
 describe('DashboardResource agent awareness', () => {
   const revenuePanel = { id: 'panel-1', title: 'Revenue', partTypeId: 'pt-view', config: { type: 'View' } };
 
+  it('uses the editor section tools in place of Golden Layout edits and drops them on permission loss', async () => {
+    const { resource, editor, navigation } = await configTab({ viewer: viewerDouble([revenuePanel]) });
+    const sections = ['GetDashboardSections', 'AddDashboardSection', 'MoveDashboardSection'].map(Name => ({
+      Name, Description: Name, ParameterSchema: {}, Handler: vi.fn(async () => ({ Success: true })),
+    }));
+    const grid = Object.assign(editor!, { IsCardGridMode: true, SectionTools: sections });
+    resource.OnEditorLoaded(configDashboard());
+    const names = () => registeredTools(navigation).map(t => t.Name);
+    expect(names()).toContain('GetDashboardState');
+    expect(names()).toContain('AddDashboardSection');
+    expect(names()).not.toContain('AddPanel');
+    expect(registeredTools(navigation).find(t => t.Name === 'MoveDashboardSection')?.Handler).toBe(sections[2].Handler);
+    grid.Permissions.CanEdit = false;
+    grid.SectionTools = [];
+    resource.OnEditorReloaded();
+    expect(names()).not.toContain('MoveDashboardSection');
+    expect(names()).not.toContain('MovePanel');
+  });
+
   it('reports a Config dashboard and registers its tools once the editor has loaded it', async () => {
     const { resource, editor, navigation } = await configTab({ viewer: viewerDouble([revenuePanel]) });
 
@@ -832,6 +889,7 @@ describe('DashboardResource agent awareness', () => {
       'AddPanel',
       'RemovePanel',
       'MovePanel',
+      'SwapPanels',
       'ResizePanel',
       'UpdatePanelSettings',
       'GetDashboardScreenshot',
@@ -1274,11 +1332,11 @@ function sourceProvider(artifacts: ArtifactRowDouble[] = [], versions: VersionRo
  * which parses as a read-only SELECT when it is wrapped as the WHERE of `__mj_clause_screen`, and which
  * reads no other table.
  */
-function clientFilterRefusal(filter: string, dialect: SQLParserDialect): string | null {
+function clientFilterRefusal(filter: string, dialect: SQLDialect): string | null {
   if (SQLParser.HasStackedStatements(filter, dialect)) return `${dialect.ParserDialect}: more than one statement`;
   const wrapped = `SELECT 1 FROM __mj_clause_screen WHERE (${filter})`;
   const parser = new SQLParser(wrapped, dialect);
-  if (!parser.IsValid || parser.HasWriteStatement || parser.StatementKind !== 'select') {
+  if (!parser.IsValid || !SqlDocument.Parse(wrapped, dialect).IsReadOnly().Value.IsReadOnly || parser.StatementKind !== 'select') {
     return `${dialect.ParserDialect}: not a safe read-only filter fragment`;
   }
   const tables = SQLParser.ExtractTableRefs(wrapped, dialect).map(table => table.TableName.toLowerCase());
@@ -1619,6 +1677,18 @@ describe('DashboardResource AI pane', () => {
     expect(doubles.userInfo.SetSettingDebounced).not.toHaveBeenCalled();
   });
 
+  it('opens an artifact the chat asks for in its own tab', async () => {
+    const { resource, internals } = await configTab();
+    const openArtifact = vi.fn(() => 'tab-9');
+    const openNavItem = vi.fn(async () => null);
+    internals['navigationService'] = { OpenArtifact: openArtifact, OpenNavItemByName: openNavItem };
+
+    resource.OnChatNavigationRequest({ navItemName: '', ArtifactID: 'art-9', ArtifactName: 'Sales — Live Sheet' });
+
+    expect(openArtifact).toHaveBeenCalledExactlyOnceWith('art-9', 'Sales — Live Sheet');
+    expect(openNavItem).not.toHaveBeenCalled();
+  });
+
   it('logs a page the chat links to that the shell cannot open', async () => {
     const { resource, internals } = await configTab();
     const openNavItem = vi.fn(async () => {
@@ -1630,5 +1700,100 @@ describe('DashboardResource AI pane', () => {
 
     await vi.waitFor(() => expect(LogError).toHaveBeenCalledWith('Dashboard tab: could not open Queries: no such nav item'));
     expect(openNavItem).toHaveBeenCalledExactlyOnceWith('Queries', undefined, undefined, { queryParams: undefined });
+  });
+
+  it('refuses to load a dashboard when the authorization guard denies access', async () => {
+    doubles.isDashboardAuthorized.mockReturnValueOnce(false);
+    const { resource, internals } = await configTab({ editor: null });
+    const notifyLoadComplete = vi.spyOn(resource as unknown as { NotifyLoadComplete(): void }, 'NotifyLoadComplete');
+    internals['Data'] = { ResourceRecordID: 'dash-config', Configuration: {} };
+
+    await (resource as unknown as { loadDashboard(): Promise<void> }).loadDashboard();
+
+    expect(resource.errorMessage).toBe('You do not have permission to view this dashboard.');
+    expect(resource.ConfigDashboardId).toBeNull();
+    expect(notifyLoadComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('hydrates BoundRecordKey from queryParams and updates URL queryParams on picker change', async () => {
+    const { resource, internals } = await configTab();
+    const updateSpy = vi.fn();
+    internals['UpdateQueryParams'] = updateSpy;
+
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'popstate' | 'deeplink') => void })
+      .OnQueryParamsChanged({ recordKey: 'AGENT-202' }, 'deeplink');
+    expect(resource.BoundRecordKey).toBe('AGENT-202');
+
+    resource.OnBoundRecordKeyChange('AGENT-303');
+    expect(resource.BoundRecordKey).toBe('AGENT-303');
+    expect(updateSpy).toHaveBeenCalledWith({ recordKey: 'AGENT-303' });
+
+    resource.OnBoundRecordKeyChange(null);
+    expect(resource.BoundRecordKey).toBeNull();
+    expect(updateSpy).toHaveBeenCalledWith({ recordKey: null });
+  });
+
+  it('H1/M-1/Low-10: ignores stale URL params on dashboard switch, syncs Configuration.recordKey on picker change, and requires tabId for DashboardRecordKeyRequested$', async () => {
+    const { resource, internals } = await configTab();
+    const updateQuerySpy = vi.fn();
+    const updateTabConfigSpy = vi.fn();
+    internals['UpdateQueryParams'] = updateQuerySpy;
+    const recordKeySubject = new Subject<{ TabId: string; DashboardId: string; RecordKey: string | null }>();
+    internals['navigationService'] = {
+      ...(internals['navigationService'] as Record<string, unknown>),
+      AppContextSnapshot$: EMPTY,
+      UpdateDashboardTabRecordKey: updateTabConfigSpy,
+      DashboardRecordKeyRequested$: recordKeySubject.asObservable(),
+    };
+
+    // Invoke the real Data setter on DashboardResource prototype (configTab defines an own Data prop on the double)
+    delete (resource as unknown as Record<string, unknown>)['Data'];
+    (resource as unknown as { loadDashboard: () => Promise<void> }).loadDashboard = async () => {};
+    (resource as unknown as { GetQueryParams: () => Record<string, string> }).GetQueryParams = () => ({
+      recordKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+
+    // Initial load of dashboard A reads Configuration.recordKey = 'A'
+    const initialData = {
+      ResourceRecordID: 'dash-a',
+      Configuration: { recordKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', queryParams: {} },
+    } as unknown as ResourceData;
+    const setDataViaProto = (d: ResourceData): void => {
+      delete (resource as unknown as Record<string, unknown>)['Data'];
+      (resource as unknown as { Data: ResourceData }).Data = d;
+    };
+    setDataViaProto(initialData);
+    resource.ngOnInit();
+    expect(resource.BoundRecordKey).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+    // M-1: Picking record B updates BOTH URL queryParams AND Configuration.recordKey / tab config
+    (resource as unknown as { getTabId: () => string }).getTabId = () => 'tab-1';
+    resource.OnBoundRecordKeyChange('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(resource.BoundRecordKey).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(initialData.Configuration['recordKey']).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(updateQuerySpy).toHaveBeenCalledWith({ recordKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    expect(updateTabConfigSpy).toHaveBeenCalledWith('tab-1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+    // Re-setting Data for the same dashboard MUST NOT resurrect the old 'A' key
+    setDataViaProto(initialData);
+    expect(resource.BoundRecordKey).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+    // M-1: Switching to a different dashboard ignores stale GetQueryParams()['recordKey'] from dash-a
+    setDataViaProto({
+      ResourceRecordID: 'dash-other-entity',
+      Configuration: { queryParams: {} },
+    } as unknown as ResourceData);
+    expect(resource.BoundRecordKey).toBeNull();
+
+    // Low-10: DashboardRecordKeyRequested$ ignores events when getTabId() is empty
+    resource.ConfigDashboardId = 'dash-other-entity';
+    (resource as unknown as { getTabId: () => string }).getTabId = () => '';
+    recordKeySubject.next({ TabId: 'tab-99', DashboardId: 'dash-other-entity', RecordKey: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+    expect(resource.BoundRecordKey).toBeNull();
+
+    // And applies when getTabId() matches req.TabId
+    (resource as unknown as { getTabId: () => string }).getTabId = () => 'tab-99';
+    recordKeySubject.next({ TabId: 'tab-99', DashboardId: 'dash-other-entity', RecordKey: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+    expect(resource.BoundRecordKey).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
   });
 });

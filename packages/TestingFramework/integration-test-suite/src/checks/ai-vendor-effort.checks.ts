@@ -15,12 +15,13 @@
  *         90 must succeed, and must carry an effort field in its request unless the driver is a
  *         known gap. Each finding is logged, gaps included, so the log is the cross-vendor report.
  *
- * A call that fails because the vendor no longer serves the model (404) or the account has no
- * balance or quota is logged and not counted: it says nothing about the driver.
+ * A call that fails because the vendor no longer serves the model (404), the account has no
+ * balance or quota, or a local inference daemon (LM Studio / Ollama / loopback) is not running
+ * is logged and not counted: it says nothing about the driver.
  *
  * CREDENTIALS: a model is called only when the runner itself would find a credential for it —
  * an MJ credential binding, the vendor's default credential, or `AI_VENDOR_API_KEY__<DRIVER>` in the
- * environment. Anything else is logged as skipped; a check with nothing callable skips loudly.
+ * environment. Anything else is logged as skipped; a check with nothing callable records a SKIP.
  * `EFFORT_IT_MODELS` (comma-separated model names) narrows either check to the listed models.
  *
  * Requests made by SDKs that do not use the global `fetch` (Bedrock, Azure, Groq, Cerebras,
@@ -34,11 +35,14 @@ import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import type { AIPromptRunResult, MJAIModelEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIModelVendorEntity } from '@memberjunction/core-entities';
-import { Assert, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { Assert, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
 const PROBE_PROMPT_NAME = 'IT: Effort Probe';
 const GOOGLE_DRIVERS = new Set(['GeminiLLM', 'VertexLLM']);
+const LOCAL_DAEMON_DRIVERS = new Set(['LMStudioLLM', 'OllamaLLM']);
+const LOOPBACK_ECONNREFUSED_PATTERN = /ECONNREFUSED\s+(?:127\.0\.0\.1|localhost|::1|\[::1\])/i;
+const LOCAL_DAEMON_UNREACHABLE_PATTERN = /ECONNREFUSED|ECONNRESET|connection refused|unable to connect|fetch failed/i;
 
 /**
  * Drivers that do not map `effortLevel` into their request today (#5530). AVE2 logs them as gaps
@@ -208,22 +212,32 @@ function ranOnTargetVendor(call: EffortCall, target: EffortTarget): boolean {
 
 /**
  * Why a failed call says nothing about the driver, or null when it does: a model the vendor no longer
- * serves (a metadata problem), or an account without balance or quota (a billing problem). Either is
- * logged and not counted.
+ * serves (a metadata problem), an account without balance or quota (a billing problem), or a local
+ * inference daemon (`LMStudioLLM` / `OllamaLLM` / loopback `ECONNREFUSED`) that is not running on
+ * the test host. Any of these is logged and not counted; unexpected failures from cloud vendors still fail.
  */
-function unavailableReason(call: EffortCall): string | null {
-    if (call.Result.success) return null;
-    const message = call.Result.errorMessage ?? '';
+export function GetEffortCallUnavailableReason(
+    driver: string,
+    result: Pick<AIPromptRunResult<string>, 'success' | 'errorMessage' | 'chatResult'>
+): string | null {
+    if (result.success) return null;
+    const message = result.errorMessage ?? '';
     if (/\b404\b|not found|no longer available|does not exist/i.test(message)) return 'model unavailable at the vendor';
-    if (call.Result.chatResult?.errorInfo?.errorType === 'NoCredit' || /insufficient balance|insufficient_quota|quota exceeded|recharge/i.test(message)) {
+    if (result.chatResult?.errorInfo?.errorType === 'NoCredit' || /insufficient balance|insufficient_quota|quota exceeded|recharge/i.test(message)) {
         return 'account has no balance or quota';
+    }
+    if (
+        LOOPBACK_ECONNREFUSED_PATTERN.test(message) ||
+        (LOCAL_DAEMON_DRIVERS.has(driver) && LOCAL_DAEMON_UNREACHABLE_PATTERN.test(message))
+    ) {
+        return 'local inference daemon is not running';
     }
     return null;
 }
 
 /** Logs and returns true when the call failed for a reason that is not the driver's. */
 function skipIfUnavailable(target: EffortTarget, call: EffortCall): boolean {
-    const reason = unavailableReason(call);
+    const reason = GetEffortCallUnavailableReason(target.Driver, call.Result);
     if (reason) console.log(`      ○ ${label(target)}: ${reason} (${call.Result.errorMessage}); not counted`);
     return reason !== null;
 }
@@ -307,8 +321,7 @@ function requireProbePrompt(): MJAIPromptEntityExtended {
 
 async function runTargets(check: string, targets: EffortTarget[], run: (t: EffortTarget) => Promise<string[]>): Promise<void> {
     if (targets.length === 0) {
-        console.warn(`  ⚠ ${check} SKIPPED — no effort-capable model in scope has a credential in this environment.`);
-        return;
+        SkipCheck('no effort-capable model in scope has a credential in this environment (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>)');
     }
     const failures: string[] = [];
     for (const target of targets) {

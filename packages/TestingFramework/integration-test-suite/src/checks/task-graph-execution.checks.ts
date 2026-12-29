@@ -18,7 +18,7 @@
  *
  * @module @memberjunction/integration-test-suite
  */
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     MJTaskEntity,
     MJTaskTypeEntity,
@@ -27,6 +27,7 @@ import {
 } from '@memberjunction/core-entities';
 import type { TaskGraphSpec, TaskGraphSpecNode } from '@memberjunction/ai-core-plus';
 import {
+    HUMAN_TASK_NOTIFIED_MARKER,
     ParseTaskGraphDebugState,
     ParseTaskGraphParentMetadata,
     TASK_TYPE_NAME,
@@ -49,10 +50,12 @@ import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunct
 import {
     GetTaskGraphSubmitter,
     SuppressTaskGraphSubmission,
+    TASK_GRAPH_RUNTIME_SECURITY_OPERATION,
     TaskGraphSubmissionSuppressedBecause,
 } from '@memberjunction/ai-core-plus';
+import { CleanupTaskGraphRuns } from './task-graph-run-cleanup';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -197,7 +200,7 @@ function providerFactory(ctx: IntegrationCheckContext): ProviderFactory {
             // provider — the difference between cheap-per-task and prohibitive.
             const config = new SQLServerProviderConfigData(pool, ctx.Schema ?? '__mj', 0, undefined, undefined, false);
             const provider = new SQLServerDataProvider();
-            await provider.Config(config);
+            await provider.Config(config, ctx.Provider);
             return provider as unknown as IMetadataProvider;
         },
     };
@@ -399,13 +402,26 @@ class CountingDeliverer implements TaskContinuationDeliverer {
  * wrote — stays exactly as the dispatcher left it, so what the sweep sees is the real shape a crash
  * between the terminal write and the delivery produces.
  */
+/**
+ * Runs `save` in the task-graph dispatcher's runtime-security scope, bound to the check's user: how a fixture stages
+ * state the dispatcher would have written (a claim a crashed instance left, a workflow's metadata), now that a workflow
+ * step's status and data and a workflow's metadata are the dispatcher's (`MJTaskEntityServer`).
+ */
+function asDispatcher(ctx: IntegrationCheckContext, save: () => Promise<boolean>): Promise<boolean> {
+    return ServerOperationScopeManager.Instance.RunWithAuthority(
+        { operationKey: TASK_GRAPH_RUNTIME_SECURITY_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Tasks'], userId: ctx.User.ID },
+        save,
+    );
+}
+
 async function stripDeliveryMarker(ctx: IntegrationCheckContext, parentID: string): Promise<void> {
     const parent = await loadTask(ctx, parentID);
     const meta = ParseTaskGraphParentMetadata(parent.InputPayload) as Record<string, unknown>;
     delete meta.continuationDeliveredAt;
     delete meta.continuationDeliveredAs;
     parent.InputPayload = JSON.stringify(meta);
-    Assert(await parent.Save(), `could not strip the delivery marker: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    // A workflow's metadata is the dispatcher's (`MJTaskEntityServer`): written here as the dispatcher would.
+    Assert(await asDispatcher(ctx, () => parent.Save()), `could not strip the delivery marker: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
 }
 
 /** The delivery marker on a graph's parent, or null while it has not been claimed. */
@@ -614,6 +630,152 @@ async function countStarted(ctx: IntegrationCheckContext, parentID: string): Pro
         .filter((t) => t.Status !== 'Pending').length;
 }
 
+/** How long to let a dispatcher poll when the assertion is that it does NOT keep trying. */
+const NO_REPEAT_WINDOW_MS = 5_000;
+
+/** Why TX28-TX30 skip on PostgreSQL. */
+const SQL_SERVER_POLICIES_ONLY = 'the fixture puts its rule in a SQL Server security policy; PostgreSQL row security is not exercised here';
+
+/** What every function and policy the fixture below creates is named after, so a leftover can be found. */
+const TEST_RULE_PREFIX = 'IT7921_';
+
+/** One security predicate on `AIAgentRequest`, as `sys.security_predicates` has it. */
+type RequestPredicate = {
+    PolicyName: string;
+    IsEnabled: boolean;
+    Kind: 'BLOCK' | 'FILTER';
+    Operation: string | null;
+    Definition: string;
+};
+
+/** True where the security-policy fixture works. */
+function hasSecurityPolicies(ctx: IntegrationCheckContext): boolean {
+    return (ctx.Provider as unknown as DatabaseProviderBase).PlatformKey === 'sqlserver';
+}
+
+/**
+ * Runs `work` while SQL Server security refuses (`BLOCK`) or hides (`FILTER`) one task's agent requests.
+ *
+ * A table takes one enabled policy, and by default `AIAgentRequest` has MJ's own, so the rule is put in
+ * that policy: its predicate is swapped for one that applies the original AND this rule, and swapped back
+ * afterwards. MJ's rule is in force throughout. A database without a policy on the table gets one for the
+ * duration.
+ *
+ * A process that dies in between leaves the swap behind. `mj rls reconcile` cannot repair that, because
+ * the test function is schema-bound to MJ's, and a server that enforces the policy refuses to start on it.
+ * Running any check that uses this fixture again does repair it: it clears leftovers before it starts.
+ */
+async function withRequestSecurityPolicy(
+    ctx: IntegrationCheckContext,
+    kind: RequestPredicate['Kind'],
+    taskID: string,
+    work: () => Promise<void>,
+): Promise<void> {
+    await removeTestSecurityRules(ctx);
+    const before = await requestPredicates(ctx);
+    const existing = before.find((p) => p.IsEnabled && p.Kind === kind && (p.Operation ?? 'AFTER INSERT') === 'AFTER INSERT');
+    const original = existing ? parsePredicate(existing.Definition) : null;
+
+    const schema = `[${schemaName(ctx)}]`;
+    const suffix = `${TEST_RULE_PREFIX}${taskID.replace(/-/g, '')}`;
+    const testFunction = `${schema}.[fn${suffix}]`;
+    const columns = original?.Columns ?? [];
+    const parameters = columns.map((_, i) => `@P${i}`);
+    const predicate = `${kind} PREDICATE ${testFunction}(${['[OriginatingTaskID]', ...columns].join(', ')}) ` +
+        `ON ${schema}.[AIAgentRequest]${kind === 'BLOCK' ? ' AFTER INSERT' : ''}`;
+    try {
+        await runSecurityDDL(ctx,
+            `CREATE FUNCTION ${testFunction}(${['@TaskID', ...parameters].map((p) => `${p} UNIQUEIDENTIFIER`).join(', ')}) ` +
+            `RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS [Allowed] ` +
+            `${original ? `FROM ${original.FunctionName}(${parameters.join(', ')}) ` : ''}` +
+            `WHERE @TaskID IS NULL OR @TaskID <> '${taskID}'`,
+        );
+        await runSecurityDDL(ctx, existing
+            ? `ALTER SECURITY POLICY ${existing.PolicyName} ALTER ${predicate}`
+            : `CREATE SECURITY POLICY ${schema}.[sp${suffix}] ADD ${predicate} WITH (STATE = ON)`);
+        await work();
+    } finally {
+        await removeTestSecurityRules(ctx);
+    }
+    AssertEqual(JSON.stringify(await requestPredicates(ctx)), JSON.stringify(before),
+        'the fixture did not put the security policy on agent requests back as it found it');
+}
+
+/**
+ * Takes every rule of {@link withRequestSecurityPolicy} off `AIAgentRequest`, whichever run left it there:
+ * drops the fixture's own policies, gives a swapped predicate back the function it wraps, then drops the
+ * test functions. Does nothing on a clean database.
+ */
+async function removeTestSecurityRules(ctx: IntegrationCheckContext): Promise<void> {
+    const schema = `[${schemaName(ctx)}]`;
+    for (const found of await requestPredicates(ctx)) {
+        if (!found.Definition.includes(`[fn${TEST_RULE_PREFIX}`)) continue;
+        if (found.PolicyName.includes(`[sp${TEST_RULE_PREFIX}`)) {
+            await runSecurityDDL(ctx, `DROP SECURITY POLICY ${found.PolicyName}`);
+            continue;
+        }
+        let { FunctionName, Columns } = parsePredicate(found.Definition);
+        // Two overlapping runs wrap each other, so unwrap until what is left is not the fixture's.
+        while (FunctionName.includes(`[fn${TEST_RULE_PREFIX}`)) {
+            FunctionName = await wrappedFunction(ctx, FunctionName);
+            Columns = Columns.slice(1);
+        }
+        await runSecurityDDL(ctx,
+            `ALTER SECURITY POLICY ${found.PolicyName} ALTER ${found.Kind} PREDICATE ${FunctionName}(${Columns.join(', ')}) ` +
+            `ON ${schema}.[AIAgentRequest]${found.Operation ? ` ${found.Operation}` : ''}`);
+    }
+    // Newest first: a function that wraps another was created after it, and blocks dropping it.
+    const functions = await readCatalog<{ Name: string }>(ctx,
+        `SELECT QUOTENAME(name) AS [Name] FROM sys.objects WHERE schema_id = SCHEMA_ID('${schemaName(ctx)}') ` +
+        `AND type = 'IF' AND name LIKE 'fn${TEST_RULE_PREFIX.replace('_', '[_]')}%' ORDER BY create_date DESC, object_id DESC`);
+    for (const { Name } of functions) await runSecurityDDL(ctx, `DROP FUNCTION IF EXISTS ${schema}.${Name}`);
+}
+
+/** The function a test function applies besides its own rule. */
+async function wrappedFunction(ctx: IntegrationCheckContext, testFunction: string): Promise<string> {
+    const rows = await readCatalog<{ Name: string }>(ctx,
+        `SELECT QUOTENAME(referenced_schema_name) + '.' + QUOTENAME(referenced_entity_name) AS [Name] ` +
+        `FROM sys.sql_expression_dependencies WHERE referencing_id = OBJECT_ID('${testFunction}')`);
+    if (rows.length !== 1) {
+        throw new Error(`${testFunction} stands in for a security rule on agent requests but wraps ${rows.length} functions, so the rule cannot be put back`);
+    }
+    return rows[0].Name;
+}
+
+/** Every security predicate on `AIAgentRequest`, in a stable order. */
+async function requestPredicates(ctx: IntegrationCheckContext): Promise<RequestPredicate[]> {
+    return readCatalog<RequestPredicate>(ctx,
+        `SELECT QUOTENAME(SCHEMA_NAME(p.schema_id)) + '.' + QUOTENAME(p.name) AS [PolicyName], p.is_enabled AS [IsEnabled], ` +
+        `sp.predicate_type_desc AS [Kind], sp.operation_desc AS [Operation], sp.predicate_definition AS [Definition] ` +
+        `FROM sys.security_predicates sp INNER JOIN sys.security_policies p ON p.object_id = sp.object_id ` +
+        `WHERE sp.target_object_id = OBJECT_ID('[${schemaName(ctx)}].[AIAgentRequest]') ` +
+        `ORDER BY p.name, sp.predicate_type_desc, sp.operation_desc, sp.predicate_definition`);
+}
+
+/** Splits a stored predicate, `([schema].[function]([Column],[Column]))`, into its function and columns. */
+function parsePredicate(definition: string): { FunctionName: string; Columns: string[] } {
+    const parsed = /^\(?(\[[^\]]+\]\.\[[^\]]+\])\(([^()]*)\)\)?$/.exec(definition);
+    if (!parsed) throw new Error(`A security predicate on agent requests has a form this fixture cannot wrap: ${definition}`);
+    return { FunctionName: parsed[1], Columns: parsed[2].split(',').map((c) => c.trim()).filter((c) => c.length > 0) };
+}
+
+/** The schema MJ's own tables are in. */
+function schemaName(ctx: IntegrationCheckContext): string {
+    return (ctx.Provider as unknown as DatabaseProviderBase).MJCoreSchemaName;
+}
+
+/** Reads SQL Server's catalog, outside the session stamping that row-level security adds. */
+async function readCatalog<T>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+    return (ctx.Provider as unknown as DatabaseProviderBase).ExecuteSQL<T>(
+        sql, undefined, MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
+}
+
+/** Runs one security DDL statement, outside the session stamping that row-level security adds. */
+async function runSecurityDDL(ctx: IntegrationCheckContext, sql: string): Promise<void> {
+    await (ctx.Provider as unknown as DatabaseProviderBase).ExecuteSQL(
+        sql, undefined, MarkInternalRLSSessionStampSkip({ isMutation: true, ignoreLogging: true }, 'ddl-or-non-tx'), ctx.User);
+}
+
 /** Lets the dispatchers poll, then reports how many steps have started. */
 async function settleAndCount(ctx: IntegrationCheckContext, parentID: string): Promise<number> {
     await settle(TWO_INSTANCE_DRAIN_MS);
@@ -623,6 +785,16 @@ async function settleAndCount(ctx: IntegrationCheckContext, parentID: string): P
 /** One task's current status. */
 async function statusOf(ctx: IntegrationCheckContext, taskID: string): Promise<string> {
     return (await loadTask(ctx, taskID)).Status;
+}
+
+/** Who holds one task's claim; for an asked Human step, the notified marker. */
+async function claimedByOf(ctx: IntegrationCheckContext, taskID: string): Promise<string | null> {
+    return (await loadTask(ctx, taskID)).ClaimedBy;
+}
+
+/** How many times one task has been tried. */
+async function attemptsOf(ctx: IntegrationCheckContext, taskID: string): Promise<number> {
+    return (await loadTask(ctx, taskID)).AttemptCount;
 }
 
 /** True once the graph records that a BREAKPOINT paused it, rather than a person. */
@@ -747,7 +919,8 @@ async function repointSubmittingRun(
     const meta = ParseTaskGraphParentMetadata(parent.InputPayload) as Record<string, unknown>;
     meta.submittedByAgentRunID = runID;
     parent.InputPayload = JSON.stringify(meta);
-    Assert(await parent.Save(), `could not repoint the submitting run: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    // A workflow's metadata is the dispatcher's (`MJTaskEntityServer`): written here as the dispatcher would.
+    Assert(await asDispatcher(ctx, () => parent.Save()), `could not repoint the submitting run: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
 }
 
 /** Creates an agent run in a chosen state, for the settle-path checks. */
@@ -1077,7 +1250,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx7-dead-instance';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000); // lease already expired
-            Assert(await child.Save(), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await asDispatcher(ctx, () => child.Save()), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             const mine = await taskNames(ctx, parentID);
             const survivor = buildDispatcher(ctx, RUNNER, 'it-tx7-survivor');
@@ -1349,7 +1522,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx12-dead-instance';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000);
-            Assert(await child.Save(), `could not stage the orphaned prompt claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await asDispatcher(ctx, () => child.Save()), `could not stage the orphaned prompt claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             const survivor = buildDispatcher(ctx, RUNNER, 'it-tx12', undefined, undefined, TEST_POLL_SECONDS, promptRunner);
             await survivor.Reconcile();
@@ -1664,7 +1837,13 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 duplicate.Status = 'Requested';
                 duplicate.RequestedAt = new Date();
                 duplicate.Request = 'a second ask for the same step';
-                Assert(await duplicate.Save(), 'could not stage the duplicate request');
+                // Saved as the losing dispatcher instance saves its own: only the dispatcher raises a request
+                // for a workflow step (`MJAIAgentRequestEntityServer`), inside its runtime-security scope.
+                const staged = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    { operationKey: TASK_GRAPH_RUNTIME_SECURITY_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: AI Agent Requests'], userId: ctx.User.ID },
+                    () => duplicate.Save(),
+                );
+                Assert(staged, `could not stage the duplicate request: ${duplicate.LatestResult?.CompleteMessage ?? ''}`);
                 AssertEqual(await openRequestCount(ctx, task.ID), 2, 'the fixture did not stage a duplicate');
 
                 await waitFor(() => openRequestCount(ctx, task.ID), n => n === 1,
@@ -1689,6 +1868,142 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 'a cancelled workflow left an ask standing in someone\'s inbox');
 
             console.log('      → duplicate asks collapsed to the older one, and cancelling closed it');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX28',
+        Name: 'TX28: a request the database refuses fails the human step once, and a retry asks again',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
+            // #7921. A native security policy refused every insert for hours, and the step was raised again
+            // on every poll because nothing about the failure was written to it. Run against a real policy:
+            // what has to be recognised is the database's own error, after the provider has wrapped it.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-raise-refused (safe to delete)',
+                tasks: [humanTask('a', 'RR One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RR One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx28');
+            try {
+                await withRequestSecurityPolicy(ctx, 'BLOCK', taskID, async () => {
+                    await dispatcher.Start();
+                    await waitFor(() => statusOf(ctx, taskID), (s) => s === 'Failed', 'the refused step was never failed');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                    const failed = await loadTask(ctx, taskID);
+                    AssertEqual(failed.AttemptCount, 1, 'a refusal that cannot change was tried again');
+                    Assert((failed.ErrorMessage ?? '').includes('block predicate'),
+                        `the step does not say why nobody was asked: ${failed.ErrorMessage}`);
+                });
+
+                const retried = await new TaskGraphService().RetryTask(taskID, {
+                    EnvironmentID: await resolveEnvironmentID(ctx),
+                    ConversationDetailID: null,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(retried.Success, `the failed step could not be retried: ${retried.ErrorMessage}`);
+                await waitFor(() => openRequestCount(ctx, taskID), (n) => n === 1, 'the retried step was never asked');
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER,
+                    'the retried step was never marked as asked');
+                const asked = await loadTask(ctx, taskID);
+                AssertEqual(asked.Status, 'Pending', 'an asked step waits for its person');
+                AssertEqual(asked.ErrorMessage, null, 'the step still shows an error that is over');
+                AssertEqual(asked.AttemptCount, 0, 'the step kept the attempts of the raise that failed');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → refused once, failed with the reason, and asked after a retry');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX29',
+        Name: 'TX29: a human step already asked is left waiting while its request cannot be seen',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
+            // #7921. A policy that hides the request makes a healthy waiting step look like one whose request
+            // was cancelled. Re-opening it on that evidence asked the person a second time.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-request-hidden (safe to delete)',
+                tasks: [humanTask('a', 'RH One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RH One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx29');
+            await dispatcher.Start();
+            try {
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER, 'the step was never asked');
+                const original = (await openRequests(ctx, taskID))[0];
+
+                await withRequestSecurityPolicy(ctx, 'FILTER', taskID, async () => {
+                    AssertEqual(await openRequestCount(ctx, taskID), 0, 'the fixture policy did not hide the request');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                    const waiting = await loadTask(ctx, taskID);
+                    AssertEqual(waiting.Status, 'Pending', 'a healthy waiting step was moved');
+                    AssertEqual(waiting.ClaimedBy, HUMAN_TASK_NOTIFIED_MARKER, 'a healthy waiting step was re-opened');
+                });
+
+                const requests = await openRequests(ctx, taskID);
+                AssertEqual(requests.length, 1, 'the person was asked again for the same step');
+                Assert(UUIDsEqual(requests[0].ID, original.ID), 'the original request did not survive');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → nobody was asked twice, and the original request stands');
+        }
+    },
+
+    {
+        Id: 'task-graph-execution.TX30',
+        Name: 'TX30: a human step whose request is stored but hidden fails once, and a retry uses that request',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            if (!hasSecurityPolicies(ctx)) SkipCheck(SQL_SERVER_POLICIES_ONLY);
+            // #7921. With reads hidden and inserts allowed, every insert commits and every save reports a
+            // failure, so each further attempt would leave the person one more request.
+            const run = await createRun(ctx, 'Paused');
+            const parentID = await submitGraph(ctx, {
+                workflowName: 'mj-it-exec-raise-hidden (safe to delete)',
+                tasks: [humanTask('a', 'RU One')],
+            }, run.ID);
+            const taskID = (await loadChildren(ctx, parentID)).get('RU One')!.ID;
+
+            const dispatcher = buildDispatcher(ctx, RUNNER, 'it-tx30');
+            try {
+                await withRequestSecurityPolicy(ctx, 'FILTER', taskID, async () => {
+                    await dispatcher.Start();
+                    await waitFor(() => attemptsOf(ctx, taskID), (n) => n > 0, 'the failed raise was never recorded');
+                    await settle(NO_REPEAT_WINDOW_MS);
+                });
+                const failed = await loadTask(ctx, taskID);
+                const stored = await openRequests(ctx, taskID);
+                AssertEqual(stored.length, 1, 'the person was asked more than once');
+                AssertEqual(failed.Status, 'Failed', 'a raise that cannot be confirmed was left to be tried again');
+                Assert((failed.ErrorMessage ?? '').includes('may be stored'),
+                    `the step does not say that the request may exist: ${failed.ErrorMessage}`);
+
+                const retried = await new TaskGraphService().RetryTask(taskID, {
+                    EnvironmentID: await resolveEnvironmentID(ctx),
+                    ConversationDetailID: null,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(retried.Success, `the failed step could not be retried: ${retried.ErrorMessage}`);
+                await waitFor(() => claimedByOf(ctx, taskID), (c) => c === HUMAN_TASK_NOTIFIED_MARKER,
+                    'the retried step was never marked as asked');
+                const standing = await openRequests(ctx, taskID);
+                AssertEqual(standing.length, 1, 'the retry asked the person again');
+                Assert(UUIDsEqual(standing[0].ID, stored[0].ID), 'the retry did not use the request that was already stored');
+            } finally {
+                await dispatcher.Stop();
+            }
+            console.log('      → stored once, failed with the reason, and the retry used the same request');
         }
     },
 
@@ -1893,7 +2208,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx26-dead-peer';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000);
-            Assert(await child.Save(), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await asDispatcher(ctx, () => child.Save()), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             await settle(4_000);   // several reconcile intervals, had one been installed
 
@@ -2160,9 +2475,18 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
                 const depRes = await RunView.FromMetadataProvider(ctx.Provider).RunView(
                     { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${ids})`, ResultType: 'entity_object' }, ctx.User,
                 );
+                // A workflow's edges are the task-graph service's (`MJTaskDependencyEntityServer`): removed as it would.
                 for (const dep of (depRes.Results ?? []) as Array<{ Delete: () => Promise<boolean> }>) {
-                    await dep.Delete();
+                    await ServerOperationScopeManager.Instance.RunWithAuthority(
+                        { operationKey: TASK_GRAPH_RUNTIME_SECURITY_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Task Dependencies'], userId: ctx.User.ID },
+                        () => dep.Delete(),
+                    );
                 }
+                // The requests raised for (or staged on) a Human step reference it, so they go before it.
+                const requestRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentRequestEntity>(
+                    { EntityName: 'MJ: AI Agent Requests', ExtraFilter: `OriginatingTaskID IN (${ids})`, ResultType: 'entity_object', BypassCache: true }, ctx.User,
+                );
+                for (const request of requestRes.Results ?? []) await request.Delete();
             }
             for (const c of children) await c.Delete();
 
@@ -2183,5 +2507,6 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
             if (row) await row.Delete();
         }
         CREATED_TASK_TYPE_IDS.length = 0;
+        await CleanupTaskGraphRuns(ctx, CREATED_RUN_IDS);
     },
 });

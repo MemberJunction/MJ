@@ -6,7 +6,10 @@
     position: fixed;
     inset: 0;
     background: transparent;
-    z-index: 1000;
+    /* The drawer rung of the shared scale; mj-dialog sits above it (--mj-z-dialog).
+       The fallback mirrors _tokens.scss for hosts that load this component without
+       the token sheet; without it the panel would lose its stacking entirely. */
+    z-index: var(--mj-z-drawer, 1000);
     transition: background 0.3s ease;
     pointer-events: none;
 }
@@ -34,13 +37,16 @@
     top: 0;
     right: 0;
     height: 100vh;
+    height: 100dvh;
     background: var(--mj-bg-surface);
     box-shadow: var(--mj-shadow-lg);
-    z-index: 1001;
+    z-index: calc(var(--mj-z-drawer, 1000) + 1);
     display: flex;
     flex-direction: column;
     transform: translateX(100%);
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.3s;
     min-width: 400px;
     max-width: 92vw;
 }
@@ -52,6 +58,9 @@
        offscreen. `none` interpolates as the identity matrix, so the slide-in
        animation is unaffected while open-state descendants get the real viewport. */
     transform: none;
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
 }
 
 /* ================================================================= */
@@ -64,21 +73,27 @@
     left: 50%;
     transform: translate(-50%, -50%) scale(0.95);
     max-height: 85vh;
+    max-height: 85dvh;
     background: var(--mj-bg-surface);
     border-radius: 16px;
     box-shadow: var(--mj-shadow-lg);
-    z-index: 1001;
+    z-index: calc(var(--mj-z-drawer, 1000) + 1);
     display: flex;
     flex-direction: column;
     opacity: 0;
-    transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-    min-width: 360px;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.25s;
+    min-width: min(360px, 95vw);
     max-width: 95vw;
 }
 
 .sp-dialog.sp-open {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
 }
 
 /* ================================================================= */
@@ -183,7 +198,8 @@
 @media (max-width: 768px) {
     .sp-panel {
         width: 100% !important;
-        min-width: unset;
+        min-width: 0;
+        max-width: 100vw;
     }
 
     .sp-resize-handle {
@@ -192,6 +208,8 @@
 
     .sp-dialog {
         width: 95vw !important;
+        min-width: 0;
         max-height: 90vh;
+        max-height: 90dvh;
     }
 }

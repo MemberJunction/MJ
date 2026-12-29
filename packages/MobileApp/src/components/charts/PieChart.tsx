@@ -7,7 +7,8 @@
  */
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { ChartColorAt, type ChartDatum } from './chart-spec';
 
 /** Props for {@link PieChart}. */
@@ -37,6 +38,8 @@ const INNER_RATIO = 0.58;
  * @returns A `<View>` with the title, the `react-native-svg` donut, and the legend.
  */
 export function PieChart({ Data: data, Width: width, title }: PieChartProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const total = data.reduce((sum, d) => sum + Math.max(0, d.value), 0);
     const radius = DIAMETER / 2;
     const inner = radius * INNER_RATIO;
@@ -57,13 +60,13 @@ export function PieChart({ Data: data, Width: width, title }: PieChartProps) {
             <View style={styles.row}>
                 <Svg width={DIAMETER} height={DIAMETER}>
                     {slices.map((s) => (
-                        <Path key={`slice-${s.idx}`} d={s.path} fill={ChartColorAt(s.idx)} />
+                        <Path key={`slice-${s.idx}`} d={s.path} fill={ChartColorAt(s.idx, Colors)} />
                     ))}
                 </Svg>
                 <View style={styles.legend}>
                     {data.map((datum, idx) => (
                         <View key={`legend-${idx}`} style={styles.legendRow}>
-                            <View style={[styles.swatch, { backgroundColor: ChartColorAt(idx) }]} />
+                            <View style={[styles.swatch, { backgroundColor: ChartColorAt(idx, Colors) }]} />
                             <Text style={styles.legendLabel} numberOfLines={1}>{datum.label}</Text>
                             <Text style={styles.legendValue}>
                                 {formatValue(datum.value)}
@@ -110,7 +113,7 @@ function formatValue(value: number): string {
     return String(value);
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     title: {
         fontSize: Type.small,
         fontWeight: Type.semibold,

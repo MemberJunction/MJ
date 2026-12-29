@@ -147,29 +147,30 @@ The Integration dashboard is registered as an MJ Application:
         "Icon": "fa-solid fa-plug",
         "DefaultNavItems": [
             {
-                "Label": "Control Tower",
-                "Icon": "fa-solid fa-tower-control",
+                "Label": "Overview",
+                "Icon": "fa-solid fa-gauge-high",
                 "ResourceType": "Custom",
-                "DriverClass": "IntegrationControlTower",
+                "DriverClass": "IntegrationOverview",
                 "isDefault": true
             },
             {
-                "Label": "Connection Studio",
-                "Icon": "fa-solid fa-plug-circle-check",
+                "Label": "Integrations",
+                "Icon": "fa-solid fa-plug",
                 "ResourceType": "Custom",
-                "DriverClass": "IntegrationConnectionStudio"
+                "DriverClass": "IntegrationConnections"
             },
             {
-                "Label": "Mapping Workspace",
-                "Icon": "fa-solid fa-diagram-project",
+                "Label": "Activity",
+                "Description": "Sync run history, HTTP telemetry, P95 latency, failure causes, schema drift, and live tail",
+                "Icon": "fa-solid fa-clock-rotate-left",
                 "ResourceType": "Custom",
-                "DriverClass": "IntegrationMappingWorkspace"
+                "DriverClass": "IntegrationActivity"
             },
             {
-                "Label": "Sync Activity",
-                "Icon": "fa-solid fa-chart-line",
+                "Label": "Schedules",
+                "Icon": "fa-solid fa-calendar-check",
                 "ResourceType": "Custom",
-                "DriverClass": "IntegrationSyncActivity"
+                "DriverClass": "IntegrationSchedules"
             }
         ]
     }

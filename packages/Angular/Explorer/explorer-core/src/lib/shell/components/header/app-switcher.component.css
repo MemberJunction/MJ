@@ -341,7 +341,7 @@
   outline-offset: 2px;
 }
 .launcher-sort-toggle[aria-pressed="true"] {
-  color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary-active);
   background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
 }
 .launcher-grid {
@@ -419,7 +419,7 @@
   white-space: nowrap;
 }
 .app-card.active .app-card-name {
-  color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary-active);
 }
 .app-card-desc {
   margin-top: var(--mj-space-0-5);
@@ -522,6 +522,11 @@
     width: 100%;
     max-height: none;
     height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    box-sizing: border-box;
     border-radius: 0;
     border: none;
     animation: none;
@@ -539,6 +544,14 @@
   }
   .launcher-kbd-hints {
     display: none; /* No hardware-keyboard hints on touch */
+  }
+  .app-switcher-button {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    padding: var(--mj-space-1-5);
+    gap: var(--mj-space-1);
+    box-sizing: border-box;
   }
   .app-switcher-button .app-label {
     display: none; /* Icon-only trigger — the 390px header has no room for a name */

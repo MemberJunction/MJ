@@ -60,11 +60,24 @@ A channel declares the most it can expose (`MaxExposure`: `'none' | 'state' | 'p
 
 ### Delegated artifacts
 
-When a delegated run (the agent asked Skip or Sage to build something) produces artifacts, the runtime asks each channel in the session, mounted or merely advertised, whether it wants them: `AcceptsDelegationArtifacts(artifacts, resolvedConfig)` (synchronous, answered before an advertised channel is initialized, so it reads its resolved config from the argument, not from `Context`). A channel that says yes is mounted if needed and handed them with `OnDelegationArtifacts(artifacts)`; its tab is revealed. Default: no. A channel that throws is logged and never disturbs the delegation or the other channels.
+When a delegated run (the agent asked Skip or Sage to build something) produces artifacts, the runtime asks each channel in the session, mounted or merely advertised, whether it wants them: `AcceptsDelegationArtifacts(artifacts, resolvedConfig)` (synchronous, answered before an advertised channel is initialized, so it reads its resolved config from the argument, not from `Context`). `ParsedDelegationArtifact` preserves `ArtifactTypeName` and `DriverClass` so built-in channels partition cleanly (`ArtifactWorkspaceChannel` claims collaborative `Markdown Document`, `Presentation`, and `Excel Spreadsheet` artifacts, while `InteractiveComponentChannel` claims React component specs). A channel that says yes is mounted if needed and handed them with `OnDelegationArtifacts(artifacts)`; its tab is revealed. Default: no. A channel that throws is logged and never disturbs the delegation or the other channels.
 
 ### App client tools
 
 `RegisterAppClientTools(tools, owner?)` is **owner-keyed**: a registration replaces only that owner's set, a later-registered owner wins a name collision, and `UnregisterAppClientTools(owner)` / `ClearAppClientTools()` remove one or all. A host with two sources (Explorer's always-available globals and the active surface's tools) registers each under its own key, so refreshing the surface can neither drop the globals nor leave the previous surface's tools behind. The one-argument form registers under a default owner, so single-source hosts are unchanged. Execution resolves through the unified `ResolveClientTools` (`override → session → app → static`); a tool the app declares but the host has no handler for says so.
+
+### Controlling a shared surface
+
+Screen video and permission to send input have separate lifetimes. `RealtimeSharedSurfaceControl` owns the input grant for one session and one share. The host creates it alongside the voice session, outside transient panels, and subscribes to `State$` for the current scope, label and availability.
+
+1. Implement `SharedSurfaceControlHost.Bind` for the surface the user selected. Return no target if the host cannot prove the exact tab, window, panel or screen. Bind to that target's identity and call the supplied invalidation callback immediately when it changes. Remove listeners when the binding signal aborts.
+2. Offer an unchecked control labeled with the actual target. Call `Allow()` only from a trusted user approval. Keep a visible `Revoke()` action even when the call or preview is minimized. The model cannot request a grant through the tool.
+3. Create a new controller for each grant. Recheck the target and native permissions before delivering input. Cancel queued work on the grant's abort signal. A window adapter must keep input confined to that window even if focus moves elsewhere. A desktop adapter must constrain input to the display the user selected.
+4. Call `Dispose()` when the host is destroyed. Stopping or replacing a share, losing video exposure, or ending the call removes control automatically. A new share starts with control off.
+
+While enabled, `ContextTool` exposes `ControlSharedSurface`. Its host instructions also appear under `surfaceSnapshot.SessionActions` in `get_workspace_state` for models that cannot receive context updates mid-call. Prefer the app's own tools, such as `ListSavedViews` and `OpenSavedViewInExplorer`, when available.
+
+Explorer supplies the current-tab adapter. It uses [Capture Handle](https://developer.chrome.com/docs/web-platform/capture-handle) to match the chosen track to this document. Share the current MJ tab and check **Allow control of this MJ tab**. The agent can inspect visible controls, follow supported navigation, type in search and filter fields, and scroll. Target IDs expire after one interaction. Switching away from the tab revokes permission. Other tabs, windows and displays remain view-only in the web app. Extension and desktop hosts need their own adapters and platform permissions.
 
 ## Building channels
 

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT230 - Notetaker Entity Server Guards and Remote Operations Security",
+    "Description": "Proves Notetaker entity-server guards and Remote Operations end to end on both SQL Server and PostgreSQL built from migrations (NT1-NT3; F23, F24): CRUD boundary refusal of status transitions past Preparing and protected OwnerUserID/AudioRetentionPolicy/VisibilityScope writes, fail-closed recording shard validation on missing user context and pre-disclosure state, and authenticated Notetaker.StartSession / Notetaker.IngestShard execution with owner isolation.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All three cross-DB notetaker-security checks (NT1-NT3) pass on both SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "notetaker-security"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F1500230-0000-4000-B000-000000000230"
+  }
+}

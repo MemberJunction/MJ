@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
@@ -61,14 +61,18 @@ interface QueryInfoShape {
   QueryFields: MJQueryFieldEntity[];
   QueryParameters: MJQueryParameterEntity[];
   QueryDependents: unknown[];
+  /** Typed off the entity so the fixture stays comparable with it; a stub may ignore the arguments. */
+  QueryFieldsVisibleTo: MJQueryEntityExtended['QueryFieldsVisibleTo'];
 }
 
 function queryInfo(partial: Partial<QueryInfoShape> & { Name: string }): MJQueryEntityExtended {
+  const fields = partial.QueryFields ?? [];
   const full: QueryInfoShape = {
     Status: 'Approved',
-    QueryFields: [],
+    QueryFields: fields,
     QueryParameters: [],
     QueryDependents: [],
+    QueryFieldsVisibleTo: () => fields,
     ...partial,
   };
   return full as MJQueryEntityExtended;
@@ -129,6 +133,17 @@ describe('QueryInfoPanelComponent (DOM)', () => {
     // 'fields' is expanded by default
     expect(text(f, '.field-name')).toBe('ID');
     expect(queryAll(f, '.field-item').length).toBe(2);
+  });
+
+  it('lists and counts only the fields the user may see, never naming the others', () => {
+    const visible = [field('ID', 'uniqueidentifier')];
+    const f = render({
+      Visible: true,
+      QueryInfo: queryInfo({ Name: 'Q', QueryFields: [field('ID', 'uniqueidentifier'), field('SSN', 'nvarchar')], QueryFieldsVisibleTo: () => visible }),
+    });
+    expect(queryAll(f, '.field-item').length).toBe(1);
+    expect((f.nativeElement as HTMLElement).textContent).not.toContain('SSN');
+    expect((f.nativeElement as HTMLElement).textContent).toContain('(1)');
   });
 
   it('marks the status badge approved when Status is Approved', () => {
@@ -194,5 +209,24 @@ describe('QueryInfoPanelComponent (DOM)', () => {
     // assertion.)
     expect(f.componentInstance.IsSectionExpanded('fields')).toBe(false);
     expect(fieldsPanel!.querySelector('.mj-accordion-panel--expanded')).toBeNull();
+  });
+
+  it('does not handle document mousemove events when idle, and attaches/detaches resize listeners only during active resize', () => {
+    const f = render({ Visible: true, QueryInfo: queryInfo({ Name: 'Q' }) });
+    const comp = f.componentInstance;
+    const moveSpy = vi.spyOn(comp, 'OnMouseMove');
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
+
+    comp.OnResizeStart(new MouseEvent('mousedown', { clientX: 600 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    moveSpy.mockClear();
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 450, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
   });
 });

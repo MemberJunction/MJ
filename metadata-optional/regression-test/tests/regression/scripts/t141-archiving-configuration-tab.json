@@ -1,0 +1,405 @@
+{
+  "TestId": "F023B65A-C0A5-40B0-8C26-0B48D519C6D5",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "cddb1859",
+  "RecordedAt": "2026-12-26T23:42:08.824Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the page. I will click 'Not now' to dismiss it so I can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. Now I will click the application switcher dropdown next to the logo to find and select 'Archiving'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and focused on 'Find an app...'. I will type 'Archiving' into it to filter for the Archiving application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "Archiving",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
+          "BoundingBox": {
+            "XMin": 256,
+            "YMin": 114,
+            "XMax": 1000,
+            "YMax": 135
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration"
+      }
+    },
+    {
+      "Instruction": "The Archiving Configuration page has loaded with the master-detail view. A 'Working with a Record' guided tour popup is partially covering the Storage/Defaults section. I will click 'Not now' to dismi",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      },
+      "CheckpointsSeen": [
+        "config-master-detail"
+      ]
+    },
+    {
+      "Instruction": "The Archiving Configuration page has loaded with the master-detail view. A 'Working with a Record' guided tour popup is partially covering the Storage/Defaults section. I will click 'Not now' to dismi",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Action Execution Logs - 12 Month\nDISABLED\n No storage\n /archives\n HardDelete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 206,
+            "XMax": 347,
+            "YMax": 309
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed, the first configuration card ('Action Execution Logs - 12 Month') is selected/highlighted in blue, and the right detail panel clearly displays Name, Storage section",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Configuration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 206,
+            "YMin": 155,
+            "XMax": 343,
+            "YMax": 179
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664"
+      }
+    },
+    {
+      "Instruction": "The 'New Configuration' draft has appeared at the top of the list and is selected, with the detail panel rendering editable fields pre-filled with defaults (Retention Days: 365, Batch Size: 100, Archi",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664"
+      },
+      "CheckpointsSeen": [
+        "add-config-draft"
+      ]
+    },
+    {
+      "Instruction": "The Entities section is now visible with the '+ Add Entity' button [38]. I will click it to add a new editable row for the 'entities-subgrid' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[4]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 844,
+            "YMin": 485,
+            "XMax": 940,
+            "YMax": 511
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664"
+      }
+    },
+    {
+      "Instruction": "The new editable entity row is visible with Entity name, Mode, Retention, Batch, Date Field, and Active checkbox. Now I will click the trash/delete icon [45] ('Remove entity') to remove the row.",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Remove entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[4]/div[2]/table[1]/tbody[1]/tr[1]/td[7]/button[1]",
+          "BoundingBox": {
+            "XMin": 905,
+            "YMin": 579,
+            "XMax": 929,
+            "YMax": 602
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664"
+      }
+    },
+    {
+      "Instruction": "The newly added entity row has been removed, showing 'No entities configured. Click \"Add Entity\" to add one.' This completes the 'entities-subgrid' checkpoint. Now I will select an existing configurat",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "AI Agent Run Steps - 6 Month\nDISABLED\n No storage\n /archives\n StripFields",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/div[2]/div[4]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 233,
+            "XMax": 347,
+            "YMax": 318
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy=new-1798328369664"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'AI Agent Run Steps - 6 Month' configuration card is selected and its detail panel is loaded. I need to scroll the detail panel back to the top so the Name field is visible for the 'edit-cancel-re",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -360,
+        "PointX": 640,
+        "PointY": 288
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    },
+    {
+      "Instruction": "Now that the detail panel is scrolled to the top and the Name field ('AI Agent Run Steps - 6 Month') is visible, I will click the Name field [25], press End, and type 'ZZEDIT' to append those characte",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 386,
+            "YMin": 176,
+            "XMax": 940,
+            "YMax": 207
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    },
+    {
+      "Instruction": "Now that the detail panel is scrolled to the top and the Name field ('AI Agent Run Steps - 6 Month') is visible, I will click the Name field [25], press End, and type 'ZZEDIT' to append those characte",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "keypress",
+        "Key": "End"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Now that the detail panel is scrolled to the top and the Name field ('AI Agent Run Steps - 6 Month') is visible, I will click the Name field [25], press End, and type 'ZZEDIT' to append those characte",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "ZZEDIT"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Name field now contains 'AI Agent Run Steps - 6 MonthZZEDIT'. I will click the 'Cancel' button [44] at the bottom of the detail panel ONE time to discard the edit.",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-archive-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-archive-config-admin[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[5]/button[2]",
+          "BoundingBox": {
+            "XMin": 477,
+            "YMin": 930,
+            "XMax": 553,
+            "YMax": 963
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    },
+    {
+      "Instruction": "I clicked 'Cancel' in the previous step. Now I need to scroll the detail panel back to the top so the Name field is visible and I can verify that 'ZZEDIT' was reverted.",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    },
+    {
+      "Instruction": "The detail panel scrolled up, showing the ACTIVE checkbox and DESCRIPTION, but the Name field is still slightly above the top of the viewport. I will scroll up further so the Name field is clearly vis",
+      "UrlBefore": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -216,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/archiving/Configuration?policy={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "edit-cancel-revert",
+    "entities-subgrid"
+  ]
+}

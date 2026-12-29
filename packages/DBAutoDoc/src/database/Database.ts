@@ -128,8 +128,25 @@ export class Introspector {
           schema: fk.referencedSchema,
           table: fk.referencedTable,
           column: fk.columnName,
-          referencedColumn: fk.referencedColumn
+          referencedColumn: fk.referencedColumn,
+          constraintName: fk.constraintName,
+          ...(fk.isTrusted !== undefined ? { isTrusted: fk.isTrusted } : {}),
+          ...(fk.isDisabled !== undefined ? { isDisabled: fk.isDisabled } : {})
         }));
+
+        // The target of each declared FK column, so the prompt can say what it references. Same
+        // convention as the discovered keys: `column` and `referencedColumn` both name the target column.
+        const declaredTargets = new Map<string, ForeignKeyReference>();
+        for (const fk of autoDocTable.foreignKeys) {
+          if (declaredTargets.has(fk.columnName)) continue;
+          declaredTargets.set(fk.columnName, {
+            schema: fk.referencedSchema,
+            table: fk.referencedTable,
+            column: fk.referencedColumn,
+            referencedColumn: fk.referencedColumn,
+            constraintName: fk.constraintName
+          });
+        }
 
         // Convert columns
         const columns: ColumnDefinition[] = autoDocTable.columns.map(col => ({
@@ -138,8 +155,12 @@ export class Introspector {
           isNullable: col.isNullable,
           isPrimaryKey: col.isPrimaryKey,
           isForeignKey: col.isForeignKey,
+          isCatalogPrimaryKey: col.isPrimaryKey,
+          isCatalogForeignKey: col.isForeignKey,
+          ...(declaredTargets.has(col.name) ? { foreignKeyReferences: declaredTargets.get(col.name) } : {}),
           checkConstraint: col.checkConstraint,
           defaultValue: col.defaultValue,
+          maxLength: col.maxLength,
           descriptionIterations: []
         }));
 
@@ -269,6 +290,9 @@ export class DataSampler {
           nullCount: stats.nullCount,
           nullPercentage: stats.nullPercentage,
           sampleValues: stats.sampleValues,
+          // Every distinct value of a low-cardinality column. The enum candidate gate reads it to know
+          // which values a column holds; without it, the gate falls back to the 20-row random sample.
+          valueDistribution: stats.valueDistribution?.map(v => ({ value: v.value, frequency: v.frequency })),
           min: stats.min,
           max: stats.max,
           avg: stats.avg,

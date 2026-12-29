@@ -1,0 +1,537 @@
+/* L1 Chart Widget Stylesheet — lifted from chart-frame.component.css & chart-svg.css.
+ * Strictly --mj-* semantic design tokens; zero hardcoded colors.
+ */
+
+.mj-display-chart {
+  width: 100%;
+  height: 100%;
+}
+
+.mj-chart {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+  background: var(--mj-display-bg, var(--mj-bg-surface));
+  border-radius: var(--mj-radius-sm, 6px);
+  outline: none;
+  font-size: var(--mj-chart-font-size, var(--mj-text-xs, 0.75rem));
+  color: var(--mj-text-primary);
+  box-sizing: border-box;
+}
+
+.mj-chart.mj-chart-legend-right {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.mj-chart:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 2px;
+}
+
+.mj-chart-plot {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.mj-display-chart .mj-a11y-summary-text {
+  margin: 0;
+}
+
+.mj-chart-svg text,
+.mj-chart-tooltip {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.mj-chart-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.mj-chart-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
+  font-size: inherit;
+}
+
+.mj-chart-restricted {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--mj-status-warning-text, var(--mj-text-secondary));
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md, 8px);
+}
+
+/* Gridlines & Axes */
+.mj-chart-grid line {
+  stroke: var(--mj-chart-grid-color, var(--mj-border-subtle, var(--mj-border-default)));
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  shape-rendering: crispEdges;
+}
+
+.mj-chart-zero-line {
+  stroke: var(--mj-text-secondary);
+  stroke-opacity: 0.65;
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.mj-chart-grid .domain {
+  stroke: none;
+}
+
+.mj-chart-grid-dashed {
+  stroke: var(--mj-chart-grid-color, var(--mj-border-default));
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  shape-rendering: crispEdges;
+}
+
+.mj-chart-axis path.domain {
+  stroke: var(--mj-border-default);
+  stroke-width: 1;
+}
+
+.mj-chart-axis line {
+  stroke: var(--mj-border-default);
+  stroke-width: 1;
+}
+
+.mj-chart-axis text,
+.mj-chart-axis-label {
+  fill: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.mj-chart-axis-title {
+  fill: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Interactive Marks */
+.mj-chart-mark {
+  cursor: pointer;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+    filter var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-mark:hover {
+  filter: brightness(1.08);
+}
+
+.mj-chart-mark:focus:not(:focus-visible),
+.mj-chart-slice:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.mj-chart-mark:focus-visible {
+  outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-border-focus, var(--mj-brand-primary)));
+  outline-offset: 2px;
+  stroke: var(--mj-border-focus, var(--mj-brand-primary));
+  stroke-width: 2.5;
+}
+
+.mj-chart-mark-inactive {
+  opacity: 0.45;
+}
+
+/* Keep the zero edge square. Older SVG implementations retain the symmetric rx fallback. */
+@supports (clip-path: inset(0 round 2.5px) fill-box) and (rx: 0) {
+  .mj-chart-svg [data-bar-direction] { rx: 0; }
+  .mj-chart-svg [data-bar-direction="up"] { clip-path: inset(0 round 2.5px 2.5px 0 0) fill-box; }
+  .mj-chart-svg [data-bar-direction="down"] { clip-path: inset(0 round 0 0 2.5px 2.5px) fill-box; }
+  .mj-chart-svg [data-bar-direction="right"] { clip-path: inset(0 round 0 2.5px 2.5px 0) fill-box; }
+  .mj-chart-svg [data-bar-direction="left"] { clip-path: inset(0 round 2.5px 0 0 2.5px) fill-box; }
+}
+
+.mj-chart-bar:hover,
+.mj-chart-bar:focus-visible {
+  fill-opacity: 1;
+  filter: none;
+}
+
+.mj-chart-axis .mj-chart-year-boundary {
+  stroke: var(--mj-border-strong);
+  stroke-dasharray: 3 4;
+}
+
+.mj-chart-axis .mj-chart-year-label {
+  fill: var(--mj-text-primary);
+  font-weight: 600;
+}
+
+.mj-chart-reference-line {
+  stroke: var(--mj-text-secondary);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+  pointer-events: none;
+}
+
+.mj-chart-peak-callout {
+  font-size: 11px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.mj-chart-combo-outline,
+.mj-chart-combo-halo {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.mj-chart-combo-outline {
+  stroke-width: 3.75;
+}
+
+.mj-chart-line {
+  fill: none;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.mj-chart-area-fill {
+  pointer-events: none;
+  fill-opacity: 0.18;
+}
+
+.mj-chart-point {
+  fill: var(--mj-bg-surface);
+  stroke-width: 2;
+  cursor: pointer;
+  transition: r var(--mj-display-transition-ms, 160ms) ease,
+    opacity var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-point:hover {
+  filter: brightness(1.1);
+}
+
+.mj-chart-combo-line {
+  fill: none;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.mj-chart-combo-dot {
+  stroke-width: 1.25;
+  cursor: pointer;
+  transition: r var(--mj-display-transition-ms, 160ms) ease,
+    opacity var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-scatter-dot {
+  cursor: pointer;
+  opacity: 0.88;
+  stroke: var(--mj-bg-surface);
+  stroke-width: 1.5;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+    stroke-width var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-scatter-dot:hover,
+.mj-chart-scatter-dot-active {
+  opacity: 1;
+  stroke: var(--mj-text-primary);
+  stroke-width: 2.25;
+}
+
+.mj-chart-trendline {
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1.75;
+  stroke-dasharray: 6 4;
+  pointer-events: none;
+}
+
+.mj-chart-r2-bg {
+  fill: var(--mj-bg-surface-elevated);
+  stroke: var(--mj-border-default);
+  stroke-width: 1;
+}
+
+.mj-chart-r2-text {
+  fill: var(--mj-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Pie & Donut Labels */
+.mj-chart-slice {
+  stroke: var(--mj-bg-surface);
+  stroke-width: 2;
+  cursor: pointer;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+    transform var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-slice:hover {
+  opacity: 0.92;
+}
+
+.mj-chart-center-label {
+  fill: var(--mj-chart-label-color, var(--mj-text-secondary));
+  font-size: 11px;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.mj-chart-center-value {
+  fill: var(--mj-chart-value-color, var(--mj-text-primary));
+  font-size: 20px;
+  font-weight: 700;
+  text-anchor: middle;
+  font-variant-numeric: tabular-nums lining-nums;
+  pointer-events: none;
+}
+
+.mj-chart-percent-label {
+  fill: var(--mj-text-primary);
+  paint-order: stroke;
+  stroke: var(--mj-display-bg, var(--mj-bg-surface));
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.mj-chart-data-label {
+  paint-order: stroke;
+  stroke: var(--mj-display-bg, var(--mj-bg-surface));
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  fill: var(--mj-chart-label-color, var(--mj-text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  pointer-events: none;
+}
+
+/* Legend */
+.mj-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: inherit;
+  color: var(--mj-chart-legend-color, var(--mj-text-secondary));
+  flex-shrink: 0;
+  max-height: min(30%, 96px);
+  overflow-y: auto;
+}
+
+.mj-chart-legend-top .mj-chart-legend {
+  justify-content: flex-start;
+  margin: 0 0 6px;
+}
+
+.mj-chart.mj-chart-legend-right .mj-chart-legend {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  margin: 0;
+  padding: 4px 0 0 12px;
+  border-left: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+  flex-wrap: nowrap;
+  max-width: min(35%, 180px);
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.mj-chart-legend-reference,
+.mj-chart-legend-btn {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+  border-radius: 999px;
+  background: var(--mj-bg-surface-card, var(--mj-bg-surface));
+  color: inherit;
+  font: inherit;
+  line-height: 1.3;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+    background-color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-chart-legend-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-chart-legend-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 1px;
+}
+
+.mj-chart-legend-btn[aria-pressed="false"],
+.mj-chart-legend-btn-muted {
+  color: var(--mj-text-secondary);
+  text-decoration: line-through;
+}
+
+.mj-chart-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.mj-chart-legend-btn .mj-chart-swatch:not(.mj-chart-swatch-line) {
+  border: 1px solid var(--mj-border-strong);
+}
+
+.mj-chart-swatch-line {
+  position: relative;
+  width: 17px;
+  height: 2px;
+  box-shadow: 0 0 0 0.75px color-mix(in srgb, currentColor 55%, var(--mj-text-primary));
+  border-radius: 999px;
+}
+
+.mj-chart-swatch-line::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  border: 1px solid color-mix(in srgb, currentColor 55%, var(--mj-text-primary));
+}
+
+.mj-chart-legend-reference {
+  cursor: default;
+}
+
+.mj-chart-swatch-reference {
+  width: 17px;
+  flex: none;
+  border-top: 2px dashed var(--mj-text-secondary);
+}
+
+.mj-chart-swatch-pattern {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, currentColor 3px 4px);
+}
+
+.mj-chart-pattern-1 {
+  background-image: radial-gradient(currentColor 1px, transparent 1px);
+  background-size: 5px 5px;
+}
+
+.mj-chart-pattern-2 {
+  background-image: linear-gradient(currentColor 1px, transparent 1px), linear-gradient(90deg, currentColor 1px, transparent 1px);
+  background-size: 5px 5px;
+}
+
+.mj-chart-pattern-3 {
+  transform: scaleX(-1);
+}
+
+/* Floating Tooltip */
+.mj-chart-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  min-width: 136px;
+  max-width: min(260px, 100%);
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  font-size: var(--mj-chart-font-size, var(--mj-text-xs, 0.75rem));
+  color: var(--mj-chart-tooltip-color, var(--mj-text-primary));
+  background: var(--mj-chart-tooltip-bg, var(--mj-bg-surface-elevated));
+  border: 1px solid var(--mj-chart-tooltip-border, var(--mj-border-default));
+  border-radius: var(--mj-radius-md, 8px);
+  box-shadow: var(--mj-shadow-md);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 100ms ease;
+}
+
+.mj-chart-tooltip.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mj-chart-tooltip-title {
+  margin-bottom: 4px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  word-break: break-word;
+}
+
+.mj-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: color-mix(in srgb, var(--mj-chart-tooltip-color, var(--mj-text-primary)) 78%, transparent);
+}
+
+.mj-chart-tooltip-row-active {
+  font-weight: 600;
+  color: var(--mj-chart-tooltip-color, var(--mj-text-primary));
+}
+
+.mj-chart-tooltip-value {
+  margin-left: auto;
+  padding-left: 10px;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-chart-legend-btn,
+  .mj-chart-mark,
+  .mj-chart-point,
+  .mj-chart-combo-dot,
+  .mj-chart-scatter-dot,
+  .mj-chart-slice,
+  .mj-chart-tooltip {
+    transition: none;
+  }
+}

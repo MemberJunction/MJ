@@ -29,6 +29,7 @@
 
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { FindMobileLibrary } from './library-registry';
+import { DetectPrimitiveOnlySpec, type CoreRnPrimitiveSlug } from './rn-primitives';
 
 /** Which renderer a spec should go to. */
 export type RenderMode =
@@ -49,6 +50,10 @@ export interface SpecAssessment {
     reason?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     /** The libraries that forced the DOM host, for diagnostics. */
     DomLibraries?: string[];
+    /** True when the spec was swapped into native RN MJ UI Primitives (G3). */
+    NativePrimitives?: boolean;
+    /** Canonical primitive slugs used when `NativePrimitives` is true. */
+    UsedPrimitives?: readonly CoreRnPrimitiveSlug[];
 }
 
 /** True when the spec has a non-empty name and a real code body. */
@@ -118,6 +123,16 @@ export function AssessSpec(spec: ComponentSpec | null | undefined): SpecAssessme
     if (domOnly.length > 0) {
         // Not a refusal any more. A library that needs a canvas gets one — see `dom-host/`.
         return { Renderable: true, Mode: 'dom', DomLibraries: domOnly };
+    }
+
+    const primitiveAnalysis = DetectPrimitiveOnlySpec(spec, (lib) => Boolean(FindMobileLibrary(lib)));
+    if (primitiveAnalysis.CanUseNativePrimitives) {
+        return {
+            Renderable: true,
+            Mode: 'native',
+            NativePrimitives: true,
+            UsedPrimitives: primitiveAnalysis.UsedPrimitives,
+        };
     }
 
     return { Renderable: true, Mode: 'native' };

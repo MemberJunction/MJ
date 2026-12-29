@@ -2,7 +2,7 @@ import { Args, Command } from '@oclif/core';
 import { DisableApp } from '@memberjunction/open-app-engine';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext, CloseConnectionPool } from '../../utils/open-app-context.js';
 
 /**
  * CLI command: `mj app disable <name>`.
@@ -27,6 +27,7 @@ export default class AppDisable extends Command {
   async run(): Promise<void> {
     const { args } = await this.parse(AppDisable);
     const spinner = ora(`Disabling ${args.name}...`).start();
+    let failed = false;
 
     try {
       const context = await BuildOrchestratorContext(this);
@@ -40,12 +41,20 @@ export default class AppDisable extends Command {
         }
       } else {
         spinner.fail(chalk.red(`Failed to disable: ${result.ErrorMessage}`));
-        this.exit(1);
+        failed = true;
       }
     } catch (error) {
       spinner.fail('Disable failed');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      spinner.stop();
+      await CloseConnectionPool?.().catch(() => undefined);
+    }
+    // Outside the try on purpose: oclif's exit() works by throwing, and the catch above would
+    // swallow it — printing a second failure line and exiting 2 with "EEXIT: 1".
+    if (failed) {
+      this.exit(1);
     }
   }
 }

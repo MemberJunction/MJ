@@ -1,6 +1,6 @@
 # @memberjunction/ng-ui-components
 
-Reusable, **standalone** Angular UI components for MemberJunction applications — the house replacement for Kendo UI. Every component is token-driven (`--mj-*` design tokens from `_tokens.scss`), dark-mode safe by construction, and keyboard/ARIA accessible.
+Reusable, **standalone** Angular UI components for MemberJunction applications — the house UI kit. Every component is token-driven (`--mj-*` design tokens from `_tokens.scss`), dark-mode safe by construction, and keyboard/ARIA accessible.
 
 **The rule for consuming apps: check here before building.** If a control, layout region, overlay, or pattern exists in this package, use it. Hand-rolling an app-prefixed equivalent (a bespoke button, chip, empty state, dialog…) creates divergence this package exists to eliminate. If what you need doesn't exist, propose it — generic components belong here; app-domain components belong in the app's shared package.
 
@@ -26,7 +26,7 @@ Components attach styles one of three ways, and one of them needs host cooperati
 
 1. **Inline `styles` in the component** (most components) — nothing to do.
 2. **`styleUrls` compiled into the component** (`page-header`, `slide-panel`) — nothing to do.
-3. **Global stylesheets shipped as assets** — the form controls and overlay chrome (`button`, `dialog`, `dropdown`, `combobox`, `input`, `datepicker`, `splitter`, `accordion`, `window`, `chip`, `switch`/`progress`, `tabs`) ship their `.scss` to `dist` and expect the **host application** to import them globally.
+3. **Global stylesheets shipped as assets** — the form controls, card-grid, and overlay chrome (`button`, `dialog`, `dropdown`, `combobox`, `input`, `datepicker`, `splitter`, `accordion`, `window`, `chip`, `switch`/`progress`, `tabs`, `card-grid`) ship their `.scss` to `dist` and expect the **host application** to import them globally.
 
 **If your app runs inside MJ Explorer (`explorer-app`), category 3 is already handled** — the shell imports all of them. A standalone host must add these to its global stylesheet:
 
@@ -43,6 +43,7 @@ Components attach styles one of three ways, and one of them needs host cooperati
 @import '@memberjunction/ng-ui-components/dist/lib/accordion/accordion';
 @import '@memberjunction/ng-ui-components/dist/lib/window/window';
 @import '@memberjunction/ng-ui-components/dist/lib/tabs/tabs';
+@import '@memberjunction/ng-ui-components/dist/lib/card-grid/card-grid';
 ```
 
 `tabs` is the shared `.mj-tabs*` chrome consumed by BOTH `mj-workspace-tab-strip` (this package) and `mj-tabstrip` (`@memberjunction/ng-tabstrip`) — without it either strip renders as unstyled divs, so a standalone host using tab strips must include it.
@@ -72,6 +73,25 @@ Three things hold across all six:
 
 **A control that renders with no accessible name warns in dev mode** (`WarnIfUnnamed`, alongside the existing `mjButton` and `mjClickable` guards) and is silent in production. It fires when the name would be genuinely empty — including an `aria-labelledby` whose ids resolve to nothing, which names the control no better than no attribute at all. A `placeholder` does **not** count as a name for a form control, since it disappears the moment the user types; `mj-page-search` is the one control that opts into counting it, because its placeholder is the caller's statement of what the box searches.
 
+## Screen reader announcements (`MJAnnouncerService`)
+
+`MJAnnouncerService` is one shared live region for the whole app, built on `@angular/cdk/a11y`'s `LiveAnnouncer`, so a component does not need its own live-region markup:
+
+```typescript
+private announcer = inject(MJAnnouncerService);
+void this.announcer.Announce('Moved card to position 2 of 4');
+```
+
+Announcements are `polite` unless you pass `'assertive'`. Messages sent close together are queued and each is announced in turn; an assertive one goes ahead of the polite ones waiting.
+
+For a value that changes quickly, such as a position while reordering or a result count while typing, use `AnnounceLatest(key, message)`. A newer message with the same key replaces one still waiting, so the user hears where things ended up and not every step on the way:
+
+```typescript
+void this.announcer.AnnounceLatest('card-grid-reorder', 'Moved card to position 4 of 4');
+```
+
+Two limits. Code that calls CDK's `LiveAnnouncer` directly shares the same region and can cut a message short, so send announcements through this service. And a message announced while an `mj-dialog` is open may not be read: the live region sits outside the dialog, and screen readers can ignore content outside an open modal. `mj-layer` does not have this limit.
+
 ---
 
 # Component catalog
@@ -79,12 +99,13 @@ Three things hold across all six:
 ## Controls
 
 ### `button[mjButton]` / `a[mjButton]` — MJButtonDirective
-Attribute directive that styles a **native** button or anchor. Variants: `primary | secondary (default) | outline | flat | danger | icon | success | warning`. Sizes: `sm | md (default) | lg`. Toggle mode via `[toggleable]` + `[(selected)]` (sets `aria-pressed`). Dev-mode warns when an `icon` button lacks an accessible name — pass `ariaLabel`.
+Attribute directive that styles a **native** button or anchor. Variants: `primary | secondary (default) | outline | flat | danger | icon | success | warning`. Sizes: `sm | md (default) | lg`. Shapes: `default | circle`. Layout & state: `[FullWidth]` (`width: 100%`), `[Disabled]` (sets `aria-disabled="true"`, `tabindex="-1"`, and blocks pointer/keyboard activation on `a[mjButton]`; forwards to `disabled` on `<button>` without clobbering native `[disabled]`), `[Toggleable]` + `[(Selected)]` (sets `aria-pressed`). Dev-mode warns when an `icon` or `circle` button lacks an accessible name; pass `AriaLabel`. Themeable via Tier 3 `--mj-button-*` CSS custom properties (`button.scss`, unset on `:root` per `plans/ui-foundation/NAMING.md`).
 
 ```html
-<button mjButton variant="primary" (click)="save()">Save</button>
-<button mjButton variant="icon" ariaLabel="Remove" (click)="remove()"><i class="fa-solid fa-xmark"></i></button>
-<button mjButton variant="flat" [toggleable]="true" [(selected)]="isActive">Toggle</button>
+<button mjButton Variant="primary" (click)="save()">Save</button>
+<button mjButton Variant="icon" AriaLabel="Remove" (click)="remove()"><i class="fa-solid fa-xmark"></i></button>
+<button mjButton Variant="flat" [Toggleable]="true" [(Selected)]="isActive">Toggle</button>
+<a mjButton Variant="outline" [href]="reportUrl" [Disabled]="!canExport" FullWidth>Export report</a>
 ```
 
 ### `mj-combobox` — MJComboboxComponent
@@ -244,8 +265,28 @@ Compact toolbar search input. `Placeholder`, `Value`, `Icon`, plus the four nami
 ### `mj-slide-panel` — MjSlidePanelComponent
 Chrome-only slide-in panel from the right (resizable) or centered dialog (`Mode: 'slide' | 'dialog'`). Inputs include `Title`, `Visible`, `Resizable`, `MinWidthPx`, `MaxWidthRatio`, `WidthPx`, and a `CanClose` guard callback. Outputs: `Closed`, `WidthChanged`. Dialog-mode body projects into `[dialog-content]`.
 
+### `mj-split-pane` — MJSplitPaneComponent
+Accessible two-pane resizable split container wrapping `angular-split`. Enforces WAI-ARIA `role="separator"` attributes (`aria-orientation`, `aria-valuenow`, `aria-valuemin`, `aria-valuemax`, `aria-label`), keyboard resizing (`Arrow` ±16, `Shift+Arrow` ±48, `Home`/`End`, `Enter`/`Space` collapse toggle), double-click reset to `DefaultSize`, and semantic `--mj-*` styling.
+
+```html
+<mj-split-pane
+  Direction="horizontal"
+  PrimaryPane="first"
+  [PrimarySize]="navWidth"
+  [DefaultSize]="280"
+  [MinSize]="180"
+  [MaxSize]="480"
+  [Collapsed]="navCollapsed"
+  AriaLabel="Resize navigation panel"
+  (ResizeEnd)="onNavWidthSaved($event)"
+  (CollapsedChange)="onNavCollapsedChange($event)">
+  <div paneFirst>Navigation</div>
+  <div paneSecond>Main Content</div>
+</mj-split-pane>
+```
+
 ### Splitter
-Re-export of `angular-split` — use `<as-split>` / `<as-split-area>` directly:
+Legacy wrapper around `angular-split` (`<as-split>` / `<as-split-area>`):
 
 ```html
 <as-split direction="horizontal">
@@ -255,7 +296,7 @@ Re-export of `angular-split` — use `<as-split>` / `<as-split-area>` directly:
 ```
 
 ### `mj-accordion-panel` — MJAccordionPanelComponent (+ directives)
-Collapsible panel replacing Kendo panelbar/expansion panel. Inputs: `Title`, `Expanded` (+`ExpandedChange`), `Disabled`, `Variant: 'default'|'primary'|'secondary'`, `Size: 'sm'|'md'`, `Bare` (no border, header background, body fill or row hover fill, for a panel inside a card or a section directly on a page; on a device that can hover, pointing at the title or chevron gives both the brand color), `HeadingLevel: 1–6 | null` (wraps the toggle in a `role="heading"` element with that `aria-level`; null, the default, adds no wrapper), `FlushBody`, `Fill` (consume leftover height). Rich content via structural directives — `*mjAccordionTitle`, `*mjAccordionActions` (rendered outside the toggle button), and `*mjAccordionBody` (**lazy — instantiated on first expand, then kept alive**). Import `MJAccordionModule` to get the panel plus all three directives in one symbol.
+Collapsible panel for grouped content. Inputs: `Title`, `Expanded` (+`ExpandedChange`), `Disabled`, `Variant: 'default'|'primary'|'secondary'`, `Size: 'sm'|'md'`, `Bare` (no border, header background, body fill or row hover fill, for a panel inside a card or a section directly on a page; on a device that can hover, pointing at the title or chevron gives both the brand color), `HeadingLevel: 1–6 | null` (wraps the toggle in a `role="heading"` element with that `aria-level`; null, the default, adds no wrapper), `FlushBody`, `Fill` (consume leftover height). Rich content via structural directives — `*mjAccordionTitle`, `*mjAccordionActions` (rendered outside the toggle button), and `*mjAccordionBody` (**lazy — instantiated on first expand, then kept alive**). Import `MJAccordionModule` to get the panel plus all three directives in one symbol.
 
 ```html
 <mj-accordion-panel [Expanded]="open" (ExpandedChange)="open = $event">
@@ -264,10 +305,22 @@ Collapsible panel replacing Kendo panelbar/expansion panel. Inputs: `Title`, `Ex
 </mj-accordion-panel>
 ```
 
+Flat mode: `Flat` renders the panel as a plain headed block, the title as a heading over a body that is always open, with no toggle, border or body padding. A panel nested inside a flat panel, or inside the active section of an `mj-accordion-sections`, renders flat automatically, so accordions within accordions become headed blocks. A flat body is instantiated (lazy `mjAccordionBody` included) and, the first time a panel opens this way, it emits `ExpandedChange(true)` the way a click would, so a body that loads its data on first expand still loads. `SectionKey`, `SectionTitle`, `SectionIcon` and `SectionCount` describe the panel to an `mj-accordion-sections` picker; set `SectionTitle` whenever the title template carries badges or extra text, because the fallback is `Title`, then the rendered title text.
+
+### `mj-accordion-sections` — MJAccordionSectionsComponent
+The phone presentation of a stack of `mj-accordion-panel`s. Disabled, it renders nothing of its own and the panels behave as accordions. Enabled, it puts an `mj-section-picker` above them (sticky), shows one top-level panel at a time with its accordion chrome gone, and renders panels nested inside that section as flat headed blocks. Top-level means a direct child; a panel inside an `@if` counts and joins or leaves the picker as the condition changes. No breakpoint logic, the caller decides. Inputs: `Enabled`, `ActiveKey` (falls back to the first panel). Output: `ActiveKeyChange`. Give every panel a `SectionKey` so the active section survives panels appearing or disappearing (an unkeyed panel is keyed by position). Not exported from `MJAccordionModule` (it depends on the section picker); import `MJAccordionSectionsComponent` alongside it.
+
+```html
+<mj-accordion-sections [Enabled]="IsPhone" [ActiveKey]="phoneSection" (ActiveKeyChange)="phoneSection = $event">
+  <mj-accordion-panel SectionKey="input" SectionTitle="Input" SectionIcon="fa-solid fa-comment-dots" [Expanded]="true">…</mj-accordion-panel>
+  <mj-accordion-panel SectionKey="history" SectionTitle="Execution History" [SectionCount]="runs.length">…</mj-accordion-panel>
+</mj-accordion-sections>
+```
+
 ## Overlays
 
 ### `mj-dialog` — MJDialogComponent
-Modal with backdrop, Esc/backdrop close (`Closeable`), body scroll lock. Inputs: `Visible`, `Title`, `Size: 'sm'|'md'|'lg'|'xl'|'auto'` (400/600/800/1000px), `Width`/`Height`/`MinWidth`, `Role: 'dialog'|'alertdialog'`. Output: `Close`. **`Visible` is not two-way** — set it false in your `(Close)` handler. Slots: default body, `mj-dialog-titlebar`, `mj-dialog-actions`.
+Modal with backdrop, Esc/backdrop close (`Closeable`), body scroll lock. Inputs: `Visible`, `Title`, `Size: 'sm'|'md'|'lg'|'xl'|'auto'` (400/600/800/1000px), `Width`/`Height`/`MinWidth`, `Role: 'dialog'|'alertdialog'`. Output: `Close`. **`Visible` is not two-way** — set it false in your `(Close)` handler. Slots: default body, `mj-dialog-titlebar`, `mj-dialog-actions`. On phones (768px and below) the dialog picks its own presentation from `Size` and `Role` (`PhoneMode`): every `alertdialog`, and `sm` / `auto` dialogs without a `Width`, open as a bottom sheet sized to their content with full-width 44px actions; `md` / `lg` / `xl` and `Width`-set dialogs go full-screen on `100dvh` with the title and actions pinned and safe-area padding. No input changes are needed.
 
 Focus inputs, each on by default:
 
@@ -286,11 +339,42 @@ Focus inputs, each on by default:
 </mj-dialog>
 ```
 
+### `mj-layer` — MJLayerComponent
+Overlay primitive for sheets, popovers and menus, and for overlays that open over one another. **`mj-dialog` stays the standard modal dialog**; existing dialogs do not move to `mj-layer`. Inputs: `Open`, `Kind: 'dialog'|'sheet'|'popover'|'menu'`, `Placement` (sheets: `start`, `end`, `bottom`), `Anchor` (element or selector), `Label`, `Modal` (defaults by `Kind`), `Closeable` (can change while open, so `[Closeable]="!saving"` works), `Size: 'sm'|'md'|'lg'|'full'`, `PhonePresentation: 'sheet'|'full-screen'|'anchored'`, `CloseLabel`. Outputs: `BeforeOpen` / `BeforeClose` (set `Cancel = true` to veto), `AfterOpen`, `AfterClose`. **`Open` is not two-way**: set it false in your `(AfterClose)` handler. Slots: `mjLayerHeader`, `mjLayerTitle` (names the layer), `mjLayerBody`, `mjLayerFooter`, `mjLayerClose` (your own close control).
+
+```html
+<button mjButton id="filters-btn" (click)="open = true">Filters</button>
+<mj-layer [Open]="open" Kind="sheet" Placement="end" Anchor="#filters-btn" (AfterClose)="open = false">
+  <div mjLayerHeader><h2 mjLayerTitle>Filters</h2></div>
+  <div mjLayerBody>…</div>
+</mj-layer>
+```
+
+Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab out of an anchored popover or menu closes it and carries on from its anchor; in a menu, Tab leaves from any item, since arrow keys move between items. Tab stays inside a modal layer, and a popover or menu opened from inside an `mj-dialog` hands Tab back to that dialog. On close, focus returns to whatever had it at open, or to `Anchor` when nothing did or when that element has since been removed, disabled or hidden, unless the user has already moved it elsewhere.
+
+While a modal layer, popover or menu is open, its `Anchor` gets `aria-expanded="true"` and `aria-controls`; both are put back as they were on close. A menu's trigger still needs `aria-haspopup="menu"` from you. A popover or menu anchored to a control inside another layer closes when that layer does.
+
+Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself on browser back and forward, and emits `AfterClose`. It does not see a router link or a tab switch: set `Open` to false yourself when your view changes.
+
+If you cancel `(BeforeOpen)`, set your own `Open` back to false in that handler. The layer stays closed but your binding still says true, so setting it to true again changes nothing and the layer will not open on the next click.
+
+**Menus.** For an action menu, use [`mj-menu`](#mj-menu): it has `mj-menu-item`, submenus and the `--mj-menu-*` tokens. `Kind="menu"` gives you a `role="menu"` panel that you fill with your own `role="menuitem"` elements; it joins the layer stack and opens as a bottom sheet on a phone. The two do not share tokens or a phone presentation yet.
+
+**Component tokens** ([naming guide](../../../../plans/ui-foundation/NAMING.md)). All are unset by default and fall back to the overlay surface tier:
+- **Panel (`layer`)**: `--mj-layer-bg`, `--mj-layer-border` (color only), `--mj-layer-radius`, `--mj-layer-shadow`, `--mj-layer-padding`, `--mj-layer-max-width`
+- **Backdrop**: `--mj-layer-backdrop-bg`
+- **Phone bottom sheet**: `--mj-layer-sheet-max-width` (the width cap when a layer opens as a bottom sheet on a phone; a desktop `Kind="sheet"` reads `--mj-layer-max-width`)
+
+> A layer renders in an overlay outside your component's DOM, so a token set on an ancestor of `<mj-layer>` (below `body`) does not reach it. Set layer tokens on `:root` or `body`. `--mj-layer-padding` and `--mj-layer-max-width` are not sized yet: a value you set applies to every `Kind` and `Size`.
+
+### `MJLayerService` — the shared overlay stack
+Orders open layers, sends Escape to the top one only, and holds the page scroll lock until the last modal closes. `mj-layer` uses it for you. An overlay that renders itself can join with `Register()` / `Unregister()` and keeps managing its own focus. `mj-dialog`, `mj-slide-panel` and `mj-bottom-sheet` do not join yet, so **do not open an `mj-dialog` (or `MJConfirmService`) over an `mj-layer`**: layers render in the browser's top layer, so the dialog draws underneath and Escape closes the layer first. The reverse, an `mj-layer` popover or menu inside an `mj-dialog`, works.
+
 ### `MJDialogService` — programmatic dialogs
 `Open(settings): MJDialogRef` with `{ title, content: string | Type, actions: [{ text, primary?, themeColor? }], width, … }`. `ref.Result` (Observable) emits the clicked action or `undefined` on dismiss; `ref.Content.instance` exposes a mounted content component; `ref.Close(result?)`.
 
 ### `mj-confirm-dialog` — MJConfirmDialogComponent
-Purpose-built confirmation on top of `mj-dialog`. Inputs: `[(Visible)]` (two-way), `Type: 'default'|'danger'|'warning'|'info'`, `Title`, `Message`, `DetailMessage`, `ConfirmText`, `CancelText`, `Icon`, `Processing` (spinner + blocks dismissal for async work). Outputs: `Confirmed` (**stays open — you close it when the work finishes**), `Cancelled` (auto-closes). Confirm button is leftmost, per MJ dialog convention.
+Purpose-built confirmation on top of `mj-dialog`. Inputs: `[(Visible)]` (two-way), `Type: 'default'|'danger'|'warning'|'info'`, `Title`, `Message`, `DetailMessage`, `ConfirmText`, `CancelText`, `Icon`, `Processing` (spinner + blocks dismissal for async work). Outputs: `Confirmed` (**stays open — you close it when the work finishes**), `Cancelled` (auto-closes). Confirm button is leftmost, per MJ dialog convention. Initial focus goes to the confirm button, except for `Type="danger"`, which opens on Cancel (the least destructive action, per the WAI-ARIA alert dialog pattern), so an Enter pressed as it opens does not delete or discard. `MJConfirmService.ConfirmDelete` gets this too.
 
 ### `MJConfirmService` — promise-based confirms
 `await Confirm({ message, title?, detail?, type?, … })` → `boolean`, and `ConfirmDelete(...)` which forces danger styling and "Delete". Mounts above `mj-window` (z-index 20000).
@@ -306,6 +390,34 @@ Floating, **non-modal** panel (no backdrop): `Draggable`, `Resizable` (8 handles
 ### `mj-filter-popover` — MJFilterPopoverComponent
 Filter trigger button + CDK popover on desktop, docked bottom-sheet on mobile. Inputs: `Label`, `Icon`, `ActiveCount` (badge), `ShowClearAll`. Output: `ClearAllRequested`. Project your filter UI (dropdowns, chips) as content.
 
+### `mj-menu`
+Accessible popup menu built on `@angular/cdk/menu`: `[mjMenuTriggerFor]` (outputs `MenuOpened`, `MenuClosed`), `mj-menu` (inputs `AriaLabel`, `AriaLabelledBy`; warns in dev mode if unnamed), `mj-menu-item` (inputs `Icon`, `Disabled`; output `Triggered`; supports nested submenus via `[mjMenuTriggerFor]`), and `mj-menu-divider` (`role="separator"`). Menu items enforce a 44px minimum height under `@media (pointer: coarse)`.
+
+```html
+<button mjButton Variant="icon" AriaLabel="Actions" [mjMenuTriggerFor]="actionsMenu">
+  <i class="fa-solid fa-ellipsis-vertical"></i>
+</button>
+<ng-template #actionsMenu>
+  <mj-menu AriaLabel="Actions">
+    <mj-menu-item Icon="fa-solid fa-pen" (Triggered)="edit()">Edit</mj-menu-item>
+    <mj-menu-divider></mj-menu-divider>
+    <mj-menu-item Icon="fa-solid fa-trash" (Triggered)="remove()">Delete</mj-menu-item>
+  </mj-menu>
+</ng-template>
+```
+
+Themeable via unset Tier 3 CSS custom properties:
+
+- **Panel (`menu`)**: `--mj-menu-bg`, `--mj-menu-border`, `--mj-menu-border-width`, `--mj-menu-radius`, `--mj-menu-shadow`, `--mj-menu-padding`, `--mj-menu-min-width`, `--mj-menu-max-width`, `--mj-menu-font-family`
+- **Item (`menu-item`)**: `--mj-menu-item-min-height`, `--mj-menu-item-padding`, `--mj-menu-item-radius`, `--mj-menu-item-gap`, `--mj-menu-item-font-size`, `--mj-menu-item-line-height`, `--mj-menu-item-text`, `--mj-menu-item-text-disabled`, `--mj-menu-item-bg-hover`, `--mj-menu-item-bg-focus`, `--mj-menu-item-shadow-focus`, `--mj-menu-item-icon-text`, `--mj-menu-item-icon-size`
+- **Divider (`menu-divider`)**: `--mj-menu-divider-border`
+
+> The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger (below `body`) do not reach it yet; tokens set on `:root` or `body` still do. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
+>
+> A submenu is its own `mj-menu` in its own overlay, so it does not inherit tokens from the menu that opened it. Put the same class on each submenu's `mj-menu`.
+>
+> Give `--mj-menu-item-min-height` a length with a unit (`36px`, `2.5rem`). On touch devices it goes into `max(44px, …)`, and `0`, `auto` or `fit-content` make that whole declaration invalid, which drops the 44px floor.
+
 ### `mj-bottom-sheet` — MJBottomSheetComponent
 Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with a grab handle. Pure chrome, no breakpoint logic — the caller decides when a sheet is the right presentation. Fully modal: `role="dialog"` + `aria-modal`, focus moves in on open and is **trapped** (Tab/Shift+Tab cycle within), body scroll locks while open, focus returns to the opener on close. Owns enter/exit transitions (class-driven, dismissal animates), Escape, scrim-click close, `prefers-reduced-motion`. Inputs: `[(Visible)]` (two-way), `Title` (optional header), `AriaLabel`. Output: `Closed` (after the exit transition). Sits in the mobile-chrome z band (9998/9999, below `mj-window`); settled open state is `transform: none` so `position: fixed` descendants (dropdowns) aren't displaced.
 
@@ -315,15 +427,35 @@ Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with 
 </mj-bottom-sheet>
 ```
 
+### `mj-section-picker` — MJSectionPickerComponent
+The phone replacement for a section rail, tab strip or icon rail: one full-width 44px button naming the current section (icon, title, error/warning/dirty indicators, row count, chevron) that opens a searchable "Sections" `mj-bottom-sheet` listing every section, first-class `Items` first and then each `Groups` entry under its heading (a form's More folder, say). Pure chrome, no breakpoint logic: the caller decides when a picker is the right presentation and applies the selection itself. Inputs: `Items: SectionPickerItem[]` (`Key`, `Title`, `Icon?`, `Count?`, `ErrorCount?`, `WarningCount?`, `DirtyCount?`), `Groups: SectionPickerGroup[]` (`Title`, `Items`), `ActiveKey` (falls back to the first item), `SheetTitle`, `Searchable`, `SearchPlaceholder`. Output: `ActiveKeyChange` (the sheet closes and the search clears on every pick). Every tap target is 44px. Enter in the search box opens the first match, which is outlined while a search is typed; with no search or no match it does nothing. Enter never reaches a surrounding `<form>`, so a picker inside a form cannot click the form's first button.
+
+```html
+@if (IsPhone) {
+  <mj-section-picker [Items]="sections" [Groups]="[{ Title: 'More', Items: moreSections }]"
+                     [ActiveKey]="activeKey" (ActiveKeyChange)="Activate($event)"></mj-section-picker>
+} @else {
+  <mj-left-nav …></mj-left-nav>
+}
+```
+
 ## Patterns
 
 ### `mj-empty-state` — MJEmptyStateComponent
-Centered placeholder for empty/error/no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon + live-region role), `Size: 'compact'|'default'|'large'`, `Icon`, `Title`, `Message`, built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
+Placeholder for empty, error, and no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon and live-region role), `Size: 'inline'|'compact'|'default'|'large'`, `Align: 'center'|'start'` (default `'center'`), `Icon` (pass `Icon=""` to render no icon), `Title`, `Message`, `Role`, and built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
 
 ```html
 <mj-empty-state Variant="error" Title="Couldn't load permissions" [Message]="error"
                 ActionText="Try Again" ActionIcon="fa-solid fa-rotate-right" (Action)="loadData()" />
 ```
+
+Themeable via unset Tier 3 CSS custom properties (for now a set token applies at every `Size`, so set padding, icon size and title size on the instance, not on a page or `:root`; per-size tokens are a follow-up):
+
+- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`. `-border-width` defaults to `0`, so set both `-border-width` and `-border` to draw a frame.
+- **Icon**: `--mj-empty-state-icon-size`, `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
+- **Title**: `--mj-empty-state-title-font-family`, `--mj-empty-state-title-font-size`, `--mj-empty-state-title-font-weight`, `--mj-empty-state-title-text`
+- **Message**: `--mj-empty-state-message-font-size`, `--mj-empty-state-message-text`, `--mj-empty-state-message-max-width`
+- **Actions**: `--mj-empty-state-actions-gap`
 
 ### `mj-stat-badge` — MJStatBadgeComponent
 Read-only stat pill, designed for the page-header `[meta]` slot. `Count`, `Total` (renders "X of Y label"), `Label`, `Icon`, `Variant: 'default'|'success'|'error'|'warning'|'running'|'info'`.
@@ -368,6 +500,31 @@ Disclosure primitives for AI confidence and rationale. Both take a `Signal: MJAI
   [Signal]="confidenceSignal"
   [(Expanded)]="showExplanation"
   (OpenSourceRun)="openRun($event)" />
+```
+
+### `mj-burst-cluster-strip` — MJBurstClusterStripComponent
+General-purpose, domain-agnostic **Burst-Aware Cluster Strip** for irregular and multi-year time-series data. Groups chronologically adjacent events into active session bursts separated by non-linear quiet-time gap connectors (`⋯ 11 mos quiet ⋯`), and automatically scales to multi-year histories via adaptive era coalescing (`Year` → `Quarter/Month` → `Session Burst`) with semantic **Click-to-Zoom** drill-down and a breadcrumb back pill.
+
+- **Two generic data-binding modes** (zero domain coupling):
+  1. Pre-normalized `[Items]="items"` (`MJBurstClusterItem<T>[]` with `{ ID, Timestamp, Category?, Tooltip?, Weight?, Data? }`).
+  2. Arbitrary raw objects via `[Data]="rows"` + `[FieldMap]="{ ID: '...', Timestamp: '...', Category: r => r.Type, Tooltip: r => r.Summary }"` (or individual `[IdField]`, `[TimestampField]`, `[CategoryField]`, `[TooltipField]`, `[WeightField]` inputs).
+- **Grouping & resolution inputs**: `Resolution` (`'auto' | 'session' | 'day' | 'week' | 'month' | 'quarter' | 'year'`), `CoalesceStrategy` (`'adaptive-era' | 'merge-closest'`), `SessionGapHours` (default `6`), `GroupSameCalendarDay` (default `true`), `MaxClusters` (default `5`), `EraZoomThreshold` (default `10`), `AllowZoom` (default `true`), `MaxPipsPerCluster` (default `12`), `MinGapQuietHours` (default `48`).
+- **Display inputs**: `Categories` (`MJBurstClusterCategory[]`), `Title`, `TitleIcon`, `ItemSingularNoun`, `ItemPluralNoun`, `ShowHeader`, `ShowLegend`, `ShowGapConnectors`, `ShowPips`, `ShowProportionalBar`, `SubtitleFormatter`, `[(SelectedClusterKey)]`.
+- **Imperative methods**: `SelectCluster(key)`, `ToggleCluster(key)`, `ClearSelection()`, `ZoomIntoCluster(key)`, `ZoomOut(depth?)`, `ResetZoom()`, `Rebuild()`, `GetSelectedItems()`, `GetSelectedData()`, `GetSelectedIDs()`, `GetClusterByKey(key)`.
+- **Cancellable `Before*` / `After*` lifecycle events**: `BeforeClusterSelect` / `AfterClusterSelect`, `BeforeSelectionClear` / `AfterSelectionClear`, `BeforeZoomChange` / `AfterZoomChange`, `BeforeClustersRebuild` / `AfterClustersRebuild`, `PipClicked`, and `FilterChanged`.
+
+```html
+<mj-burst-cluster-strip
+  Title="Person Activity"
+  ItemSingularNoun="activity"
+  ItemPluralNoun="activities"
+  [Data]="activities"
+  [FieldMap]="{ ID: 'ID', Timestamp: 'OccurredAt', Category: 'ActivityType' }"
+  [Categories]="activityCategories"
+  Resolution="auto"
+  CoalesceStrategy="adaptive-era"
+  (BeforeClusterSelect)="onBeforeSelect($event)"
+  (FilterChanged)="onTimelineFilterChanged($event)" />
 ```
 
 ---

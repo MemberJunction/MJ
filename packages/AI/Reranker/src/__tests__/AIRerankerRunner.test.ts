@@ -47,6 +47,15 @@ const h = vi.hoisted(() => {
         keyedDrivers: new Set<string>(),
     };
 
+    const byPromptID = <T extends { PromptID?: unknown }>(rows: T[]): Map<string, T[]> => {
+        const map = new Map<string, T[]>();
+        for (const row of rows) {
+            const key = norm(row.PromptID);
+            map.set(key, [...(map.get(key) ?? []), row]);
+        }
+        return map;
+    };
+
     const engine = {
         get VendorTypeDefinitions() { return [{ ID: inferenceTypeId, Name: 'Inference Provider' }]; },
         get Vendors() { return state.vendors; },
@@ -63,6 +72,7 @@ const h = vi.hoisted(() => {
         get ModelVendorsByModelID() {
             return new Map(state.models.map(m => [norm(m.ID), m.ModelVendors as Array<Record<string, unknown>>]));
         },
+        get PromptModelsByPromptID() { return byPromptID(state.promptModels); },
         GetConfigurationChain() { return []; },
         GetEffectiveModelConfiguration() { return undefined; },
         HasCredentialBindings() { return false; },
@@ -107,6 +117,8 @@ class MockReranker extends BaseReranker {
     public static HangingModels = new Set<string>();
     /** The cancellation signal each call was handed, in call order. */
     public static Signals: Array<AbortSignal | undefined> = [];
+    /** The per-document token limit each call was handed, in call order. */
+    public static MaxTokens: Array<number | undefined> = [];
 
     public override async Rerank(params: RerankParams): Promise<RerankResponse> {
         const response = await super.Rerank(params);
@@ -119,6 +131,7 @@ class MockReranker extends BaseReranker {
     protected async doRerank(params: RerankParams): Promise<RerankResult[]> {
         MockReranker.Calls.push(this.ModelName);
         MockReranker.Signals.push(params.CancellationToken);
+        MockReranker.MaxTokens.push(params.MaxTokensPerDocument);
         if (MockReranker.HangingModels.has(this.ModelName)) {
             return this.waitForAbort(params.CancellationToken);
         }
@@ -313,6 +326,7 @@ beforeEach(() => {
     MockReranker.Usage = undefined;
     MockReranker.HangingModels = new Set();
     MockReranker.Signals = [];
+    MockReranker.MaxTokens = [];
     FakePromptRun.FailSaves = false;
     stubDriverFactory();
     // BaseReranker logs a driver's exception to console.error; keep the test output clean.
@@ -350,6 +364,17 @@ describe('AIRerankerRunner', () => {
         // No driver reports usage, so no cost or tokens are invented.
         expect(row.Cost ?? null).toBeNull();
         expect(row.TokensPrompt ?? null).toBeNull();
+    });
+
+    it("hands the driver its model-vendor row's MaxInputTokens as the per-document token limit", async () => {
+        const primaryVendor = (h.state.models[0].ModelVendors as Array<Record<string, unknown>>)[0];
+        primaryVendor.MaxInputTokens = 32768;
+
+        await newRunner().RunRerank(rerankParams());
+        await newRunner().RunRerank(rerankParams({ ModelID: SECONDARY_MODEL_ID }));
+
+        // The secondary row sets none, so the driver is left to its API's default.
+        expect(MockReranker.MaxTokens).toEqual([32768, undefined]);
     });
 
     it('builds LLMReranker with the ID of the chat prompt its model-vendor APIName names, and no key', async () => {
@@ -643,7 +668,22 @@ describe('AIRerankerRunner', () => {
             expect(promptRuns[0].TokensPromptRollup).toBe(120);
             expect(promptRuns[0].TokensCompletionRollup).toBe(45);
             expect(promptRuns[0].TokensUsedRollup).toBe(165);
+            expect(promptRuns[0].TokensThinkingRollup).toBeUndefined();
             expect(promptRuns[0].TokensPrompt).toBeUndefined();
+        });
+
+        it('for LLMReranker rolls up thinkingTokens into TokensThinkingRollup without altering TokensCompletionRollup or TokensUsedRollup', async () => {
+            const usage = new ModelUsage(120, 45, 0.002, 'USD');
+            usage.thinkingTokens = 30;
+            MockReranker.Usage = usage;
+            const runner = newRunner();
+
+            await runner.RunRerank(rerankParams({ ModelID: LLM_MODEL_ID }));
+            await runner.WaitForPendingPromptRunSaves();
+
+            expect(promptRuns[0].TokensCompletionRollup).toBe(45);
+            expect(promptRuns[0].TokensUsedRollup).toBe(165);
+            expect(promptRuns[0].TokensThinkingRollup).toBe(30);
         });
 
         it("for a driver that calls its model directly the token rollups stay the run's own", async () => {

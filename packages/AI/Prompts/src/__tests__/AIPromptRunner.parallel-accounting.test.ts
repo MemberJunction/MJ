@@ -74,7 +74,7 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
 import { AIPromptRunner } from '../AIPromptRunner';
 import { ParallelExecutionCoordinator } from '../ParallelExecutionCoordinator';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { TestLLM, makeModelUsage, makeSuccessChatResult } from '@memberjunction/unit-testing';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE, type AICatalog } from './__fixtures__/ai-metadata.fixtures';
 import type { ExecutionTaskResult, ResultSelectionConfig } from '../ParallelExecution';
@@ -99,14 +99,20 @@ class FakePromptRun {
   public JudgeID?: string;
   public JudgeScore?: number;
   public contextUser?: UserInfo;
+  public saveOptions: Array<{ IgnoreDirtyState?: boolean } | undefined> = [];
+  public onFirstSave?: (self: FakePromptRun) => Promise<void> | void;
   [k: string]: unknown;
 
   NewRecord(): boolean {
     this.ID = `pr-${++prSeq}`;
     return true;
   }
-  async Save(): Promise<boolean> {
+  async Save(options?: { IgnoreDirtyState?: boolean }): Promise<boolean> {
     this.saveCount++;
+    this.saveOptions.push(options);
+    if (this.saveCount === 1 && this.onFirstSave) {
+      await this.onFirstSave(this);
+    }
     return true;
   }
 }
@@ -163,7 +169,7 @@ describe('Spec §5 — Parallel-execution accounting', () => {
     testLLM.SetDefaultOutcome({ kind: 'succeed', content: '{}' });
     loadCatalog(buildRealisticCatalog());
     vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+    StubLLMCreation(testLLM);
     runner = new AIPromptRunner();
   });
 
@@ -312,6 +318,102 @@ describe('Spec §5 — Parallel-execution accounting', () => {
     expect(arm2Run.WasSelectedResult).toBe(true);
     expect(arm1Run.WasSelectedResult).toBe(false);
     expect(arm3Run.WasSelectedResult).toBe(false);
+
+    // 7. When no arm reports thinkingTokens, consolidated parent records null (not 0)
+    expect(parentRun.TokensThinking).toBeNull();
+    expect(parentRun.TokensThinkingRollup).toBeNull();
+    expect(parentRun.TokensCompletionRollup).toBe(15);
+    expect(parentRun.TokensUsedRollup).toBe(45);
+  });
+
+  it('Parallel parent rolls up non-null thinkingTokens without changing TokensCompletion, TokensUsed, or Cost', async () => {
+    const prompt = makePrompt({
+      ID: 'prompt-parallel-think',
+      Name: 'Parallel Think Prompt',
+      ParallelizationMode: 'ModelSpecific',
+      ParallelCount: 3,
+      ResultSelectorMode: 'PromptSelector',
+      ResultSelectorPromptID: 'judge-think',
+    });
+    const model = h.state.models[0] as { ID: string; Name: string };
+    const runner = new AIPromptRunner();
+
+    const makeArm = (taskId: string, ranking: number, cost: number, thinkingTokens: number | undefined): ExecutionTaskResult => {
+      const pr = new FakePromptRun();
+      pr.NewRecord();
+      pr.RunType = 'ParallelChild';
+      pr.Cost = cost;
+      const usage = makeModelUsage({ promptTokens: 10, completionTokens: 25, cost, costCurrency: 'USD' });
+      if (thinkingTokens !== undefined) {
+        usage.thinkingTokens = thinkingTokens;
+      }
+      return {
+        task: {
+          taskId,
+          prompt: prompt as never,
+          model: { ID: model.ID, Name: model.Name } as never,
+          vendorId: 'vendor-1',
+          executionGroup: 0,
+          priority: 1,
+          renderedPrompt: 'test',
+          contextUser: testUser,
+        },
+        success: true,
+        rawResult: taskId,
+        executionTimeMS: 50,
+        tokensUsed: 35,
+        ranking,
+        modelResult: makeSuccessChatResult(taskId, { usage }),
+        startTime: new Date(),
+        endTime: new Date(),
+        promptRun: pr as never,
+      };
+    };
+
+    const armResults = [
+      makeArm('t1', 2, 0.005, undefined),
+      makeArm('t2', 1, 0.008, 18), // winner
+      makeArm('t3', 3, 0.003, 0),
+    ];
+
+    (runner as unknown as { _executionPlanner: { createExecutionPlan: () => unknown[] } })._executionPlanner = {
+      createExecutionPlan: () => armResults.map(r => r.task),
+    };
+    (runner as unknown as { _parallelCoordinator: { executeTasksInParallel: (...args: unknown[]) => Promise<unknown>; selectBestResult: (...args: unknown[]) => Promise<unknown> } })._parallelCoordinator = {
+      executeTasksInParallel: async () => ({
+        success: true,
+        taskResults: armResults,
+        errors: [],
+        successCount: 3,
+        failureCount: 0,
+        cancelledCount: 0,
+        totalExecutionTimeMS: 150,
+        totalTokensUsed: 105,
+        groupResults: new Map([[0, {}]]),
+        startTime: new Date(),
+        endTime: new Date(),
+      }),
+      selectBestResult: async () => armResults[1],
+    };
+
+    const result = await runner.ExecutePrompt({
+      prompt,
+      contextUser: testUser,
+      provider: fakeProvider,
+      conversationMessages: [{ role: 'user', content: 'think' }],
+      templateMessageRole: 'none',
+      verbose: false,
+    } as never);
+
+    expect(result.success).toBe(true);
+    const parentRun = result.promptRun as unknown as FakePromptRun;
+    expect(parentRun.TokensThinking).toBe(18);
+    expect(parentRun.TokensThinkingRollup).toBe(18);
+    // Subset invariant: completion, total tokens, and cost are NOT inflated by thinkingTokens
+    expect(parentRun.TokensCompletion).toBe(25);
+    expect(parentRun.TokensCompletionRollup).toBe(75);
+    expect(parentRun.TokensUsedRollup).toBe(105);
+    expect(parentRun.TotalCost).toBeCloseTo(0.016, 5);
   });
 
   it('ParallelExecutionCoordinator selectResultWithPrompt saves ResultSelector with contextUser, ModelID, and records JudgeID/JudgeScore', async () => {
@@ -411,6 +513,99 @@ describe('Spec §5 — Parallel-execution accounting', () => {
     expect(child1Run.JudgeID).toBe(judgePrompt.ID);
     expect(child1Run.JudgeScore).toBe(6.0);
   });
+
+  it('executePromptInParallel queues winner WasSelectedResult update via _promptRunQueue and preserves ModelID/VendorID across parent INSERT reload', async () => {
+    const prompt = makePrompt({
+      OutputType: 'string',
+      ParallelizationMode: 'ModelSpecific',
+    });
+    const model = h.state.models[0] as { ID: string; Name: string };
+
+    const winnerChildRun = new FakePromptRun();
+    winnerChildRun.NewRecord();
+    winnerChildRun.RunType = 'ParallelChild';
+
+    const winnerTaskResult: ExecutionTaskResult = {
+      task: {
+        taskId: 't-win',
+        prompt: prompt as never,
+        model: { ID: model.ID, Name: model.Name } as never,
+        vendorId: 'vendor-win-1',
+        executionGroup: 0,
+        priority: 1,
+        renderedPrompt: 'test',
+        contextUser: testUser,
+      },
+      success: true,
+      rawResult: 'winner',
+      executionTimeMS: 25,
+      tokensUsed: 12,
+      ranking: 1,
+      modelResult: makeSuccessChatResult('winner', {
+        usage: makeModelUsage({ promptTokens: 8, completionTokens: 4, cost: 0.002, costCurrency: 'USD' }),
+      }),
+      startTime: new Date(),
+      endTime: new Date(),
+      promptRun: winnerChildRun as never,
+    };
+
+    (runner as unknown as { _executionPlanner: { createExecutionPlan: () => unknown[] } })._executionPlanner = {
+      createExecutionPlan: () => [winnerTaskResult.task],
+    };
+
+    (runner as unknown as {
+      _parallelCoordinator: {
+        executeTasksInParallel: () => Promise<unknown>;
+        selectBestResult: () => Promise<unknown>;
+      };
+    })._parallelCoordinator = {
+      executeTasksInParallel: async () => ({
+        success: true,
+        taskResults: [winnerTaskResult],
+        errors: [],
+        successCount: 1,
+        failureCount: 0,
+        cancelledCount: 0,
+        totalExecutionTimeMS: 25,
+        totalTokensUsed: 12,
+        groupResults: new Map([[0, {}]]),
+        startTime: new Date(),
+        endTime: new Date(),
+      }),
+      selectBestResult: async () => winnerTaskResult,
+    };
+
+    // Simulate an in-flight parent INSERT that finishes after executePromptInParallel stamps fields
+    // and reloads pre-update fields (clearing ModelID / VendorID if they were not inside applyConsolidatedFields)
+    fakeProvider.GetEntityObject.mockImplementationOnce(async (_entityName: string, contextUser?: UserInfo) => {
+      const parentRun = new FakePromptRun();
+      parentRun.contextUser = contextUser;
+      parentRun.onFirstSave = async (self) => {
+        await new Promise((r) => setTimeout(r, 10));
+        self.ModelID = undefined;
+        self.VendorID = undefined;
+      };
+      createdPromptRuns.push(parentRun);
+      return parentRun;
+    });
+
+    const result = await runner.ExecutePrompt({
+      prompt,
+      contextUser: testUser,
+      provider: fakeProvider,
+      conversationMessages: [{ role: 'user', content: 'q' }],
+      templateMessageRole: 'none',
+      verbose: false,
+    } as never);
+    await runner.FlushPendingSaves();
+
+    const parentRun = result.promptRun as unknown as FakePromptRun;
+    expect(parentRun.ModelID).toBe(model.ID);
+    expect(parentRun.VendorID).toBe('vendor-win-1');
+    expect(winnerChildRun.WasSelectedResult).toBe(true);
+    // Queued UPDATE passes IgnoreDirtyState: true through EntitySaveSequenceQueue
+    expect(winnerChildRun.saveOptions.some((opt) => opt?.IgnoreDirtyState === true)).toBe(true);
+  });
 });
 
 /**
@@ -485,6 +680,7 @@ describe('Prompt-run nesting depth (vwAIUsageFacts resolves self, parent, grandp
   });
 
   it("runs a JSON repair under the repaired prompt's configuration and credentials", async () => {
+    h.state.configurations.push({ ID: 'config-1', Name: 'Repair scope', ParentID: null });
     // It forwarded contextUser alone, so inside a customer's run the repair spent the platform's keys.
     h.state.prompts = [{ ID: 'repair-json', Name: 'Repair JSON', Category: 'MJ: System', Status: 'Active', OutputType: 'object' }];
     const runner = new AIPromptRunner();

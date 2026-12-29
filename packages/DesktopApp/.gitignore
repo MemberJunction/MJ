@@ -1,0 +1,6 @@
+dist/
+release/
+out/
+.package-stage/
+.angular/
+*.tsbuildinfo

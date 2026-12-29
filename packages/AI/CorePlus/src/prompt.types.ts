@@ -9,13 +9,36 @@
  * @since 2.50.0
  */
 
-import { MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
+import type { PIIEntityType, PIIPolicyProfile, PIIStage2FailureMode, PIIStage2Mode, PIIVendorTrustTier } from '@memberjunction/pii-protection';
+import { type MJAIAgentEntity, MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
 import { ChatResult, ChatMessage, AIAPIKey, ChatTool, ChatToolChoice } from '@memberjunction/ai';
 import { UserInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
-import { MJAIModelEntityExtended } from './MJAIModelEntityExtended';
-import { AIModelRunParams, type AIModelRunResult } from './model-run.types';
-import type { TemplateDataCaptureMode } from './prompt-run-messages.types';
+import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended.js';
+import { MJAIModelEntityExtended } from './MJAIModelEntityExtended.js';
+import { AIModelRunParams, type AIModelRunResult } from './model-run.types.js';
+import type { TemplateDataCaptureMode } from './prompt-run-messages.types.js';
+
+/** Outbound protection for prompt messages. Omission inherits the configured redaction mode. */
+export type AIPromptPIIPolicyMode = 'Off' | 'Redact' | 'Pseudonymize' | 'BlockOnDetect';
+
+export interface AIPromptPIIPolicyConfig {
+  Mode?: AIPromptPIIPolicyMode;
+  RedactionModeID?: string | null;
+  Profile?: PIIPolicyProfile;
+  EntityTypes?: readonly PIIEntityType[];
+  ScoreThreshold?: number;
+  EnableStage2?: PIIStage2Mode;
+  Stage2FailureMode?: PIIStage2FailureMode;
+  AllowList?: readonly string[];
+  BypassForTrustTiers?: readonly PIIVendorTrustTier[];
+  /** Explicit deployment attestation. BAA coverage is never inferred from a model name. */
+  VendorTrustTier?: PIIVendorTrustTier;
+  ConversationID?: string;
+  VaultID?: string;
+  /** Opt the vault owner into restoring external Action arguments. Framework control tools already restore for the owner. */
+  RehydrateToolArguments?: boolean;
+  UnknownTokenBehavior?: 'KeepLiteral' | 'Redact';
+}
 
 /**
  * Modality types for multi-modal outputs
@@ -134,6 +157,19 @@ export interface ValidationAttempt {
 }
 
 /**
+ * Media attachment stripped by `AIPromptRunner` because the selected LLM driver
+ * did not declare support for its MIME type.
+ */
+export interface StrippedMediaAttachment {
+  /** Attachment file name (or `'(unnamed file)'` when unset). */
+  FileName: string;
+  /** MIME type of the stripped media block (e.g. `'image/png'`, `'video/mp4'`). */
+  MimeType: string;
+  /** Name of the active model whose driver rejected the media attachment. */
+  ModelName: string;
+}
+
+/**
  * Result of an AI prompt execution with generic type for the result
  */
 export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
@@ -233,6 +269,12 @@ export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
    * @since 3.1.0
    */
   media?: PromptRunMediaReference[];
+
+  /**
+   * Non-empty list of media attachments that `AIPromptRunner` stripped into text placeholders
+   * because the selected LLM driver did not support their MIME type (omitted when none were stripped).
+   */
+  StrippedMediaAttachments?: ReadonlyArray<StrippedMediaAttachment>;
 }
 
 /**
@@ -259,6 +301,13 @@ export class AIModelSelectionInfo {
     model: MJAIModelEntityExtended;
     /** The vendor entity, if a specific vendor was considered */
     vendor?: MJAIVendorEntity;
+    /**
+     * The provider implementation this combination would run through (e.g. `OpenRouterLLM`).
+     * Optional because it is telemetry, not identity — a long candidate list is often a single
+     * driver class repeated, which is the difference between "the chain is misconfigured" and
+     * "one provider has no key".
+     */
+    driverClass?: string;
     /** Priority of this model/vendor combination */
     priority: number;
     /** Whether this model/vendor had an available API key */
@@ -273,6 +322,8 @@ export class AIModelSelectionInfo {
     model: MJAIModelEntityExtended;
     /** The vendor entity, if a specific vendor was considered */
     vendor?: MJAIVendorEntity;
+    /** See {@link ModelsConsidered}. */
+    driverClass?: string;
     /** Priority of this model/vendor combination */
     priority: number;
     /** Whether this model/vendor had an available API key */
@@ -288,6 +339,8 @@ export class AIModelSelectionInfo {
     model: MJAIModelEntityExtended;
     /** The vendor entity, if a specific vendor was considered */
     vendor?: MJAIVendorEntity;
+    /** See {@link ModelsConsidered}. */
+    driverClass?: string;
     /** Priority of this model/vendor combination */
     priority: number;
     /** Whether this model/vendor had an available API key */
@@ -354,6 +407,12 @@ export class AIModelSelectionInfo {
  * Parameters for executing an AI prompt
  */
 export class AIPromptParams extends AIModelRunParams {
+  /** Overrides the prompt, agent and configuration policy, in that order. */
+  piiPolicy?: AIPromptPIIPolicyMode | AIPromptPIIPolicyConfig;  // case-violation-ok-legacy-back-compat: existing AIPromptParams call sites use camelCase
+  /** Carry the invoking agent's effective policy even for non-catalog agents. */
+  agent?: Pick<MJAIAgentEntity, 'RedactionModeID'>;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.agent
+  conversationId?: string;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.conversationId
+
   /**
    * The AI prompt to execute.
    * Note: Get prompts from AIEngine.Instance.Prompts after calling AIEngine.Config()
@@ -418,6 +477,26 @@ export class AIPromptParams extends AIModelRunParams {
    * parent render. Absent (the normal case), the runner renders `childPrompts` itself.
    */
   PreRenderedChildTemplates?: Record<string, string>;
+
+  /**
+   * Called by the prompt runner once this attempt's template data is final — the native tool-calling
+   * flags (`_NATIVE_TOOL_CALLING`, `_NATIVE_CONTROL_FLOW`) set from the gate's decision — and before
+   * the prompt renders. A caller that rendered something from `data` ahead of the runner renders it
+   * again here, so it reads the same flags as the system prompt: the loop agent's relocated
+   * specialization, which it pre-rendered into `PreRenderedChildTemplates` and the trailing message
+   * before a model was selected. The runner awaits it and reads `PreRenderedChildTemplates` after.
+   * A failover attempt whose decision differs re-renders only the system prompt (see the runner's
+   * `rerenderForNativeDecision`), not what this callback rendered.
+   */
+  OnTemplateDataFinalized?: (params: AIPromptParams) => Promise<void>;
+
+  /**
+   * The system-prompt-and-tools fingerprint of the previous request in this conversation, from
+   * `GetSentPrefixFingerprint`. Set by a caller that replays reasoning to a provider which binds it
+   * to an unchanged prefix. When this request's system prompt or tools differ, the runner sends
+   * it without any replayed reasoning, which that provider would otherwise reject.
+   */
+  ReplayedReasoningPrefix?: string;
 
   /**
    * Optional callback for receiving execution progress updates
@@ -501,6 +580,13 @@ export class AIPromptParams extends AIModelRunParams {
    * The AIPromptRunner will pass these through when building model-specific parameters.
    */
   additionalParameters?: Record<string, any>;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When false, the prompt's template renders without HTML escaping: its output is plain text for a model, not HTML.
+   * Unset keeps the template engine's default (escaped), as every caller got before this member existed. Feature
+   * Pipeline drivers set it to false.
+   */
+  templateAutoescape?: boolean;  // case-violation-ok-legacy-back-compat: new member of shipped camelCase AIPromptParams keeps its casing
 
   /**
    * Optional prompt to use for model selection instead of the main prompt.
@@ -731,7 +817,7 @@ export class AIPromptParams extends AIModelRunParams {
    * 2. AIPromptModel.CredentialID (prompt-model specific)
    * 3. AIModelVendor.CredentialID (model-vendor specific)
    * 4. AIVendor.CredentialID (vendor default)
-   * 5. Legacy: apiKeys[] parameter
+   * 5. Legacy: apiKeys[] parameter, then `APIKeyResolver`
    * 6. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
    *
    * **Important**: When any credential ID is set (priorities 1-4), the system uses
@@ -786,6 +872,13 @@ export class AIPromptParams extends AIModelRunParams {
   UserID?: string;
 
   /**
+   * Optional ID of the `MJ: Test Runs` record executing this prompt evaluation.
+   * When set, live AI canary experiment interceptors exclude this invocation (and any
+   * nested child prompts/agents under its context) from production canary enrollment.
+   */
+  TestRunID?: string;
+
+  /**
    * Optional file artifacts that may be attached as native content blocks
    * when the resolved LLM driver supports the file's MIME type natively.
    *
@@ -795,12 +888,29 @@ export class AIPromptParams extends AIModelRunParams {
    * tool-based exploration.
    */
   nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
+
+  /**
+   * When `true`, `AIPromptRunner` redacts the persisted `AIPromptRun.Messages`, `Result`,
+   * `ValidationAttempts`, and `ErrorMessage` payloads so secret calibration outputs (such as
+   * D41 blind-sampled Canon AI reviewer verdicts, Finding 772) are never written in plain text
+   * to `MJ: AI Prompt Runs` while still preserving token/cost/latency metrics. Defaults to `false`.
+   */
+  OmitResultAndMessagesInRunLog?: boolean;
 }
 
 /**
  * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
- * spend: the user, the metadata provider, the AI configuration, the runtime keys, the per-request
- * credential and the credential scope.
+ * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
+ * the per-request credential, the credential scope and the caller's PII and vault scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -809,7 +919,18 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'credentialId' | 'CredentialScope'
+  | 'contextUser'
+  | 'provider'
+  | 'configurationId'
+  | 'apiKeys'
+  | 'APIKeyResolver'
+  | 'credentialId'
+  | 'CredentialScope'
+  | 'OmitResultAndMessagesInRunLog'
+  | 'piiPolicy'
+  | 'agentId'
+  | 'agent'
+  | 'conversationId'
 >;
 
 /**
@@ -825,8 +946,14 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     provider: params.provider,
     configurationId: params.configurationId,
     apiKeys: params.apiKeys,
+    APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
+    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
+    piiPolicy: params.piiPolicy,
+    agentId: params.agentId,
+    agent: params.agent,
+    conversationId: params.conversationId,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

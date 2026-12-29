@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Scoped Search",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Scope-aware universal search for AI agents. Enforces the calling agent's SearchScopeAccess ('All' | 'Assigned' | 'None') and resolves the requested scope against the agent's AIAgentSearchScope rows. Supports agent-invoked pre-rendered query templates, per-provider query transforms, multi-scope RRF fusion, and (optional) re-ranking. Returns ranked, scored, and enriched results in the same shape as the universal Search action.",
       "DriverClass": "__Scoped_Search",
       "Type": "Custom",
@@ -36,15 +39,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional. Specific SearchScope ID to use. When omitted, the calling agent's default scope (IsDefault=1) is used, falling back to Global when SearchScopeAccess='All'.",
+            "Description": "Optional. Specific SearchScope ID to use. When the run's host assigned search scopes, only those can be searched: omit this to use the host's first scope, and any other scope is refused. Otherwise, when omitted, the calling agent's default scope (IsDefault=1) is used, falling back to Global when SearchScopeAccess='All'.",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "D7EA4FC4-DFF6-4AD9-9584-4DB13AAA1AA8"
           },
           "sync": {
-            "lastModified": "2026-05-14T02:08:24.334Z",
-            "checksum": "d2b4f9dae3dc5670214207edd68a944653d233a9bfe948b9f59cc4267fce6ff6"
+            "lastModified": "2026-11-01T22:53:27.294Z",
+            "checksum": "3e6a8d377a17bdde04c84a275bf6c7493cea6a66b0d97d60ec5b01aae48339fa"
           }
         },
         {
@@ -408,8 +411,8 @@
       "ID": "3671FCE1-E4A1-4AB2-83E8-552D19E80A4F"
     },
     "sync": {
-      "lastModified": "2026-05-14T02:08:24.149Z",
-      "checksum": "7fc3de21314a07384ac339e7c9ee19ea714e8266d5c9dde726470fdcdb587c7c"
+      "lastModified": "2026-12-10T03:03:53.129Z",
+      "checksum": "cbe2fda505db752219041b7003c3e3bc3a0169464d73c4080640ff4a5026ce2f"
     }
   }
 ]

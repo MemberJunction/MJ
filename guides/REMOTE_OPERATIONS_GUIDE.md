@@ -149,9 +149,33 @@ The server resolver (`ExecuteRemoteOperationResolver`) composes the **existing**
    `Active`, and `AI` ops must additionally be `Approved`, so a registered-but-disabled (or unapproved AI)
    operation is rejected on the wire even though its class is still in code. A code-only op with no row passes.
 4. **System-user gate** (`RequiresSystemUser`) and the entity-permission ceiling, as the operation touches data.
-5. The operation's own **`Authorize(input, user)`** hook.
+5. **Scope-limited gate** (`AllowScopeLimitedPrincipals`) — anonymous magic-link guests and resource-scoped
+   magic-link sessions are refused unless the operation sets `AllowScopeLimitedPrincipals = true`.
+6. The operation's own **`Authorize(input, user)`** hook.
 
 So a logged-in user is bounded by their role/entity permissions; an API-key caller additionally clears the scope.
+
+### Serving magic-link guests
+
+A magic-link session's scope is enforced by row-level security on entity reads. It does not bound what an
+operation does — an operation runs server code, often with more reach than the caller's own reads. So an
+operation serves a scope-limited session only when it opts in, and an operation that opts in **must** check
+the scope itself in `Authorize`:
+
+```typescript
+@RegisterClass(BaseRemotableOperation, 'Forms.SaveResponse')
+export class SaveResponseServerOperation extends FormsSaveResponseOperation {
+    public override readonly AllowScopeLimitedPrincipals = true;
+
+    protected override async Authorize(input: FormsSaveResponseInput, user: UserInfo): Promise<boolean> {
+        const scopeId = user.MagicLinkScope?.ResourceID;
+        if (scopeId) {
+            return UUIDsEqual(scopeId, input.DistributionID); // a scoped guest acts only on its own resource
+        }
+        return !user.IsMagicLinkAnonymous; // an anonymous guest with no resource has nothing to act on
+    }
+}
+```
 
 ## Long-running operations (RO-3)
 
@@ -189,7 +213,9 @@ out in `plans/record-set-processing-and-record-processes.md` §17. Deliberately 
 - **CodeGen emitter**: `RemoteOperationGeneratorBase` (`@memberjunction/codegen-lib`) → `remote_operations.ts`.
 - **Metadata gate**: `RemoteOperationEngineBase` (`@memberjunction/core-entities`).
 - **Operations**: `Template.Run` (`@memberjunction/templates`); `RecordProcess.RunNow` (LongRunning, emits
-  progress) / `GetRunStatus` / `PauseRun` / `ResumeRun` / `CancelRun` (`@memberjunction/record-set-processor`).
+  progress) / `GetRunStatus` / `PauseRun` / `ResumeRun` / `CancelRun` (`@memberjunction/record-set-processor`);
+  `Artifact.ImportDocument` / `Artifact.ExportDocument` (Sync) and `Library.ExportCollection` /
+  `Library.ImportFolder` (LongRunning with live progress, `@memberjunction/server` — lossless OpenXML & ODF round-trip transfer).
 - **Transport**: `DatabaseProviderBase.InternalRouteOperation` → `dispatchRemoteOperationInProcess` (server,
   in `@memberjunction/core`); `GraphQLDataProvider.InternalRouteOperation` (client, `@memberjunction/graphql-dataprovider`);
   the generic `ExecuteRemoteOperationResolver` + `RemoteOperationProgress` subscription (`@memberjunction/server`).
@@ -205,3 +231,13 @@ out in `plans/record-set-processing-and-record-processes.md` §17. Deliberately 
 | RO-4 | **AI-from-Description** operation bodies | ✅ shipped |
 
 See `plans/record-set-processing-and-record-processes.md` §16–§17 for the full design history.
+
+---
+
+## Related Guides & Package References
+
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How remote operations cross GraphQL/REST/transport boundaries
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Typed `RecordProcess.*` remote operation surface
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Projecting entity outputs safely across remote calls
+- [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side GraphQL provider implementation
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server-side resolvers and transport setup

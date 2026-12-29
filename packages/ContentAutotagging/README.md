@@ -1,11 +1,11 @@
 # @memberjunction/content-autotagging
 
-AI-powered content ingestion, autotagging, and vectorization engine for MemberJunction. Scans content from multiple sources (local files, websites, RSS feeds, cloud storage), extracts text from documents, uses LLMs to generate weighted tags and metadata attributes, and vectorizes content for semantic search.
+Source-type drivers (`AutotagBase` subclasses: `AutotagLocalFileSystem`, `AutotagCloudStorage`, `AutotagRSSFeed`, `AutotagWebsite`, `AutotagEntity`) and shared vector/prompt infrastructure (`ContentVectorInfrastructure`, `ContentVectorMetadata`, `ContentAutotagPrompt`) for the **[Content Pipeline Framework](../ContentPipeline/engine/README.md)** (`@memberjunction/content-pipeline`), plus the legacy `@deprecated` `AutotagBaseEngine` retained for backward compatibility.
 
-> **Read these guides first** if you're working on tag classification, taxonomy growth, or governance:
-> - [Content Autotagging Guide](../../guides/CONTENT_AUTOTAGGING_GUIDE.md) — pipeline architecture, prompt structure, source-type providers
+> **Read these guides first** if you're working on content ingestion, tag classification, taxonomy growth, or governance:
+> - [Content Pipeline, Training, and Retrieval Guide](../../guides/CONTENT_PIPELINE_GUIDE.md) — **the unified 6-stage Content Pipeline Framework** (`Discover` / `Sync` → `Extract` → `Tag` → `Segment` → `Embed` → `Delete`), source-type drivers (`AutotagBase.Discover` / `Fetch`), the managed `"Content Autotagging"` prompt, taxonomy bridging, vector index resolution, and Search/RAG+ retrieval
 > - [Taxonomy & Tagging Guide](../../guides/TAXONOMY_TAGGING_GUIDE.md) — the tag taxonomy itself: 4+1-tier resolver, per-tag governance, scoping, the suggestion queue, Tag Health, and per-source configuration knobs
-> - [Content Segmentation Guide](../../guides/CONTENT_SEGMENTATION_GUIDE.md) — **how content is chunked before embedding.** This pipeline chunks twice, for two different consumers: embedding chunks (persisted as `Content Item Chunks`, sized to the embedding model) and tagging chunks (transient, sized to the LLM context window). Both route through `@memberjunction/ai-segmentation` via `resolveSegmenterKey()` / `segmentTextForChunking()`, sharing a strategy but **keeping separate token budgets**. Override `resolveSegmenterKey()` to opt into structure-, topic-, or transcript-aware segmentation. Read before touching either.
+> - [Content Segmentation Guide](../../guides/CONTENT_SEGMENTATION_GUIDE.md) — **how content is chunked before embedding** via `@memberjunction/ai-segmentation`
 
 ## Overview
 
@@ -260,6 +260,27 @@ Each knob has a sensible default so newly-created sources work without configura
 | `RootURL` | string | derived from start URL | URL prefix used for the in-domain check. When unset, derived as the parent directory of the seed URL |
 
 **URL normalization (always on).** Before any visited-set check, URLs are normalized: fragments (`#section`) stripped, single trailing slash collapsed (except root `/`), query parameters sorted. Path case is preserved (RFC 3986). This catches the common variants (`/page` vs `/page/`, `?a=1&b=2` vs `?b=2&a=1`) without merging genuinely distinct case-sensitive paths.
+
+### The crawl behind `Discover`
+
+`AutotagWebsite.Discover` runs [`WebsiteCrawl`](src/Websites/generic/WebsiteCrawl.ts). Its settings are read like
+every web setting (run, then source, then `SourceSpecificConfiguration`, then the source type), and all of these are
+optional:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `UseSitemaps` / `SitemapURLs` | off | Seed from the site's sitemaps (robots.txt's, else `/sitemap.xml`, or those listed) |
+| `CrawlDelayMs` | `1000` | Pause between batches of pages |
+| `MaxPages` | unlimited | The most pages whose links one walk reads; pages already found are still checked and reported |
+| `Concurrency` | `1` | Pages fetched at a time |
+| `CheckLeafPages` | `true` | Fetch a page whose links will not be read, so a dead link is never reported; `false` reports it unfetched |
+| `RateLimit` | `MaxRetries` 3, `BackoffMs` 2000, `MaxBackoffMs` 60000, `RequestsPerSecond` 10, `MinRequestsPerSecond` 0.5 | How a host answering 429 (or 503 with `Retry-After`) is slowed and retried (network-utils `RateLimiter` per host, `WithRetry`) |
+| `UserAgent` / `MaxResponseBytes` | `Mozilla/5.0 (compatible; MemberJunction/1.0)` / unlimited | Plain requests' User-Agent and size cap (a sitemap is held to 50 MB) |
+| `MergeWwwAndScheme`, `StripTrackingParams` / `StripQueryParams`, `DedupCanonical`, `DedupRedirects`, `LoopLimit`, `SkipCalendarPaths`, `IncludePatterns` / `ExcludePatterns` | off | What one page is, and which pages are visited (`IncludePatterns` / `ExcludePatterns` take substrings or `re:` regular expressions) |
+
+Only pages fetched and found alive are reported; a lasting 4xx is dead. Pages go through the source's
+`PageRenderer` as its `PageRenderMode` policy decides. To change the crawl, subclass: `AutotagWebsite.CreateCrawl` /
+`CreateCrawlFetchers`, and `WebsiteCrawl.ParsePage` / `CreateScope` / `CreateRateLimiter`.
 
 **Change detection.** Each discovered URL is fetched once. The SHA-256 hash is computed over the **extracted body text** (not raw HTML), so incidental markup churn — server-rendered timestamps, CSRF tokens, build hashes, ad rotators — doesn't trigger spurious re-classification. The hash query is scoped to the current `ContentSourceID` so 404 boilerplate on one site can't silently skip a real page on another.
 

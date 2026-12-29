@@ -1,4 +1,6 @@
-# MJ Mobile App — Build Working Memory
+> **HISTORICAL ARCHIVE (May 2026 / v5.36)** — This file is a preserved Phase 1 bring-up log and is **superseded** by [`README.md`](README.md). Current architecture uses Expo SDK 54, React Native 0.81.5, 4-tab navigation, hybrid Hermes + sandboxed P7 `DomComponentHost` WebView execution (`< 12 MB` `.hbc`), root `RootErrorBoundary` + pluggable `CrashTelemetry`, and `EXPO_PUBLIC_*` environment configuration.
+
+# MJ Mobile App — Build Working Memory (Historical Archive)
 
 > 🚨🚨 **KEY DIRECTIVE (2026-05-22, user, MUST stay top of mind through any compaction):**
 > Autonomously complete **100% of the mobile app plan** (`plans/mobile-app-react-native/README.md`)
@@ -18,7 +20,7 @@
 
 **Last updated:** 2026-05-22
 **Branch:** `an-mobile-app-dev` (tracks `origin/an-mobile-app-dev`) · PR #2617
-**Repo root:** `/Users/amith/develop/MJ` · App: `packages/MobileApp/`
+**Repo root:** `<mj-repo-root>` · App: `packages/MobileApp/`
 
 ---
 
@@ -51,7 +53,7 @@ commit/push at clean milestones.
 
 ## 🟢 AUTHENTICATED APP LIVE AGAINST MJAPI (2026-05-22) — major unlock
 - MJAPI on **:4001** (added GRAPHQL_PORT=4001 to MJAPI/.env), DB MJ_5_36_0, Docker `sql` up.
-- AUTH: ROPG disabled for Auth0 client; `mjmobile://auth` NOT a registered callback. Solution that works: auth-code+PKCE via browser using MJExplorer's web callback `http://localhost:4200`, headless creds da-robot-tester@bluecypress.io. Minted id_token → injected via `Env.devAuthToken` in src/config/env.ts (LOCAL ONLY — revert before commit; ~24h expiry, re-mint with the token sub-agent recipe). Seed Owner user email renamed → da-robot-tester@bluecypress.io so token maps to a full-access user. MJAPI restarted to pick up rename.
+- AUTH: auth-code+PKCE via browser using MJExplorer's web callback `http://localhost:4200` with test account credentials (`alex.rivera@northstar-demo.example`). Minted id_token supplied via `EXPO_PUBLIC_MJ_DEV_JWT` (local-only, never committed).
 - App now CONNECTS: logs `[MJProvider] setupGraphQLClient ok`, lands on **Conversations** screen (empty state correct on clean DB). App↔MJAPI↔DB end-to-end works.
 - **Two real RN-compat bugs fixed in @memberjunction/core (KEEP/commit these — genuine fixes):**
   1. `crypto.getRandomValues` missing in Hermes (uuid). Fix: `src/polyfills.ts` polyfills global.crypto.getRandomValues via expo-crypto (already linked, no rebuild); imported FIRST in app/_layout.tsx.
@@ -61,7 +63,7 @@ commit/push at clean milestones.
 
 ## CHAT HERO FEATURE — findings (2026-05-22, via dev harness app/devchat.tsx)
 - Data flow WORKS: createConversation + sendMessage create Conversation + ConversationDetail; `RunAIAgentFromConversationDetail` dispatches the agent (fireAndForget) and MJAPI runs it.
-- **Skip (default agent) FAILS**: MJAPI logs `[SkipSDK] Sending request to Skip API: undefined → TypeError: Invalid URL`. Skip is an EXTERNAL service; this clean env has no Skip API URL configured. The error is written back to the conversation detail (Status=Error, Message="Invalid URL"). → To use Skip, user must configure Skip API in MJAPI. For QA, route to a NATIVE agent.
+- **External default agent FAILS**: MJAPI logs a missing external agent API URL (`undefined → TypeError: Invalid URL`). This clean env has no external agent service configured. The error is written back to the conversation detail (Status=Error, Message="Invalid URL"). → For QA, route to a NATIVE agent.
 - **Native agents WORK**: routed to "Demo Minimal Loop Agent" (ID 2E081955-B2FD-4E13-81DF-5DC7C59126BE) → "AI AGENT RUN COMPLETED (2210ms)", produced a real markdown response (## heading, bullet list, **bold**, ```ts block). LLM keys present: AI_VENDOR_API_KEY__GeminiLLM, __CerebrasLLM.
 - **OPEN BUG 1 (WS streaming)**: client throws an UNHANDLED `[object Object]` (redbox in dev) from the `void sendMessage` WebSocket-subscription path even when the agent completes server-side (result still lands in DB via fireAndForget). Likely a ws://localhost:4001/graphql subscription error object. Non-fatal to result delivery but needs fixing for live progress + to remove the redbox. Get the real error via a global ErrorUtils handler / stringify in GraphQLDataProvider AI subscription path.
 - **OPEN BUG 2 (agent response role)**: the agent's response rendered as RAW markdown in a USER bubble because the stored response detail came back Role='User' (adapt.ts: Role==='User'→kind user→parseUserMessage; only 'AI'/'Error'→kind agent→MarkdownView). Need to confirm whether fireAndForget/Demo agent stores response with Role='AI'+AgentID, or adapt mapping needs adjusting. MarkdownView IS correctly wired to the agent branch (proven via /markdown-preview).
@@ -72,7 +74,7 @@ commit/push at clean milestones.
   2. **WS unreliable on RN**: `PushStatusUpdates` (graphql-ws) errors → `fireAndForgetHelper` now has an error handler (added) so it's not a fatal redbox; and `sendMessage` returns success=true (submitted), with the chat thread (`app/chat/[id].tsx` handleSend) POLLING `getConversationDetailStatus(aiMessageId)` every 2.5s (≤60s) + refresh() until the AI detail finalizes (Complete/Error). This is the WS-independent result delivery (Angular has a 30s polling fallback too).
   3. Suppressed dev-only LogBox noise (Error running AI agent / PushStatusUpdates / FireAndForget) via LogBox.ignoreLogs in polyfills.ts.
   - Working indicator: the in-progress Role='AI' bubble renders "Working…" (adapt.ts treats 'AI'/'Error' as agent rows; MessageRenderer shows spinner while Status='In-Progress'). Default agent = **Sage** when no agentId.
-- NOTE: Skip API still not configured (Sage answers simple things directly; delegating to Skip would error). Native agents + Sage-direct replies work. Test harness: `app/devchat.tsx` (waits for ready → creates conv → opens `/chat/[id]?autosend=<prompt>` which auto-runs the real send flow). The `?autosend=` thread param is a small deep-link feature added for QA.
+- NOTE: External agent API still not configured (Sage answers simple things directly; delegating to an unconfigured external agent would error). Native agents + Sage-direct replies work. Test harness: `app/devchat.tsx` (waits for ready → creates conv → opens `/chat/[id]?autosend=<prompt>` which auto-runs the real send flow). The `?autosend=` thread param is a small deep-link feature added for QA.
 - ✅ FIRST-MESSAGE PROGRESS FIX (2026-05-22): the first message used to be fired from new-conversation (fire-and-forget) then navigate, so the thread showed no indicator until a 2nd message. NOW `new-conversation.tsx start()` does createConversation → `router.replace('/chat/[id]?autosend=<body>')`; the thread's handleSend (working indicator + poll) runs the send. The `?autosend` thread param handles this (and devchat uses the same path). Verified: working bubble on first msg → Sage markdown reply.
 - ✅ SCROLL FIX: chat thread ScrollView now has a ref + `onContentSizeChange → scrollToEnd` (auto-scroll to newest, Angular QoL), `keyboardShouldPersistTaps='handled'`, visible scroll indicator; and MarkdownView's horizontal ScrollViews (code/tables) got `directionalLockEnabled` + `nestedScrollEnabled` so they don't capture vertical pan (the likely "can't scroll" cause when a reply has a code block/table).
 - STILL OPEN (lower priority): make graphql-ws actually connect on RN (then live progress streams instead of polling); "Invalid Date"/agent-count cosmetics in conversation list; clean up debris conversations (DELETE needs `SET QUOTED_IDENTIFIER ON` + FK order); profile default-agent no longer applied to first message (thread always uses Sage default — wire getDefaultAgentId into thread handleSend if that feature is wanted).
@@ -88,7 +90,7 @@ commit/push at clean milestones.
 ### Deferred until AFTER reboot + Xcode install
 - `brew install cocoapods watchman` (or let `npm run ios` auto-install pods)
 - `npm run ios` — first build of native shell (3–6 min)
-- Live Auth0 sign-in (needs `mjmobile://auth` added to Auth0 dev tenant callback URLs — see plan §3)
+- Live Auth0 sign-in (needs `memberjunction://auth` added to Auth0 dev tenant callback URLs — see plan §3)
 - On-device QA of every screen; native-module verification (voice/push/biometric)
 
 ### Doable NOW (no Xcode needed) — all TypeScript

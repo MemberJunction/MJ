@@ -3,18 +3,20 @@
  * @module LoginStudio
  */
 
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, HostListener, OnInit, inject } from '@angular/core';
+import {
+  AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit, ViewChild, inject,
+} from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { CdkDrag, CdkDropList, CdkDropListGroup, moveItemInArray, transferArrayItem } from '@angular/cdk/drag-drop';
 import { takeUntil } from 'rxjs';
 import { LogError, RunView } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJThemeEntity, ResourceData } from '@memberjunction/core-entities';
-import { BaseResourceComponent, ThemeService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, ThemeService, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
   MJAlertComponent, MJButtonDirective, MJConfirmService, MJEmptyStateComponent, MJPageBodyComponent, MJPageHeaderComponent,
-  MJPageLayoutComponent, MJStatBadgeComponent, MJViewToggleComponent, type MJStatBadgeVariant, type ViewToggleOption,
+  MJPageLayoutComponent, MJSplitPaneComponent, MJStatBadgeComponent, MJViewToggleComponent, type MJStatBadgeVariant, type ViewToggleOption,
 } from '@memberjunction/ng-ui-components';
 import { MJLoginRegionComponent, type MJLoginRegionCommand, type MJLoginRegionDrop } from '@memberjunction/ng-auth-services';
 import {
@@ -32,6 +34,8 @@ const COALESCE_MS = 800;
 const HISTORY_CAP = 60;
 /** The click a browser fires as a drag ends; ignored so a drop keeps its selection. */
 const DROP_CLICK_MS = 400;
+/** The desktop preview lays the page out this wide, as on a 1440 x 900 screen (the CSS on .lp), and scales it to the frame. */
+const DESKTOP_WIDTH = 1440;
 const SURFACE_LABEL: Record<LoginSurface, string> = { Banner: 'Story panel', Panel: 'Sign-in column' };
 const SURFACE_ICON: Record<LoginSurface, string> = { Banner: 'fa-solid fa-image', Panel: 'fa-solid fa-right-to-bracket' };
 
@@ -51,18 +55,24 @@ const SURFACE_ICON: Record<LoginSurface, string> = { Banner: 'fa-solid fa-image'
   selector: 'mj-login-studio-resource',
   imports: [
     CdkDropListGroup, CdkDropList, CdkDrag, SharedGenericModule, MJAlertComponent, MJButtonDirective, MJEmptyStateComponent,
-    MJPageLayoutComponent, MJPageHeaderComponent, MJPageBodyComponent, MJStatBadgeComponent, MJViewToggleComponent,
+    MJPageLayoutComponent, MJPageHeaderComponent, MJPageBodyComponent, MJSplitPaneComponent, MJStatBadgeComponent, MJViewToggleComponent,
     MJLoginRegionComponent, LoginStudioInspectorComponent,
   ],
   templateUrl: './login-studio-resource.component.html',
   styleUrls: ['./login-studio-resource.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class LoginStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit {
+export class LoginStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+  private static readonly PREFS_SETTING = 'mj.loginStudio.prefs.v1';
+  private static readonly DEFAULT_INSPECTOR_WIDTH_PX = 320; // Default right inspector panel width in px
+
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly confirm = inject(MJConfirmService);
   private readonly themeService = inject(ThemeService);
   private readonly doc = inject(DOCUMENT);
+
+  public InspectorWidth = LoginStudioResourceComponent.DEFAULT_INSPECTOR_WIDTH_PX;
+  private pendingBlockParam: string | null = null;
 
   public readonly Palette = LOGIN_BLOCK_TYPES.map((type) => ({ Type: type, ...LOGIN_BLOCK_META[type] }));
   public readonly PaletteListID = PALETTE;
@@ -89,6 +99,8 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
   public Logos: ThemeLogos = {};
   /** The default theme's look, as custom properties on the preview frame. */
   public FrameStyle: Record<string, string> = {};
+  /** The desktop preview's scale: the frame's width over DESKTOP_WIDTH. */
+  public DesktopScale = 1;
 
   /** The problems that stopped the last save; re-checked as you edit, so the alert goes once they are fixed. */
   private problems: string[] = [];
@@ -103,9 +115,19 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
   private lastEdit: { key: string; at: number } | null = null;
   private droppedAt = 0;
   private reportedEditing = false;
+  private readonly frameObserver =
+    typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => this.fitDesktop(entries[0].contentRect.width));
+
+  /** The preview frame, there once the theme has loaded: its width sets the desktop preview's scale. */
+  @ViewChild('frame') private set frameRef(el: ElementRef<HTMLElement> | undefined) {
+    this.frameObserver?.disconnect();
+    if (el) this.frameObserver?.observe(el.nativeElement);
+  }
 
   public override ngOnInit(): void {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     // The preview restates the stock gradient per color mode, so it follows a light/dark switch.
     this.themeService.AppliedTheme$.pipe(takeUntil(this.destroy$)).subscribe(() => this.changed());
     void this.Reload();
@@ -113,6 +135,17 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
 
   public ngAfterViewInit(): void {
     this.registerAgentTools();
+  }
+
+  public override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(LoginStudioResourceComponent.PREFS_SETTING);
+    this.frameObserver?.disconnect();
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.cdr.markForCheck();
   }
 
   public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -142,6 +175,7 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
         ExtraFilter: `IsDefault = 1 AND Status = 'Active'`,
         OrderBy: '__mj_UpdatedAt DESC',
         MaxRows: 1,
+        SkipTotalRowCount: true,
         ResultType: 'entity_object',
       });
       if (rv.Success) {
@@ -166,8 +200,12 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
     this.baseline = this.CurrentJson;
     this.undo = [];
     this.redo = [];
-    this.SelectedID = null;
-    this.SelectedSurface = null;
+    this.SelectedID = this.pendingBlockParam && LocateLoginBlock(this.Design, this.pendingBlockParam)
+      ? this.pendingBlockParam
+      : null;
+    if (this.SelectedID) {
+      this.SelectedSurface = null;
+    }
     this.problems = [];
   }
 
@@ -385,7 +423,15 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
       case 'Block':
         return this.editSelected((b) => { Object.assign(b, { [e.Field]: e.Value }); }, e.Field);
       case 'Link':
-        return this.editSelected((b) => { if (b.Type === 'links' && b.Links[e.Index]) b.Links[e.Index][e.Field] = e.Value; }, `link${e.Index}:${e.Field}`);
+        return this.editSelected((b) => {
+          if (b.Type === 'links' && b.Links[e.Index]) {
+            if (e.Field === 'Label') {
+              b.Links[e.Index].Label = e.Value;
+            } else if (e.Field === 'Href') {
+              b.Links[e.Index].Href = e.Value;
+            }
+          }
+        }, `link${e.Index}:${e.Field}`);
       case 'AddLink':
         return this.editSelected((b) => { if (b.Type === 'links' && b.Links.length < LOGIN_LIMITS.Links) b.Links.push({ Label: '', Href: 'https://' }); });
       case 'RemoveLink':
@@ -554,6 +600,7 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
   public Select(id: string | null): void {
     this.SelectedID = id;
     this.SelectedSurface = null;
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.markForCheck();
   }
@@ -566,16 +613,88 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
     }
     this.SelectedID = null;
     this.SelectedSurface = surface;
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.markForCheck();
   }
 
   public SetDevice(device: string): void {
     this.Device = device === 'mobile' ? 'mobile' : 'desktop';
+    this.savePreferences();
+    this.syncQueryParams();
     this.cdr.markForCheck();
   }
 
+  public OnInspectorResizeEnd(width: number): void {
+    this.InspectorWidth = width;
+    this.savePreferences();
+    this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{ Device?: 'desktop' | 'mobile'; InspectorWidth?: number }>(
+      LoginStudioResourceComponent.PREFS_SETTING,
+      {},
+      (obj) => {
+        const out: { Device?: 'desktop' | 'mobile'; InspectorWidth?: number } = {};
+        if (obj['Device'] === 'desktop' || obj['Device'] === 'mobile') {
+          out.Device = obj['Device'];
+        }
+        if (typeof obj['InspectorWidth'] === 'number' && Number.isFinite(obj['InspectorWidth'])) {
+          out.InspectorWidth = Math.min(480, Math.max(260, Math.round(obj['InspectorWidth'])));
+        }
+        return out;
+      },
+    );
+    if (prefs.Device) this.Device = prefs.Device;
+    if (prefs.InspectorWidth) this.InspectorWidth = prefs.InspectorWidth;
+  }
+
+  private savePreferences(): void {
+    WriteUserJsonSettingDebounced(LoginStudioResourceComponent.PREFS_SETTING, {
+      Device: this.Device,
+      InspectorWidth: this.InspectorWidth,
+    });
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (params['device'] === 'mobile' || params['device'] === 'desktop') {
+      this.Device = params['device'];
+    }
+    if (params['block']) {
+      this.pendingBlockParam = params['block'];
+      if (LocateLoginBlock(this.Design, params['block'])) {
+        this.SelectedID = params['block'];
+        this.SelectedSurface = null;
+      }
+    } else if ('block' in params) {
+      this.pendingBlockParam = null;
+      this.SelectedID = null;
+    }
+    if (!this.SelectedID && (params['surface'] === 'Banner' || params['surface'] === 'Panel')) {
+      this.SelectedSurface = params['surface'];
+    } else if ('surface' in params && !params['surface']) {
+      this.SelectedSurface = null;
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      device: this.Device === 'desktop' ? null : this.Device,
+      block: this.SelectedID,
+      surface: !this.SelectedID ? this.SelectedSurface : null,
+    });
+  }
+
   // ── Preview, agent, shell ───────────────────────────────────────────────────────────────────
+
+  /** Fit the desktop page to the frame. A hidden tab's frame measures 0, so it keeps its last fit. */
+  private fitDesktop(width: number): void {
+    if (!width) return;
+    this.DesktopScale = width / DESKTOP_WIDTH;
+    // The observer runs outside Angular's zone, so check the view now rather than mark it.
+    this.cdr.detectChanges();
+  }
 
   /** After any change: the problems alert, the preview, the agent's view, the shell's edit state, and the view. */
   private changed(): void {

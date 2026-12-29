@@ -8,6 +8,13 @@ import {
   OnDestroy,
   inject
 } from '@angular/core';
+import {
+  CaptureFocusedElement,
+  FirstEnabledElement,
+  GetTabStops,
+  RestoreFocusTo,
+  WrapTabAtEnds,
+} from '../shared/modal-focus';
 
 export type MjDialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
 
@@ -22,7 +29,6 @@ const SIZE_MAP: Record<MjDialogSize, string> = {
 /**
  * mj-dialog — Modal dialog component using native `<dialog>` element.
  *
- * Replaces `<kendo-dialog>`.
  *
  * Supports both explicit width/height and size presets.
  * Content is projected, with an optional `<mj-dialog-actions>` for the footer.
@@ -56,13 +62,16 @@ const SIZE_MAP: Record<MjDialogSize, string> = {
   standalone: true,
   template: `
     @if (Visible) {
-      <div class="mj-dialog-backdrop" (click)="OnBackdropClick($event)">
+      <div class="mj-dialog-backdrop" [class.mj-dialog-backdrop--sheet]="PhoneMode === 'sheet'" (click)="OnBackdropClick($event)">
         <div class="mj-dialog-container"
+          [class.mj-dialog-container--sheet]="PhoneMode === 'sheet'"
+          [class.mj-dialog-container--full]="PhoneMode === 'full'"
           [attr.role]="Role"
           aria-modal="true"
           tabindex="-1"
           [attr.aria-labelledby]="Title ? 'mj-dialog-title-' + dialogId : null"
           [attr.aria-label]="Title ? null : (AriaLabel || null)"
+          [attr.aria-describedby]="AriaDescribedBy || null"
           [style.width]="resolvedWidth"
           [style.height]="resolvedHeight"
           [style.max-width]="'90vw'"
@@ -108,9 +117,6 @@ export class MJDialogComponent implements OnDestroy {
   private static readonly openDialogs: MJDialogComponent[] = [];
   private static nextId = 0;
 
-  private static readonly TAB_STOP_SELECTOR =
-    'a[href], button, input, select, textarea, [contenteditable]:not([contenteditable="false"]), [tabindex]';
-
   private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented || event.key !== 'Tab' || !this.TrapFocus || !this._visible) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -130,11 +136,11 @@ export class MJDialogComponent implements OnDestroy {
     // A dropdown or calendar focuses its field and leaves the key alone. The key
     // started in the overlay, so the container never saw it. Wrap at the ends.
     if (focusInside && startedOutside) {
-      this.wrapTabAtEnds(event, container);
+      WrapTabAtEnds(event, container);
       return;
     }
     if (focusInside) return;
-    const stops = this.tabStops(container);
+    const stops = GetTabStops(container);
     event.preventDefault();
     const target = stops.length === 0 ? container : (event.shiftKey ? stops[stops.length - 1] : stops[0]);
     target.focus();
@@ -191,12 +197,31 @@ export class MJDialogComponent implements OnDestroy {
    */
   @Input() AriaLabel: string | null = null;
 
+  /**
+   * Space-separated element ID(s) referenced by `aria-describedby` on the dialog container.
+   * Especially useful for `alertdialog` modals so screen readers announce the alert message
+   * even when initial focus lands on an input or checkbox inside the body.
+   */
+  @Input() AriaDescribedBy: string | null = null;
+
   @Output() Close = new EventEmitter<void>();
 
   DialogId = MJDialogComponent.nextId++;
 
   get dialogId(): number {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
     return this.DialogId;
+  }
+
+  /**
+   * How the dialog presents on a phone (dialog.scss applies it under 768px; desktop is unchanged).
+   * `sheet`: a bottom sheet sized to its content, for every alert dialog and for `sm` / `auto`
+   * dialogs without an explicit `Width`. `full`: full-screen with the title and actions pinned,
+   * for `md` / `lg` / `xl` and any dialog given a `Width` (it was laid out for a desktop width).
+   */
+  get PhoneMode(): 'sheet' | 'full' {
+    if (this.Role === 'alertdialog') return 'sheet';
+    if (this.Width) return 'full';
+    return this.Size === 'sm' || this.Size === 'auto' ? 'sheet' : 'full';
   }
 
   get ResolvedWidth(): string {
@@ -250,35 +275,7 @@ export class MJDialogComponent implements OnDestroy {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const container = event.currentTarget;
     if (!(container instanceof HTMLElement)) return;
-    this.wrapTabAtEnds(event, container);
-  }
-
-  /**
-   * Tab on the last stop wraps to the first. Shift+Tab on the first stop or the
-   * container wraps to the last. A Tab in the middle is left for the browser.
-   */
-  private wrapTabAtEnds(event: KeyboardEvent, container: HTMLElement): void {
-    const stops = this.tabStops(container);
-    if (stops.length === 0) {
-      event.preventDefault();
-      container.focus();
-      return;
-    }
-
-    const active = document.activeElement;
-    const index = active instanceof HTMLElement ? stops.indexOf(active) : -1;
-    const onContainer = active === container;
-    if (event.shiftKey) {
-      if (index === 0 || onContainer) {
-        event.preventDefault();
-        stops[stops.length - 1].focus();
-      }
-      return;
-    }
-    if (index === stops.length - 1) {
-      event.preventDefault();
-      stops[0].focus();
-    }
+    WrapTabAtEnds(event, container);
   }
 
   ngOnDestroy(): void {
@@ -295,8 +292,7 @@ export class MJDialogComponent implements OnDestroy {
     this.rememberOpen();
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', this.onDocumentKeyDown);
-    const active = document.activeElement;
-    this.previouslyFocused = active instanceof HTMLElement ? active : null;
+    this.previouslyFocused = CaptureFocusedElement();
     if (this.AutoFocus) {
       this.scheduleInitialFocus();
     }
@@ -358,32 +354,22 @@ export class MJDialogComponent implements OnDestroy {
   }
 
   private initialFocusTarget(container: HTMLElement): HTMLElement {
-    const marked = this.firstEnabled(container.querySelectorAll<HTMLElement>('[data-autofocus]'));
+    const marked = FirstEnabledElement(container.querySelectorAll<HTMLElement>('[data-autofocus]'));
     if (marked) return marked;
 
-    const field = this.firstEnabled(container.querySelectorAll<HTMLElement>(
+    const field = FirstEnabledElement(container.querySelectorAll<HTMLElement>(
       '.mj-dialog-body input, .mj-dialog-body select, .mj-dialog-body textarea',
     ));
     if (field) return field;
 
-    const button = this.firstEnabled(
+    // The ✕ is skipped only for the button fallback.
+    const button = FirstEnabledElement(
       container.querySelectorAll<HTMLElement>('.mj-dialog-body button, .mj-dialog-actions button'),
-      true,
+      (el) => el.classList.contains('mj-dialog-close'),
     );
     if (button) return button;
 
     return container;
-  }
-
-  /** First element that can take focus. The ✕ is skipped only for the button fallback. */
-  private firstEnabled(nodes: NodeListOf<HTMLElement>, skipClose = false): HTMLElement | null {
-    for (const el of Array.from(nodes)) {
-      if (skipClose && el.classList.contains('mj-dialog-close')) continue;
-      if (this.isDisabled(el)) continue;
-      if (el instanceof HTMLInputElement && el.type === 'hidden') continue;
-      return el;
-    }
-    return null;
   }
 
   private restoreFocus(): void {
@@ -391,79 +377,18 @@ export class MJDialogComponent implements OnDestroy {
     this.previouslyFocused = null;
     if (!this.RestoreFocus) return;
     // The trigger is outside the dialog. An element inside this host is about to be removed.
-    if (target && target !== document.body && document.contains(target) && !this.host.nativeElement.contains(target)) {
-      target.focus();
-      return;
-    }
-    this.focusDocumentBody();
-  }
-
-  /** `document.body.focus()` is a no-op unless body is a focusable area; blur lands on body. */
-  private focusDocumentBody(): void {
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) {
-      active.blur();
-    }
-    if (document.activeElement !== document.body) {
-      document.body.focus();
-    }
+    RestoreFocusTo(target, this.host.nativeElement);
   }
 
   private containerElement(): HTMLElement | null {
     const found = this.host.nativeElement.querySelector('.mj-dialog-container');
     return found instanceof HTMLElement ? found : null;
   }
-
-  private tabStops(container: HTMLElement): HTMLElement[] {
-    return Array.from(container.querySelectorAll<HTMLElement>(MJDialogComponent.TAB_STOP_SELECTOR)).filter((el) =>
-      this.isTabStop(el),
-    );
-  }
-
-  /** Real controls only. `tabindex="-1"` (including the container) is the fallback, not a stop. */
-  private isTabStop(el: HTMLElement): boolean {
-    if (el.getAttribute('tabindex') === '-1') return false;
-    if (this.isDisabled(el)) return false;
-    if (el instanceof HTMLInputElement && el.type === 'hidden') return false;
-    if (!this.isVisibleStop(el)) return false;
-    return true;
-  }
-
-  /**
-   * display:none and [hidden] hide the whole subtree. visibility is inherited, and a child
-   * can set visible again, so that check is only on the element itself.
-   */
-  private isVisibleStop(el: HTMLElement): boolean {
-    if (getComputedStyle(el).visibility === 'hidden') return false;
-    let current: HTMLElement | null = el;
-    while (current) {
-      if (current.hasAttribute('hidden')) return false;
-      if (getComputedStyle(current).display === 'none') return false;
-      current = current.parentElement;
-    }
-    return true;
-  }
-
-  private isDisabled(el: HTMLElement): boolean {
-    if (
-      el instanceof HTMLButtonElement ||
-      el instanceof HTMLInputElement ||
-      el instanceof HTMLSelectElement ||
-      el instanceof HTMLTextAreaElement ||
-      el instanceof HTMLFieldSetElement ||
-      el instanceof HTMLOptGroupElement ||
-      el instanceof HTMLOptionElement
-    ) {
-      return el.disabled;
-    }
-    return el.hasAttribute('disabled');
-  }
 }
 
 /**
  * mj-dialog-titlebar — Custom titlebar content for mj-dialog.
  *
- * Replaces `<kendo-dialog-titlebar>`.
  *
  * @example
  * ```html
@@ -485,7 +410,6 @@ export class MJDialogTitlebarComponent {}
 /**
  * mj-dialog-actions — Footer action bar for mj-dialog.
  *
- * Replaces `<kendo-dialog-actions>`.
  *
  * @example
  * ```html

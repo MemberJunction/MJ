@@ -153,6 +153,41 @@ export function NormalizeProbabilityScore(score: number | null | undefined): num
  * Maps a `[0, 1]` probability score (or `null` / `undefined`) onto a plain-language
  * {@link AIConfidenceBand} and human-readable label.
  */
+function isValidUnitThreshold(value: number | undefined): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+/**
+ * Validates optional custom probability thresholds. Requires finite values within `[0, 1]`
+ * with `medium <= high`; invalid or inverted thresholds safely fall back to the defaults.
+ */
+function resolveConfidenceThresholds(
+    thresholds?: AIConfidenceBandThresholds
+): { high: number; medium: number } {
+    if (!thresholds) {
+        return {
+            high: DEFAULT_HIGH_CONFIDENCE_THRESHOLD,
+            medium: DEFAULT_MEDIUM_CONFIDENCE_THRESHOLD
+        };
+    }
+
+    const high = thresholds.high === undefined
+        ? DEFAULT_HIGH_CONFIDENCE_THRESHOLD
+        : (isValidUnitThreshold(thresholds.high) ? thresholds.high : null);
+    const medium = thresholds.medium === undefined
+        ? DEFAULT_MEDIUM_CONFIDENCE_THRESHOLD
+        : (isValidUnitThreshold(thresholds.medium) ? thresholds.medium : null);
+
+    if (high === null || medium === null || medium > high) {
+        return {
+            high: DEFAULT_HIGH_CONFIDENCE_THRESHOLD,
+            medium: DEFAULT_MEDIUM_CONFIDENCE_THRESHOLD
+        };
+    }
+
+    return { high, medium };
+}
+
 export function DeriveConfidenceBand(
     score: number | null | undefined,
     thresholds?: AIConfidenceBandThresholds
@@ -165,8 +200,7 @@ export function DeriveConfidenceBand(
         };
     }
 
-    const highCeiling = thresholds?.high ?? DEFAULT_HIGH_CONFIDENCE_THRESHOLD;
-    const mediumCeiling = thresholds?.medium ?? DEFAULT_MEDIUM_CONFIDENCE_THRESHOLD;
+    const { high: highCeiling, medium: mediumCeiling } = resolveConfidenceThresholds(thresholds);
 
     if (normalized >= highCeiling) {
         return {

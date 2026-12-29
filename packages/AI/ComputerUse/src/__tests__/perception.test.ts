@@ -34,6 +34,13 @@ describe('serializeInteractiveElements', () => {
         expect(out).toContain('[2] textbox "Email" = "a@b.com"');
     });
 
+    it('shows the selected option and the options of a dropdown', () => {
+        const out = SerializeInteractiveElements([
+            el({ Index: 5, Role: 'combobox', Name: 'Domain', Value: 'Roles', Options: ['Roles', 'Entity Permissions'], Selector: '#d' }),
+        ]);
+        expect(out).toContain('[5] combobox "Domain" = "Roles" options: "Roles" | "Entity Permissions"');
+    });
+
     it('adds |SCROLL| and (disabled) markers', () => {
         const out = SerializeInteractiveElements([
             el({ Index: 3, Role: 'region', Name: 'Results', Scrollable: true, Selector: '#grid' }),
@@ -121,6 +128,23 @@ describe('formatDiagnosticsDigest', () => {
         const out = FormatDiagnosticsDigest(many, 200);
         expect(out.length).toBeLessThanOrEqual(200 + 2); // + the trailing "…" line
         expect(out.endsWith('…')).toBe(true);
+    });
+
+    it('truncates an oversized first diagnostic message instead of emitting only an ellipsis', () => {
+        const longMessage = 'NG0203: inject() must be called from an injection context such as a constructor, a factory function, a field initializer, or a function used with runInInjectionContext. '.repeat(3);
+        const out = FormatDiagnosticsDigest([ev({ type: 'pageerror', message: longMessage })], 120);
+        expect(out).not.toBe('…');
+        expect(out.startsWith('pageerror: NG0203: inject()')).toBe(true);
+        expect(out.endsWith('…')).toBe(true);
+        expect(out.length).toBeLessThanOrEqual(120);
+    });
+
+    it('drops a trailing high surrogate so truncation never leaves a broken surrogate pair', () => {
+        // 'pageerror: ab' is 13 chars; '😀' occupies indices 13..14; cap 15 slices to 14 chars (splitting '😀')
+        const out = FormatDiagnosticsDigest([ev({ type: 'pageerror', message: 'ab😀cd' })], 15);
+        expect(out).toBe('pageerror: ab…');
+        const beforeEllipsis = out.charCodeAt(out.length - 2);
+        expect(beforeEllipsis < 0xd800 || beforeEllipsis > 0xdbff).toBe(true);
     });
 
     it('preserves capture order (oldest first)', () => {

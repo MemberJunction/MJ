@@ -3,9 +3,8 @@
  * warnings when they differ.
  *
  * Pure. The rig does not pin a model: each prompt's own bindings choose, exactly as in production, and
- * that includes skipping a model with no API key and failing over. So "the Decision arm" is Jev only
- * while Jev answers. Without an OpenRouter key, or after a failover, `Default Decision` is answered by
- * LLM Decision instead. Each answer's model is read from its prompt run (`Model`, which a failover moves
+ * that includes skipping a model with no API key and failing over. So which model is "the Decision arm"
+ * depends on the keys present: `Default Decision` binds Gemini Decision 2, then Jev, then LLM Decision. Each answer's model is read from its prompt run (`Model`, which a failover moves
  * to the model that answered), and compared with the model the arm is meant to measure: the
  * `--llm-model` / `--decision-model` flag, or else the prompt's first-choice binding.
  */

@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock all external dependencies
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: Function) => target
-}));
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: Function) => target
+    };
+});
 
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
@@ -14,7 +18,12 @@ vi.mock('@memberjunction/core', () => ({
     RunView: vi.fn().mockImplementation(() => ({
         RunView: vi.fn().mockResolvedValue({ Success: false, Results: [] })
     })),
-    UserInfo: class {}
+    UserInfo: class {},
+    WellKnownUserSource: {
+        Instance: {
+            GetSystemUser: vi.fn().mockResolvedValue({ ID: 'system-user-id', Name: 'System' })
+        }
+    }
 }));
 
 vi.mock('@memberjunction/actions-base', () => ({
@@ -32,6 +41,9 @@ vi.mock('../EncryptionEngine', () => ({
             IsEncrypted: vi.fn().mockReturnValue(false),
             ValidateKeyMaterial: vi.fn().mockResolvedValue(undefined),
             EncryptWithLookup: vi.fn().mockResolvedValue('$ENC$re-encrypted'),
+            GetKeyMarker: vi.fn().mockReturnValue('$ENC$'),
+            ParseEncryptedValue: vi.fn(),
+            ValidateHistoricalKeyAccess: vi.fn().mockResolvedValue(undefined),
             ClearCaches: vi.fn(),
             ClearAllCaches: vi.fn().mockResolvedValue(undefined),
             GetRegisteredEncryptedStores: vi.fn().mockReturnValue([])
@@ -41,6 +53,7 @@ vi.mock('../EncryptionEngine', () => ({
 
 import { EnableFieldEncryptionAction } from '../actions/EnableFieldEncryptionAction';
 import { RotateEncryptionKeyAction } from '../actions/RotateEncryptionKeyAction';
+import { RunView } from '@memberjunction/core';
 
 describe('EnableFieldEncryptionAction', () => {
     let action: EnableFieldEncryptionAction;
@@ -88,7 +101,7 @@ describe('EnableFieldEncryptionAction', () => {
         it('should use default BatchSize of 100 when not specified', async () => {
             const result = await action.Run({
                 Params: [
-                    { Name: 'EntityFieldID', Value: 'some-id' }
+                    { Name: 'EntityFieldID', Value: '550e8400-e29b-41d4-a716-446655440000' }
                 ],
                 ContextUser: undefined
             } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
@@ -99,7 +112,7 @@ describe('EnableFieldEncryptionAction', () => {
 
         it('should update output params when RecordsEncrypted param exists', async () => {
             const params = [
-                { Name: 'EntityFieldID', Value: 'some-id' },
+                { Name: 'EntityFieldID', Value: '550e8400-e29b-41d4-a716-446655440000' },
                 { Name: 'RecordsEncrypted', Value: 0 },
                 { Name: 'RecordsSkipped', Value: 0 }
             ];
@@ -112,6 +125,42 @@ describe('EnableFieldEncryptionAction', () => {
             // Even on failure, the output params structure should be handled
             expect(result).toBeDefined();
             expect(result.Params).toBeDefined();
+        });
+
+        it('should reject invalid EntityFieldID values before querying', async () => {
+            const invalidIds = [
+                "550e8400-e29b-41d4-a716-446655440000' OR '1'='1",
+                'not-a-uuid'
+            ];
+
+            for (const value of invalidIds) {
+                const result = await action.Run({
+                    Params: [{ Name: 'EntityFieldID', Value: value }],
+                    ContextUser: undefined
+                } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+                expect(result.Success).toBe(false);
+                expect(result.ResultCode).toBe('INVALID_PARAMS');
+            }
+            expect(RunView).not.toHaveBeenCalled();
+        });
+
+        it('should reject invalid BatchSize values before querying', async () => {
+            const invalidBatchSizes: Array<string | number | boolean> = [0, -1, 1.5, NaN, 'abc', Infinity, 10_001, true];
+
+            for (const value of invalidBatchSizes) {
+                const result = await action.Run({
+                    Params: [
+                        { Name: 'EntityFieldID', Value: '550e8400-e29b-41d4-a716-446655440000' },
+                        { Name: 'BatchSize', Value: value }
+                    ],
+                    ContextUser: undefined
+                } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+                expect(result.Success).toBe(false);
+                expect(result.ResultCode).toBe('INVALID_PARAMS');
+            }
+            expect(RunView).not.toHaveBeenCalled();
         });
     });
 });
@@ -214,6 +263,46 @@ describe('RotateEncryptionKeyAction', () => {
 
             expect(result.Success).toBe(false);
             expect(result.ResultCode).toBe('INVALID_PARAMS');
+        });
+
+        it('should reject invalid EncryptionKeyID values before querying', async () => {
+            const invalidIds = [
+                "550e8400-e29b-41d4-a716-446655440000' OR '1'='1",
+                'not-a-uuid'
+            ];
+
+            for (const value of invalidIds) {
+                const result = await action.Run({
+                    Params: [
+                        { Name: 'EncryptionKeyID', Value: value },
+                        { Name: 'NewKeyLookupValue', Value: 'NEW_KEY' }
+                    ],
+                    ContextUser: undefined
+                } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+                expect(result.Success).toBe(false);
+                expect(result.ResultCode).toBe('INVALID_PARAMS');
+            }
+            expect(RunView).not.toHaveBeenCalled();
+        });
+
+        it('should reject invalid BatchSize values before querying', async () => {
+            const invalidBatchSizes: Array<string | number | boolean> = [0, -1, 1.5, NaN, 'abc', Infinity, 10_001, true];
+
+            for (const value of invalidBatchSizes) {
+                const result = await action.Run({
+                    Params: [
+                        { Name: 'EncryptionKeyID', Value: '550e8400-e29b-41d4-a716-446655440000' },
+                        { Name: 'NewKeyLookupValue', Value: 'NEW_KEY' },
+                        { Name: 'BatchSize', Value: value }
+                    ],
+                    ContextUser: undefined
+                } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+                expect(result.Success).toBe(false);
+                expect(result.ResultCode).toBe('INVALID_PARAMS');
+            }
+            expect(RunView).not.toHaveBeenCalled();
         });
     });
 });

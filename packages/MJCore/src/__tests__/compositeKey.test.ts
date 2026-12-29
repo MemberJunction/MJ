@@ -745,3 +745,71 @@ describe('ToWhereClause quote escaping', () => {
     expect(key.ToWhereClause(true, 'double')).toBe('Name="say ""hi"""');
   });
 });
+
+describe('ResourceUrlsEquivalent with prototype-key query names (#4589)', () => {
+  it('compares __proto__ and constructor as ordinary keys and leaves Object.prototype untouched', () => {
+    expect(ResourceUrlsEquivalent('/a?__proto__=x&a=1', '/a?a=1&__proto__=x')).toBe(true);
+    expect(ResourceUrlsEquivalent('/a?__proto__=x&a=1', '/a?__proto__=y&a=1')).toBe(false);
+    expect(ResourceUrlsEquivalent('/a?constructor=1', '/a?other=1')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'x')).toBe(false);
+    expect(({} as Record<string, unknown>)['a']).toBeUndefined();
+  });
+});
+
+describe('ToWhereClause field names and values', () => {
+  it.each([
+    ['ID IS NOT NULL AND ID'],
+    ['ID=1 OR ID'],
+    ["Na'me"],
+    ['ID)'],
+    ['ID--'],
+    ['1ID'],
+    [''],
+    ['[ID]] OR [x]'],
+    ['"ID"" OR "x"'],
+    ['ID.'],
+    ['@@VERSION'],
+    ['@p'],
+    ['#t'],
+    ['[a"b]'],
+    ["[a'b]"],
+    ['"a]b"'],
+    ["\"a'b\""],
+    ['[a`b]'],
+    ['[a\u0001b]'],
+    ['\u02BCX'],
+    ['a\u02BCb'],
+    ['a\u02C6b'],
+    ['a\u00B2'],
+    ['[a\uFF3Bb]'],
+    ['[a\uFF3Db]'],
+    ['"a\uFF02b"'],
+    ['"a\uFF07b"'],
+    ['[a\u2018b]'],
+    ['[a\u2019b]'],
+    ['[a\u02BCb]'],
+    ['[a\u2028b]'],
+    ['[a\u2029b]'],
+    ['[a\u00A0b]'],
+    ['[a\u200Bb]'],
+    ['[a\u202Eb]'],
+    ['[a\uFEFFb]'],
+    ['[a\\b]'],
+  ])('refuses the field name %s before any text is built', (fieldName) => {
+    const key = new CompositeKey();
+    key.KeyValuePairs = [{ FieldName: fieldName, Value: 'x' }];
+    expect(() => key.ToWhereClause()).toThrow('Invalid field name in key');
+  });
+
+  it.each([
+    ['an array', ['a', 'b']],
+    ['an object', { a: 1 }],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['a string with a NUL character', 'a\u0000b'],
+  ])('refuses %s as a key value', (_label, value) => {
+    const key = new CompositeKey();
+    key.KeyValuePairs = [{ FieldName: 'ID', Value: value }];
+    expect(() => key.ToWhereClause()).toThrow('Invalid value in key');
+  });
+});

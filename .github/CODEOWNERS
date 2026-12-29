@@ -14,3 +14,45 @@
 /.github/workflows/release-lines-guard.yml @cadam11
 /.github/workflows/publish.yml @cadam11
 /ci/dist-tag-all.mjs @cadam11
+
+# MJ Canon (plans/complete/canon/canon-master-plan.md, "Governance after December 1"): this
+# list is what counts as Canon. A change under any of these paths needs a Canon
+# owner's review and must link an accepted `canon` issue or a section of the
+# master plan.
+/plans/complete/canon/ @AN-BC @jordanfanapour
+/guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md @AN-BC @jordanfanapour
+/packages/MJCoreEntities/src/graph/ @AN-BC @jordanfanapour
+/packages/MJCoreEntities/src/engines/CanonGraphEngine.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntities/src/custom/PermissionProviders/GraphPermissionProvider.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntities/src/__tests__/graph/ @AN-BC @jordanfanapour
+/packages/MJCoreEntitiesServer/src/custom/MJGraphConceptEntityServer.server.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntitiesServer/src/custom/MJGraphEdgeEntityServer.server.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntitiesServer/src/custom/MJGraphEdgeProviderEntityServer.server.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntitiesServer/src/custom/MJGraphEdgeTypeEntityServer.server.ts @AN-BC @jordanfanapour
+/packages/MJCoreEntitiesServer/src/custom/graph/ @AN-BC @jordanfanapour
+/packages/ContentPipeline/base/src/graph/ @AN-BC @jordanfanapour
+/packages/ContentPipeline/engine/src/stages/GraphStage.ts @AN-BC @jordanfanapour
+/packages/ContentPipeline/engine/src/stages/EntityGraphOverlayStore.ts @AN-BC @jordanfanapour
+/packages/ContentPipeline/engine/src/ManagedPromptConceptSynthesizer.ts @AN-BC @jordanfanapour
+/packages/ContentPipeline/engine/src/GraphEvidenceRetractor.ts @AN-BC @jordanfanapour
+/packages/ContentPipeline/engine/src/ArtifactGraphIndexer.ts @AN-BC @jordanfanapour
+/packages/SearchEngine/src/generic/GraphSearchProvider.ts @AN-BC @jordanfanapour
+/packages/Actions/CoreActions/src/custom/data/get-graph-context.action.ts @AN-BC @jordanfanapour
+/packages/Actions/CoreActions/src/custom/data/find-graph-path.action.ts @AN-BC @jordanfanapour
+/packages/Actions/CoreActions/src/custom/data/propose-canon-domains.action.ts @AN-BC @jordanfanapour
+/packages/Actions/CoreActions/src/custom/data/graph-action-params.ts @AN-BC @jordanfanapour
+/metadata/graphs/ @AN-BC @jordanfanapour
+/metadata/graph-types/ @AN-BC @jordanfanapour
+/metadata/graph-concept-types/ @AN-BC @jordanfanapour
+/metadata/graph-authority-tiers/ @AN-BC @jordanfanapour
+/metadata/graph-edge-types/ @AN-BC @jordanfanapour
+/metadata/graph-edge-type-endpoints/ @AN-BC @jordanfanapour
+/metadata/graph-permissions/ @AN-BC @jordanfanapour
+/metadata/record-processes/.graph-edge-maintenance.json @AN-BC @jordanfanapour
+/metadata/actions/.find-graph-path.json @AN-BC @jordanfanapour
+/metadata/actions/.get-graph-context.json @AN-BC @jordanfanapour
+/metadata/actions/.propose-canon-domains.json @AN-BC @jordanfanapour
+/metadata/audit-log-types/.canon-gap-alert-audit-types.json @AN-BC @jordanfanapour
+/metadata/remote-operations/types/graph-find-path.input.ts @AN-BC @jordanfanapour
+/metadata/remote-operations/types/graph-find-path.output.ts @AN-BC @jordanfanapour
+/.github/ISSUE_TEMPLATE/canon_idea.md @AN-BC @jordanfanapour

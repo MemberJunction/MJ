@@ -8,8 +8,9 @@
  * Uses MJ's DatabaseProviderBase for all SQL execution, ensuring
  * consistent logging, connection pooling, and provider abstraction.
  */
-import { DatabaseProviderBase } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
+import { GetDialect } from '@memberjunction/sql-dialect';
 
 /**
  * Schemas the DATABASE PLATFORM owns. MJ did not create these and cannot recreate what they
@@ -75,7 +76,9 @@ const PG_RESERVED_PREFIX = 'pg_';
  * `__mj_udt` is here because MJ core creates it (migrations/v5/V202604292210) as the sandbox for
  * user-defined tables. It sits inside the `__mj_` app namespace opened up below, so without this
  * entry an app could adopt it and `mj app remove` would CASCADE-drop every user-defined table in
- * the database.
+ * the database. That migration creates the literal `__mj_UDT` whatever the core schema is named,
+ * so a configured core schema (see {@link ValidateSchemaNameOptions.CoreSchema}) reserves its own
+ * name only — not a `<core>_UDT` sibling, which no migration creates.
  */
 const MJ_SCHEMAS = new Set([
   '__mj',
@@ -86,11 +89,11 @@ const MJ_SCHEMAS = new Set([
  * Who owns `normalized`, or `undefined` if it is claimable. One decision in one place, so the
  * error message can name the real owner instead of asserting MJ owns `dbo`.
  */
-function ReservedOwnerOf(normalized: string): 'the database platform' | 'MemberJunction' | undefined {
+function ReservedOwnerOf(normalized: string, coreSchema: string | undefined): 'the database platform' | 'MemberJunction' | undefined {
   if (PLATFORM_SCHEMAS.has(normalized) || normalized.startsWith(PG_RESERVED_PREFIX)) {
     return 'the database platform';
   }
-  if (MJ_SCHEMAS.has(normalized)) {
+  if (MJ_SCHEMAS.has(normalized) || (coreSchema !== undefined && normalized === coreSchema.toLowerCase())) {
     return 'MemberJunction';
   }
   return undefined;
@@ -129,18 +132,20 @@ export interface ValidateSchemaNameOptions {
    * remain blocked regardless of this flag. Dangerous; MJ-internal apps only.
    */
   allowDoubleUnderscore?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-}
-
-/**
- * Options for {@link CreateAppSchema}.
- */
-export interface CreateAppSchemaOptions extends ValidateSchemaNameOptions {
   /**
-   * MJ core schema whose owner the new app schema should share (SQL Server only — see
-   * {@link CreateAppSchema}). Defaults to `__mj`.
+   * The configured MJ core schema (`OrchestratorContext.MJCoreSchema`). When set, it is reserved
+   * for MemberJunction alongside `__mj` — a deployment running core under another name would
+   * otherwise let an app adopt that schema and `mj app remove` drop it. `undefined` reserves
+   * only the built-in names.
    */
   CoreSchema?: string;
 }
+
+/**
+ * Options for {@link CreateAppSchema}. `CoreSchema` is also the schema whose owner the new app
+ * schema shares (SQL Server only — see {@link CreateAppSchema}); that lookup defaults to `__mj`.
+ */
+export type CreateAppSchemaOptions = ValidateSchemaNameOptions;
 
 /**
  * Which of {@link ValidateSchemaName}'s rules refused a name. `Malformed` covers both the
@@ -204,7 +209,7 @@ export function ValidateSchemaName(
 
   const normalized = schemaName.toLowerCase();
 
-  const owner = ReservedOwnerOf(normalized);
+  const owner = ReservedOwnerOf(normalized, options.CoreSchema);
   if (owner) {
     return {
       Success: false,
@@ -245,28 +250,407 @@ export async function SchemaExists(
   // and PostgreSQL, so schema existence needs no dialect branch (sys.schemas is
   // SQL-Server-only and errors on PG).
   const results = await provider.ExecuteSQL<Record<string, unknown>>(
-    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`
+    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`,
+    undefined,
+    { description: 'OpenApp schema existence check' },
+    provider.CurrentUser
   );
   return results.length > 0;
 }
 
 /**
+ * Standard MemberJunction PostgreSQL database roles granted schema usage and default privileges
+ * on Open App schemas.
+ */
+const PG_RUNTIME_ROLES: readonly string[] = ['cdp_Developer', 'cdp_Integration', 'cdp_UI'];
+
+/** PostgreSQL role that owns SECURITY DEFINER RLS projection and helper functions. */
+const PG_RLS_BYPASS_ROLE = 'mj_rls_bypass';
+
+/** Minimal SQL execution contract used by the PostgreSQL temporary CREATE grant helpers. */
+export interface PostgreSQLSchemaQueryExecutor {
+  /** Executes a SQL statement against PostgreSQL and returns any result rows. */
+  ExecuteSQL(sql: string): Promise<Array<Record<string, unknown>>>;
+}
+
+/** Options for {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
+export interface TemporaryRlsBypassSchemaCreateOptions {
+  /**
+   * When true, ensures the target schema (`CREATE SCHEMA IF NOT EXISTS`) and the `mj_rls_bypass`
+   * role (`CREATE ROLE mj_rls_bypass NOLOGIN` + membership grant to `current_user`, ignoring
+   * `insufficient_privilege`/`feature_not_supported`) exist before checking and granting
+   * temporary `CREATE`.
+   */
+  CreateSchemaIfMissing?: boolean;
+}
+
+/** Signal subscription and re-raise hooks used to revoke temporary grants on `SIGINT`/`SIGTERM`. */
+export interface ProcessSignalHooks {
+  On(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Reraise(signal: 'SIGINT' | 'SIGTERM'): void;
+}
+
+/** Options for {@link WithPostgreSQLAppSchemaRlsBypassCreate}. */
+export interface WithPostgreSQLAppSchemaRlsBypassCreateOptions {
+  SignalHooks?: ProcessSignalHooks;
+}
+
+const SIGNAL_REVOKE_TIMEOUT_MS = 5000; // Cap signal-triggered revoke wait so Ctrl-C never hangs on an unreachable database.
+
+const DEFAULT_PROCESS_SIGNAL_HOOKS: ProcessSignalHooks = {
+  On: (signal, listener) => {
+    process.on(signal, listener);
+  },
+  Off: (signal, listener) => {
+    process.off(signal, listener);
+  },
+  Reraise: (signal) => {
+    process.kill(process.pid, signal);
+  },
+};
+
+/**
+ * Runs `run()` while ensuring `releaseOnce()` executes both on normal/error completion and when
+ * `SIGINT` or `SIGTERM` interrupts the process, detaching signal listeners immediately so a second
+ * interrupt terminates via default OS handling.
+ */
+export async function RunWithTemporaryGrantSignalCleanup<T>(
+  run: () => Promise<T>,
+  releaseOnce: () => Promise<void>,
+  signalHooks: ProcessSignalHooks = DEFAULT_PROCESS_SIGNAL_HOOKS
+): Promise<T> {
+  let detached = false;
+  const detach = (): void => {
+    if (detached) {
+      return;
+    }
+    detached = true;
+    signalHooks.Off('SIGINT', onSigint);
+    signalHooks.Off('SIGTERM', onSigterm);
+  };
+
+  const handleSignal = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    detach();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const boundedRelease = Promise.race([
+      releaseOnce().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIGNAL_REVOKE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    void boundedRelease.finally(() => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      signalHooks.Reraise(signal);
+    });
+  };
+
+  const onSigint = (): void => handleSignal('SIGINT');
+  const onSigterm = (): void => handleSignal('SIGTERM');
+
+  signalHooks.On('SIGINT', onSigint);
+  signalHooks.On('SIGTERM', onSigterm);
+
+  try {
+    return await run();
+  } finally {
+    detach();
+    await releaseOnce();
+  }
+}
+
+/** Result returned by {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
+export interface AcquireRlsBypassSchemaCreateResult {
+  /** True only when this call granted `CREATE` and the caller should revoke it afterward. */
+  Granted: boolean;
+  /** Canonical lowercase PostgreSQL schema name used for the grant and subsequent revoke. */
+  CanonicalSchema: string;
+  /** Optional non-fatal warning when `GRANT CREATE` could not be applied. */
+  Warning?: string;
+}
+
+/** Result returned by {@link ReleasePostgreSQLRlsBypassSchemaCreate}. */
+export interface ReleaseRlsBypassSchemaCreateResult {
+  /** Optional non-fatal warning when `REVOKE CREATE` could not be applied. */
+  Warning?: string;
+}
+
+function BuildSafeDollarDelimiter(baseTag: string, text: string): string {
+  let tag = baseTag;
+  while (text.includes(`$${tag}$`)) {
+    tag += '_';
+  }
+  return `$${tag}$`;
+}
+
+function ParseBooleanFlag(value: unknown): boolean {
+  return value === true || value === 't' || value === 'true' || value === 1;
+}
+
+/**
+ * Grants temporary `CREATE ON SCHEMA` to `mj_rls_bypass` on PostgreSQL when the role exists,
+ * `current_user` is a member of it, and `mj_rls_bypass` does not already hold `CREATE` on the
+ * target schema. PostgreSQL requires the new owner to hold `CREATE` on a function's schema when
+ * a non-superuser runs `ALTER FUNCTION ... OWNER TO mj_rls_bypass` (as on Aurora and RDS).
+ */
+export async function AcquirePostgreSQLRlsBypassSchemaCreate(
+  schemaName: string,
+  executor: PostgreSQLSchemaQueryExecutor,
+  options: TemporaryRlsBypassSchemaCreateOptions = {}
+): Promise<AcquireRlsBypassSchemaCreateResult> {
+  const canonical = GetDialect('postgresql').CanonicalSchemaName(schemaName);
+  const escapedSchema = EscapeSQLString(canonical);
+  const delimiter = BuildSafeDollarDelimiter('mj_rls_bypass_create', escapedSchema);
+
+  if (options.CreateSchemaIfMissing) {
+    const bootstrapSql = [
+      `DO ${delimiter}`,
+      `BEGIN`,
+      `  BEGIN`,
+      `    EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', '${escapedSchema}');`,
+      `  EXCEPTION WHEN insufficient_privilege THEN NULL;`,
+      `  END;`,
+      `  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}') THEN`,
+      `    BEGIN`,
+      `      CREATE ROLE ${PG_RLS_BYPASS_ROLE} NOLOGIN;`,
+      `    EXCEPTION WHEN insufficient_privilege OR duplicate_object THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
+      `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}')`,
+      `     AND NOT pg_catalog.pg_has_role(current_user, '${PG_RLS_BYPASS_ROLE}', 'MEMBER') THEN`,
+      `    BEGIN`,
+      `      EXECUTE format('GRANT %I TO %I', '${PG_RLS_BYPASS_ROLE}', current_user);`,
+      `    EXCEPTION WHEN insufficient_privilege OR feature_not_supported THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
+      `END ${delimiter};`,
+    ].join('\n');
+    try {
+      await executor.ExecuteSQL(bootstrapSql);
+    } catch {
+      // Leave schema and role creation errors to the migration runner itself.
+    }
+  }
+
+  let rows: Array<Record<string, unknown>>;
+  try {
+    rows = await executor.ExecuteSQL(
+      `SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE') AS "HasCreate" ` +
+      `FROM pg_catalog.pg_roles r ` +
+      `JOIN pg_catalog.pg_namespace n ON n.nspname = '${escapedSchema}' ` +
+      `WHERE r.rolname = '${PG_RLS_BYPASS_ROLE}' ` +
+      `AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')`
+    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Granted: false,
+      CanonicalSchema: canonical,
+      Warning: `Could not check '${PG_RLS_BYPASS_ROLE}' CREATE privilege on schema '${canonical}': ${message}`,
+    };
+  }
+
+  if (rows.length === 0) {
+    return { Granted: false, CanonicalSchema: canonical };
+  }
+
+  const row = rows[0];
+  const alreadyHasCreate = ParseBooleanFlag(row?.HasCreate ?? row?.hascreate);
+  if (alreadyHasCreate) {
+    return { Granted: false, CanonicalSchema: canonical };
+  }
+
+  const grantSql = [
+    `DO ${delimiter}`,
+    `BEGIN`,
+    `  EXECUTE format('GRANT CREATE ON SCHEMA %I TO %I', '${escapedSchema}', '${PG_RLS_BYPASS_ROLE}');`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    await executor.ExecuteSQL(grantSql);
+    return { Granted: true, CanonicalSchema: canonical };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Granted: false,
+      CanonicalSchema: canonical,
+      Warning: `Could not grant temporary CREATE on schema '${canonical}' to '${PG_RLS_BYPASS_ROLE}': ${message}`,
+    };
+  }
+}
+
+/**
+ * Revokes temporary `CREATE ON SCHEMA` from `mj_rls_bypass` after PostgreSQL migrations finish.
+ * Never throws so cleanup cannot mask a migration result or error.
+ */
+export async function ReleasePostgreSQLRlsBypassSchemaCreate(
+  canonicalSchema: string,
+  executor: PostgreSQLSchemaQueryExecutor
+): Promise<ReleaseRlsBypassSchemaCreateResult> {
+  const escapedSchema = EscapeSQLString(canonicalSchema);
+  const delimiter = BuildSafeDollarDelimiter('mj_rls_bypass_create', escapedSchema);
+  const revokeSql = [
+    `DO ${delimiter}`,
+    `BEGIN`,
+    `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = '${escapedSchema}') ` +
+    `AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}') THEN`,
+    `    EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', '${escapedSchema}', '${PG_RLS_BYPASS_ROLE}');`,
+    `  END IF;`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    await executor.ExecuteSQL(revokeSql);
+    return {};
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Warning: `Failed to REVOKE CREATE on schema '${canonicalSchema}' from '${PG_RLS_BYPASS_ROLE}': ${message}`,
+    };
+  }
+}
+
+/**
+ * Runs `run` while temporarily granting `CREATE ON SCHEMA` to `mj_rls_bypass` on PostgreSQL
+ * if the role exists, `current_user` is a member, and `mj_rls_bypass` does not already hold
+ * `CREATE`. Always revokes the temporary grant in `finally`. No-op wrapper on SQL Server.
+ */
+export async function WithPostgreSQLAppSchemaRlsBypassCreate<T>(
+  schemaName: string,
+  provider: DatabaseProviderBase,
+  run: () => Promise<T>,
+  onWarn?: (message: string) => void,
+  options: WithPostgreSQLAppSchemaRlsBypassCreateOptions = {}
+): Promise<T> {
+  if (provider.Dialect.PlatformKey !== 'postgresql') {
+    return await run();
+  }
+
+  const executor: PostgreSQLSchemaQueryExecutor = {
+    ExecuteSQL: (sql: string) => {
+      const opts = MarkInternalRLSSessionStampSkip(
+        { description: `OpenApp temporary ${PG_RLS_BYPASS_ROLE} CREATE grant on ${schemaName}` },
+        'ddl-or-non-tx'
+      );
+      return provider.ExecuteSQL<Record<string, unknown>>(sql, undefined, opts, provider.CurrentUser);
+    },
+  };
+
+  const acquired = await AcquirePostgreSQLRlsBypassSchemaCreate(schemaName, executor);
+  if (acquired.Warning) {
+    onWarn?.(acquired.Warning);
+  }
+
+  if (!acquired.Granted) {
+    return await run();
+  }
+
+  let releasePromise: Promise<void> | undefined;
+  const releaseOnce = (): Promise<void> => {
+    if (!releasePromise) {
+      releasePromise = (async () => {
+        const released = await ReleasePostgreSQLRlsBypassSchemaCreate(acquired.CanonicalSchema, executor);
+        if (released.Warning) {
+          onWarn?.(released.Warning);
+        }
+      })();
+    }
+    return releasePromise;
+  };
+
+  return await RunWithTemporaryGrantSignalCleanup(run, releaseOnce, options.SignalHooks);
+}
+
+/**
+ * Ensures standard MJ runtime roles (`cdp_Developer`, `cdp_Integration`, `cdp_UI`) have schema
+ * `USAGE` and `ALTER DEFAULT PRIVILEGES` for tables, sequences, and functions in a PostgreSQL
+ * Open App schema. Skips roles not present in `pg_catalog.pg_roles` and is a no-op on SQL Server.
+ * Returns a {@link SchemaOperationResult.Warning} when a role still lacks `USAGE`: PostgreSQL only
+ * warns when the installer may not grant on a schema it does not own.
+ *
+ * @param schemaName - The app schema name
+ * @param provider - MJ database provider
+ * @returns Operation result
+ */
+export async function EnsurePostgreSQLAppSchemaPrivileges(
+  schemaName: string,
+  provider: DatabaseProviderBase
+): Promise<SchemaOperationResult> {
+  if (provider.Dialect.PlatformKey !== 'postgresql') {
+    return { Success: true };
+  }
+
+  const canonical = provider.Dialect.CanonicalSchemaName(schemaName);
+  const escapedSchema = EscapeSQLString(canonical);
+  let tag = 'mj_app_schema_grants';
+  while (escapedSchema.includes(`$${tag}$`)) {
+    tag += '_';
+  }
+  const delimiter = `$${tag}$`;
+  const roleListSql = PG_RUNTIME_ROLES.map((role) => `'${EscapeSQLString(role)}'`).join(', ');
+
+  const grantSql = [
+    `DO ${delimiter}`,
+    `DECLARE`,
+    `  v_schema CONSTANT text := '${escapedSchema}';`,
+    `  v_role text;`,
+    `BEGIN`,
+    `  FOREACH v_role IN ARRAY ARRAY[${roleListSql}] LOOP`,
+    `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN`,
+    `      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO %I', v_schema, v_role);`,
+    `      IF v_role IN ('cdp_Developer', 'cdp_Integration') THEN`,
+    `        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT INSERT, UPDATE, DELETE ON TABLES TO %I', v_schema, v_role);`,
+    `      END IF;`,
+    `    END IF;`,
+    `  END LOOP;`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    const grantOpts = MarkInternalRLSSessionStampSkip(
+      { description: `OpenApp grant runtime privileges on ${canonical}` },
+      'ddl-or-non-tx'
+    );
+    await provider.ExecuteSQL(grantSql, undefined, grantOpts, provider.CurrentUser);
+
+    const missing = await provider.ExecuteSQL<{ RoleName: string }>(
+      `SELECT rolname AS "RoleName" FROM pg_catalog.pg_roles ` +
+      `WHERE rolname IN (${roleListSql}) AND NOT pg_catalog.has_schema_privilege(oid, '${escapedSchema}', 'USAGE') ` +
+      `ORDER BY rolname`,
+      undefined, undefined, provider.CurrentUser
+    );
+    if (missing.length > 0) {
+      return {
+        Success: true,
+        Warning: `Role(s) ${missing.map((row) => row.RoleName).join(', ')} have no USAGE on schema '${canonical}', so logins ` +
+          `that hold them cannot use the app. As the schema's owner, run GRANT USAGE ON SCHEMA for each role.`
+      };
+    }
+    return { Success: true };
+  }
+  catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Success: false,
+      ErrorMessage: `Failed to grant runtime privileges on schema '${schemaName}': ${message}`
+    };
+  }
+}
+
+/**
  * Creates a new database schema for an Open App.
  *
- * **SQL Server: the schema is created owned by the core schema's owner.** SQL Server's
- * ownership chaining skips the permission check on an object a view references only when both
- * have the same owner, and an object's owner is its schema's owner. A plain `CREATE SCHEMA`
- * makes the INSTALLING login the owner, so an app view reading `__mj.Task` breaks the chain and
- * the API login is asked for SELECT on `__mj.Task` itself (MJ#4756). Creating the schema
- * `AUTHORIZATION <core owner>` (usually `dbo`) keeps the chain intact, so granting the app view
- * is enough. If the installer may not assign that owner (or could not grant on the objects its
- * migrations create once it no longer owns them), the schema is still created (install
- * must not fail on it) and a {@link SchemaOperationResult.Warning} names the consequence and the
- * remedy.
- *
- * **PostgreSQL is untouched**: it has no ownership chaining through schemas — a view checks its
- * base tables' privileges as the VIEW's owner, not the schema's — so the owner of the schema
- * changes nothing there.
+ * On SQL Server, assigns the core schema's owner (`AUTHORIZATION`) when permitted so ownership
+ * chaining stays intact, falling back with a warning if the installer cannot assign ownership.
+ * On PostgreSQL, grants runtime role `USAGE` and `ALTER DEFAULT PRIVILEGES` via
+ * {@link EnsurePostgreSQLAppSchemaPrivileges} immediately after creating the schema.
  *
  * @param schemaName - The schema name to create
  * @param provider - MJ database provider
@@ -298,22 +682,26 @@ export async function CreateAppSchema(
 
   const quotedSchema = provider.Dialect.QuoteIdentifier(canonical);
   try {
+    const createSchemaOpts = MarkInternalRLSSessionStampSkip({ description: `OpenApp CREATE SCHEMA ${canonical}` }, 'ddl-or-non-tx');
     if (provider.Dialect.PlatformKey !== 'sqlserver') {
-      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`);
-      return { Success: true };
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
+      return await EnsurePostgreSQLAppSchemaPrivileges(schemaName, provider);
     }
 
     const coreSchema = options.CoreSchema ?? '__mj';
     const owner = await ResolveCoreSchemaOwner(coreSchema, provider);
     if ('Reason' in owner) {
-      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`);
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
       return { Success: true, Warning: BuildOwnerFallbackWarning(schemaName, coreSchema, owner) };
     }
 
     // The owner name comes from the catalog, not from us, so it may contain `]` — the SQL Server
     // dialect's QuoteIdentifier doubles an embedded `]`, so pass the raw name.
     await provider.ExecuteSQL(
-      `CREATE SCHEMA ${quotedSchema} AUTHORIZATION ${provider.Dialect.QuoteIdentifier(owner.OwnerName)}`
+      `CREATE SCHEMA ${quotedSchema} AUTHORIZATION ${provider.Dialect.QuoteIdentifier(owner.OwnerName)}`,
+      undefined,
+      createSchemaOpts,
+      provider.CurrentUser
     );
     return { Success: true };
   }
@@ -406,7 +794,10 @@ async function ResolveCoreSchemaOwner(
     // Server 2022, for an owner `john.smith` and a database `mj.review_4760`).
     `HAS_PERMS_BY_NAME(QUOTENAME(USER_NAME(s.principal_id)), 'USER', 'IMPERSONATE') AS CanImpersonateOwner, ` +
     `HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'CONTROL') AS CanControlDatabase ` +
-    `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(coreSchema)}'`
+    `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(coreSchema)}'`,
+    undefined,
+    { description: 'OpenApp resolve core schema owner' },
+    provider.CurrentUser
   );
   const row = rows[0];
   if (!row?.OwnerName) {
@@ -455,7 +846,10 @@ export async function CheckCanMigrateAppSchema(
     const rows = await provider.ExecuteSQL<{ OwnerName: string | null; CurrentUser: string | null; CanControlSchema: number | null }>(
       `SELECT USER_NAME(s.principal_id) AS OwnerName, USER_NAME() AS CurrentUser, ` +
       `HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') AS CanControlSchema ` +
-      `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(schemaName)}'`
+      `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(schemaName)}'`,
+      undefined,
+      { description: 'OpenApp check schema migration permission' },
+      provider.CurrentUser
     );
     const row = rows[0];
     if (!row || row.CanControlSchema === 1) {
@@ -514,10 +908,18 @@ export async function DropAppSchema(
       // schema (the legacy-split fragments). It will NOT touch an unrelated app's schema unless two
       // apps adopted names differing only by case — which canonicalization now prevents at install.
       const matches = await provider.ExecuteSQL<{ schema_name: string }>(
-        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`
+        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`,
+        undefined,
+        { description: 'OpenApp find schemas to drop' },
+        provider.CurrentUser
       );
       for (const m of matches) {
-        await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`);
+        await provider.ExecuteSQL(
+          `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`,
+          undefined,
+          { description: `OpenApp DROP SCHEMA ${m.schema_name}` },
+          provider.CurrentUser
+        );
       }
     } else {
       // SQL Server is case-insensitive for identifiers (one schema) and has no CASCADE
@@ -526,7 +928,12 @@ export async function DropAppSchema(
         return { Success: true };
       }
       await DropAllSchemaObjects(schemaName, provider);
-      await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`);
+      await provider.ExecuteSQL(
+        `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`,
+        undefined,
+        { description: `OpenApp DROP SCHEMA ${schemaName}` },
+        provider.CurrentUser
+      );
     }
     return { Success: true };
   }
@@ -559,6 +966,7 @@ async function DropAllSchemaObjects(
   provider: DatabaseProviderBase
 ): Promise<void> {
   const escaped = EscapeSQLString(schemaName);
+  const dropOpts = { description: `OpenApp drop schema objects in ${schemaName}` };
 
   // Drop foreign keys first to avoid dependency issues
   await provider.ExecuteSQL(`
@@ -567,7 +975,7 @@ async function DropAllSchemaObjects(
     FROM sys.foreign_keys
     WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop views
   await provider.ExecuteSQL(`
@@ -575,7 +983,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP VIEW ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.views WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop stored procedures
   await provider.ExecuteSQL(`
@@ -583,7 +991,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP PROCEDURE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.procedures WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop functions
   await provider.ExecuteSQL(`
@@ -591,7 +999,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP FUNCTION ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.objects WHERE type IN ('FN','IF','TF') AND SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop tables
   await provider.ExecuteSQL(`
@@ -599,7 +1007,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TABLE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.tables WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop user-defined types (must come after tables that may reference them)
   await provider.ExecuteSQL(`
@@ -607,7 +1015,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TYPE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.types WHERE SCHEMA_NAME(schema_id) = '${escaped}' AND is_user_defined = 1;
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop sequences
   await provider.ExecuteSQL(`
@@ -615,7 +1023,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP SEQUENCE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.sequences WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 }
 
 /**

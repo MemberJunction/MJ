@@ -1,7 +1,13 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, HostListener } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfo, RunView, Metadata, IMetadataProvider } from '@memberjunction/core';
-import { MJCollectionEntity, MJArtifactEntity, MJArtifactVersionEntity, MJCollectionArtifactEntity } from '@memberjunction/core-entities';
+import {
+  MJCollectionEntity,
+  MJArtifactEntity,
+  MJArtifactVersionEntity,
+  MJCollectionArtifactEntity,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
 import { DialogService } from '../../services/dialog.service';
 import { ArtifactStateService } from '../../services/artifact-state.service';
 import { CollectionStateService } from '../../services/collection-state.service';
@@ -26,20 +32,20 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
         <div class="collections-breadcrumb">
           <button class="btn-icon nav-toggle" (click)="toggleNavigator()"
             [class.active]="showNavigator" title="Toggle collections panel">
-            <i class="fas fa-bars"></i>
+            <i class="fa-solid fa-bars"></i>
           </button>
           <div class="breadcrumb-item"
             [class.drag-over]="dragOverTargetId === 'root'"
             (dragover)="onCrumbDragOver(null, $event)"
             (dragleave)="onDragLeave('root')"
             (drop)="onCrumbDrop(null, $event)">
-            <i class="fas fa-home"></i>
+            <i class="fa-solid fa-home"></i>
             <a class="breadcrumb-link" (click)="navigateToRoot()">Collections</a>
           </div>
           @if (breadcrumbs.length > 0) {
             <span class="breadcrumb-path">
               @for (crumb of breadcrumbs; track crumb; let last = $last) {
-                <i class="fas fa-chevron-right breadcrumb-separator"></i>
+                <i class="fa-solid fa-chevron-right breadcrumb-separator"></i>
                 <a class="breadcrumb-link"
                   [class.active]="last"
                   [class.drag-over]="dragOverTargetId === 'crumb:' + crumb.id"
@@ -60,7 +66,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
           <button class="btn-icon"
             (click)="toggleViewMode()"
             [title]="viewMode === 'grid' ? 'Switch to List View' : 'Switch to Grid View'">
-            <i class="fas" [ngClass]="viewMode === 'grid' ? 'fa-list' : 'fa-th'"></i>
+            <i class="fa-solid" [ngClass]="viewMode === 'grid' ? 'fa-list' : 'fa-th'"></i>
           </button>
     
           <!-- Select mode toggle -->
@@ -68,7 +74,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
             [class.active]="isSelectMode"
             (click)="toggleSelectMode()"
             [title]="isSelectMode ? 'Exit Select Mode' : 'Select Items'">
-            <i class="fas fa-check-square"></i>
+            <i class="fa-solid fa-check-square"></i>
           </button>
     
           <!-- Sort dropdown (grid view only) -->
@@ -77,26 +83,26 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
               <button class="btn-icon"
                 (click)="showSortDropdown = !showSortDropdown"
                 title="Sort options">
-                <i class="fas fa-sort"></i>
+                <i class="fa-solid fa-sort"></i>
               </button>
               @if (showSortDropdown) {
                 <div class="dropdown-menu">
                   <button class="dropdown-item"
                     [class.active]="sortBy === 'name'"
                     (click)="setSortBy('name')">
-                    <i class="fas fa-sort-alpha-down"></i>
+                    <i class="fa-solid fa-sort-alpha-down"></i>
                     <span>Sort by Name</span>
                   </button>
                   <button class="dropdown-item"
                     [class.active]="sortBy === 'date'"
                     (click)="setSortBy('date')">
-                    <i class="fas fa-calendar"></i>
+                    <i class="fa-solid fa-calendar"></i>
                     <span>Sort by Date</span>
                   </button>
                   <button class="dropdown-item"
                     [class.active]="sortBy === 'type'"
                     (click)="setSortBy('type')">
-                    <i class="fas fa-tag"></i>
+                    <i class="fa-solid fa-tag"></i>
                     <span>Sort by Type</span>
                   </button>
                 </div>
@@ -106,7 +112,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     
           <!-- Search -->
           <div class="search-container">
-            <i class="fas fa-search"></i>
+            <i class="fa-solid fa-search"></i>
             <input type="text"
               class="search-input"
               placeholder="Search..."
@@ -116,7 +122,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
               <button class="search-clear"
                 (click)="searchQuery = ''; onSearchChange('')"
                 title="Clear search">
-                <i class="fas fa-times"></i>
+                <i class="fa-solid fa-times"></i>
               </button>
             }
           </div>
@@ -129,21 +135,21 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                 <button class="btn-icon"
                   (click)="shareCurrentCollection()"
                   [title]="'Share: ' + currentCollection.Name">
-                  <i class="fas fa-share-nodes"></i>
+                  <i class="fa-solid fa-share-nodes"></i>
                 </button>
               }
               @if (canEditCurrent()) {
                 <button class="btn-icon"
                   (click)="editCurrentCollection()"
                   [title]="'Edit: ' + currentCollection.Name">
-                  <i class="fas fa-pen-to-square"></i>
+                  <i class="fa-solid fa-pen-to-square"></i>
                 </button>
               }
               @if (canDeleteCurrent()) {
                 <button class="btn-icon btn-icon-danger"
                   (click)="deleteCurrentCollection()"
                   [title]="'Delete: ' + currentCollection.Name">
-                  <i class="fas fa-trash"></i>
+                  <i class="fa-solid fa-trash"></i>
                 </button>
               }
             </div>
@@ -154,20 +160,20 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
             <div class="dropdown-container">
               <button class="btn-primary"
                 (click)="showNewDropdown = !showNewDropdown">
-                <i class="fas fa-plus"></i>
+                <i class="fa-solid fa-plus"></i>
                 <span>New</span>
-                <i class="fas fa-chevron-down"></i>
+                <i class="fa-solid fa-chevron-down"></i>
               </button>
               @if (showNewDropdown) {
                 <div class="dropdown-menu dropdown-menu-right">
                   <button class="dropdown-item" (click)="createCollection()">
-                    <i class="fas fa-folder-plus"></i>
+                    <i class="fa-solid fa-folder-plus"></i>
                     <span>New Collection</span>
                   </button>
                   <button class="dropdown-item"
                     (click)="addArtifact()"
                     [disabled]="!currentCollectionId">
-                    <i class="fas fa-file-plus"></i>
+                    <i class="fa-solid fa-file-plus"></i>
                     <span>New Artifact</span>
                   </button>
                 </div>
@@ -177,7 +183,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     
           <!-- Refresh button -->
           <button class="btn-icon" (click)="refresh()" title="Refresh">
-            <i class="fas fa-sync"></i>
+            <i class="fa-solid fa-sync"></i>
           </button>
         </div>
       </div>
@@ -191,7 +197,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
           <div class="selection-actions">
             <div class="dropdown-container">
               <button class="btn-toolbar" (click)="openBulkMove($event)">
-                <i class="fas fa-folder-tree"></i>
+                <i class="fa-solid fa-folder-tree"></i>
                 Move to…
               </button>
               @if (showBulkMovePopover) {
@@ -203,7 +209,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                     @for (node of navigatorNodes; track node.collection.ID) {
                       <button class="dropdown-item" [style.paddingLeft.px]="12 + node.depth * 12"
                         (click)="bulkMoveTo(node.collection)">
-                        <i class="fas fa-folder" [style.color]="node.collection.Color || null"></i>
+                        <i class="fa-solid fa-folder" [style.color]="node.collection.Color || null"></i>
                         <span>{{ node.collection.Name }}</span>
                       </button>
                     }
@@ -212,15 +218,15 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
               }
             </div>
             <button class="btn-toolbar" (click)="stageSelected()" title="Add to the staging shelf to move later">
-              <i class="fas fa-layer-group"></i>
+              <i class="fa-solid fa-layer-group"></i>
               Stage
             </button>
             <button class="btn-toolbar" (click)="clearSelection()">
-              <i class="fas fa-times"></i>
+              <i class="fa-solid fa-times"></i>
               Clear
             </button>
             <button class="btn-toolbar btn-danger" (click)="deleteSelected()">
-              <i class="fas fa-trash"></i>
+              <i class="fa-solid fa-trash"></i>
               Delete
             </button>
           </div>
@@ -240,7 +246,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                 (dragover)="onCrumbDragOver(null, $event)"
                 (dragleave)="onDragLeave('root')"
                 (drop)="onCrumbDrop(null, $event)">
-                <i class="fas fa-home"></i>
+                <i class="fa-solid fa-home"></i>
                 <span>All Collections</span>
               </button>
               @for (node of navigatorNodes; track node.collection.ID) {
@@ -253,7 +259,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                   (dragleave)="onDragLeave('nav:' + node.collection.ID)"
                   (drop)="onNavigatorDrop(node.collection, $event)"
                   [title]="node.collection.Name">
-                  <i class="fas fa-folder" [style.color]="node.collection.Color || null"></i>
+                  <i class="fa-solid fa-folder" [style.color]="node.collection.Color || null"></i>
                   <span class="nav-row-name">{{ node.collection.Name }}</span>
                 </button>
               }
@@ -310,7 +316,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                 <!-- Selection checkbox (hover-reveal — no explicit select mode needed) -->
                 <div class="item-checkbox"
                   (click)="onCheckboxClick(item, $event)">
-                  <i class="fas"
+                  <i class="fa-solid"
                   [ngClass]="item.selected ? 'fa-check-circle' : 'fa-circle'"></i>
                 </div>
                 <!-- Folder item -->
@@ -319,10 +325,10 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                     class="grid-item-content"
                     [title]="item.description || item.name">
                     <div class="grid-icon folder-icon">
-                      <i class="fas fa-folder"></i>
+                      <i class="fa-solid fa-folder"></i>
                       @if (item.isShared) {
                         <div class="shared-badge" title="Shared">
-                          <i class="fas fa-users"></i>
+                          <i class="fa-solid fa-users"></i>
                         </div>
                       }
                     </div>
@@ -340,7 +346,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                       }
                       @if (item.isShared && item.owner) {
                         <div class="grid-owner">
-                          <i class="fas fa-user"></i>
+                          <i class="fa-solid fa-user"></i>
                           {{ item.owner }}
                         </div>
                       }
@@ -353,7 +359,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                     class="grid-item-content"
                     [title]="item.description || item.name">
                     <div class="grid-icon artifact-icon">
-                      <i class="fas" [ngClass]="item.icon"></i>
+                      <i class="fa-solid" [ngClass]="item.icon"></i>
                     </div>
                     <div class="grid-info">
                       <div class="grid-name">{{ item.name }}</div>
@@ -393,13 +399,13 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                   [disabled]="CurrentPage === 1"
                   (click)="GoToPage(1)"
                   title="First page">
-                  <i class="fas fa-angles-left"></i>
+                  <i class="fa-solid fa-angles-left"></i>
                 </button>
                 <button class="pagination-btn"
                   [disabled]="CurrentPage === 1"
                   (click)="GoToPage(CurrentPage - 1)"
                   title="Previous page">
-                  <i class="fas fa-chevron-left"></i>
+                  <i class="fa-solid fa-chevron-left"></i>
                 </button>
                 <span class="pagination-page-info">
                   Page {{ CurrentPage }} of {{ TotalPages }}
@@ -408,13 +414,13 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                   [disabled]="CurrentPage === TotalPages"
                   (click)="GoToPage(CurrentPage + 1)"
                   title="Next page">
-                  <i class="fas fa-chevron-right"></i>
+                  <i class="fa-solid fa-chevron-right"></i>
                 </button>
                 <button class="pagination-btn"
                   [disabled]="CurrentPage === TotalPages"
                   (click)="GoToPage(TotalPages)"
                   title="Last page">
-                  <i class="fas fa-angles-right"></i>
+                  <i class="fa-solid fa-angles-right"></i>
                 </button>
               </div>
             </div>
@@ -430,37 +436,37 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
               <thead>
                 <tr>
                   <th class="col-checkbox">
-                    <i class="fas"
+                    <i class="fa-solid"
                       [ngClass]="selectedItems.size === unifiedItems.length && unifiedItems.length > 0 ? 'fa-check-square' : 'fa-square'"
                     (click)="selectedItems.size === unifiedItems.length ? clearSelection() : selectAll()"></i>
                   </th>
                   <th class="col-name sortable" (click)="setSortBy('name')">
                     <span>Name</span>
                     @if (sortBy !== 'name') {
-                      <i class="fas fa-sort"></i>
+                      <i class="fa-solid fa-sort"></i>
                     }
                     @if (sortBy === 'name') {
-                      <i class="fas"
+                      <i class="fa-solid"
                       [ngClass]="sortOrder === 'asc' ? 'fa-sort-up' : 'fa-sort-down'"></i>
                     }
                   </th>
                   <th class="col-type sortable" (click)="setSortBy('type')">
                     <span>Type</span>
                     @if (sortBy !== 'type') {
-                      <i class="fas fa-sort"></i>
+                      <i class="fa-solid fa-sort"></i>
                     }
                     @if (sortBy === 'type') {
-                      <i class="fas"
+                      <i class="fa-solid"
                       [ngClass]="sortOrder === 'asc' ? 'fa-sort-up' : 'fa-sort-down'"></i>
                     }
                   </th>
                   <th class="col-modified sortable" (click)="setSortBy('date')">
                     <span>Modified</span>
                     @if (sortBy !== 'date') {
-                      <i class="fas fa-sort"></i>
+                      <i class="fa-solid fa-sort"></i>
                     }
                     @if (sortBy === 'date') {
-                      <i class="fas"
+                      <i class="fa-solid"
                       [ngClass]="sortOrder === 'asc' ? 'fa-sort-up' : 'fa-sort-down'"></i>
                     }
                   </th>
@@ -485,18 +491,18 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                     (dblclick)="onItemDoubleClick(item, $event)"
                     (contextmenu)="onItemContextMenu(item, $event)">
                     <td class="col-checkbox">
-                      <i class="fas"
+                      <i class="fa-solid"
                         [ngClass]="item.selected ? 'fa-check-circle' : 'fa-circle'"
                       (click)="onCheckboxClick(item, $event)"></i>
                     </td>
                     <td class="col-name">
                       <div class="list-name-cell">
-                        <i class="fas"
+                        <i class="fa-solid"
                         [ngClass]="item.type === 'folder' ? 'fa-folder' : item.icon"></i>
                         <span>{{ item.name }}</span>
                         @if (item.isShared) {
                           <span class="shared-indicator" title="Shared">
-                            <i class="fas fa-users"></i>
+                            <i class="fa-solid fa-users"></i>
                             Shared
                           </span>
                         }
@@ -542,13 +548,13 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                   [disabled]="CurrentPage === 1"
                   (click)="GoToPage(1)"
                   title="First page">
-                  <i class="fas fa-angles-left"></i>
+                  <i class="fa-solid fa-angles-left"></i>
                 </button>
                 <button class="pagination-btn"
                   [disabled]="CurrentPage === 1"
                   (click)="GoToPage(CurrentPage - 1)"
                   title="Previous page">
-                  <i class="fas fa-chevron-left"></i>
+                  <i class="fa-solid fa-chevron-left"></i>
                 </button>
                 <span class="pagination-page-info">
                   Page {{ CurrentPage }} of {{ TotalPages }}
@@ -557,13 +563,13 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                   [disabled]="CurrentPage === TotalPages"
                   (click)="GoToPage(CurrentPage + 1)"
                   title="Next page">
-                  <i class="fas fa-chevron-right"></i>
+                  <i class="fa-solid fa-chevron-right"></i>
                 </button>
                 <button class="pagination-btn"
                   [disabled]="CurrentPage === TotalPages"
                   (click)="GoToPage(TotalPages)"
                   title="Last page">
-                  <i class="fas fa-angles-right"></i>
+                  <i class="fa-solid fa-angles-right"></i>
                 </button>
               </div>
             </div>
@@ -576,16 +582,16 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
       @if (shelf.length > 0) {
         <div class="staging-shelf">
           <div class="shelf-info">
-            <i class="fas fa-layer-group"></i>
+            <i class="fa-solid fa-layer-group"></i>
             <span>{{ shelf.length }} staged</span>
           </div>
           <div class="shelf-chips">
             @for (entry of shelf; track entry.item.id) {
               <span class="shelf-chip" [title]="entry.item.name">
-                <i class="fas" [ngClass]="entry.item.type === 'folder' ? 'fa-folder' : entry.item.icon"></i>
+                <i class="fa-solid" [ngClass]="entry.item.type === 'folder' ? 'fa-folder' : entry.item.icon"></i>
                 <span class="shelf-chip-name">{{ entry.item.name }}</span>
                 <button class="shelf-chip-x" (click)="removeFromShelf(entry.item.id)" title="Remove">
-                  <i class="fas fa-times"></i>
+                  <i class="fa-solid fa-times"></i>
                 </button>
               </span>
             }
@@ -595,7 +601,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
               (click)="dropShelfHere()"
               [disabled]="!currentCollectionId"
               [title]="currentCollectionId ? 'Move staged items into this collection' : 'Open a collection to move items here'">
-              <i class="fas fa-arrow-down"></i>
+              <i class="fa-solid fa-arrow-down"></i>
               Move here
             </button>
             <button class="btn-toolbar" (click)="clearShelf()">Clear</button>
@@ -612,26 +618,26 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
         [style.top.px]="contextMenuPosition.y">
         @if (contextMenuItem.type === 'folder' && contextMenuItem.collection) {
           <button class="context-menu-item" (click)="onContextMenuAction('open')">
-            <i class="fas fa-folder-open"></i>
+            <i class="fa-solid fa-folder-open"></i>
             <span>Open</span>
           </button>
           <div class="context-menu-divider"></div>
           @if (canShare(contextMenuItem.collection)) {
             <button class="context-menu-item" (click)="onContextMenuAction('share')">
-              <i class="fas fa-share-nodes"></i>
+              <i class="fa-solid fa-share-nodes"></i>
               <span>Share</span>
             </button>
           }
           @if (canEdit(contextMenuItem.collection)) {
             <button class="context-menu-item" (click)="onContextMenuAction('edit')">
-              <i class="fas fa-pen-to-square"></i>
+              <i class="fa-solid fa-pen-to-square"></i>
               <span>Edit</span>
             </button>
           }
           @if (canDelete(contextMenuItem.collection)) {
             <div class="context-menu-divider"></div>
             <button class="context-menu-item context-menu-danger" (click)="onContextMenuAction('delete')">
-              <i class="fas fa-trash"></i>
+              <i class="fa-solid fa-trash"></i>
               <span>Delete</span>
             </button>
           }
@@ -639,12 +645,12 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
         @if (contextMenuItem.type === 'artifact') {
           @if (showMoveSubmenu) {
             <button class="context-menu-item" (click)="closeMoveSubmenu($event)">
-              <i class="fas fa-chevron-left"></i>
+              <i class="fa-solid fa-chevron-left"></i>
               <span>Move to Collection</span>
             </button>
             <div class="context-menu-divider"></div>
             @if (isLoadingMoveTargets) {
-              <div class="context-menu-note"><i class="fas fa-spinner fa-spin"></i> Loading…</div>
+              <div class="context-menu-note"><i class="fa-solid fa-spinner fa-spin"></i> Loading…</div>
             } @else if (moveTargets.length === 0) {
               <div class="context-menu-note">No other collections</div>
             } @else {
@@ -652,7 +658,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
                 @for (t of moveTargets; track t.collection.ID) {
                   <button class="context-menu-item" [style.paddingLeft.px]="14 + t.depth * 12"
                           (click)="moveArtifactToCollection(t.collection)">
-                    <i class="fas fa-folder" [style.color]="t.collection.Color || null"></i>
+                    <i class="fa-solid fa-folder" [style.color]="t.collection.Color || null"></i>
                     <span>{{ t.collection.Name }}</span>
                   </button>
                 }
@@ -660,22 +666,22 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
             }
           } @else {
             <button class="context-menu-item" (click)="onContextMenuAction('view')">
-              <i class="fas fa-eye"></i>
+              <i class="fa-solid fa-eye"></i>
               <span>View</span>
             </button>
             <button class="context-menu-item" (click)="onContextMenuAction('openConversation')">
-              <i class="fas fa-comments"></i>
+              <i class="fa-solid fa-comments"></i>
               <span>Open source conversation</span>
             </button>
             @if (canEditCurrent()) {
               <button class="context-menu-item" (click)="openMoveSubmenu($event)">
-                <i class="fas fa-folder-tree"></i>
+                <i class="fa-solid fa-folder-tree"></i>
                 <span>Move to Collection</span>
-                <i class="fas fa-chevron-right submenu-arrow"></i>
+                <i class="fa-solid fa-chevron-right submenu-arrow"></i>
               </button>
               <div class="context-menu-divider"></div>
               <button class="context-menu-item context-menu-danger" (click)="onContextMenuAction('remove')">
-                <i class="fas fa-times-circle"></i>
+                <i class="fa-solid fa-times-circle"></i>
                 <span>Remove from Collection</span>
               </button>
             }
@@ -2195,7 +2201,11 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   private destroy$ = new Subject<void>();
-  private isNavigatingProgrammatically = false;
+  private programmaticNavigationDepth = 0;
+  private navigationGeneration = 0;
+  /** The collection a navigation is loading before the view moves to it; null when there is none. */
+  private navigationTargetId: string | null = null;
+  private isDestroyed = false;
 
   constructor(
     private dialogService: DialogService,
@@ -2236,8 +2246,29 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy() {
+    this.isDestroyed = true;
+    this.navigationGeneration++;
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  private isNavigationCurrent(generation: number): boolean {
+    return !this.isDestroyed && generation === this.navigationGeneration;
+  }
+
+  /** Starts a navigation, which makes every earlier one stale. @returns its generation. */
+  private beginNavigation(targetId: string | null = null): number {
+    this.navigationTargetId = targetId;
+    return ++this.navigationGeneration;
+  }
+
+  private setActiveCollectionQuietly(collectionId: string | null): void {
+    this.programmaticNavigationDepth++;
+    try {
+      this.collectionState.setActiveCollection(collectionId);
+    } finally {
+      this.programmaticNavigationDepth--;
+    }
   }
 
   /**
@@ -2249,13 +2280,13 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       .pipe(takeUntil(this.destroy$))
       .subscribe(collectionId => {
         // Ignore state changes that we triggered ourselves
-        if (this.isNavigatingProgrammatically) {
+        if (this.programmaticNavigationDepth > 0) {
           return;
         }
 
-        // Only navigate if the state is different from our current state
+        // Only navigate if the state is different from where the view is, or is going
         // This prevents double-loading during initialization
-        if (collectionId !== this.CurrentCollectionId) {
+        if (collectionId !== (this.navigationTargetId ?? this.CurrentCollectionId)) {
           if (collectionId) {
             console.log('📁 Collection state changed externally, navigating to:', collectionId);
             this.NavigateToCollectionById(collectionId);
@@ -2279,7 +2310,8 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       });
   }
 
-  async loadData(): Promise<void> {
+  async loadData(expectedGeneration?: number): Promise<void> {
+    const generation = expectedGeneration ?? this.beginNavigation();
     // Only show loading spinner if we don't have data yet
     // This prevents flash of loading when navigating between collections
     const hasData = this.Collections.length > 0 || this.UnifiedItems.length > 0;
@@ -2288,52 +2320,86 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     }
 
     try {
-      // Load saved view preferences from localStorage
-      const savedMode = localStorage.getItem('collections-view-mode');
+      // Load saved view preferences from server-backed UserInfoEngine
+      const savedMode = UserInfoEngine.Instance.GetSetting('collections-view-mode');
       if (savedMode === 'grid' || savedMode === 'list') {
         this.ViewMode = savedMode;
       }
 
-      const savedSortBy = localStorage.getItem('collections-sort-by');
+      const savedSortBy = UserInfoEngine.Instance.GetSetting('collections-sort-by');
       if (savedSortBy === 'name' || savedSortBy === 'date' || savedSortBy === 'type') {
         this.SortBy = savedSortBy;
       }
 
-      const savedSortOrder = localStorage.getItem('collections-sort-order');
+      const savedSortOrder = UserInfoEngine.Instance.GetSetting('collections-sort-order');
       if (savedSortOrder === 'asc' || savedSortOrder === 'desc') {
         this.SortOrder = savedSortOrder;
       }
 
       await Promise.all([
-        this.loadCollections(),
-        this.loadArtifacts(),
-        this.loadCurrentCollectionPermission()
+        this.loadCollections(false, generation),
+        this.loadArtifacts(false, generation),
+        this.loadCurrentCollectionPermission(generation)
       ]);
+
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
 
       // Build unified item list after data loads
       this.buildUnifiedItemList();
     } finally {
-      this.isLoading = false;
-      this.cdr.detectChanges();
+      if (this.isNavigationCurrent(generation)) {
+        this.isLoading = false;
+        this.cdr.detectChanges();
+      }
     }
   }
 
-  private async loadCollections(bypassCache: boolean = false): Promise<void> {
+  private async buildAccessibleCollectionFilter(
+    rv: ReturnType<typeof RunView.FromMetadataProvider>,
+    baseFilter: string,
+    bypassCache: boolean = false
+  ): Promise<string> {
+    const ownerFilter = `OwnerID='${this.CurrentUser.ID}'`;
+    const permRes = await rv.RunView<{ CollectionID?: string | null }>(
+      {
+        EntityName: 'MJ: Collection Permissions',
+        ExtraFilter: `UserID='${this.CurrentUser.ID}'`,
+        Fields: ['CollectionID'],
+        ResultType: 'simple',
+        BypassCache: bypassCache
+      },
+      this.CurrentUser
+    );
+    const sharedIds = Array.from(
+      new Set(
+        (permRes.Success && permRes.Results ? permRes.Results : [])
+          .map((row) => (row.CollectionID ?? '').trim())
+          .filter((id) => id.length > 0)
+      )
+    );
+    if (sharedIds.length === 0) {
+      return `${baseFilter} AND (OwnerID IS NULL OR ${ownerFilter})`;
+    }
+    const quotedIds = sharedIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    return `${baseFilter} AND (OwnerID IS NULL OR ${ownerFilter} OR ID IN (${quotedIds}))`;
+  }
+
+  private async loadCollections(bypassCache: boolean = false, expectedGeneration?: number): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
+    const targetCollectionId = this.CurrentCollectionId;
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Load collections where user is owner OR has permissions
-      const ownerFilter = `OwnerID='${this.CurrentUser.ID}'`;
-      const permissionSubquery = `ID IN (
-        SELECT CollectionID
-        FROM [__mj].[vwCollectionPermissions]
-        WHERE UserID='${this.CurrentUser.ID}'
-      )`;
-
+      // Load collections where user is owner OR has permissions (two-step lookup without protected view subqueries)
       const baseFilter = `EnvironmentID='${this.EnvironmentId}'` +
-                         (this.CurrentCollectionId ? ` AND ParentID='${this.CurrentCollectionId}'` : ' AND ParentID IS NULL');
+                         (targetCollectionId ? ` AND ParentID='${targetCollectionId}'` : ' AND ParentID IS NULL');
 
-      const filter = `${baseFilter} AND (OwnerID IS NULL OR ${ownerFilter} OR ${permissionSubquery})`;
+      const filter = await this.buildAccessibleCollectionFilter(rv, baseFilter, bypassCache);
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
 
       const result = await rv.RunView<MJCollectionEntity>(
         {
@@ -2347,14 +2413,19 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
         this.CurrentUser
       );
 
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
+
       if (result.Success) {
-        this.Collections = result.Results || [];
+        const loadedCollections = result.Results || [];
+        this.Collections = loadedCollections;
+        this.FilteredCollections = [...loadedCollections];
         await Promise.all([
-          this.loadUserPermissions(),
-          this.loadItemCounts(bypassCache),
-          this.loadOwnerNames()
+          this.loadUserPermissions(loadedCollections, generation),
+          this.loadItemCounts(loadedCollections, bypassCache, generation),
+          this.loadOwnerNames(loadedCollections, generation)
         ]);
-        this.FilteredCollections = [...this.Collections];
       }
     } catch (error) {
       console.error('Failed to load collections:', error);
@@ -2366,11 +2437,20 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    * `bypassCache` is passed right after a mutation so the count badges reflect committed
    * DB state immediately (cache invalidation is async relative to Save/Delete resolving).
    */
-  private async loadItemCounts(bypassCache: boolean = false): Promise<void> {
-    this.itemCountMap.clear();
-    if (this.Collections.length === 0) return;
+  private async loadItemCounts(
+    collections: MJCollectionEntity[] = this.Collections,
+    bypassCache: boolean = false,
+    expectedGeneration?: number
+  ): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
+    if (collections.length === 0) {
+      if (this.isNavigationCurrent(generation)) {
+        this.itemCountMap.clear();
+      }
+      return;
+    }
 
-    const collectionIds = this.Collections.map(c => c.ID);
+    const collectionIds = collections.map(c => c.ID);
     const inClause = collectionIds.map(id => `'${id}'`).join(',');
 
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -2394,11 +2474,17 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.CurrentUser
     );
 
+    if (!this.isNavigationCurrent(generation)) {
+      return;
+    }
+
+    const nextCounts = new Map<string, number>();
+
     // Count children per parent
     if (childResult.Success && childResult.Results) {
       for (const child of childResult.Results) {
         const parentId = (child as Record<string, string>).ParentID;
-        this.itemCountMap.set(parentId, (this.itemCountMap.get(parentId) || 0) + 1);
+        nextCounts.set(parentId, (nextCounts.get(parentId) || 0) + 1);
       }
     }
 
@@ -2406,9 +2492,11 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     if (artifactResult.Success && artifactResult.Results) {
       for (const ca of artifactResult.Results) {
         const collId = (ca as Record<string, string>).CollectionID;
-        this.itemCountMap.set(collId, (this.itemCountMap.get(collId) || 0) + 1);
+        nextCounts.set(collId, (nextCounts.get(collId) || 0) + 1);
       }
     }
+
+    this.itemCountMap = nextCounts;
   }
 
   /**
@@ -2416,16 +2504,22 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    * The denormalized Collection.Owner view field is Users.Name, which is often
    * the raw email — prefer "FirstName LastName" when the user record has them.
    */
-  private async loadOwnerNames(): Promise<void> {
-    // Clear up front so a failed reload falls back to denormalized names
-    // instead of serving a previous run's stale entries
-    this.ownerNameMap.clear();
+  private async loadOwnerNames(
+    collections: MJCollectionEntity[] = this.Collections,
+    expectedGeneration?: number
+  ): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
     const ownerIds = [...new Set(
-      this.Collections
+      collections
         .filter(c => c.OwnerID)
         .map(c => NormalizeUUID(c.OwnerID as string))
     )];
-    if (ownerIds.length === 0) return;
+    if (ownerIds.length === 0) {
+      if (this.isNavigationCurrent(generation)) {
+        this.ownerNameMap.clear();
+      }
+      return;
+    }
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -2439,14 +2533,22 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
         this.CurrentUser
       );
 
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
+
+      const nextOwners = new Map<string, string>();
       if (result.Success) {
         for (const user of result.Results || []) {
           const friendly = [user.FirstName, user.LastName].filter(Boolean).join(' ').trim();
-          this.ownerNameMap.set(NormalizeUUID(user.ID), friendly || user.Name);
+          nextOwners.set(NormalizeUUID(user.ID), friendly || user.Name);
         }
       }
+      this.ownerNameMap = nextOwners;
     } catch {
-      // Non-fatal — cards fall back to the denormalized Owner name
+      if (this.isNavigationCurrent(generation)) {
+        this.ownerNameMap.clear();
+      }
     }
   }
 
@@ -2459,77 +2561,123 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     return collection.Owner || undefined;
   }
 
-  private async loadUserPermissions(): Promise<void> {
-    this.UserPermissions.clear();
+  private async loadUserPermissions(
+    collections: MJCollectionEntity[] = this.Collections,
+    expectedGeneration?: number
+  ): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
+    const nextPermissions = new Map<string, CollectionPermission>();
 
-    for (const collection of this.Collections) {
+    for (const collection of collections) {
       const permission = await this.permissionService.checkPermission(
         collection.ID,
         this.CurrentUser.ID,
         this.CurrentUser
       );
 
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
+
       if (permission) {
-        this.UserPermissions.set(collection.ID, permission);
+        nextPermissions.set(collection.ID, permission);
       }
     }
+
+    if (!this.isNavigationCurrent(generation)) {
+      return;
+    }
+
+    // Preserve the active parent collection's permission entry so child permission reloads do not clear it
+    if (this.CurrentCollectionId && !nextPermissions.has(this.CurrentCollectionId)) {
+      const currentPermission = this.UserPermissions.get(this.CurrentCollectionId);
+      if (currentPermission) {
+        nextPermissions.set(this.CurrentCollectionId, currentPermission);
+      }
+    }
+
+    this.UserPermissions = nextPermissions;
   }
 
-  private async loadCurrentCollectionPermission(): Promise<void> {
-    if (!this.CurrentCollectionId || !this.CurrentCollection) {
+  private async loadCurrentCollectionPermission(expectedGeneration?: number): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
+    const targetCollectionId = this.CurrentCollectionId;
+    if (!targetCollectionId || !this.CurrentCollection) {
       return;
     }
 
     const permission = await this.permissionService.checkPermission(
-      this.CurrentCollectionId,
+      targetCollectionId,
       this.CurrentUser.ID,
       this.CurrentUser
     );
 
+    if (!this.isNavigationCurrent(generation) || this.CurrentCollectionId !== targetCollectionId) {
+      return;
+    }
+
     if (permission) {
-      this.UserPermissions.set(this.CurrentCollectionId, permission);
+      this.UserPermissions.set(targetCollectionId, permission);
+    } else {
+      this.UserPermissions.delete(targetCollectionId);
     }
   }
 
-  private async loadArtifacts(bypassCache: boolean = false): Promise<void> {
-    if (!this.CurrentCollectionId) {
-      this.ArtifactVersions = [];
-      this.FilteredArtifactVersions = [];
+  private async loadArtifacts(bypassCache: boolean = false, expectedGeneration?: number): Promise<void> {
+    const generation = expectedGeneration ?? this.navigationGeneration;
+    const targetCollectionId = this.CurrentCollectionId;
+    if (!targetCollectionId) {
+      if (this.isNavigationCurrent(generation)) {
+        this.ArtifactVersions = [];
+        this.FilteredArtifactVersions = [];
+      }
       return;
     }
 
     try {
-      this.ArtifactVersions = await this.artifactState.loadArtifactVersionsForCollection(
-        this.CurrentCollectionId,
+      const versions = await this.artifactState.loadArtifactVersionsForCollection(
+        targetCollectionId,
         this.CurrentUser,
         bypassCache
       );
-      this.FilteredArtifactVersions = [...this.ArtifactVersions];
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
+      this.ArtifactVersions = versions;
+      this.FilteredArtifactVersions = [...versions];
     } catch (error) {
       console.error('Failed to load artifact versions:', error);
     }
   }
 
   async OpenCollection(collection: MJCollectionEntity): Promise<void> {
-    this.isNavigatingProgrammatically = true;
-    try {
-      this.Breadcrumbs.push({ id: collection.ID, name: collection.Name });
-      this.CurrentCollectionId = collection.ID;
-      this.CurrentCollection = collection;
-      this.ActiveArtifactId = null; // Clear active artifact when switching collections
-      await this.loadData();
-
-      // Update state service
-      this.collectionState.setActiveCollection(collection.ID);
-
-      // Close any open artifact when switching collections
-      this.CollectionNavigated.emit({
-        collectionId: collection.ID,
-        versionId: null
-      });
-    } finally {
-      this.isNavigatingProgrammatically = false;
+    const generation = this.beginNavigation();
+    this.Breadcrumbs = [...this.trailToParent(collection), { id: collection.ID, name: collection.Name }];
+    this.CurrentCollectionId = collection.ID;
+    this.CurrentCollection = collection;
+    this.ActiveArtifactId = null; // Clear active artifact when switching collections
+    await this.loadData(generation);
+    if (!this.isNavigationCurrent(generation)) {
+      return;
     }
+
+    // Update state service
+    this.setActiveCollectionQuietly(collection.ID);
+
+    // Close any open artifact when switching collections
+    this.CollectionNavigated.emit({
+      collectionId: collection.ID,
+      versionId: null
+    });
+  }
+
+  /** The breadcrumbs down to the parent of `collection`; all of them when the parent is not in the trail. */
+  private trailToParent(collection: MJCollectionEntity): Array<{ id: string; name: string }> {
+    if (!collection.ParentID) {
+      return [];
+    }
+    const parentIndex = this.Breadcrumbs.findIndex(b => UUIDsEqual(b.id, collection.ParentID));
+    return parentIndex === -1 ? this.Breadcrumbs : this.Breadcrumbs.slice(0, parentIndex + 1);
   }
 
   /** @deprecated Use {@link OpenCollection}. */
@@ -2538,32 +2686,37 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   async NavigateTo(crumb: { id: string; name: string }): Promise<void> {
-    this.isNavigatingProgrammatically = true;
-    try {
-      const index = this.Breadcrumbs.findIndex(b => b.id === crumb.id);
-      if (index !== -1) {
-        this.Breadcrumbs = this.Breadcrumbs.slice(0, index + 1);
-        this.CurrentCollectionId = crumb.id;
-
-        // Load the collection entity
-        const md = this.ProviderToUse;
-        this.CurrentCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
-        await this.CurrentCollection.Load(crumb.id);
-
-        await this.loadData();
-
-        // Update state service
-        this.collectionState.setActiveCollection(crumb.id);
-
-        // Close any open artifact when navigating collections
-        this.CollectionNavigated.emit({
-          collectionId: crumb.id,
-          versionId: null
-        });
-      }
-    } finally {
-      this.isNavigatingProgrammatically = false;
+    const index = this.Breadcrumbs.findIndex(b => b.id === crumb.id);
+    if (index === -1) {
+      return;
     }
+    const generation = this.beginNavigation(crumb.id);
+
+    const targetCollection = await this.loadCollectionEntity(crumb.id);
+    if (!this.isNavigationCurrent(generation)) {
+      return;
+    }
+    this.navigationTargetId = null;
+    if (targetCollection) {
+      this.Breadcrumbs = this.Breadcrumbs.slice(0, index + 1);
+      this.CurrentCollectionId = crumb.id;
+      this.CurrentCollection = targetCollection;
+    }
+
+    // Without a target the current collection loads again, in case its load was replaced.
+    await this.loadData(generation);
+    if (!this.isNavigationCurrent(generation) || !targetCollection) {
+      return;
+    }
+
+    // Update state service
+    this.setActiveCollectionQuietly(crumb.id);
+
+    // Close any open artifact when navigating collections
+    this.CollectionNavigated.emit({
+      collectionId: crumb.id,
+      versionId: null
+    });
   }
 
   /** @deprecated Use {@link NavigateTo}. */
@@ -2572,24 +2725,23 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   async NavigateToRoot(): Promise<void> {
-    this.isNavigatingProgrammatically = true;
-    try {
-      this.Breadcrumbs = [];
-      this.CurrentCollectionId = null;
-      this.CurrentCollection = null;
-      await this.loadData();
-
-      // Update state service
-      this.collectionState.setActiveCollection(null);
-
-      // Close any open artifact when navigating to root
-      this.CollectionNavigated.emit({
-        collectionId: null,
-        versionId: null
-      });
-    } finally {
-      this.isNavigatingProgrammatically = false;
+    const generation = this.beginNavigation();
+    this.Breadcrumbs = [];
+    this.CurrentCollectionId = null;
+    this.CurrentCollection = null;
+    await this.loadData(generation);
+    if (!this.isNavigationCurrent(generation)) {
+      return;
     }
+
+    // Update state service
+    this.setActiveCollectionQuietly(null);
+
+    // Close any open artifact when navigating to root
+    this.CollectionNavigated.emit({
+      collectionId: null,
+      versionId: null
+    });
   }
 
   /** @deprecated Use {@link NavigateToRoot}. */
@@ -2612,71 +2764,80 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    * Used for deep linking from search results or URL parameters
    */
   async NavigateToCollectionById(collectionId: string): Promise<void> {
-    this.isNavigatingProgrammatically = true;
+    const generation = this.beginNavigation(collectionId);
     try {
       console.log('📁 Navigating to collection by ID:', collectionId);
+      const found = await this.loadCollectionWithTrail(collectionId, generation);
+      if (!this.isNavigationCurrent(generation)) {
+        return;
+      }
+      this.navigationTargetId = null;
+      if (found) {
+        this.Breadcrumbs = found.Trail;
+        this.CurrentCollectionId = found.Collection.ID;
+        this.CurrentCollection = found.Collection;
+      }
 
-      // Load the target collection
-      const md = this.ProviderToUse;
-      const targetCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
-      await targetCollection.Load(collectionId);
-
-      if (!targetCollection || !targetCollection.ID) {
-        console.error('❌ Failed to load collection:', collectionId);
+      // Without a target the current collection loads again, in case its load was replaced.
+      await this.loadData(generation);
+      if (!this.isNavigationCurrent(generation) || !found) {
         return;
       }
 
-      // Build breadcrumb trail by traversing parent hierarchy
-      // Note: breadcrumbs includes ALL collections in the path including the current one
-      const trail: Array<{ id: string; name: string }> = [];
-      let currentId: string | null = targetCollection.ParentID;
-
-      while (currentId) {
-        const parentCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
-        await parentCollection.Load(currentId);
-
-        if (parentCollection && parentCollection.ID) {
-          // Add to front of trail (we're working backwards)
-          trail.unshift({
-            id: parentCollection.ID,
-            name: parentCollection.Name
-          });
-          currentId = parentCollection.ParentID;
-        } else {
-          break;
-        }
-      }
-
-      // Add the target collection to the trail (breadcrumbs includes current collection)
-      trail.push({
-        id: targetCollection.ID,
-        name: targetCollection.Name
-      });
-
-      // Update component state
-      this.Breadcrumbs = trail;
-      this.CurrentCollectionId = targetCollection.ID;
-      this.CurrentCollection = targetCollection;
-
-      // Load collections and artifacts for this collection
-      await this.loadData();
-
       // Update state service
-      this.collectionState.setActiveCollection(targetCollection.ID);
+      this.setActiveCollectionQuietly(found.Collection.ID);
 
       // Emit navigation event
       // NOTE: We don't emit artifactId here because this is for deep linking/programmatic navigation
       // Artifact state is managed separately by the artifact state service
       this.CollectionNavigated.emit({
-        collectionId: targetCollection.ID
+        collectionId: found.Collection.ID
       });
 
-      console.log('✅ Successfully navigated to collection with breadcrumb trail:', trail);
+      console.log('✅ Successfully navigated to collection with breadcrumb trail:', found.Trail);
     } catch (error) {
       console.error('❌ Error navigating to collection:', error);
-    } finally {
-      this.isNavigatingProgrammatically = false;
     }
+  }
+
+  /**
+   * Loads a collection and the breadcrumb trail from its root down to it, itself included.
+   * @returns null when the collection cannot be loaded or a newer navigation started.
+   */
+  private async loadCollectionWithTrail(
+    collectionId: string,
+    generation: number
+  ): Promise<{ Collection: MJCollectionEntity; Trail: Array<{ id: string; name: string }> } | null> {
+    const target = await this.loadCollectionEntity(collectionId);
+    if (!target) {
+      return null;
+    }
+
+    const trail = [{ id: target.ID, name: target.Name }];
+    let parentId = target.ParentID;
+    while (parentId && this.isNavigationCurrent(generation)) {
+      const parent = await this.loadCollectionEntity(parentId);
+      if (!parent) {
+        break;
+      }
+      trail.unshift({ id: parent.ID, name: parent.Name });
+      parentId = parent.ParentID;
+    }
+    return this.isNavigationCurrent(generation) ? { Collection: target, Trail: trail } : null;
+  }
+
+  /** Loads one collection; null when it does not exist or the read fails. */
+  private async loadCollectionEntity(collectionId: string): Promise<MJCollectionEntity | null> {
+    try {
+      const collection = await this.ProviderToUse.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
+      if (await collection.Load(collectionId)) {
+        return collection;
+      }
+      console.error('❌ Failed to load collection:', collectionId);
+    } catch (error) {
+      console.error('❌ Failed to load collection:', collectionId, error);
+    }
+    return null;
   }
 
   /** @deprecated Use {@link NavigateToCollectionById}. */
@@ -2748,7 +2909,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
         await this.LoadAllCollections(true);
       } catch (error) {
         console.error('Error deleting collection:', error);
-        await this.dialogService.alert('Error', `An error occurred while deleting the collection: ${error}`);
+        await this.dialogService.Alert('Error', `An error occurred while deleting the collection: ${error}`);
       }
     }
   }
@@ -2782,7 +2943,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     await this.permissionService.deleteAllPermissions(collectionId, this.CurrentUser);
 
     // Step 3: Delete all artifact links for this collection
-    const artifactsResult = await rv.RunView<any>(
+    const artifactsResult = await rv.RunView<MJCollectionArtifactEntity>(
       {
         EntityName: 'MJ: Collection Artifacts',
         ExtraFilter: `CollectionID='${collectionId}'`,
@@ -2814,7 +2975,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     this.editingCollection = undefined;
     await this.loadCollections(true);
     await this.LoadAllCollections(true);
-    // Reload current collection permission (it was cleared by loadUserPermissions)
+    // Reload current collection permission
     await this.loadCurrentCollectionPermission();
 
     // Update breadcrumb and currentCollection if the saved collection is in the trail
@@ -2914,11 +3075,11 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
           await this.loadArtifacts(true);
           this.buildUnifiedItemList();
         } else {
-          await this.dialogService.alert('Error', 'Collection artifact link not found.');
+          await this.dialogService.Alert('Error', 'Collection artifact link not found.');
         }
       } catch (error) {
         console.error('Error removing artifact version:', error);
-        await this.dialogService.alert('Error', 'Failed to remove artifact version from collection.');
+        await this.dialogService.Alert('Error', 'Failed to remove artifact version from collection.');
       }
     }
   }
@@ -2957,7 +3118,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
     const permission = this.UserPermissions.get(collection.ID);
     if (!permission) {
-      await this.dialogService.alert(
+      await this.dialogService.Alert(
         'Permission Denied',
         'You do not have permission to perform this action.'
       );
@@ -2971,7 +3132,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
     if (!hasPermission) {
       const permissionName = requiredPermission.charAt(0).toUpperCase() + requiredPermission.slice(1);
-      await this.dialogService.alert(
+      await this.dialogService.Alert(
         'Permission Denied',
         `You do not have ${permissionName} permission for this collection.`
       );
@@ -3077,7 +3238,10 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
   async OnPermissionsChanged(): Promise<void> {
     // Reload collections and permissions after sharing changes
-    await this.loadCollections(true);
+    await Promise.all([
+      this.loadCollections(true),
+      this.loadCurrentCollectionPermission()
+    ]);
     await this.LoadAllCollections(true);
     this.cdr.detectChanges();
   }
@@ -3177,7 +3341,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
         description: item.artifact.Description || undefined,
         icon: this.GetArtifactIcon(item.artifact),
         versionNumber: item.version.VersionNumber,
-        artifactType: item.artifact.Type,
+        artifactType: item.artifact.Type ?? undefined,
         lastModified: item.version.__mj_UpdatedAt,
         selected: this.SelectedItems.has(item.version.ID),
         artifact: item.artifact,
@@ -3227,8 +3391,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    */
   public ToggleViewMode(): void {
     this.ViewMode = this.ViewMode === 'grid' ? 'list' : 'grid';
-    // Save preference to localStorage
-    localStorage.setItem('collections-view-mode', this.ViewMode);
+    UserInfoEngine.Instance.SetSettingDebounced('collections-view-mode', this.ViewMode);
   }
 
   /** @deprecated Use {@link ToggleViewMode}. */
@@ -3241,8 +3404,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    */
   public SetViewMode(mode: CollectionViewMode): void {
     this.ViewMode = mode;
-    // Save preference to localStorage
-    localStorage.setItem('collections-view-mode', mode);
+    UserInfoEngine.Instance.SetSettingDebounced('collections-view-mode', mode);
   }
 
   /** @deprecated Use {@link SetViewMode}. */
@@ -3292,9 +3454,8 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.SortOrder = 'asc';
     }
 
-    // Save sort preferences to localStorage
-    localStorage.setItem('collections-sort-by', this.SortBy);
-    localStorage.setItem('collections-sort-order', this.SortOrder);
+    UserInfoEngine.Instance.SetSettingDebounced('collections-sort-by', this.SortBy);
+    UserInfoEngine.Instance.SetSettingDebounced('collections-sort-order', this.SortOrder);
 
     // Close dropdown and rebuild list
     this.ShowSortDropdown = false;
@@ -3424,7 +3585,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.buildUnifiedItemList();
     } catch (error) {
       console.error('Error deleting selected items:', error);
-      await this.dialogService.alert('Error', `An error occurred while deleting: ${error}`);
+      await this.dialogService.Alert('Error', `An error occurred while deleting: ${error}`);
     }
   }
 
@@ -3659,11 +3820,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     this.cdr.detectChanges();
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const ownerFilter = `OwnerID='${this.CurrentUser.ID}'`;
-      const permissionSubquery = `ID IN (
-        SELECT CollectionID FROM [__mj].[vwCollectionPermissions] WHERE UserID='${this.CurrentUser.ID}'
-      )`;
-      const filter = `EnvironmentID='${this.EnvironmentId}' AND (OwnerID IS NULL OR ${ownerFilter} OR ${permissionSubquery})`;
+      const filter = await this.buildAccessibleCollectionFilter(rv, `EnvironmentID='${this.EnvironmentId}'`);
 
       const result = await rv.RunView<MJCollectionEntity>({
         EntityName: 'MJ: Collections',
@@ -3764,7 +3921,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.buildUnifiedItemList();
     } catch (error) {
       console.error('Error moving artifact:', error);
-      await this.dialogService.alert('Error', 'Failed to move artifact. Please try again.');
+      await this.dialogService.Alert('Error', 'Failed to move artifact. Please try again.');
     }
   }
 
@@ -3830,7 +3987,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     if (conversationId) {
       this.OpenConversationRequested.emit({ conversationId });
     } else {
-      await this.dialogService.alert('No Source Conversation', 'This artifact is not linked to a conversation.');
+      await this.dialogService.Alert('No Source Conversation', 'This artifact is not linked to a conversation.');
     }
   }
 
@@ -4087,7 +4244,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.buildUnifiedItemList();
     } catch (error) {
       console.error('Error moving items:', error);
-      await this.dialogService.alert('Error', 'Failed to move item(s). Please try again.');
+      await this.dialogService.Alert('Error', 'Failed to move item(s). Please try again.');
     }
   }
 
@@ -4134,11 +4291,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
   public async LoadAllCollections(bypassCache: boolean = false): Promise<void> {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const ownerFilter = `OwnerID='${this.CurrentUser.ID}'`;
-    const permissionSubquery = `ID IN (
-      SELECT CollectionID FROM [__mj].[vwCollectionPermissions] WHERE UserID='${this.CurrentUser.ID}'
-    )`;
-    const filter = `EnvironmentID='${this.EnvironmentId}' AND (OwnerID IS NULL OR ${ownerFilter} OR ${permissionSubquery})`;
+    const filter = await this.buildAccessibleCollectionFilter(rv, `EnvironmentID='${this.EnvironmentId}'`, bypassCache);
     const result = await rv.RunView<MJCollectionEntity>({
       EntityName: 'MJ: Collections',
       ExtraFilter: filter,
@@ -4321,7 +4474,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
       this.buildUnifiedItemList();
     } catch (error) {
       console.error('Error moving staged items:', error);
-      await this.dialogService.alert('Error', 'Failed to move staged items. Please try again.');
+      await this.dialogService.Alert('Error', 'Failed to move staged items. Please try again.');
     }
   }
 

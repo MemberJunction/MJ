@@ -31,6 +31,34 @@ export interface MapMarkerClickEvent {
 }
 
 /**
+ * Geographic coordinate point returned from viewport pixel projection.
+ */
+export interface MapGeoPoint {
+    Lat: number;
+    Lng: number;
+}
+
+/**
+ * Container-relative pixel rectangle used for spatial area/lasso projection.
+ */
+export interface MapPixelRect {
+    MinX: number;
+    MinY: number;
+    MaxX: number;
+    MaxY: number;
+}
+
+/**
+ * Geographic bounding box returned from viewport pixel projection.
+ */
+export interface MapGeoBounds {
+    North: number;
+    South: number;
+    East: number;
+    West: number;
+}
+
+/**
  * Event emitted when a choropleth region is clicked.
  */
 export interface MapRegionClickEvent {

@@ -15,6 +15,7 @@
 
 import { vi } from 'vitest';
 import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import type { WriteConstraintViolation } from '@memberjunction/core';
 
 /** Captured shape produced by the CompositeKey mock's FromObject. */
 export interface CapturedKeyValuePair {
@@ -43,6 +44,8 @@ export class FakeEntity {
     public deleteCallCount = 0;
     public loadedKey: CapturedCompositeKey | undefined;
     public latestCompleteMessage: string | undefined;
+    /** The typed constraint violation a failed write reports alongside its message, if any. */
+    public latestConstraintViolation: WriteConstraintViolation | null = null;
 
     constructor(fieldNames: string[] = [], initialValues: Record<string, unknown> = {}) {
         for (const fieldName of fieldNames) {
@@ -90,22 +93,38 @@ export class FakeEntity {
         return this.deleteResult;
     }
 
-    public get LatestResult(): { CompleteMessage: string | undefined } | undefined {
+    public get LatestResult(): { CompleteMessage: string | undefined; ConstraintViolation: WriteConstraintViolation | null } | undefined {
         return this.latestCompleteMessage === undefined
             ? undefined
-            : { CompleteMessage: this.latestCompleteMessage };
+            : { CompleteMessage: this.latestCompleteMessage, ConstraintViolation: this.latestConstraintViolation };
     }
+}
+
+/** Minimal EntityFieldInfo shape: the flags the CRUD actions read when deciding whether a field is writable. */
+export interface FakeEntityField {
+    Name: string;
+    ReadOnly?: boolean;
+    IsVirtual?: boolean;
+    IsPrimaryKey?: boolean;
 }
 
 /** Minimal EntityInfo shape the CRUD actions consume. */
 export interface FakeEntityInfo {
+    Name: string;
     PrimaryKeys: Array<{ Name: string }>;
-    Fields: Array<{ Name: string }>;
+    FirstPrimaryKey: { Name: string };
+    Fields: FakeEntityField[];
 }
 
-export const makeEntityInfo = (fieldNames: string[], pkNames: string[] = ['ID']): FakeEntityInfo => ({
+export const makeEntityInfo = (
+    fields: Array<string | FakeEntityField>,
+    pkNames: string[] = ['ID'],
+    entityName: string = 'Widgets'
+): FakeEntityInfo => ({
+    Name: entityName,
     PrimaryKeys: pkNames.map((Name) => ({ Name })),
-    Fields: fieldNames.map((Name) => ({ Name })),
+    FirstPrimaryKey: { Name: pkNames[0] },
+    Fields: fields.map((f) => (typeof f === 'string' ? { Name: f } : f)),
 });
 
 export interface FakeProviderOpts {

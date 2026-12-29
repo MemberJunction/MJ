@@ -1,5 +1,5 @@
 import { Injectable, Type } from '@angular/core';
-import { IMetadataProvider, UserInfo, EntityInfo, LogError } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo, EntityInfo, LogError, LogStatus } from '@memberjunction/core';
 import { FormScopeAllowedOnEntity, InteractiveFormsEngine, IsSelectableFormOverride } from '@memberjunction/core-entities';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormComponent } from '../base-form-component';
@@ -29,11 +29,36 @@ export interface EntityFormOverrideRow {
     Description?: string | null;
 }
 
-/** Resolved form kind for a given (entity, user, roles) tuple. */
+/**
+ * Which form a host should mount. `'default'` = the resolver's normal pick
+ * (interactive override, else the highest-priority class form);
+ * `'standard'` = the CodeGen-generated form (see
+ * {@link FormResolverService.ResolveStandardForm}).
+ */
+export type EntityFormMode = 'default' | 'standard';
+
+/**
+ * Resolved form kind for a given (entity, user, roles) tuple. Every variant
+ * also carries `standard` — the CodeGen-generated form class, or null when no
+ * class form is registered — so a host can offer it when a custom form hides it.
+ */
 export type FormResolution =
-    | { kind: 'interactive'; override: EntityFormOverrideRow; variants: EntityFormOverrideRow[] }
-    | { kind: 'class'; subClass: Type<BaseFormComponent>; variants: EntityFormOverrideRow[] }
-    | { kind: 'none'; variants: EntityFormOverrideRow[] };
+    | { kind: 'interactive'; override: EntityFormOverrideRow; variants: EntityFormOverrideRow[]; standard: Type<BaseFormComponent> | null }
+    | { kind: 'class'; subClass: Type<BaseFormComponent>; variants: EntityFormOverrideRow[]; standard: Type<BaseFormComponent> | null }
+    | { kind: 'none'; variants: EntityFormOverrideRow[]; standard: Type<BaseFormComponent> | null };
+
+/**
+ * True when a standard form exists AND the resolution is not already it —
+ * i.e. a custom form (a higher-priority class form or an interactive
+ * override) is hiding the CodeGen form. False for the common case of an
+ * entity whose only registration is the generated form.
+ */
+export function HasStandardFormAlternative(resolution: FormResolution): boolean {
+    if (!resolution.standard) return false;
+    if (resolution.kind === 'interactive') return true;
+    if (resolution.kind === 'class') return resolution.subClass !== resolution.standard;
+    return false;
+}
 
 /**
  * UserInfoEngine setting-key prefix for per-user, per-entity form-variant
@@ -62,6 +87,12 @@ const VARIANT_SETTING_PREFIX = FORM_VARIANT_SETTING_PREFIX;
  *      the @RegisterClass + CodeGen-generated path used today.
  *   3. None — caller surfaces the "no form registered" error.
  *
+ * **Standard form.** Every resolution also carries `standard`, the
+ * CodeGen-generated form ({@link ResolveStandardForm}). Tiers 1 and 2 can
+ * both hide it — an override replaces it, and a custom `@RegisterClass` with
+ * a higher priority outranks it — so hosts use it as an escape hatch to reach
+ * every field of the entity.
+ *
  * **Session selection.** If the user previously chose a non-default variant
  * via the variant switcher and that choice is still applicable + Active, that
  * choice wins over the default. Choice is keyed by entity name in
@@ -88,14 +119,95 @@ export class FormResolverService {
         const variants = await this.listApplicableVariants(entity, user, provider);
         const active = this.pickActive(entity, variants);
 
+        const reg = await this.classRegistrationForEntity(entity);
+        const standard = this.ResolveStandardForm(entity);
+
         if (active) {
-            return { kind: 'interactive', override: active, variants };
+            return { kind: 'interactive', override: active, variants, standard };
         }
 
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entity.Name);
         return reg
-            ? { kind: 'class', subClass: reg.SubClass as Type<BaseFormComponent>, variants }
-            : { kind: 'none', variants };
+            ? { kind: 'class', subClass: reg, variants, standard }
+            : { kind: 'none', variants, standard };
+    }
+
+    /**
+     * The highest-priority class form registered for the entity. When the entity has none and is
+     * an IS-A child, the nearest parent with a registered form is used instead: the child record
+     * carries every parent field and shares the parent's primary key, so the parent form binds
+     * to it. The child's own fields are not shown on that form. Only class registrations are
+     * inherited; a parent's `EntityFormOverride` rows are scoped to the parent and are not.
+     */
+    private async classRegistrationForEntity(entity: EntityInfo): Promise<Type<BaseFormComponent> | null> {
+        const reg = await this.classRegistrationByName(entity.Name);
+        if (reg) return reg;
+        const parent = this.nearestParentWithForm(entity);
+        if (!parent) return null;
+        return this.classRegistrationByName(parent.Name);
+    }
+
+    /**
+     * The highest-priority class form registered under `entityName`, loading a lazily registered
+     * form when the class factory supports it. Runs before {@link ResolveStandardForm}, so a lazy
+     * registration is in place when the standard form is resolved.
+     */
+    private async classRegistrationByName(entityName: string): Promise<Type<BaseFormComponent> | null> {
+        let reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entityName);
+        if (!reg && typeof MJGlobal.Instance.ClassFactory.GetRegistrationAsync === 'function') {
+            reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseFormComponent, entityName);
+        }
+        return reg ? reg.SubClass as Type<BaseFormComponent> : null;
+    }
+
+    /**
+     * The nearest IS-A ancestor (parent first, then grandparent, ...) that has a class form
+     * registered, or null. Logs once per child entity when a parent form is used, so an app
+     * author can see why the child's own fields are missing from the form.
+     */
+    private nearestParentWithForm(entity: EntityInfo): EntityInfo | null {
+        for (const parent of entity.ParentChain ?? []) {
+            if (MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseFormComponent, parent.Name).length === 0) continue;
+            const childKey = entity.Name.trim().toLowerCase();
+            if (!FormResolverService.loggedParentFallbacks.has(childKey)) {
+                FormResolverService.loggedParentFallbacks.add(childKey);
+                LogStatus(`No form is registered for "${entity.Name}"; using the form of its IS-A parent "${parent.Name}". Fields of "${entity.Name}" itself are not shown until it has its own form.`);
+            }
+            return parent;
+        }
+        return null;
+    }
+
+    /** Child entities whose parent-form fallback has been logged, so it is logged once. */
+    private static readonly loggedParentFallbacks = new Set<string>();
+
+    /**
+     * The CodeGen-generated ("standard") form class for an entity, or null
+     * when no class form is registered.
+     *
+     * **Why lowest priority = standard.** CodeGen emits
+     * `@RegisterClass(BaseFormComponent, '<Entity>')` with no priority, so
+     * ClassFactory auto-assigns `highest + 1` at registration time. A custom
+     * form either declares a higher explicit priority or extends the
+     * generated class (so it loads after it and gets a higher auto
+     * priority). The generated form is therefore the lowest-priority
+     * registration for the key. On a priority tie the FIRST registered wins
+     * here — the opposite of ClassFactory's winner rule (last wins), which is
+     * what makes a tied custom form outrank the generated one. With exactly
+     * one registration, that registration is the standard form.
+     */
+    ResolveStandardForm(entity: EntityInfo): Type<BaseFormComponent> | null {
+        let regs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseFormComponent, entity.Name);
+        if (regs.length === 0) {
+            // An IS-A child with no form of its own uses its nearest parent's (see classRegistrationForEntity).
+            const parent = this.nearestParentWithForm(entity);
+            if (parent) regs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseFormComponent, parent.Name);
+        }
+        if (regs.length === 0) return null;
+        let lowest = regs[0];
+        for (const r of regs) {
+            if (r.Priority < lowest.Priority) lowest = r; // strict < keeps the FIRST on ties
+        }
+        return lowest.SubClass as Type<BaseFormComponent>;
     }
 
     /**

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/metadata-optional/**",
+        "$TURBO_ROOT$/metadata/prompts/templates/knowledge-hub/graph-concept-extraction.template.md"
+      ]
+    }
+  }
+}

@@ -60,7 +60,7 @@ export function ResolveHistoricalVersionKeyName(
     exists: (name: string) => boolean
 ): string | null {
     const match = VERSION_SUFFIX.exec(currentLookupValue);
-    if (!match || !/^\d+$/.test(keyVersion)) {
+    if (!match || !/^[1-9]\d*$/.test(keyVersion)) {
         return null;
     }
     const [, rootName, separator] = match;

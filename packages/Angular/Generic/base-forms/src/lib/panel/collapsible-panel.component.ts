@@ -17,8 +17,10 @@ import { EscapeHTML, HighlightSearchMatches, type ValidationErrorInfo } from '@m
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 import { FormSectionIndicatorCoordinator, type FormSectionIndicatorSource } from '../section-indicators/form-section-indicator-coordinator.service';
 import { FORM_SECTION_FIELD_HOST, type FormSectionFieldHost } from '../section-indicators/form-section-field-host';
+import { FormRecordCommentsCoordinatorService } from '../comments/form-record-comments-coordinator.service';
 import {
   ClaimedCollectionErrors,
+  DescribeSectionComments,
   DescribeSectionDirty,
   DescribeSectionErrors,
   DescribeSectionWarnings,
@@ -92,6 +94,7 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
   private ngZone = inject(NgZone);
   private chrome = inject(FormChromeCoordinator, { optional: true });
   private indicators = inject(FormSectionIndicatorCoordinator, { optional: true });
+  private commentsCoordinator = inject(FormRecordCommentsCoordinatorService, { optional: true });
 
   /** Unique key for state persistence */
   @Input() SectionKey = '';
@@ -266,6 +269,11 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     return this.SectionKey;
   }
 
+  @HostBinding('attr.data-section-name')
+  get HostSectionName(): string {
+    return this.SectionName;
+  }
+
   @HostBinding('attr.data-variant')
   get HostVariant(): string {
     return this.Variant;
@@ -303,8 +311,11 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     if (this.chrome?.Spec.RelatedRoles.get(this.SectionKey) === 'Detail') {
       classes.push('mj-form-role-detail');
     }
-    if (this.chrome?.HidesAccordionChrome(this.SectionKey)) {
+    if (this.chrome?.HidesAccordionChrome(this.SectionKey) || this.IsEmbeddedInDetailRow) {
       classes.push('mj-chrome-plain');
+    }
+    if (this.IsEmbeddedInDetailRow) {
+      classes.push('mj-embedded-detail');
     }
     if (!this.hasRenderableContent()) {
       classes.push('mj-panel-empty');
@@ -386,7 +397,13 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     return persisted;
   }
 
+  /** True when mounted inside a Grid Master-Detail row that supplies its own panel frame/header. */
+  public get IsEmbeddedInDetailRow(): boolean {
+    return this.FormContext?.EmbeddedInDetailRow === true;
+  }
+
   private hidesAccordionChrome(): boolean {
+    if (this.IsEmbeddedInDetailRow) return true;
     if (this.chrome?.HidesAccordionChrome(this.SectionKey)) return true;
     const el = this.elementRef.nativeElement as HTMLElement | undefined;
     return !!el?.classList.contains('mj-chrome-show');
@@ -407,6 +424,16 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     // Selected left-nav item has no accordion chrome. More keeps collapse/expand.
     if (this.hidesAccordionChrome()) return false;
     return this.FormContext?.collapsibleSections !== false;
+  }
+
+  /**
+   * True when an inclusion of `None` (Form Chrome Rules) removed this section from the form. The
+   * body is then not rendered at all, so what the panel creates in its own template (the field
+   * panel slots and the contributions they mount) is never instantiated. False while the rules
+   * are pending: `IsSectionExpanded` already holds lazily loaded sections closed until then.
+   */
+  get SuppressedByChrome(): boolean {
+    return this.chrome?.IsSuppressed(this.SectionKey) === true;
   }
 
   /** Whether the panel is expanded (delegates to form state; always true when not collapsible) */
@@ -518,10 +545,12 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
    * the coordinator). Pure and cheap: one pass over the field list.
    */
   public get SectionIndicators(): FormSectionIndicators {
+    const commentCount = this.SectionCommentCount;
     return SumSectionIndicators(
       this.fieldIndicators(),
       TallyValidationErrors(this.claimedGraphErrors()),
       this.Indicators,
+      commentCount > 0 ? { CommentCount: commentCount } : null,
     );
   }
 
@@ -537,6 +566,10 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     return this.SectionIndicators.WarningCount;
   }
 
+  public get SectionCommentCount(): number {
+    return this.commentsCoordinator?.GetSectionOpenCommentCount(this.SectionKey, this.renderedFieldNames()) ?? 0;
+  }
+
   public get SectionDirtyTitle(): string {
     return DescribeSectionDirty(this.SectionDirtyCount);
   }
@@ -547,6 +580,45 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
 
   public get SectionWarningTitle(): string {
     return DescribeSectionWarnings(this.SectionWarningCount);
+  }
+
+  public get SectionCommentTitle(): string {
+    return DescribeSectionComments(this.SectionCommentCount);
+  }
+
+  public get CanCommentOnSection(): boolean {
+    return Boolean(
+      this.commentsCoordinator &&
+      this.FieldPanelForm?.record?.IsSaved &&
+      this.FieldPanelForm?.record?.EntityInfo?.AllowRecordComments !== false &&
+      this.SectionKey
+    );
+  }
+
+  public OnOpenSectionComments(event: MouseEvent): void {
+    event.stopPropagation();
+    event.preventDefault();
+    if (!this.commentsCoordinator || !this.SectionKey) return;
+
+    const btn = event.currentTarget as HTMLElement | null;
+    const rect = btn?.getBoundingClientRect();
+    this.commentsCoordinator.OpenPopoverForTarget({
+      AnchorType: 'Section',
+      AnchorKey: this.SectionKey,
+      Label: this.SectionName || this.SectionKey,
+      SectionKey: this.SectionKey,
+      SectionDisplayName: this.SectionName || this.SectionKey,
+      AnchorRect: rect
+        ? {
+            top: rect.top,
+            left: rect.left,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height
+          }
+        : undefined
+    });
   }
 
   /** {@link FormSectionIndicatorSource} — the rail reads this through the coordinator. */
@@ -631,7 +703,16 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     this.chrome?.Changes.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.updateVisibilityAndHighlighting();
     });
+    this.commentsCoordinator?.Changed$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+      this.updateVisibilityAndHighlighting();
+      this.cdr.markForCheck();
+      this.indicators?.NotifyChanged();
+    });
     this.registerIndicatorSource();
+    // A section that mounts after the rail was worked out (a slot panel that draws
+    // itself only once its data has loaded) has to be filed onto the rail, or a
+    // left-nav form never shows it.
+    this.chrome?.NotifySectionsChanged();
   }
 
   ngAfterContentInit(): void {
@@ -672,6 +753,7 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
 
   ngOnDestroy(): void {
     this.indicators?.Unregister(this);
+    this.chrome?.NotifySectionsChanged();
     for (const edits of this.hostedFields.values()) edits.unsubscribe();
     this.hostedFields.clear();
     this.fieldNavReset$.next();
@@ -854,6 +936,7 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
 
   private hasRenderableContent(): boolean {
     if (this.Variant === 'related-entity') return true;
+    if (this.SectionCommentCount > 0) return true;
     const fields = this.allFields();
     if (fields.length === 0) return true;
     return fields.some((field) => !field.ShouldHideField);

@@ -1,3 +1,4 @@
+import type { PlatformSQL } from '@memberjunction/core';
 import { RecordSourceContext } from './record-open-style';
 
 /**
@@ -49,6 +50,64 @@ export interface NavigationOptions {
    * Use null values to remove a query param.
    */
   queryParams?: Record<string, string | null>;
+
+  /**
+   * Open the record in the CodeGen standard form even when a custom form is
+   * registered (MJ#4755). Applied as the tab's `form=standard` query param —
+   * on a new tab or on the existing tab the open focused — which the record
+   * resource hands to the form host. Omit to leave the tab's mode unchanged.
+   */
+  formMode?: 'standard';
+
+  /**
+   * Optional semantic name (`EntityAlternateBaseView.Name`) of an alternate base view
+   * to use when opening a dynamic view via `OpenDynamicView`.
+   */
+  alternateBaseView?: string;
+
+  /**
+   * Optional additive SQL or cross-platform `PlatformSQL` filter applied when opening a view
+   * via `OpenView` or `OpenDynamicView` (e.g. from a master-detail or chart drill-down).
+   */
+  extraFilter?: string | PlatformSQL;
+
+  /**
+   * Optional parameter map applied when opening a saved query via `OpenQuery`
+   * (e.g. bound parameters from a drill-down row or slice).
+   */
+  parameters?: Record<string, unknown>;
+
+  /**
+   * Skip emitting `BeforeNavigate$` inside `OpenNavItem`. Reserved for callers that have
+   * already emitted and honored `BeforeNavigate$` for the same navigation.
+   */
+  skipBeforeNavigate?: boolean;
+}
+
+export interface NewRecordNavigationOptions extends NavigationOptions {
+  /** Open in the application owning this workspace tab, even during asynchronous app activation. */
+  SourceTabId?: string;
+}
+
+/**
+ * Structural request shape emitted by `<mj-data-viewer>` / `<mj-entity-viewer>` / `<mj-query-viewer>`
+ * when the user clicks "Open Full View" or "Open Query" from a drill-down panel or tab.
+ */
+export interface DrilldownNavigateRequest {
+  TargetKind: 'view' | 'query' | 'dashboard';
+  Options: {
+    EntityName?: string;
+    SavedViewID?: string;
+    QueryID?: string;
+    QueryName?: string;
+    DashboardID?: string;
+    DashboardName?: string;
+    BoundEntityName?: string;
+    BoundRecordKey?: string;
+    ExtraFilter?: string | PlatformSQL;
+    Parameters?: Record<string, unknown>;
+    Label?: string;
+  };
 }
 
 /**
@@ -68,4 +127,11 @@ export interface DashboardNavigationOptions extends NavigationOptions {
    * or a separate tab for a Shift-click).
    */
   openInEditMode?: boolean;
+
+  /**
+   * Optional bound record key (`CompositeKey.ToCompactURLSegment()` or single PK value) for
+   * entity-bound Record Dashboards. Written to the tab configuration and `recordKey` query param
+   * so both cold-open and cached tab reuse bind the exact record immediately.
+   */
+  recordKey?: string;
 }

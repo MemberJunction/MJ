@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { CommonModule } from '@angular/common';
 import { renderComponentFixture, query, text, attr, hasClass, click, typeInto, capture, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { SearchInputComponent } from './search-input.component';
@@ -114,5 +116,13 @@ describe('SearchInputComponent (DOM)', () => {
     // Render with a non-empty query so the clear button (the richest a11y surface) is present.
     const fixture = render({ Placeholder: 'Search…', Query: 'abc', ShowShortcutHint: true });
     await ExpectNoAxeViolations(fixture);
+  });
+
+  it('uses semantic --mj-text-secondary on --mj-bg-surface-sunken for kbd.search-input-shortcut with zero hardcoded color literals', () => {
+    const css = readFileSync(join(__dirname, 'search-input.component.css'), 'utf8');
+    expect(css).toMatch(/kbd\.search-input-shortcut\s*\{[\s\S]*?background:\s*var\(--mj-bg-surface-sunken\)[\s\S]*?color:\s*var\(--mj-text-secondary\)/);
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css).not.toMatch(/\brgba?\s*\(/i);
+    expect(css).not.toMatch(/\bhsla?\s*\(/i);
   });
 });

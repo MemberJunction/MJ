@@ -10,6 +10,8 @@ vi.mock('@angular/core', () => ({
     Component: () => () => {},
     Input: () => () => {},
     Output: () => () => {},
+    ChangeDetectorRef: class {},
+    inject: () => ({ markForCheck: () => {} }),
     EventEmitter: class<T = unknown> {
         private listeners: ((value: T) => void)[] = [];
         emit(value: T): void {
@@ -295,6 +297,46 @@ describe('PaginationComponent', () => {
             expect(comp.DisplayFrom).toBe(1);
             expect(comp.DisplayTo).toBe(5);
             expect(comp.CanGoForward).toBe(false);
+        });
+
+        it('cancels navigation when BeforePageChange sets Cancel = true and supports GoToPage/state/keyboard', async () => {
+            const { MJCancellableEventArgs, MJEventArgs } = await import('@memberjunction/display-core');
+            const comp = createComponent({ TotalRowCount: 50, PageNumber: 2, PageSize: 10 });
+            const emitted: PageChangeEvent[] = [];
+            const afterEmitted: unknown[] = [];
+            comp.PageChange.subscribe((e: PageChangeEvent) => emitted.push(e));
+            comp.AfterPageChange.subscribe((e) => afterEmitted.push(e));
+            comp.BeforePageChange.subscribe((e) => {
+                expect(e).toBeInstanceOf(MJCancellableEventArgs);
+                e.Cancel = true;
+                e.CancelReason = 'unsaved edits';
+            });
+
+            expect(comp.GoToPage(4)).toBe(false);
+            expect(emitted).toHaveLength(0);
+            expect(afterEmitted).toHaveLength(0);
+            expect(comp.LiveAnnouncement).toContain('unsaved edits');
+
+            const comp2 = createComponent({ TotalRowCount: 50, PageNumber: 2, PageSize: 10 });
+            const after2: unknown[] = [];
+            comp2.AfterPageChange.subscribe((e) => {
+                expect(e).toBeInstanceOf(MJEventArgs);
+                after2.push(e);
+            });
+            expect(comp2.GoToPage(99)).toBe(true);
+            expect(after2).toHaveLength(1);
+            expect(comp2.LiveAnnouncement).toBe('Page 5 of 5');
+
+            const state = comp2.GetState();
+            comp2.ApplyState({ PageNumber: 1, PageSize: 25, TotalRowCount: 100 });
+            expect(comp2.PageSize).toBe(25);
+            comp2.ApplyState(state);
+            expect(comp2.PageSize).toBe(10);
+
+            const navEvents: PageChangeEvent[] = [];
+            comp2.PageChange.subscribe((e: PageChangeEvent) => navEvents.push(e));
+            comp2.OnNavKeyDown({ key: 'Home', preventDefault: () => {} } as KeyboardEvent);
+            expect(navEvents.at(-1)?.PageNumber).toBe(1);
         });
     });
 });

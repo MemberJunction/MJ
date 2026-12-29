@@ -1,6 +1,63 @@
+/*
+ * Column flex so an optional mode strip can sit above a full-height form
+ * without pushing it past the host's height.
+ */
 :host {
-  display: block;
+  display: flex;
+  flex-direction: column;
   height: 100%;
+}
+
+/*
+ * The dynamically-created form is inserted after the anchor as a direct child,
+ * but is not stamped with this component's content attribute — hence ::ng-deep
+ * (scoped to direct children of this host) to let it take the remaining height.
+ */
+:host ::ng-deep > :not(.mj-form-host-mode-strip):not(.mj-form-host-loading):not(.mj-form-host-error) {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mj-form-host-mode-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 13px;
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mj-form-host-mode-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.mj-form-host-mode-dismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mj-radius-sm);
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+}
+
+.mj-form-host-mode-dismiss:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-form-host-mode-dismiss:focus-visible {
+  outline: 2px solid var(--mj-focus-ring-color);
+  outline-offset: 1px;
 }
 
 .mj-form-host-loading {

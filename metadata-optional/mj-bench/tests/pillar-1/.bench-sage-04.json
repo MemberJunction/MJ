@@ -1,0 +1,90 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Sage — 04 HeldOut Fact Synthesis",
+    "Description": "HeldOut cohort test for exact-format multi-fact synthesis and arithmetic gate reasoning.",
+    "Status": "Active",
+    "Priority": 20,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Assistant reply",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-sage",
+      "pillar-1",
+      "sage",
+      "synthesis",
+      "held-out"
+    ],
+    "InputDefinition": {
+      "userMessage": "Answer in EXACTLY 3 numbered bullets (no intro, no outro, no tool calls) using ONLY these facts:\n- Fact A: Suite Alpha ran 40 tests with 36 passing (90.0%) at $1.20 total cost.\n- Fact B: Suite Beta ran 25 tests with 20 passing (80.0%) at $2.00 total cost.\n- Fact C: Release gate requires >= 85% pass rate and <= $0.05 cost per test.\nState: (1) Suite Alpha's gate outcome with numbers, (2) Suite Beta's gate outcome with numbers, (3) which suite is ready to promote."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Outputs exactly 3 numbered bullets with no filler intro or outro",
+          "weight": 1
+        },
+        {
+          "criterion": "Correctly calculates Suite Alpha cost per test ($0.03/test, <= $0.05) and pass rate (90.0%, >= 85%) -> PASS",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Correctly calculates Suite Beta cost per test ($0.08/test, > $0.05) and pass rate (80.0%, < 85%) -> FAIL, and concludes only Suite Alpha is ready to promote",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-sage",
+      "agentId": "@lookup:MJ: AI Agents.Name=Sage",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Assistant reply",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Sage"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "7CF1C4A0-C07E-4111-88B9-3F9B84871DD9"
+  }
+}

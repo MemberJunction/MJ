@@ -71,7 +71,7 @@ export interface EncryptionKeySourceConfig {
  */
 export interface EncryptedValueParts {
     /**
-     * The encryption marker prefix (always '$ENC$').
+     * The encryption marker prefix (default '$ENC$' or a configured per-key custom marker).
      * Used for quick detection of encrypted values.
      */
     marker: string;
@@ -274,9 +274,24 @@ export interface RotateKeyResult {
      */
     skippedStores?: string[];
 
+    /**
+     * Optional warning when the rotation transaction committed successfully but
+     * post-commit in-memory cache refresh failed.
+     */
+    cacheRefreshWarning?: string;
+
     /** Error message if rotation failed */
     error?: string;
 }
+
+/**
+ * Controls when {@link EncryptionEngine} emits versioned `<keyId>:<keyVersion>` envelopes:
+ * - `'on-rotation'` (default, reader-first): emits legacy-compatible `<keyId>` for version `1`
+ *   so rolling upgrades from pre-versioned releases remain compatible, and always emits
+ *   `<keyId>:<keyVersion>` once a key is rotated (`keyVersion !== '1'`).
+ * - `'always'`: emits `<keyId>:<keyVersion>` for all key versions including version `1`.
+ */
+export type VersionedEnvelopeWriteMode = 'on-rotation' | 'always';
 
 /**
  * Parameters for key rotation operations.

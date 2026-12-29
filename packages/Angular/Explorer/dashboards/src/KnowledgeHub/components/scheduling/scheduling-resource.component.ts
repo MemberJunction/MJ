@@ -111,6 +111,9 @@ export class SchedulingResourceComponent extends BaseResourceComponent implement
     // ================================================================
 
     async ngAfterViewInit(): Promise<void> {
+        if (!this.HideToolbar) {
+            this.applyQueryParams(this.GetQueryParams());
+        }
         await this.loadData();
         // When embedded in KH Configuration's Scheduling section, that host owns
         // agent reporting; skip here to avoid double-registration.
@@ -119,6 +122,31 @@ export class SchedulingResourceComponent extends BaseResourceComponent implement
             this.registerAgentTools();
         }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.HideToolbar) return;
+        this.applyQueryParams(params);
+        this.applyFilters();
+        this.emitAgentContext();
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if (typeof params['status'] === 'string') {
+            this.StatusFilter = params['status'];
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchQuery = params['q'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        if (this.HideToolbar) return;
+        this.UpdateQueryParams({
+            status: this.StatusFilter || null,
+            q: this.SearchQuery.trim() ? this.SearchQuery : null,
+        });
     }
 
     // ================================================================
@@ -284,12 +312,14 @@ export class SchedulingResourceComponent extends BaseResourceComponent implement
     }
 
     public OnFilterChanged(): void {
+        this.syncQueryParams();
         this.applyFilters();
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
 
     public OnSearchChanged(): void {
+        this.syncQueryParams();
         this.applyFilters();
         this.emitAgentContext();
         this.cdr.detectChanges();

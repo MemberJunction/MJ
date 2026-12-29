@@ -146,6 +146,7 @@ flowchart LR
 | `telemetryManager.ts` | `TelemetryManager` for operation tracking and pattern detection |
 | `queryCache.ts` / `QueryCacheConfig.ts` | LRU query result cache with TTL support |
 | `databaseProviderBase.ts` | `DatabaseProviderBase` for server-side SQL execution and transactions |
+| `BaseEntitySaveQueue.ts` | `BaseEntitySaveQueue` for per-record serialized fire-and-forget execution log saves with optional `saveReturnMode` |
 | `util.ts` | Utility functions: `TypeScriptTypeFromSQLType`, `FormatValue`, `CodeNameFromString` |
 | `runView.ts` | `RunView` class and `RunViewParams` for executing stored and dynamic views |
 | `viewInfo.ts` | View metadata classes: `ViewInfo`, `ViewColumnInfo`, `ViewFilterInfo` |
@@ -171,8 +172,9 @@ const entities = md.Entities;          // EntityInfo[]
 const applications = md.Applications;  // ApplicationInfo[]
 const currentUser = md.CurrentUser;    // UserInfo
 const roles = md.Roles;               // RoleInfo[]
-const queries = md.Queries;            // QueryInfo[]
 ```
+
+Saved-query metadata comes from `QueryEngine` in `@memberjunction/core-entities` (`QueryEngine.Instance.Queries`, `FindQueryByID`, `FindQueryByName`, …). The deprecated `Queries`, `QueryFields`, `QueryCategories`, `QueryPermissions`, `QueryEntities`, `QueryParameters`, `QueryDependencies`, `SQLDialects` and `QuerySQLs` getters are empty unless the provider is configured with `LoadQueryMetadata: true` (`databaseSettings.loadQueryMetadata` on MJAPI), and are removed in 7.0. With it off (the default) the provider does not read those items from the `MJ_Metadata` dataset, and saving a query does not refresh the metadata.
 
 #### Metadata Properties
 
@@ -185,10 +187,10 @@ const queries = md.Queries;            // QueryInfo[]
 | `AuditLogTypes` | `AuditLogTypeInfo[]` | Available audit log types |
 | `Authorizations` | `AuthorizationInfo[]` | Authorization definitions |
 | `Libraries` | `LibraryInfo[]` | Registered libraries |
-| `Queries` | `QueryInfo[]` | Query definitions |
-| `QueryFields` | `QueryFieldInfo[]` | Query field metadata |
-| `QueryCategories` | `QueryCategoryInfo[]` | Query categorization |
-| `QueryPermissions` | `QueryPermissionInfo[]` | Query-level permissions |
+| `Queries` | `QueryInfo[]` | Query definitions. Deprecated: empty unless `LoadQueryMetadata`; use `QueryEngine` |
+| `QueryFields` | `QueryFieldInfo[]` | Query field metadata. Deprecated: empty unless `LoadQueryMetadata`; use `QueryEngine` |
+| `QueryCategories` | `QueryCategoryInfo[]` | Query categorization. Deprecated: empty unless `LoadQueryMetadata`; use `QueryEngine` |
+| `QueryPermissions` | `QueryPermissionInfo[]` | Query-level permissions. Deprecated: empty unless `LoadQueryMetadata`; use `QueryEngine` |
 | `VisibleExplorerNavigationItems` | `ExplorerNavigationItem[]` | Navigation items visible to the current user |
 | `AllExplorerNavigationItems` | `ExplorerNavigationItem[]` | All navigation items (including hidden) |
 | `ProviderType` | `'Database' \| 'Network'` | Whether the active provider connects directly to DB or via network |
@@ -329,10 +331,17 @@ It is **not** enforced on the low-level `EntityField.Value` accessor. Framework-
 
 > Note: `EntityField.ActiveStatusAssertions` is retained as a **deprecated no-op** for backward compatibility. There is nothing to toggle at the field level anymore, since `EntityField.Value` no longer asserts.
 
+#### Lazy `EntityField` Hydration (`_raw` Fast Path)
+
+When records are loaded via `LoadFromData()` (for example, inside `RunView` with `ResultType: 'entity_object'`), `BaseEntity` stores the database row directly in an internal `_raw` reference without eagerly populating every `EntityField` value via `SetMany()`:
+
+- **Zero-allocation read path**: `Get()`, `GetAll()`, `Dirty`, and `FieldIsDirty()` read directly from `_raw` (with `EntityFieldInfo.DefaultValue` fallback and `NotLoaded` column awareness for partial `Fields` projections), avoiding $N \times F$ `EntityField` setter invocations across large result sets.
+- **Lazy hydration on mutation or `Fields` inspection**: The first call to `Set()`, `SetMany()`, `Revert()`, `Validate()`, `Save()`, or `entity.Fields` transparently hydrates `EntityField` instances from `_raw` and clears `_raw`, preserving full dirty tracking and `OldValue` history.
+
 #### Save and Delete
 
 ```typescript
-import { EntitySaveOptions } from '@memberjunction/core';
+import { EntitySaveOptions, BaseEntitySaveQueue } from '@memberjunction/core';
 
 // Simple save
 const success = await entity.Save();
@@ -344,6 +353,12 @@ options.SkipEntityAIActions = true;     // Skip AI-related actions
 options.SkipEntityActions = true;       // Skip entity actions
 options.SaveReturnMode = 'datestamps_only'; // Return only PK + __mj_CreatedAt/__mj_UpdatedAt
 await entity.Save(options);
+
+// Fire-and-forget per-entity save queue (e.g., high-write execution logs)
+const logQueue = new BaseEntitySaveQueue({ saveReturnMode: 'datestamps_only' });
+logQueue.Insert(stepEntity);
+logQueue.Update(stepEntity, (s) => { s.Status = 'Complete'; });
+await logQueue.Flush();
 
 // Delete
 await entity.Delete();
@@ -387,7 +402,7 @@ const ancestors = await category.GetAncestors();
 const children = await category.GetChildren();
 ```
 
-All three methods execute a single optimized `RunView` query using the view's computed `Root<Field>`, `<Field>Depth`, `<Field>Path`, and `<Field>IsLeaf` columns. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
+`GetDescendants()` follows visible parent links one level at a time, batching parent keys. Depth is relative to the starting record, even in the middle of a tree. A leaf returns an empty array. A failed or incomplete lookup throws so the caller can distinguish a query problem from an empty subtree. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
 
 #### State Tracking and Events
 
@@ -2159,6 +2174,19 @@ For detailed guides on specific topics, see the [docs/](./docs/) folder:
 - **`ComputeRRF(rankedLists, k?)`** — Reciprocal Rank Fusion for combining ranked result lists from different retrieval methods. Score-scale independent — works on ordinal position, making it ideal for fusing vector similarity results with full-text search results. Located in `@memberjunction/core` (exported from `src/generic/scoring/ReciprocalRankFusion.ts`).
 - **`ScoredCandidate`** — Interface for RRF input/output: `{ ID: string, Score: number, Metadata?: Record<string, unknown> }`
 
+### Form Chrome Configuration (`entityConfiguration.ts`)
+
+- **`DEFAULT_AUTO_LEFT_NAV_AT = 2`** — Default threshold of non-More first-class rail groups at which `'auto'` form layout switches from `'accordion'` to `'left-nav'` (`ResolveFormLayout`). Single-section entities with collapsed `More` items (`Details + More`, 1 non-More group) remain `'accordion'`.
+- **`IEntityFormConfiguration.DefaultWidthMode`** — Optional `'centered' | 'full-width'` default content width mode configured under `Entity.Configuration.UI.Form.DefaultWidthMode` (consumed by `BaseFormComponent` and `<mj-record-form-container>` when the user has not persisted an explicit width preference via `UserInfoEngine`).
+
 ## Support
 
 For support, documentation, and examples, visit [MemberJunction.com](https://www.memberjunction.com).
+
+## Related Guides
+
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [Keyset Pagination Guide](../../guides/KEYSET_PAGINATION_GUIDE.md)
+- [Remote Operations Guide](../../guides/REMOTE_OPERATIONS_GUIDE.md)
+- [Unified Permissions Guide](../../guides/UNIFIED_PERMISSIONS_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)

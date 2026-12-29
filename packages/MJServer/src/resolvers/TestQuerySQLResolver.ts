@@ -2,10 +2,11 @@ import { Arg, Ctx, Field, InputType, Int, ObjectType, Query, Resolver } from 'ty
 import { GraphQLJSONObject } from 'graphql-type-json';
 import { RunQuery, IRunQueryProvider, LogError, LogStatus, QueryExecutionSpec } from '@memberjunction/core';
 import type { DatabaseProviderBase, UserInfo } from '@memberjunction/core';
-import { RenderPipeline } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
 import { AppContext } from '../types.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 /**
@@ -104,6 +105,7 @@ export class TestQuerySQLResult {
  *
  * @see https://github.com/MemberJunction/MJ/issues/2172
  */
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class TestQuerySQLResolver extends ResolverBase {
     @Query(() => TestQuerySQLResult, {
@@ -124,7 +126,7 @@ export class TestQuerySQLResolver extends ResolverBase {
                 return this.buildErrorResult('Ad-hoc SQL execution is not permitted for scope-limited sessions.');
             }
             // Use read-only provider for security — no mutation possible
-            const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false });
+            const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false, purpose: 'adhoc' });
             if (!provider) {
                 return this.buildErrorResult('Read-only data source is not available. TestQuerySQL requires a read-only connection for security.');
             }
@@ -151,6 +153,7 @@ export class TestQuerySQLResolver extends ResolverBase {
 
             return {
                 Success: result.Success,
+                // fls-guard: query rows; the SQL is refused before it runs if it reads a field the caller is denied
                 Results: result.Results ? JSON.stringify(result.Results) : undefined,
                 RowCount: result.RowCount,
                 ExecutionTime: result.ExecutionTime,
@@ -187,6 +190,8 @@ export class TestQuerySQLResolver extends ResolverBase {
                 Dependencies: input.Dependencies,
                 OriginalSQL: input.SQL,
                 RequireReadStatement: true,
+                ProtectedBaseTables: ClientClauseScreen.ProtectedBaseTablesOf(provider),
+                Entities: provider.Entities,
             });
             this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, provider, contextUser, 'transient test SQL');
             return null;

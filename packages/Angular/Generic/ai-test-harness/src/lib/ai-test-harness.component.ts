@@ -2,19 +2,20 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, S
 import { RecordNavigationAdapter } from '@memberjunction/ng-base-types';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { MJAIAgentEntityExtended, MJAIPromptEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
+import { MJAIAgentEntityExtended, MJAIPromptEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptRunEntityExtended, type PromptRunSummary } from "@memberjunction/ai-core-plus";
 import { MJTemplateParamEntity, MJAIConfigurationEntity, MJTaskEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { Metadata, RunView, CompositeKey } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { MJConfirmService, IsPhoneViewport, WatchPhoneViewport } from '@memberjunction/ng-ui-components';
 import { ChatMessage } from '@memberjunction/ai';
 import { Subject, Subscription } from 'rxjs';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { ParseJSONRecursive, ParseJSONOptions, UUIDsEqual, EscapeHTML } from '@memberjunction/global';
+import { ParseJSONRecursive, ParseJSONOptions, UUIDsEqual, EscapeHTML, EscapeSQLString, IndexByUUID, UUIDSet } from '@memberjunction/global';
 import {
     ParentTaskIDFromStepOutput,
     ReadPaneSizePair,
+    RememberedBreakpointsStore,
     ToPaneSizePair,
     type PaneSizePair,
 } from '@memberjunction/ng-task-graph-editor';
@@ -228,6 +229,9 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     /** The mode of operation - either 'agent' or 'prompt' */
     @Input() Mode: TestHarnessMode = 'agent';
 
+    /** When true, workflow mode initializes with Debug (Start Paused) emphasized as the primary action. */
+    @Input() InitialDebugMode: boolean = false;
+
     /** @deprecated Use {@link Mode}. */
     @Input() set mode(value: TestHarnessMode) {
       this.Mode = value;
@@ -338,6 +342,37 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     private workflowStartingData: Record<string, unknown> | null = null;
     /** Consumed by executeAgent; set only by DebugWorkflow so Pause-after-submit cannot race. */
     private startWorkflowPaused = false;
+
+    /** The person's remembered breakpoints for this workflow, as stable step IDs (#3798). */
+    public RememberedBreakpointStepIDs: string[] = [];
+
+    private readonly rememberedBreakpoints = new RememberedBreakpointsStore({
+        Get: (key) => UserInfoEngine.Instance.GetSetting(key),
+        Set: (key, value) => { void UserInfoEngine.Instance.SetSetting(key, value); },
+    });
+
+    /** Loads the remembered breakpoints for the current agent; called when the agent changes. */
+    private loadRememberedBreakpoints(): void {
+        this.RememberedBreakpointStepIDs = this.entity?.ID ? this.rememberedBreakpoints.Load(this.entity.ID) : [];
+    }
+
+    /** A step's "Remember Breakpoint for Future Runs" was toggled in the debugger. */
+    public OnRememberBreakpointToggled(event: { StepID: string; Remember: boolean }): void {
+        if (!this.entity?.ID) return;
+        this.RememberedBreakpointStepIDs = this.rememberedBreakpoints.Toggle(this.entity.ID, event.StepID, event.Remember);
+        this.cdr.detectChanges();
+    }
+
+    /**
+     * The submit-time debug request: start paused when asked, and start with the remembered breakpoints on a
+     * Debug run. A normal run carries neither, so remembered breakpoints never stop a run nobody is debugging.
+     */
+    public BuildWorkflowDebugRequest(): { paused?: boolean; breakpointStepIDs?: string[] } | undefined {
+        if (!this.startWorkflowPaused) return undefined;
+        return this.RememberedBreakpointStepIDs.length > 0
+            ? { paused: true, breakpointStepIDs: [...this.RememberedBreakpointStepIDs] }
+            : { paused: true };
+    }
     private workflowAttachTimer: ReturnType<typeof setInterval> | null = null;
 
     /** [chat, sidebar] percentages. Restored from `MJ: User Settings`. */
@@ -744,6 +779,46 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     /** Whether the configuration sidebar is currently visible */
     public ShowSidebar = true;
 
+    /**
+     * Phone width (768px and below). There the chat and the sidebar do not share the screen: the
+     * chat shows, and the sidebar toggle swaps the whole pane to settings and back.
+     */
+    public IsPhone = false;
+
+    /** Stops following the breakpoint; set at init, called from ngOnDestroy. */
+    private stopPhoneWatch: () => void = () => undefined;
+
+    /** The chat pane of the split. Hidden on phones while the sidebar has the screen. */
+    public get ChatPaneVisible(): boolean {
+        return !this.IsPhone || !this.ShowSidebar;
+    }
+
+    /** The sidebar toggle's accessible name: what pressing it does, which differs on phones. */
+    public get SidebarToggleLabel(): string {
+        if (this.IsPhone) return this.ShowSidebar ? 'Back to chat' : 'Show settings';
+        return this.ShowSidebar ? 'Hide sidebar' : 'Show sidebar';
+    }
+
+    /** The sidebar starts open on desktop and closed on phones, where it would take the whole screen. */
+    private get defaultShowSidebar(): boolean {
+        return !this.IsPhone;
+    }
+
+    /**
+     * Records the breakpoint and resets the sidebar to that width's default, so crossing it (a
+     * rotation, a resized window) never leaves a phone on settings or a desktop without the sidebar.
+     */
+    public ApplyPhoneViewport(isPhone: boolean): void {
+        const crossed = isPhone !== this.IsPhone;
+        this.IsPhone = isPhone;
+        if (crossed) this.ShowSidebar = this.defaultShowSidebar;
+    }
+
+    private syncPhoneViewport(): void {
+        this.ApplyPhoneViewport(IsPhoneViewport());
+        this.cdr.markForCheck();
+    }
+
     /** @deprecated Use {@link ShowSidebar}. */
     public get showSidebar() {
       return this.ShowSidebar;
@@ -957,6 +1032,8 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
      * and initializes the harness to a clean state.
      */
     async ngOnInit() {
+        this.syncPhoneViewport();
+        this.stopPhoneWatch = WatchPhoneViewport(() => this.syncPhoneViewport());
         console.log('🚀 AITestHarnessComponent.ngOnInit');
         console.log('📌 originalPromptRunId:', this.OriginalPromptRunId);
         console.log('🎯 entity:', this.entity);
@@ -970,6 +1047,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         }
         
         this.loadSavedConversations();
+        this.loadRememberedBreakpoints();
         this.subscribeToEvents();
         this.ResetHarness();
         
@@ -1006,6 +1084,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 this.Mode = 'agent';
                 this.loadSavedConversations();
             }
+            this.loadRememberedBreakpoints();
         }
         
         if (changes['isVisible']) {
@@ -1021,6 +1100,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
      * to prevent memory leaks.
      */
     ngOnDestroy() {
+        this.stopPhoneWatch();
         this.destroy$.next();
         this.destroy$.complete();
         if (this.elapsedTimeInterval) {
@@ -1171,7 +1251,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 filteredModels = AIEngineBase.Instance.Models.filter(model => model.IsActive);
             }
             
-            // Set default response format from prompt with slight delay for Kendo dropdown
+            // Set default response format from prompt with slight delay for the dropdown
             setTimeout(() => {
                 const format = this.responseFormatOptions.find(f => f.value.trim().toLowerCase() === prompt.ResponseFormat.trim().toLowerCase());
                 if (format) {
@@ -1596,7 +1676,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         this.AgentVariables = [{ name: '', value: '', type: 'string' }];
         this.TemplateVariables = [];
         this.CurrentConversationId = null;
-        this.ShowSidebar = true;
+        this.ShowSidebar = this.defaultShowSidebar;
         // Clear execution data and tracking when explicitly resetting
         this.CurrentAgentRun = null;
         this.lastProcessedRunId = null;
@@ -1790,6 +1870,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         const md = this.ProviderToUse;
         const agentRunEntity = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs');
         await agentRunEntity.Load(runId);
+        await this.loadPromptRunSummaries(agentRunEntity);
         await this.internalLoadAgenRun(agentRunEntity);
     }
 
@@ -1797,7 +1878,59 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         const md = this.ProviderToUse;
         const agentRunEntity = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs');
         await agentRunEntity.LoadFromData(agentRunData);
+        await this.loadPromptRunSummaries(agentRunEntity);
         await this.internalLoadAgenRun(agentRunEntity);
+    }
+
+    /**
+     * Batch-loads lightweight `PromptRunSummary` metrics (`TokensUsed`, `TotalCost`) for Prompt steps
+     * in a historical run tree without fetching heavyweight `Messages` or `Result` blobs.
+     */
+    private async loadPromptRunSummaries(agentRunEntity: MJAIAgentRunEntityExtended): Promise<void> {
+        const promptSteps: MJAIAgentRunStepEntityExtended[] = [];
+        const visitedRuns = new UUIDSet();
+        const collectSteps = (run: MJAIAgentRunEntityExtended | undefined): void => {
+            if (!run || (run.ID && visitedRuns.Has(run.ID))) {
+                return;
+            }
+            if (run.ID) {
+                visitedRuns.Add(run.ID);
+            }
+            for (const step of run.Steps ?? []) {
+                if (step.StepType === 'Prompt' && step.TargetLogID && !step.PromptRun && !step.PromptRunSummary) {
+                    promptSteps.push(step);
+                } else if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
+                    collectSteps(step.SubAgentRun);
+                }
+            }
+        };
+        collectSteps(agentRunEntity);
+        if (promptSteps.length === 0) {
+            return;
+        }
+        const uniqueIds = new UUIDSet(promptSteps.map(s => s.TargetLogID!));
+        const idList = [...uniqueIds].map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const result = await rv.RunView<PromptRunSummary>({
+            EntityName: 'MJ: AI Prompt Runs',
+            ExtraFilter: `ID IN (${idList})`,
+            Fields: ['ID', 'TokensUsed', 'TotalCost'],
+            ResultType: 'simple'
+        });
+        if (!result.Success || !result.Results?.length) {
+            return;
+        }
+        const byId = IndexByUUID(result.Results);
+        for (const step of promptSteps) {
+            const summary = step.TargetLogID ? byId.Get(step.TargetLogID) : undefined;
+            if (summary) {
+                step.PromptRunSummary = {
+                    ID: summary.ID,
+                    TokensUsed: summary.TokensUsed ?? null,
+                    TotalCost: summary.TotalCost ?? null
+                };
+            }
+        }
     }
 
     private async internalLoadAgenRun(agentRunEntity: MJAIAgentRunEntityExtended): Promise<void> {
@@ -1942,6 +2075,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             ResultType: 'simple',
             BypassCache: true,
             MaxRows: 1,
+            SkipTotalRowCount: true,
         });
         const id = result.Success ? result.Results?.[0]?.ID : undefined;
         if (!id) return;
@@ -2088,7 +2222,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 lastRunId: this.lastAgentRunId || undefined,
                 autoPopulateLastRunPayload: this.lastAgentRunId ? true : false,
                 configurationId: this.AgentConfigurationId || undefined,
-                taskGraphDebug: this.startWorkflowPaused ? { paused: true } : undefined,
+                taskGraphDebug: this.BuildWorkflowDebugRequest(),
             });
 
             // Stop elapsed time counter
@@ -2599,12 +2733,16 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     private loadSavedConversations() {
         try {
             const storageKey = this.getStorageKey();
-            const saved = localStorage.getItem(storageKey);
-            
+            if (!storageKey) {
+                this.SavedConversations = [];
+                return;
+            }
+            const saved = UserInfoEngine.Instance.GetSetting(storageKey);
+
             if (saved) {
                 const parsedData = JSON.parse(saved);
                 this.SavedConversations = parsedData || [];
-                
+
                 // Convert date strings back to Date objects
                 this.SavedConversations.forEach(conv => {
                     conv.createdAt = new Date(conv.createdAt);
@@ -2621,29 +2759,29 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = [];
         }
     }
-    
+
     /**
-     * Gets the storage key for saved conversations based on entity type and ID
+     * Gets the UserInfoEngine setting key for saved conversations based on entity type and ID
      */
     private getStorageKey(): string {
         if (!this.entity) {
             return '';
         }
-        
+
         const entityType = this.Mode === 'agent' ? 'agent' : 'prompt';
         const entityId = this.entity.ID || 'unknown';
-        return `mj_test_harness_${entityType}_${entityId}_conversations`;
+        return `mj.aiTestHarness.${entityType}.${entityId}.conversations.v1`;
     }
 
     /**
-     * Saves the current conversation to localStorage with user-provided name.
+     * Saves the current conversation to UserInfoEngine with user-provided name.
      * Handles both creating new conversations and updating existing ones.
      * Automatically limits storage to 50 conversations to prevent excessive memory usage.
-     * 
+     *
      * @example
      * ```typescript
      * // User clicks save button
-     * this.saveConversation(); // Prompts for name and saves
+     * this.SaveConversation(); // Prompts for name and saves
      * ```
      */
     public SaveConversation() {
@@ -2747,7 +2885,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = this.SavedConversations.slice(0, 50);
         }
 
-        // Save to localStorage
+        // Save via UserInfoEngine
         this.saveConversationsToStorage();
         
         MJNotificationService.Instance.CreateSimpleNotification(
@@ -2783,12 +2921,15 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     // Removed debug methods - no longer needed with ngModel binding
     
     /**
-     * Saves conversations to localStorage
+     * Saves conversations to UserInfoEngine
      */
     private saveConversationsToStorage() {
         try {
             const storageKey = this.getStorageKey();
-            localStorage.setItem(storageKey, JSON.stringify(this.SavedConversations));
+            if (!storageKey) {
+                return;
+            }
+            UserInfoEngine.Instance.SetSettingDebounced(storageKey, JSON.stringify(this.SavedConversations));
         } catch (error) {
             // Error saving conversations
             throw error;
@@ -2814,7 +2955,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 }
                 this.SavedConversations[index].updatedAt = new Date();
                 
-                // Save to localStorage
+                // Persist via UserInfoEngine
                 try {
                     this.saveConversationsToStorage();
                 } catch (error) {
@@ -3586,15 +3727,24 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
         
         // Links
-        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" class="markdown-link">$1</a>');
+        // SECURITY: this HTML goes through bypassSecurityTrustHtml, so the URL must be scheme-checked
+        // here — a model response containing [x](javascript:...) would otherwise be click-to-XSS.
+        // Only http:, https: and mailto: become anchors; anything else renders as plain text.
+        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_fullMatch: string, text: string, url: string) => {
+            try {
+                const scheme = new URL(url, 'https://placeholder.invalid').protocol;
+                if (scheme === 'http:' || scheme === 'https:' || scheme === 'mailto:') {
+                    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="markdown-link">${text}</a>`;
+                }
+            } catch {
+                // Unparseable URL — fall through to plain text
+            }
+            return text;
+        });
         
-        // Unordered lists
-        html = html.replace(/^[*-+] (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ul class="markdown-list">$1</ul>');
-        
-        // Numbered lists
-        html = html.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ol class="markdown-list">$1</ol>');
+        // Unordered and ordered lists (linear-time line scan avoids polynomial regex backtracking)
+        html = this.wrapMarkdownListLines(html, /^[-*+] (.+)$/, 'ul');
+        html = this.wrapMarkdownListLines(html, /^\d+\. (.+)$/, 'ol');
         
         // Paragraphs and line breaks - improved handling
         html = html.replace(/\n\s*\n/g, '</p><p class="markdown-paragraph">');
@@ -3605,6 +3755,31 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/<p class="markdown-paragraph"><\/p>/g, '');
         
         return this.sanitizer.bypassSecurityTrustHtml(`<div class="markdown-content">${html}</div>`);
+    }
+
+    private wrapMarkdownListLines(input: string, lineRegex: RegExp, listTag: 'ul' | 'ol'): string {
+        const lines = input.split('\n');
+        const out: string[] = [];
+        let listBuffer: string[] = [];
+
+        const flushList = (): void => {
+            if (listBuffer.length > 0) {
+                out.push(`<${listTag} class="markdown-list">${listBuffer.join('')}</${listTag}>`);
+                listBuffer = [];
+            }
+        };
+
+        for (const line of lines) {
+            const match = lineRegex.exec(line);
+            if (match) {
+                listBuffer.push(`<li>${match[1]}</li>`);
+            } else {
+                flushList();
+                out.push(line);
+            }
+        }
+        flushList();
+        return out.join('\n');
     }
 
     /** @deprecated Use {@link RenderMarkdown}. */

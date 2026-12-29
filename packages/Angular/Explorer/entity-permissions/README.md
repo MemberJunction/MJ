@@ -4,17 +4,13 @@ Angular components for displaying and editing entity-level CRUD permissions in M
 
 ## Overview
 
-This package provides two main components for permission management: `EntityPermissionsGridComponent` displays a grid of permission checkboxes (filterable by entity or role), and `EntitySelectorWithGridComponent` combines an entity dropdown with the permissions grid for a complete permission management interface.
+This package provides `EntityPermissionsGridComponent`, a grid of permission checkboxes filterable by entity or role. The Security Center (Admin → Identity & Access) hosts it.
 
 ```mermaid
 graph TD
-    ESWG["EntitySelectorWithGridComponent"] --> DD["Entity Dropdown\n(Kendo DropDown)"]
-    ESWG --> EPG["EntityPermissionsGridComponent"]
-    EPG --> KG["Kendo Grid"]
+    EPG["EntityPermissionsGridComponent"] --> KG["Data Grid"]
     EPG --> EP["EntityPermissionEntity[]"]
 
-    style ESWG fill:#7c5295,stroke:#563a6b,color:#fff
-    style DD fill:#2d8659,stroke:#1a5c3a,color:#fff
     style EPG fill:#2d6a9f,stroke:#1a4971,color:#fff
     style KG fill:#2d8659,stroke:#1a5c3a,color:#fff
     style EP fill:#b8762f,stroke:#8a5722,color:#fff
@@ -40,8 +36,7 @@ npm install @memberjunction/ng-entity-permissions
 |---|---|
 | `@memberjunction/core` | Metadata, RunView |
 | `@memberjunction/core-entities` | EntityPermissionEntity |
-| `@progress/kendo-angular-grid` | Permissions grid |
-| `@progress/kendo-angular-dropdowns` | Entity/role selector |
+| `@memberjunction/ng-ui-components` | Entity/role selector |
 
 ## Usage
 
@@ -65,14 +60,6 @@ npm install @memberjunction/ng-entity-permissions
 </mj-entity-permissions-grid>
 ```
 
-### Combined Selector + Grid
-
-```html
-<mj-entity-selector-with-grid
-  (PermissionChanged)="onPermissionChanged($event)">
-</mj-entity-selector-with-grid>
-```
-
 ### Permission Change Event
 
 ```typescript
@@ -89,7 +76,6 @@ onPermissionChanged(event: EntityPermissionChangedEvent) {
 | Export | Type | Description |
 |---|---|---|
 | `EntityPermissionsGridComponent` | Component | CRUD permissions grid |
-| `EntitySelectorWithGridComponent` | Component | Entity dropdown + permissions grid |
 | `EntityPermissionChangedEvent` | Type | Permission change event shape |
 | `EntityPermissionsModule` | NgModule | Module declaration |
 

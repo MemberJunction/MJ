@@ -133,10 +133,16 @@ class DefinitionTestProvider extends ProviderBase {
     protected get Metadata(): IMetadataProvider { return this as unknown as IMetadataProvider; }
 }
 
+const TEST_USER = new UserInfo(null as unknown as IMetadataProvider, { ID: 'user-cache-def-1', Email: 'u1@example.com' });
+
 let storage: MockCacheStorageProvider;
 
-async function run(provider: DefinitionTestProvider, identity: Pick<RunQueryParams, 'QueryID' | 'QueryName'>): Promise<RunQueryResult> {
-    const result = await provider.RunQuery({ ...identity, CacheLocal: true });
+async function run(
+    provider: DefinitionTestProvider,
+    identity: Pick<RunQueryParams, 'QueryID' | 'QueryName'>,
+    contextUser?: UserInfo
+): Promise<RunQueryResult> {
+    const result = await provider.RunQuery({ ...identity, CacheLocal: true }, contextUser);
     // Slot writes are fire-and-forget; let them land before the next request.
     await new Promise(resolve => setTimeout(resolve, 0));
     return result;
@@ -156,9 +162,9 @@ describe('ProviderBase.RunQuery cache and query definitions', () => {
     it('serves one slot whether the query is requested by ID, by name, or by both', async () => {
         const provider = new DefinitionTestProvider(true);
 
-        await run(provider, { QueryID: QUERY_ID });
-        const byName = await run(provider, { QueryName: QUERY_NAME });
-        const byBoth = await run(provider, { QueryID: QUERY_ID, QueryName: QUERY_NAME });
+        await run(provider, { QueryID: QUERY_ID }, TEST_USER);
+        const byName = await run(provider, { QueryName: QUERY_NAME }, TEST_USER);
+        const byBoth = await run(provider, { QueryID: QUERY_ID, QueryName: QUERY_NAME }, TEST_USER);
 
         expect(provider.Executions).toBe(1);
         expect(byName.CacheHit).toBe(true);
@@ -168,11 +174,11 @@ describe('ProviderBase.RunQuery cache and query definitions', () => {
 
     it('misses after the query is edited and returns the new SQL\'s rows', async () => {
         const provider = new DefinitionTestProvider(true);
-        await run(provider, { QueryID: QUERY_ID });
+        await run(provider, { QueryID: QUERY_ID }, TEST_USER);
 
         provider.Edit();
-        const afterEdit = await run(provider, { QueryName: QUERY_NAME });
-        const again = await run(provider, { QueryID: QUERY_ID });
+        const afterEdit = await run(provider, { QueryName: QUERY_NAME }, TEST_USER);
+        const again = await run(provider, { QueryID: QUERY_ID }, TEST_USER);
 
         expect(afterEdit.CacheHit).not.toBe(true);
         expect(afterEdit.Results).toEqual([{ Version: 2 }]);
@@ -181,19 +187,63 @@ describe('ProviderBase.RunQuery cache and query definitions', () => {
         expect(provider.Executions).toBe(2);
     });
 
-    it('on a client, sends the slot\'s definition hash to the server and stores the hash it returns', async () => {
+    it('never serves a server-mode TTL cache slot when no caller identity is resolved (no-user TTL gate)', async () => {
+        const provider = new DefinitionTestProvider(true);
+        // Even if an unstamped slot is pre-populated in storage, a no-user TTL call must not hit without permission check.
+        const fp = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+            QUERY_ID,
+            QUERY_NAME,
+            { __maxRows: -1, __startRow: 0 },
+            provider.InstanceConnectionString,
+            '',
+            'unstamped'
+        );
+        await LocalCacheManager.Instance.SetRunQueryResult(fp, QUERY_NAME, [{ Version: 99 }], '', 1, QUERY_ID);
+
+        const first = await run(provider, { QueryID: QUERY_ID }, undefined);
+        const second = await run(provider, { QueryID: QUERY_ID }, undefined);
+
+        expect(first.CacheHit).not.toBe(true);
+        expect(second.CacheHit).not.toBe(true);
+        expect(provider.Executions).toBe(2);
+    });
+
+    it('on a client, stamps the slot on the cold fetch via RunQueriesWithCacheCheck and sends the definition hash on subsequent checks', async () => {
         const provider = new DefinitionTestProvider(false);
 
-        await run(provider, { QueryID: QUERY_ID });        // miss: executed, slot has no hash yet
-        const second = await run(provider, { QueryID: QUERY_ID }); // check with '' → stale, slot gets the hash
-        const third = await run(provider, { QueryID: QUERY_ID });  // check with the hash → current
+        await run(provider, { QueryID: QUERY_ID });        // cold miss: goes through RunQueriesWithCacheCheck (no cacheStatus), slot gets hash-v1 immediately
+        const second = await run(provider, { QueryID: QUERY_ID }); // check with hash-v1 → current on the very first repeat (F5)
+        const third = await run(provider, { QueryID: QUERY_ID });  // check with hash-v1 → current
         provider.Edit();
-        const afterEdit = await run(provider, { QueryID: QUERY_ID }); // old hash → stale, new rows
+        const afterEdit = await run(provider, { QueryID: QUERY_ID }); // old hash-v1 → stale, new rows + hash-v2
 
-        expect(provider.ReceivedChecks.map(c => c.cacheStatus?.definitionHash)).toEqual(['', 'hash-v1', 'hash-v1']);
+        expect(provider.ReceivedChecks.map(c => c.cacheStatus?.definitionHash)).toEqual([undefined, 'hash-v1', 'hash-v1', 'hash-v1']);
+        expect(second.CacheHit).toBe(true);
         expect(second.Results).toEqual([{ Version: 1 }]);
+        expect(third.CacheHit).toBe(true);
         expect(third.Results).toEqual([{ Version: 1 }]);
+        expect(afterEdit.CacheHit).not.toBe(true);
         expect(afterEdit.Results).toEqual([{ Version: 2 }]);
-        expect(provider.Executions).toBe(1);
+        expect(provider.Executions).toBe(0);
+    });
+
+    it('on a client, upgrades a pre-existing slot written without a definitionHash on the next check', async () => {
+        const provider = new DefinitionTestProvider(false);
+        const fp = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+            QUERY_ID,
+            QUERY_NAME,
+            { __maxRows: -1, __startRow: 0 },
+            provider.InstanceConnectionString,
+            ''
+        );
+        await LocalCacheManager.Instance.SetRunQueryResult(fp, QUERY_NAME, [{ Version: 1 }], '', 1, QUERY_ID);
+
+        const upgrade = await run(provider, { QueryID: QUERY_ID }); // sends '' → stale, slot gets hash-v1
+        const hit = await run(provider, { QueryID: QUERY_ID });     // sends 'hash-v1' → current
+
+        expect(provider.ReceivedChecks.map(c => c.cacheStatus?.definitionHash)).toEqual(['', 'hash-v1']);
+        expect(upgrade.Results).toEqual([{ Version: 1 }]);
+        expect(hit.CacheHit).toBe(true);
+        expect(hit.Results).toEqual([{ Version: 1 }]);
     });
 });

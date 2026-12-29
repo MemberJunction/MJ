@@ -1,26 +1,67 @@
 /**
  * OOP wrapper around {@link CompositeFilterDescriptor}.
  *
- * The descriptor stays the portable JSON (Kendo / User Views). This class is how you
- * construct, evaluate, and summarize that JSON. Views still compile to SQL via
- * `GenerateWhereClause`; `Evaluate` is for prices, processes, and anything that is
- * not a single-table WHERE.
+ * The descriptor stays the portable JSON that User Views persist. This class is how you
+ * construct, evaluate, and summarize that JSON. Views compile to SQL via
+ * `CompositeFilterSQLCompiler`; `Evaluate` handles in-memory evaluation and parity checks.
  *
- * Context is a bag of records keyed by source (`BillToOrganization`, `Order`, …).
+ * Context is a bag of records keyed by source (`BillToOrganization`, `Order`, …), or
+ * arrays of related rows keyed by {@link RelatedFilterContextKey} for {@link RelatedFilterDescriptor}.
  * Bare field names (no dot) read from `context['']` so single-entity callers can pass `{ '': row }`.
  */
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     FormatFilterField,
     IsCompositeFilter,
+    IsListFilter,
+    IsRelatedFilter,
+    IsRelativeDateValue,
     IsSimpleFilter,
+    ListFilterError,
     ParseFilterField,
+    RelatedFilterContextKey,
+    RequiresRuntimeFilterCompilation,
+    ResolveRelativeDateValue,
     type CompositeFilterDescriptor,
     type FilterDescriptor,
     type FilterLogic,
+    type FilterNode,
     type FilterOperator,
+    type ListFilterDescriptor,
+    type RelatedFilterDescriptor,
+    type RelativeDateValue,
 } from './filter.types';
 
-export type FilterEvalContext = Record<string, Record<string, unknown> | null | undefined>;
+export type FilterEvalContextEntry =
+    | Record<string, unknown>
+    | readonly Record<string, unknown>[]
+    | null
+    | undefined;
+
+export type FilterEvalContext = Record<string, FilterEvalContextEntry>;
+
+export interface FilterEvalOptions {
+    /**
+     * Reference clock instant used to resolve {@link RelativeDateValue} rules.
+     * Captured once per `Evaluate` call; defaults to `new Date()`.
+     */
+    now?: Date;
+    /**
+     * Optional IANA time zone (e.g. `'America/Chicago'`) used to pick the calendar day for
+     * {@link RelativeDateValue} rules, matching `Context.Today`. Defaults to `'UTC'`.
+     */
+    timeZone?: string;
+    /**
+     * Pre-loaded list memberships keyed by `listId` (matched case-insensitively via UUIDsEqual)
+     * mapping to sets of serialized primary-key strings (bare `<pk>` or prefixed `<pkField>|<pk>`).
+     */
+    listMemberships?: Record<string, ReadonlySet<string>>;
+    /**
+     * Root entity primary-key field name used when evaluating {@link ListFilterDescriptor} in memory.
+     * Defaults to `'ID'`.
+     */
+    primaryKeyField?: string;
+}
 
 export interface FilterSummaryField {
     /** Stored field (`Type` or `BillToOrganization.Type`). */
@@ -32,6 +73,8 @@ export interface FilterSummaryOptions {
     Fields?: FilterSummaryField[];
     /** Lookup source key → label (`BillToOrganization` → `Bill-to organization`). */
     SourceLabels?: Record<string, string>;
+    /** Optional listId → display name map for {@link ListFilterDescriptor} summaries. */
+    ListLabels?: Record<string, string>;
 }
 
 const OPERATOR_LABELS: Record<string, string> = {
@@ -49,6 +92,9 @@ const OPERATOR_LABELS: Record<string, string> = {
     gte: 'is greater than or equal to',
     lt: 'is less than',
     lte: 'is less than or equal to',
+    in: 'is in',
+    notin: 'is not in',
+    between: 'is between',
 };
 
 const HTML_STYLES = {
@@ -67,31 +113,39 @@ const HTML_STYLES = {
     source: 'color: #7c3aed; font-weight: 600;',
 };
 
+interface ResolvedEvalOptions {
+    now: Date;
+    timeZone?: string;
+    listMemberships?: Record<string, ReadonlySet<string>>;
+    primaryKeyField: string;
+}
+
 export class CompositeFilter {
     private descriptor: CompositeFilterDescriptor;
 
     /**
-     * Empty AND group, or wrap an existing descriptor / single rule.
+     * Empty AND group, or wrap an existing descriptor / single node.
      * Prefer {@link FromJSON} / {@link FromDescriptor} at call sites that already have payload.
      */
-    constructor(source?: CompositeFilterDescriptor | FilterDescriptor | null) {
+    constructor(source?: FilterNode | null) {
         this.descriptor = CompositeFilter.normalize(source);
     }
 
     public static FromJSON(json: string | object | null | undefined): CompositeFilter {
         if (json == null || json === '') return new CompositeFilter();
         const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-        return new CompositeFilter(parsed as CompositeFilterDescriptor | FilterDescriptor);
+        return new CompositeFilter(parsed as FilterNode);
     }
 
-    public static FromDescriptor(
-        descriptor: CompositeFilterDescriptor | FilterDescriptor | null | undefined,
-    ): CompositeFilter {
+    public static FromDescriptor(descriptor: FilterNode | null | undefined): CompositeFilter {
         return new CompositeFilter(descriptor);
     }
 
     public static IsCompositeFilter = IsCompositeFilter;
     public static IsSimpleFilter = IsSimpleFilter;
+    public static IsRelatedFilter = IsRelatedFilter;
+    public static IsListFilter = IsListFilter;
+    public static IsRelativeDateValue = IsRelativeDateValue;
     public static ParseFilterField = ParseFilterField;
     public static FormatFilterField = FormatFilterField;
 
@@ -102,12 +156,16 @@ export class CompositeFilter {
         this.descriptor.logic = value;
     }
 
-    public get Filters(): (FilterDescriptor | CompositeFilterDescriptor)[] {
+    public get Filters(): FilterNode[] {
         return this.descriptor.filters;
     }
 
-    /** Append a rule, a nested descriptor, or another CompositeFilter. */
-    public Add(item: FilterDescriptor | CompositeFilterDescriptor | CompositeFilter): this {
+    public get IsEmpty(): boolean {
+        return this.descriptor.filters.length === 0;
+    }
+
+    /** Append a rule, related node, list node, nested descriptor, or another CompositeFilter. */
+    public Add(item: FilterNode | CompositeFilter): this {
         this.descriptor.filters.push(item instanceof CompositeFilter ? item.ToDescriptor() : item);
         return this;
     }
@@ -124,9 +182,18 @@ export class CompositeFilter {
      * In-memory evaluation against a bag of records keyed by source.
      * Empty filters are true (no restriction). Missing source → undefined
      * (false unless the operator is empty/null).
+     *
+     * Related and list nodes evaluate against pre-loaded arrays / membership sets and throw
+     * fail-closed when the required context entry is absent.
      */
-    public Evaluate(context: FilterEvalContext): boolean {
-        return CompositeFilter.evaluateNode(this.descriptor, context ?? {});
+    public Evaluate(context: FilterEvalContext, options?: FilterEvalOptions): boolean {
+        const resolved: ResolvedEvalOptions = {
+            now: options?.now ?? new Date(),
+            timeZone: options?.timeZone,
+            listMemberships: options?.listMemberships,
+            primaryKeyField: options?.primaryKeyField ?? 'ID',
+        };
+        return CompositeFilter.evaluateNode(this.descriptor, context ?? {}, resolved);
     }
 
     /** Compact one-liner for a grid cell. Empty filter → empty string. */
@@ -147,9 +214,7 @@ export class CompositeFilter {
         return { Text: this.SummaryText(options), HTML: this.SummaryHTML(options) };
     }
 
-    private static normalize(
-        source?: CompositeFilterDescriptor | FilterDescriptor | null,
-    ): CompositeFilterDescriptor {
+    private static normalize(source?: FilterNode | null): CompositeFilterDescriptor {
         if (source == null) return { logic: 'and', filters: [] };
         if (IsCompositeFilter(source)) {
             return {
@@ -157,89 +222,301 @@ export class CompositeFilter {
                 filters: [...(source.filters ?? [])],
             };
         }
-        if (IsSimpleFilter(source)) {
+        if (IsSimpleFilter(source) || IsRelatedFilter(source) || IsListFilter(source)) {
             return { logic: 'and', filters: [source] };
         }
         return { logic: 'and', filters: [] };
     }
 
+    /**
+     * Returns `true` if `node` (or any descendant) requires runtime compilation (related hops,
+     * list membership, or rolling dates) so single-record cache/engine maintenance bypasses
+     * root-only in-memory updates.
+     */
+    public static HasUnsupportedInMemoryFeatures(node: FilterNode | null | undefined): boolean {
+        if (node == null) return false;
+        return RequiresRuntimeFilterCompilation(node);
+    }
+
     private static evaluateNode(
-        filter: CompositeFilterDescriptor | FilterDescriptor | null | undefined,
+        filter: FilterNode | null | undefined,
         context: FilterEvalContext,
+        options: ResolvedEvalOptions,
     ): boolean {
         if (!filter) return true;
         if (IsCompositeFilter(filter)) {
             const parts = (filter.filters ?? []).filter((f) => f != null);
             if (parts.length === 0) return true;
             if (filter.logic === 'or') {
-                return parts.some((p) => CompositeFilter.evaluateNode(p, context));
+                return parts.some((p) => CompositeFilter.evaluateNode(p, context, options));
             }
-            return parts.every((p) => CompositeFilter.evaluateNode(p, context));
+            return parts.every((p) => CompositeFilter.evaluateNode(p, context, options));
         }
-        return CompositeFilter.evaluateRule(filter, context);
+        if (IsRelatedFilter(filter)) {
+            return CompositeFilter.evaluateRelatedNode(filter, context, options);
+        }
+        if (IsListFilter(filter)) {
+            return CompositeFilter.evaluateListNode(filter, context, options);
+        }
+        return CompositeFilter.evaluateRule(filter as FilterDescriptor, context, options);
     }
 
-    private static evaluateRule(rule: FilterDescriptor, context: FilterEvalContext): boolean {
+    private static evaluateRelatedNode(
+        node: RelatedFilterDescriptor,
+        context: FilterEvalContext,
+        options: ResolvedEvalOptions,
+    ): boolean {
+        if (node.quantifier !== 'any' && node.quantifier !== 'none') {
+            throw new Error(`Unsupported quantifier '${String(node.quantifier)}' on RelatedFilterDescriptor.`);
+        }
+        const key = RelatedFilterContextKey(node.related);
+        const rows = CompositeFilter.readRelatedRows(context, key);
+        if (!rows) {
+            throw new Error(
+                `Related filter '${key}' requires SQL compilation or pre-loaded related rows in FilterEvalContext['${key}'].`,
+            );
+        }
+        const anyMatch = rows.some((row) =>
+            CompositeFilter.evaluateNode(
+                node.where,
+                { ...context, ...(row as unknown as FilterEvalContext), '': row },
+                options,
+            ),
+        );
+        return node.quantifier === 'any' ? anyMatch : !anyMatch;
+    }
+
+    private static readRelatedRows(
+        context: FilterEvalContext,
+        key: string,
+    ): readonly Record<string, unknown>[] | null {
+        let entry = context[key];
+        if (entry === undefined) {
+            const lower = key.toLowerCase();
+            for (const k of Object.keys(context)) {
+                if (k.toLowerCase() === lower) {
+                    entry = context[k];
+                    break;
+                }
+            }
+        }
+        if (!Array.isArray(entry)) {
+            return null;
+        }
+        return entry;
+    }
+
+    private static evaluateListNode(
+        node: ListFilterDescriptor,
+        context: FilterEvalContext,
+        options: ResolvedEvalOptions,
+    ): boolean {
+        const listId = typeof node.list?.listId === 'string' ? node.list.listId.trim() : '';
+        if (!listId) {
+            throw new ListFilterError('LIST_NOT_FOUND', '', 'ListFilterDescriptor requires a non-empty list.listId.');
+        }
+        if (node.quantifier !== 'any' && node.quantifier !== 'none') {
+            throw new Error(`Unsupported quantifier '${String(node.quantifier)}' on ListFilterDescriptor.`);
+        }
+        const memberships = CompositeFilter.findListMembershipSet(options.listMemberships, listId);
+        if (!memberships) {
+            throw new ListFilterError(
+                'LIST_CONTEXT_MISSING',
+                listId,
+                `List filter '${listId}' requires SQL compilation or pre-loaded options.listMemberships['${listId}'].`,
+            );
+        }
+        const rootEntry = context[''];
+        const rootRec = rootEntry && !Array.isArray(rootEntry) ? (rootEntry as Record<string, unknown>) : null;
+        const pkValue = rootRec
+            ? CompositeFilter.readPropertyCaseInsensitive(rootRec, options.primaryKeyField)
+            : undefined;
+        let isMember = false;
+        if (pkValue != null) {
+            const bareLower = String(pkValue).trim().toLowerCase();
+            const prefixedLower = `${options.primaryKeyField.toLowerCase()}|${bareLower}`;
+            for (const memberId of memberships) {
+                const normalized = String(memberId).trim().toLowerCase();
+                if (normalized === bareLower || normalized === prefixedLower) {
+                    isMember = true;
+                    break;
+                }
+            }
+        }
+        return node.quantifier === 'any' ? isMember : !isMember;
+    }
+
+    private static findListMembershipSet(
+        map: Record<string, ReadonlySet<string>> | undefined,
+        listId: string,
+    ): ReadonlySet<string> | null {
+        if (!map) return null;
+        if (map[listId] !== undefined) return map[listId];
+        for (const k of Object.keys(map)) {
+            if (UUIDsEqual(k, listId)) {
+                return map[k];
+            }
+        }
+        return null;
+    }
+
+    private static resolveRuleValue(value: unknown, now: Date, timeZone?: string): unknown {
+        if (value == null || value instanceof Date) {
+            return value;
+        }
+        if (IsRelativeDateValue(value)) {
+            return ResolveRelativeDateValue(value, now, timeZone);
+        }
+        if (Array.isArray(value)) {
+            return value.map((item) => CompositeFilter.resolveRuleValue(item, now, timeZone));
+        }
+        return value;
+    }
+
+    private static evaluateRule(
+        rule: FilterDescriptor,
+        context: FilterEvalContext,
+        options: ResolvedEvalOptions,
+    ): boolean {
         if (!rule?.field) return true;
+        const expected = CompositeFilter.resolveRuleValue(rule.value, options.now, options.timeZone);
         const actual = CompositeFilter.readValue(context, rule.field);
-        return CompositeFilter.compare(actual, rule.operator, rule.value);
+        return CompositeFilter.compare(actual, rule.operator, expected);
     }
 
     private static readValue(context: FilterEvalContext, field: string): unknown {
         const { Source, Name } = ParseFilterField(field);
-        const rec = context[Source ?? ''];
-        if (rec == null) return undefined;
+        const sourceKey = Source ?? '';
+        let entry = context[sourceKey];
+        if (entry === undefined && sourceKey !== '') {
+            const lowerSource = sourceKey.trim().toLowerCase();
+            for (const k of Object.keys(context)) {
+                if (k.trim().toLowerCase() === lowerSource) {
+                    entry = context[k];
+                    break;
+                }
+            }
+        }
+        if (entry == null || Array.isArray(entry)) return undefined;
+        const rec = entry as Record<string, unknown>;
         if (Name.includes('.')) {
             return Name.split('.').reduce<unknown>((acc, part) => {
                 if (acc == null || typeof acc !== 'object') return undefined;
-                return (acc as Record<string, unknown>)[part];
+                return CompositeFilter.readPropertyCaseInsensitive(acc as Record<string, unknown>, part);
             }, rec);
         }
-        return rec[Name];
+        return CompositeFilter.readPropertyCaseInsensitive(rec, Name);
+    }
+
+    private static readPropertyCaseInsensitive(obj: Record<string, unknown>, propName: string): unknown {
+        if (propName in obj) {
+            return obj[propName];
+        }
+        const target = propName.trim().toLowerCase();
+        for (const key of Object.keys(obj)) {
+            if (key.trim().toLowerCase() === target) {
+                return obj[key];
+            }
+        }
+        return undefined;
     }
 
     private static compare(actual: unknown, operator: FilterOperator, expected: unknown): boolean {
         switch (operator) {
             case 'isnull':
+                return actual == null;
             case 'isempty':
                 return actual == null || actual === '';
             case 'isnotnull':
+                return actual != null;
             case 'isnotempty':
                 return actual != null && actual !== '';
             case 'eq':
                 return CompositeFilter.equals(actual, expected);
             case 'neq':
-                return !CompositeFilter.equals(actual, expected);
+                if (expected == null) return actual != null;
+                return actual != null && !CompositeFilter.equals(actual, expected);
             case 'gt':
-                return CompositeFilter.num(actual) > CompositeFilter.num(expected);
+                return CompositeFilter.compareOrdered(actual, expected, (c) => c > 0);
             case 'gte':
-                return CompositeFilter.num(actual) >= CompositeFilter.num(expected);
+                return CompositeFilter.compareOrdered(actual, expected, (c) => c >= 0);
             case 'lt':
-                return CompositeFilter.num(actual) < CompositeFilter.num(expected);
+                return CompositeFilter.compareOrdered(actual, expected, (c) => c < 0);
             case 'lte':
-                return CompositeFilter.num(actual) <= CompositeFilter.num(expected);
+                return CompositeFilter.compareOrdered(actual, expected, (c) => c <= 0);
             case 'contains':
+                if (actual == null || expected == null) return false;
                 return CompositeFilter.str(actual).includes(CompositeFilter.str(expected));
             case 'doesnotcontain':
+                if (actual == null || expected == null) return false;
                 return !CompositeFilter.str(actual).includes(CompositeFilter.str(expected));
             case 'startswith':
+                if (actual == null || expected == null) return false;
                 return CompositeFilter.str(actual).startsWith(CompositeFilter.str(expected));
             case 'endswith':
+                if (actual == null || expected == null) return false;
                 return CompositeFilter.str(actual).endsWith(CompositeFilter.str(expected));
+            case 'in':
+                if (actual == null || !Array.isArray(expected) || expected.length === 0) return false;
+                return expected.some((item) => item != null && CompositeFilter.equals(actual, item));
+            case 'notin':
+                if (actual == null || !Array.isArray(expected)) return false;
+                if (expected.length === 0) return true;
+                if (expected.some((item) => item == null)) return false;
+                return !expected.some((item) => CompositeFilter.equals(actual, item));
+            case 'between':
+                if (actual == null || !Array.isArray(expected) || expected.length !== 2) return false;
+                return (
+                    CompositeFilter.compareOrdered(actual, expected[0], (c) => c >= 0) &&
+                    CompositeFilter.compareOrdered(actual, expected[1], (c) => c <= 0)
+                );
             default:
                 return false;
         }
     }
 
+    private static compareOrdered(actual: unknown, expected: unknown, predicate: (cmp: number) => boolean): boolean {
+        if (actual == null || expected == null) return false;
+        const na = CompositeFilter.num(actual);
+        const nb = CompositeFilter.num(expected);
+        if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+            return predicate(na === nb ? 0 : na < nb ? -1 : 1);
+        }
+        const sa = CompositeFilter.str(actual);
+        const sb = CompositeFilter.str(expected);
+        return predicate(sa === sb ? 0 : sa < sb ? -1 : 1);
+    }
+
     private static equals(a: unknown, b: unknown): boolean {
         if (a == null && b == null) return true;
+        if (a == null || b == null) return false;
         if (typeof a === 'boolean' || typeof b === 'boolean') {
-            return Boolean(a) === Boolean(b === true || b === 'true' || b === 1 || b === '1');
+            const toBool = (v: unknown): boolean => v === true || v === 'true' || v === 1 || v === '1';
+            return toBool(a) === toBool(b);
+        }
+        if (
+            a instanceof Date ||
+            b instanceof Date ||
+            (typeof a === 'string' &&
+                typeof b === 'string' &&
+                CompositeFilter.isISODateCandidate(a) &&
+                CompositeFilter.isISODateCandidate(b))
+        ) {
+            const na = CompositeFilter.num(a);
+            const nb = CompositeFilter.num(b);
+            if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+                return na === nb;
+            }
         }
         if (typeof a === 'number' || typeof b === 'number') {
             return CompositeFilter.num(a) === CompositeFilter.num(b);
         }
         return CompositeFilter.str(a) === CompositeFilter.str(b);
+    }
+
+    private static isISODateCandidate(v: string): boolean {
+        const trimmed = v.trim();
+        return /^\d{4}-\d{2}-\d{2}/.test(trimmed) && Number.isFinite(Date.parse(trimmed));
     }
 
     private static str(v: unknown): string {
@@ -248,9 +525,26 @@ export class CompositeFilter {
     }
 
     private static num(v: unknown): number {
+        if (v == null || v === '' || typeof v === 'boolean') return NaN;
         if (v instanceof Date) return v.getTime();
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) ? n : NaN;
+        if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+        if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (trimmed === '') return NaN;
+            const n = Number(trimmed);
+            if (Number.isFinite(n)) return n;
+            if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+                const parsed = Date.parse(trimmed);
+                if (Number.isFinite(parsed)) return parsed;
+            }
+        }
+        return NaN;
+    }
+
+    private relatedLabel(node: RelatedFilterDescriptor, options: FilterSummaryOptions): string {
+        const ref = node.related;
+        const target = ref.kind === 'forward' ? (ref.relatedEntity || ref.field) : ref.relatedEntity;
+        return options.SourceLabels?.[target] || target;
     }
 
     private buildText(filter: CompositeFilterDescriptor, options: FilterSummaryOptions): string {
@@ -259,7 +553,16 @@ export class CompositeFilter {
             if (IsCompositeFilter(item)) {
                 const inner = this.buildText(item, options);
                 if (inner) parts.push(`(${inner})`);
-            } else {
+            } else if (IsRelatedFilter(item)) {
+                const prefix = item.quantifier === 'none' ? 'Has no' : 'Has any';
+                const label = this.relatedLabel(item, options);
+                const inner = this.buildText(item.where, options);
+                parts.push(inner ? `${prefix} ${label} where (${inner})` : `${prefix} ${label}`);
+            } else if (IsListFilter(item)) {
+                const verb = item.quantifier === 'none' ? 'Is not in list' : 'Is in list';
+                const listLabel = options.ListLabels?.[item.list.listId] || item.list.listId;
+                parts.push(`${verb} ${listLabel}`);
+            } else if (IsSimpleFilter(item)) {
                 const rule = this.ruleText(item, options);
                 if (rule) parts.push(rule);
             }
@@ -279,7 +582,23 @@ export class CompositeFilter {
                         `<span style="${HTML_STYLES.groupBracket}">(</span>\n${inner}\n${indent}<span style="${HTML_STYLES.groupBracket}">)</span>`,
                     );
                 }
-            } else {
+            } else if (IsRelatedFilter(item)) {
+                const prefix = item.quantifier === 'none' ? 'Has no' : 'Has any';
+                const label = this.relatedLabel(item, options);
+                const inner = this.buildHtml(item.where, depth + 1, options);
+                const head = `<span style="${HTML_STYLES.operator}">${prefix}</span> <span style="${HTML_STYLES.source}">${EscapeHtml(label)}</span>`;
+                parts.push(
+                    inner
+                        ? `${head} <span style="${HTML_STYLES.operator}">where</span> <span style="${HTML_STYLES.groupBracket}">(</span>\n${inner}\n${indent}<span style="${HTML_STYLES.groupBracket}">)</span>`
+                        : head,
+                );
+            } else if (IsListFilter(item)) {
+                const verb = item.quantifier === 'none' ? 'Is not in list' : 'Is in list';
+                const listLabel = options.ListLabels?.[item.list.listId] || item.list.listId;
+                parts.push(
+                    `<span style="${HTML_STYLES.operator}">${verb}</span> <span style="${HTML_STYLES.valueString}">"${EscapeHtml(listLabel)}"</span>`,
+                );
+            } else if (IsSimpleFilter(item)) {
                 const rule = this.ruleHtml(item, options);
                 if (rule) parts.push(rule);
             }
@@ -296,6 +615,9 @@ export class CompositeFilter {
         const label = this.fieldLabel(rule.field, options);
         const op = OPERATOR_LABELS[rule.operator] || rule.operator;
         if (this.isNullOp(rule.operator)) return `${label} ${op}`;
+        if (rule.operator === 'between' && Array.isArray(rule.value) && rule.value.length === 2) {
+            return `${label} ${op} ${this.valueText(rule.value[0])} and ${this.valueText(rule.value[1])}`;
+        }
         return `${label} ${op} ${this.valueText(rule.value)}`;
     }
 
@@ -309,6 +631,9 @@ export class CompositeFilter {
             : `<span style="${HTML_STYLES.fieldName}">${EscapeHtml(fieldLabel)}</span>`;
         const operatorHtml = `<span style="${HTML_STYLES.operator}">${EscapeHtml(OPERATOR_LABELS[rule.operator] || rule.operator)}</span>`;
         if (this.isNullOp(rule.operator)) return `${fieldHtml} ${operatorHtml}`;
+        if (rule.operator === 'between' && Array.isArray(rule.value) && rule.value.length === 2) {
+            return `${fieldHtml} ${operatorHtml} ${this.valueHtml(rule.value[0])} <span style="${HTML_STYLES.operator}">and</span> ${this.valueHtml(rule.value[1])}`;
+        }
         return `${fieldHtml} ${operatorHtml} ${this.valueHtml(rule.value)}`;
     }
 
@@ -332,14 +657,27 @@ export class CompositeFilter {
         return ['isnull', 'isnotnull', 'isempty', 'isnotempty'].includes(op);
     }
 
+    private formatRelativeDateText(val: RelativeDateValue): string {
+        const unit = val.amount === 1 ? 'day' : 'days';
+        return val.relative === 'last' ? `${val.amount} ${unit} ago` : `${val.amount} ${unit} from now`;
+    }
+
     private valueText(value: unknown): string {
         if (value == null) return '';
+        if (IsRelativeDateValue(value)) return this.formatRelativeDateText(value);
+        if (Array.isArray(value)) return `[${value.map((v) => this.valueText(v)).join(', ')}]`;
         if (typeof value === 'boolean') return value ? 'true' : 'false';
         return String(value);
     }
 
     private valueHtml(value: unknown): string {
         if (value == null) return '';
+        if (IsRelativeDateValue(value)) {
+            return `<span style="${HTML_STYLES.valueDate}">${EscapeHtml(this.formatRelativeDateText(value))}</span>`;
+        }
+        if (Array.isArray(value)) {
+            return `(${value.map((v) => this.valueHtml(v)).join(', ')})`;
+        }
         if (typeof value === 'boolean') {
             const style = value ? HTML_STYLES.valueTrue : HTML_STYLES.valueFalse;
             return `<span style="${style}">${value ? 'true' : 'false'}</span>`;

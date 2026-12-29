@@ -48,7 +48,9 @@ export function BuildComponentProps(
   components: Record<string, any> = {},
   styles?: ComponentStyles,
   options: PropBuilderOptions = {},
-  onStateChanged?: (stateUpdate: Record<string, any>) => void
+  onStateChanged?: (stateUpdate: Record<string, any>) => void,
+  primitives?: Record<string, unknown>,
+  displays?: Record<string, unknown>
 ): ComponentProps {
   const {
     validate = true,
@@ -67,6 +69,8 @@ export function BuildComponentProps(
     userState: transformedState,
     utilities,
     callbacks: NormalizeCallbacks(callbacks, debounceUpdateUserState),
+    ...(primitives ? { primitives } : {}),
+    ...(displays ? { displays } : {}),
     components,
     styles: NormalizeStyles(styles),
     onStateChanged
@@ -93,9 +97,11 @@ export function buildComponentProps(
   components: Record<string, any> = {},
   styles?: ComponentStyles,
   options: PropBuilderOptions = {},
-  onStateChanged?: (stateUpdate: Record<string, any>) => void
+  onStateChanged?: (stateUpdate: Record<string, any>) => void,
+  primitives?: Record<string, unknown>,
+  displays?: Record<string, unknown>
 ): ComponentProps {
-  return BuildComponentProps(data, userState, utilities, callbacks, components, styles, options, onStateChanged);
+  return BuildComponentProps(data, userState, utilities, callbacks, components, styles, options, onStateChanged, primitives, displays);
 }
 
 // Store subjects for debouncing per component instance
@@ -249,6 +255,14 @@ export function MergeProps(...propsList: Partial<ComponentProps>[]): ComponentPr
 
     if (props.callbacks) {
       merged.callbacks = { ...merged.callbacks, ...props.callbacks };
+    }
+
+    if (props.primitives) {
+      merged.primitives = { ...(merged.primitives ?? {}), ...props.primitives };
+    }
+
+    if (props.displays) {
+      merged.displays = { ...(merged.displays ?? {}), ...props.displays };
     }
 
     if (props.components) {

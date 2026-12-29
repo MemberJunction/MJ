@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Agent Manager",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
-      "Description": "Top-level orchestrator agent responsible for creating, editing, and managing other AI agents in the MemberJunction system. Uses specialized sub-agents to gather requirements, design architecture, and craft prompts.",
+      "Description": "Top-level orchestrator agent responsible for creating, editing, and managing other AI agents in the MemberJunction system. Uses specialized sub-agents to gather requirements, design architecture, and craft prompts. Co-edits the attached, user-visible Workflow artifact through WorkflowToolLibrary. Internal plans remain System Only. Workflow publication requires human review in Workflow Studio.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ExecutionOrder": 0,
@@ -13,6 +13,9 @@
       "PayloadSelfWritePaths": [
         "ID"
       ],
+      "AgentTypePromptParams": {
+        "enableBindingRequests": true
+      },
       "TypeConfiguration": {
         "realtime": {
           "directActions": {
@@ -56,6 +59,85 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:33.698Z",
             "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "CONNECTED_ACCOUNT_TYPES",
+            "Description": "Available User Connected Account Types (Microsoft 365, Google, Slack, etc.) so Agent Manager grounds integration and binding guidance to real configured providers",
+            "SourceType": "RunView",
+            "EntityName": "MJ: User Connected Account Types",
+            "ExtraFilter": "Status = 'Active'",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Code",
+              "Category",
+              "Description",
+              "IsEnabledForOrg"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 2,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "089AB1C4-E156-49C6-AE76-BCCA946BADA5"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AGENT_CATEGORIES",
+            "Description": "Real MJ: AI Agent Categories so newly created agents are grounded to valid CategoryIDs",
+            "SourceType": "RunView",
+            "EntityName": "MJ: AI Agent Categories",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Description"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 3,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "8FD38A51-9E98-45A8-8927-802398247AA6"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AGENT_TYPES",
+            "Description": "Real MJ: AI Agent Types (Loop, Flow, etc.) with authoritative GUIDs",
+            "SourceType": "RunView",
+            "EntityName": "MJ: AI Agent Types",
+            "OrderBy": "Name ASC",
+            "FieldsToRetrieve": [
+              "ID",
+              "Name",
+              "Description"
+            ],
+            "ResultType": "simple",
+            "DestinationType": "Data",
+            "DestinationPath": null,
+            "ExecutionOrder": 4,
+            "Status": "Active",
+            "CachePolicy": "PerAgent",
+            "CacheTimeoutSeconds": 3600
+          },
+          "primaryKey": {
+            "ID": "D88AB3A2-B442-400E-9BFD-98FDE58C5CC8"
           }
         }
       ],
@@ -178,7 +260,9 @@
       ],
       "MJ: AI Agent Relationships": [
         {
-          "_comment": "ActionSmith is a top-level agent (ExposeAsAction=true, ParentID NULL). Referenced here so Agent Manager can delegate capability-gap scenarios: 'User wants a new reusable action / composition' routes to ActionSmith, which in turn delegates JS generation to Codesmith.",
+          "_comments": [
+            "ActionSmith is a top-level agent (ExposeAsAction=true, ParentID NULL). Referenced here so Agent Manager can delegate capability-gap scenarios: 'User wants a new reusable action / composition' routes to ActionSmith, which in turn delegates JS generation to Codesmith."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "SubAgentID": "@lookup:MJ: AI Agents.Name=ActionSmith",
@@ -196,7 +280,9 @@
           }
         },
         {
-          "_comment": "Database Designer is called by Agent Manager AFTER the user approves the design plan, when Planning Designer has written pendingSchemaChanges to the payload. Agent Manager passes pendingSchemaChanges as callerContext.tableSpecs with subagentConfirmedByParent: true so DB Designer skips its own approval gate.",
+          "_comments": [
+            "Database Designer is called by Agent Manager AFTER the user approves the design plan, when Planning Designer has written pendingSchemaChanges to the payload. Agent Manager passes pendingSchemaChanges as callerContext.tableSpecs with subagentConfirmedByParent: true so DB Designer skips its own approval gate."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "SubAgentID": "@lookup:MJ: AI Agents.Name=Database Designer",
@@ -387,6 +473,85 @@
                   "lastModified": "2025-12-30T23:07:33.900Z",
                   "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
                 }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "CONNECTED_ACCOUNT_TYPES",
+                  "Description": "Available User Connected Account Types for least-privilege provider and scope design",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: User Connected Account Types",
+                  "ExtraFilter": "Status = 'Active'",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Code",
+                    "Category",
+                    "Description",
+                    "IsEnabledForOrg"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 2,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "DC6FDBDF-87E3-49AB-8A7B-E67CA4ACE7E2"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_CATEGORIES",
+                  "Description": "Available MJ: AI Agent Categories for grounding CategoryID",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Categories",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 3,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "B1944561-5D03-47E9-A2BA-E9CFECA8A654"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_TYPES",
+                  "Description": "Available MJ: AI Agent Types (Loop, Flow, etc.) with real GUIDs",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Types",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 4,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "238C72B7-EB65-405B-B1A7-242B8971368B"
+                }
               }
             ],
             "MJ: AI Agent Prompts": [
@@ -572,6 +737,56 @@
                   "lastModified": "2025-12-30T23:07:34.027Z",
                   "checksum": "65fd8052a3c2db3cd8fe346c0a5081187c869c5b61683d71da3830896227bedd"
                 }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_CATEGORIES",
+                  "Description": "Real MJ: AI Agent Categories for validating CategoryID",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Categories",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 2,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "4E9306D5-20E8-4055-B9CD-449689C8218B"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Name": "AGENT_TYPES",
+                  "Description": "Real MJ: AI Agent Types for grounding TypeID GUIDs",
+                  "SourceType": "RunView",
+                  "EntityName": "MJ: AI Agent Types",
+                  "OrderBy": "Name ASC",
+                  "FieldsToRetrieve": [
+                    "ID",
+                    "Name",
+                    "Description"
+                  ],
+                  "ResultType": "simple",
+                  "DestinationType": "Data",
+                  "DestinationPath": null,
+                  "ExecutionOrder": 3,
+                  "Status": "Active",
+                  "CachePolicy": "PerAgent",
+                  "CacheTimeoutSeconds": 3600
+                },
+                "primaryKey": {
+                  "ID": "4154B101-9246-4113-A1EA-248753DC1CE8"
+                }
               }
             ],
             "MJ: AI Agent Prompts": [
@@ -626,7 +841,9 @@
           }
         },
         {
-          "_comment": "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent — the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record.",
+          "_comments": [
+            "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent — the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record."
+          ],
           "fields": {
             "ParentID": "@parent:ID",
             "Name": "Agent Spec Loader",
@@ -648,7 +865,9 @@
           "relatedEntities": {
             "MJ: AI Agent Actions": [
               {
-                "_comment": "Tombstone: this action binding belonged to the Flow-based Agent Spec Loader, now superseded by Agent Manager calling the Load Agent Spec action directly. Deleted via deleteRecord (not just omitted) so MetadataSync removes it from existing DBs and the deletion reaches the consolidated release migration.",
+                "_comments": [
+                  "Tombstone: this action binding belonged to the Flow-based Agent Spec Loader, now superseded by Agent Manager calling the Load Agent Spec action directly. Deleted via deleteRecord (not just omitted) so MetadataSync removes it from existing DBs and the deletion reaches the consolidated release migration."
+                ],
                 "primaryKey": {
                   "ID": "90BB672E-1837-4CF3-8C75-6F1A454C6D3A"
                 },
@@ -660,7 +879,9 @@
             ],
             "MJ: AI Agent Steps": [
               {
-                "_comment": "Tombstone: the loader's single Action step, removed for the same reason as the action binding above.",
+                "_comments": [
+                  "Tombstone: the loader's single Action step, removed for the same reason as the action binding above."
+                ],
                 "primaryKey": {
                   "ID": "33533220-480D-4693-BAC0-980E98077CC7"
                 },
@@ -677,6 +898,24 @@
           "sync": {
             "lastModified": "2026-08-20T22:30:09.013Z",
             "checksum": "2987bdd9ee2664d341badc9a4cf948345176e603d40994f43692a8451898140c"
+          }
+        }
+      ],
+      "MJ: AI Agent Rubrics": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "RubricID": "@lookup:MJ: Rubrics.Name=Agent Manager Quality",
+            "Purpose": "Evaluation",
+            "IsDefault": true,
+            "Status": "Active",
+            "EvaluatorConfig": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Agent Manager"
+            }
+          },
+          "primaryKey": {
+            "ID": "4CFB2C2D-DA9B-4824-8F70-B5ACFD07BEAB"
           }
         }
       ]

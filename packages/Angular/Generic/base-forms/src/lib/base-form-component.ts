@@ -11,7 +11,7 @@ import {
   Metadata, RunViewParams, LogError,
   RecordDependency, BaseEntityEvent, CompositeKey, RunView, RunViewResult
 } from '@memberjunction/core';
-import { DeserializeValidationErrors, MJEventType, MJGlobal, ValidationErrorInfo } from '@memberjunction/global';
+import { DeserializeValidationErrors, MJEventType, MJGlobal, StampClassName, ValidationErrorInfo } from '@memberjunction/global';
 import { FormEditingCompleteEvent, PendingRecordItem, BaseFormComponentEventCodes } from '@memberjunction/ng-base-types';
 import { MJListEntity } from '@memberjunction/core-entities';
 import { GraphQLAIClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -19,14 +19,18 @@ import type { DuplicateEntryCandidate, DuplicateEntryCheckResult } from '@member
 
 import { BaseRecordComponent } from './base-record-component';
 import type { BaseFormPanel } from './panel-slot/base-form-panel';
+import type { IFormPanelHost } from './panel-slot/form-panel-host.interface';
 import { MergePanelValidation } from './panel-slot/merge-panel-validation';
 import type { FormCompositionSnapshot } from './chrome/form-composition-snapshot';
+import type { FormChromeSuppression } from './chrome/form-chrome-coordinator.service';
 import { BaseFormSectionInfo } from './base-form-section-info';
 import { MjCollapsiblePanelComponent } from './panel/collapsible-panel.component';
 import { FormNavigationEvent } from './types/navigation-events';
 import {
   FormContext,
+  FormModeSwitch,
   FormNotificationEvent,
+  FormWidthMode,
   RecordSavedEvent,
   RecordRefreshedEvent,
   RecordDeletedEvent,
@@ -41,8 +45,14 @@ import { CollectFormContributionRegistrations } from './panel-slot/collect-form-
 import type { FormContributionRegistration } from './panel-slot/form-contribution';
 import { FORM_PLACEMENT_PREVIEW } from './panel-slot/placement-preview';
 import { FormContextsEqual } from './base-form-component-internals';
-import { ContributionClaimedFieldNames, ContributionHiddenSectionKeys } from './panel-slot/form-contribution';
+import { ContributionClaimedFieldNames, ContributionHiddenSectionKeys, RegistrationsForRecordState } from './panel-slot/form-contribution';
 import { DuplicateEntryCheckController, type DuplicateEntryCheckValue } from './duplicate-entry-check/duplicate-entry-check';
+
+/** Options for {@link BaseFormComponent.RefreshRecord}. */
+export interface RefreshRecordOptions {
+  /** Show the "Record refreshed" notification after a successful reload. Default true. */
+  ShowSuccessNotification?: boolean;
+}
 
 /**
  * Abstract base class for all entity record forms in MemberJunction.
@@ -61,7 +71,7 @@ import { DuplicateEntryCheckController, type DuplicateEntryCheckValue } from './
  * these events and maps them to its own services (NavigationService, SharedService, etc.).
  */
 @Directive()
-export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy {
+export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy, IFormPanelHost {
   public EditMode: boolean = false;
   public IsRefreshing: boolean = false;
   public FavoriteInitDone: boolean = false;
@@ -104,6 +114,13 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public OnVariantChanged: (variantID: string | null) => void = (_id) => {
     // host installs the real handler post-construction
   };
+
+  /**
+   * Callback supplied by `MjEntityFormHostComponent` when the entity has both a
+   * custom form and a CodeGen standard form, allowing the toolbar's phone View
+   * sheet to switch between them.
+   */
+  public FormModeSwitch: FormModeSwitch | null = null;
   public isHistoryDialogOpen: boolean = false;
   public IsTagsPanelOpen: boolean = false;
   public TagCount: number = 0;
@@ -299,6 +316,17 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public get OwnsEntireFormBody(): boolean { return false; }
 
   /**
+   * Opt in to populated-first related sections on a left-nav form. Once every related
+   * section's row count is known, related sections with no rows leave their places on the
+   * rail and are gathered into one "No records" item at the end of the first-class items, so
+   * the sections with data come first. Each gathered section still shows its grid, so a first
+   * record can be added. The rail is reordered once per record and does not move again as
+   * counts change. Off by default: some forms rely on a deliberate section order. Override in
+   * a form subclass to turn it on.
+   */
+  public get PopulatedRelatedSectionsFirst(): boolean { return false; }
+
+  /**
    * Last composition snapshot the container published — what is actually on this form:
    * sections, related grids, contributions and slots. Consumers: agent context (so Skip
    * can target a real slot and section key) and Form Studio.
@@ -306,7 +334,17 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public CompositionSnapshot: FormCompositionSnapshot | null = null;
   @Output() CompositionChanged = new EventEmitter<FormCompositionSnapshot>();
 
+  /**
+   * Emitted when the user clicks the "Ask AI" action in the form toolbar to open the
+   * AI chat overlay with this record's live context.
+   */
+  @Output() AskAIRequested = new EventEmitter<void>();
+
   private readonly _formPanels = new Set<BaseFormPanel>();
+  private readonly _subtypeValidators = new Set<{
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }>();
 
   /** Slot hosts register every mounted panel so validation can include panel-owned checks. */
   public RegisterFormPanel(panel: BaseFormPanel): void {
@@ -315,6 +353,21 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   public UnregisterFormPanel(panel: BaseFormPanel): void {
     this._formPanels.delete(panel);
+  }
+
+  /** Folded subtype sections register custom UIDriver validators so SaveRecord awaits them. */
+  public RegisterSubtypeValidator(validator: {
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }): void {
+    this._subtypeValidators.add(validator);
+  }
+
+  public UnregisterSubtypeValidator(validator: {
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }): void {
+    this._subtypeValidators.delete(validator);
   }
 
   /**
@@ -408,6 +461,60 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return false;
   }
 
+  /**
+   * Whether the form holds unsaved work that its record's own fields don't show: pending related
+   * records (a child grid's edits or deletes) or {@link HasAdditionalUnsavedChanges}. Hosts consult
+   * it before tearing the form down (e.g. the standard-form switch); combine with `record.Dirty`
+   * for the full picture.
+   *
+   * A pure read, unlike {@link PendingRecordsDirty}: that path raises EDITING_COMPLETE (child grids
+   * commit in-progress cell edits on it) and rebuilds `_pendingRecords`, which the save pipeline
+   * owns. Here descendants only report their pending changes into a throwaway event, so asking
+   * changes nothing. An edit still open in a grid cell (not yet committed to its entity) is not seen.
+   *
+   * Entries the form itself already holds in `PendingRecords` count too, but only while editing:
+   * some forms add related-record changes there directly instead of reporting them on the event
+   * (the AI Agent form's "Remove action", added actions and prompts), and `CancelEdit` reverts
+   * saves but leaves delete entries in the list, so outside edit mode they are stale.
+   */
+  /**
+   * True when `SubtypeSelector.FoldIntoForm` is enabled and any folded `ISAChild` record
+   * holds dirty own-field edits.
+   */
+  public get IsFoldedSubtypeDirty(): boolean {
+    return this.FoldedSubtypeDirtyFieldNames.length > 0;
+  }
+
+  /**
+   * Dirty own-field names across any folded `ISAChild` chain when `FoldIntoForm` is enabled.
+   */
+  public get FoldedSubtypeDirtyFieldNames(): string[] {
+    if (!this.record || this.record.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm !== true) {
+      return [];
+    }
+    const dirtyNames: string[] = [];
+    let current = this.record.ISAChild;
+    while (current) {
+      const parentNames = current.EntityInfo.ParentEntityFieldNames;
+      for (const f of current.Fields) {
+        if (!f.EntityFieldInfo.IsPrimaryKey && !parentNames.has(f.Name) && f.Dirty) {
+          dirtyNames.push(f.Name);
+        }
+      }
+      current = current.EntityInfo.SubtypeSelectorConfig?.FoldIntoForm ? current.ISAChild : null;
+    }
+    return dirtyNames;
+  }
+
+  public get HasUnsavedChangesBeyondRecord(): boolean {
+    if (this.HasAdditionalUnsavedChanges) return true;
+    if (this.IsFoldedSubtypeDirty) return true;
+    const isUnsaved = (p: PendingRecordItem): boolean => p.action === 'delete' || p.entityObject.Dirty;
+    if (this.EditMode && this._pendingRecords.some(isUnsaved)) return true;
+    const reported = this.RaiseEvent(BaseFormComponentEventCodes.POPULATE_PENDING_RECORDS).pendingChanges;
+    return reported.some(isUnsaved);
+  }
+
   protected PendingRecordsDirty(): boolean {
     this.PopulatePendingRecords();
     const pendingRecords = this.PendingRecords;
@@ -489,7 +596,10 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     if (this._omitLastKnownPanelValidation) {
       return valResults;
     }
-    return MergePanelValidation(valResults, [...this._formPanels].map((panel) => panel.LastKnownValidation()));
+    return MergePanelValidation(valResults, [
+      ...[...this._formPanels].map((panel) => panel.LastKnownValidation()),
+      ...[...this._subtypeValidators].map((v) => v.LastKnownValidation()),
+    ]);
   }
 
   /** True only while {@link ValidateAsync} calls {@link Validate}: the awaited panel results take the place of the last-known ones. */
@@ -515,12 +625,16 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     } finally {
       this._omitLastKnownPanelValidation = false;
     }
-    const panelResults = await Promise.all([...this._formPanels].map((panel) => panel.Validate()));
+    const panelResults = await Promise.all([
+      ...[...this._formPanels].map((panel) => panel.Validate()),
+      ...[...this._subtypeValidators].map((v) => v.Validate()),
+    ]);
     return MergePanelValidation(base, panelResults);
   }
 
   private validateRecordAndPending(): ValidationResult {
-    const valResults = (<BaseEntity>this.record).Validate();
+    const targetRecord = this.foldedValidationTarget(<BaseEntity>this.record);
+    const valResults = targetRecord.Validate();
     const pendingValResults = this.ValidatePendingRecords();
     for (let i = 0; i < pendingValResults.length; i++) {
       const pendingValResult = pendingValResults[i];
@@ -530,6 +644,14 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       }
     }
     return valResults;
+  }
+
+  private foldedValidationTarget(record: BaseEntity): BaseEntity {
+    let current = record;
+    while (current.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm === true && current.ISAChild) {
+      current = current.ISAChild;
+    }
+    return current;
   }
 
   protected RaiseEvent(eventCode: BaseFormComponentEventCodes) {
@@ -545,6 +667,26 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     });
 
     return event;
+  }
+
+  private _beforeSaveInterceptor: (() => boolean) | null = null;
+
+  /**
+   * Registers a synchronous pre-save gate invoked inside {@link SaveRecord} after validation
+   * succeeds and before {@link InternalSaveRecord}. Returning `true` pauses the save (for
+   * example, while `<mj-record-form-container>` prompts for Decision 3 Metadata Override confirmation)
+   * so overlays (`MjFormDialogComponent`, `MjFormWindowComponent`, `MjFormSlideInComponent`)
+   * and full-page forms enforce the exact same guard.
+   */
+  public RegisterBeforeSaveInterceptor(interceptor: () => boolean): void {
+    this._beforeSaveInterceptor = interceptor;
+  }
+
+  /** Clears a previously registered pre-save gate if it is still the active interceptor. */
+  public ClearBeforeSaveInterceptor(interceptor: () => boolean): void {
+    if (this._beforeSaveInterceptor === interceptor) {
+      this._beforeSaveInterceptor = null;
+    }
   }
 
   public async SaveRecord(StopEditModeAfterSave: boolean): Promise<boolean> {
@@ -573,6 +715,10 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
         return false;
       }
 
+      if (this._beforeSaveInterceptor && this._beforeSaveInterceptor()) {
+        return false;
+      }
+
       const result = await this.InternalSaveRecord();
       if (result) {
         this._pendingRecords = [];
@@ -590,7 +736,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
         return true;
       }
 
-      const serverMsg = this.record.LatestResult?.Message || '';
+      const serverMsg = this.latestResultMessage();
       const errorMsg = serverMsg ? `Save failed: ${serverMsg}` : 'Error saving record';
       // A server-side Validate()/ValidateAsync() refusal comes back with its field-named
       // reasons in LatestResult.Errors (rehydrated by the provider). When any of them names a
@@ -623,9 +769,13 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       // can tell the host to dismiss the form (there's nothing to view).
       const wasNeverSaved = !r.IsSaved;
 
-      if (r.Dirty || this.PendingRecordsDirty()) {
+      if (r.Dirty || this.IsFoldedSubtypeDirty || this.PendingRecordsDirty()) {
         // Revert is safe here — the toolbar's discard dialog already confirmed with the user
-        r.Revert();
+        const leaf = this.foldedValidationTarget(r);
+        leaf.Revert();
+        if (r.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm === true) {
+          void r.ReconcileISAChild();
+        }
 
         const pendingRecords = this.PendingRecords;
         if (pendingRecords && pendingRecords.length > 0) {
@@ -655,9 +805,11 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
    * record. Related-entity grids are notified via the form container's
    * {@link FormRecordRefreshCoordinator} after this emits {@link RecordRefreshed}.
    *
+   * @param options `ShowSuccessNotification: false` skips the "Record refreshed" notification;
+   *   failure notifications still show.
    * @returns true if the record was reloaded from the database.
    */
-  public async RefreshRecord(): Promise<boolean> {
+  public async RefreshRecord(options?: RefreshRecordOptions): Promise<boolean> {
     if (!this.canRefreshRecord()) {
       return false;
     }
@@ -666,7 +818,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     this.cdr.markForCheck();
 
     try {
-      return await this.executeRecordRefresh();
+      return await this.executeRecordRefresh(options?.ShowSuccessNotification ?? true);
     } finally {
       this.IsRefreshing = false;
       this.cdr.markForCheck();
@@ -677,7 +829,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return !!this.record && this.record.IsSaved && !this.EditMode;
   }
 
-  private async executeRecordRefresh(): Promise<boolean> {
+  private async executeRecordRefresh(showSuccessNotification: boolean): Promise<boolean> {
     const record = this.record;
     if (!record) {
       return false;
@@ -695,11 +847,13 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       }
 
       await this.reloadFavoriteStatusAfterRefresh(record);
-      this.Notification.emit({
-        Message: 'Record refreshed from database',
-        Type: 'info',
-        Duration: 2000,
-      });
+      if (showSuccessNotification) {
+        this.Notification.emit({
+          Message: 'Record refreshed from database',
+          Type: 'info',
+          Duration: 2000,
+        });
+      }
       this.RecordRefreshed.emit({
         EntityName: record.EntityInfo.Name,
         Record: record,
@@ -734,18 +888,29 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       if (this._pendingRecords.length > 0) {
         const md = this.ProviderToUse;
         const tg = await md.CreateTransactionGroup();
-        this.record.TransactionGroup = tg;
-        await this.record.Save();
+        const members: BaseEntity[] = [this.record, ...this._pendingRecords.map(x => x.entityObject)];
+        try {
+          this.record.TransactionGroup = tg;
+          await this.record.Save();
 
-        for (const x of this._pendingRecords) {
-          x.entityObject.TransactionGroup = tg;
-          if (x.action === 'save') {
-            await x.entityObject.Save();
-          } else {
-            await x.entityObject.Delete();
+          for (const x of this._pendingRecords) {
+            x.entityObject.TransactionGroup = tg;
+            if (x.action === 'save') {
+              await x.entityObject.Save();
+            } else {
+              await x.entityObject.Delete();
+            }
+          }
+          return await tg.Submit();
+        } finally {
+          // A member that keeps this group after Submit would queue its next Save()/Delete() into a
+          // group that is already complete, and that call would report success without sending anything.
+          for (const member of members) {
+            if (member.TransactionGroup === tg) {
+              member.TransactionGroup = null;
+            }
           }
         }
-        return await tg.Submit();
       } else {
         return await this.record.Save();
       }
@@ -1157,8 +1322,9 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public get formContext(): FormContext {
     // One collector read per access; both contribution-derived values come from it.
     const entity = this.record?.EntityInfo;
+    // Only the contributions that apply to the record's state (`visibleWhen`) claim fields or hide sections.
     const regs = entity
-      ? CollectFormContributionRegistrations(entity, this.ProviderToUse, { Preview: this.placementPreview })
+      ? RegistrationsForRecordState(CollectFormContributionRegistrations(entity, this.ProviderToUse, { Preview: this.placementPreview }), this.record?.IsSaved)
       : null;
     const next: FormContext = {
       sectionFilter: this.searchFilter,
@@ -1313,9 +1479,16 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
    * matches an empty Source) but still belong in the toast.
    */
   private fieldSourcedServerErrors(): ValidationErrorInfo[] {
-    const errors = DeserializeValidationErrors(this.record?.LatestResult?.Errors);
-    if (errors.length === 0) return [];
+    const target = this.record ? this.foldedValidationTarget(this.record) : null;
+    const rawErrors = target?.LatestResult?.Errors?.length ? target.LatestResult.Errors : this.record?.LatestResult?.Errors;
+    const errors = DeserializeValidationErrors(rawErrors);
+    if (errors.length === 0 || !this.record) return [];
     const fieldNames = new Set(this.record.EntityInfo.Fields.map(f => f.Name));
+    if (target && target !== this.record) {
+      for (const f of target.EntityInfo.Fields) {
+        fieldNames.add(f.Name);
+      }
+    }
     return errors.some(e => e.Source.length > 0 && fieldNames.has(e.Source)) ? errors : [];
   }
 
@@ -1335,10 +1508,19 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
         : new BaseFormSectionInfo(s.sectionKey, s.sectionName, s.isExpanded, s.rowCount, s.metadata)
     );
     this.sectionMap.clear();
+    this.seededExpandedSectionKeys.clear();
     this.sections.forEach(section => {
       this.sectionMap.set(section.sectionKey, section);
+      if (section.isExpanded) this.seededExpandedSectionKeys.add(section.sectionKey);
     });
   }
+
+  /**
+   * Sections `initSections()` seeded expanded (field sections). Kept apart from
+   * `BaseFormSectionInfo.isExpanded`, which follows the user's toggles, because chrome-rule
+   * gating needs the form's own default: a section seeded collapsed loads lazily.
+   */
+  private seededExpandedSectionKeys = new Set<string>();
 
   protected getSection(sectionKey: string): BaseFormSectionInfo | undefined {
     return this.sectionMap.get(sectionKey);
@@ -1346,6 +1528,12 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   public IsSectionExpanded(sectionKey: string, defaultExpanded?: boolean): boolean {
     const section = this.sectionMap.get(sectionKey);
+    // A section an admin ruled `None` (Form Chrome Rules) is shown nowhere, so it reports
+    // collapsed whatever the user's saved state says: every lazy loader (a related grid's
+    // [AllowLoad], a contribution panel) asks here, and none of them should load its data.
+    if (this.isSuppressedOrPending(sectionKey, defaultExpanded ?? this.seededExpandedSectionKeys.has(sectionKey))) {
+      return false;
+    }
     // When the caller doesn't pass an explicit default, fall back to the value seeded by
     // initSections() — related-entity and System Metadata panels are seeded collapsed there.
     // Without this, FormStateService falls back to its global DEFAULT_SECTION_STATE (isExpanded=true),
@@ -1364,6 +1552,36 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       return this.formStateService.isSectionExpanded(entityName, sectionKey, resolvedDefault);
     }
     return section ? section.isExpanded : (defaultExpanded !== undefined ? defaultExpanded : true);
+  }
+
+  /**
+   * Chrome-rule suppression pushed by `<mj-record-form-container>`, which owns the chrome
+   * coordinator. `null` for a form outside a container: nothing is gated.
+   */
+  private chromeSuppression: FormChromeSuppression | null = null;
+
+  /**
+   * Called by the form container as the entity's chrome rules load. Until `RulesResolved`,
+   * sections that start collapsed (related grids, contribution panels — the ones that load
+   * lazily) report collapsed, so nothing loads for a section a rule may be about to hide.
+   * After it, a section in `SuppressedSectionKeys` always reports collapsed.
+   */
+  public SetChromeSuppression(state: FormChromeSuppression | null): void {
+    this.chromeSuppression = state;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * True when {@link IsSectionExpanded} must answer false because of chrome rules: the section
+   * is suppressed, or the rules are still loading and the section starts collapsed. Field
+   * sections start expanded and are not rule targets, so they are not held back; related grids
+   * and contribution panels start collapsed and are.
+   */
+  private isSuppressedOrPending(sectionKey: string, seededExpanded: boolean): boolean {
+    const state = this.chromeSuppression;
+    if (!state) return false;
+    if (!state.RulesResolved) return !seededExpanded;
+    return state.SuppressedSectionKeys.has(sectionKey);
   }
 
   public SetSectionExpanded(sectionKey: string, isExpanded: boolean): void {
@@ -1515,21 +1733,29 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   }
 
   /**
-   * Component-level default width mode, used when the user has NOT
-   * explicitly chosen a width for this entity yet (first visit, nothing
-   * persisted in User Settings). Subclasses can override this — for
-   * example, custom forms with full-bleed layouts should return
-   * `'full-width'` here and the container will respect it on first open.
-   *
-   * Once the user toggles the width via the toolbar, their choice
-   * persists via `setFormWidthMode()` and takes priority over this
-   * default on subsequent opens.
+   * Component-level default width mode, used when neither entity metadata
+   * (`EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode`) nor a user
+   * override persisted via `UserInfoEngine` specifies one.
+   * Subclasses (for example, custom full-bleed forms) can set this property or
+   * override `getDefaultFormWidthMode()`.
    */
-  public getDefaultFormWidthMode(): 'centered' | 'full-width' {
-    return this.Config?.WidthMode ?? 'centered';
+  public DefaultWidthMode: FormWidthMode = 'centered';
+
+  /**
+   * Effective default width mode when the user has NOT explicitly chosen a width
+   * for this entity yet (first visit, nothing persisted in User Settings).
+   *
+   * Once the user toggles the width via the toolbar, their choice persists via
+   * `setFormWidthMode()` (`UserInfoEngine`) and takes priority over this default.
+   */
+  public getDefaultFormWidthMode(): FormWidthMode {
+    return this.Config?.WidthMode
+      ?? this.EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode
+      ?? this.DefaultWidthMode
+      ?? 'centered';
   }
 
-  public getFormWidthMode(): 'centered' | 'full-width' {
+  public getFormWidthMode(): FormWidthMode {
     const entityName = this.getEntityName();
     if (entityName && this.formStateService.hasExplicitWidthMode(entityName)) {
       return this.formStateService.getWidthMode(entityName);
@@ -1537,7 +1763,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return this.getDefaultFormWidthMode();
   }
 
-  public setFormWidthMode(widthMode: 'centered' | 'full-width'): void {
+  public setFormWidthMode(widthMode: FormWidthMode): void {
     const entityName = this.getEntityName();
     if (entityName) {
       this.formStateService.setWidthMode(entityName, widthMode);
@@ -1547,7 +1773,8 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public toggleFormWidthMode(): void {
     const entityName = this.getEntityName();
     if (entityName) {
-      this.formStateService.toggleWidthMode(entityName);
+      const current = this.getFormWidthMode();
+      this.formStateService.setWidthMode(entityName, current === 'centered' ? 'full-width' : 'centered');
     }
   }
 
@@ -1640,6 +1867,18 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   }
 
   /**
+   * The reason the last save or delete failed, as the record's `LatestResult` states it.
+   * `CompleteMessage` joins the message with every error the server returned, so a server-side
+   * refusal (a validation rule, a permission, a referencing row) reaches the user instead of a
+   * generic "Error ..." text. Empty when the record has no result or the result has no message.
+   */
+  private latestResultMessage(): string {
+    const latest = this.record?.LatestResult;
+    if (!latest) return '';
+    return latest.CompleteMessage || latest.Message || '';
+  }
+
+  /**
    * Handles delete requests from the form container.
    * Emits RecordDeleted on success, RecordDeleteFailed on failure.
    * Generated form templates bind this as: (DeleteRequested)="OnDeleteRequested()"
@@ -1655,7 +1894,8 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
           RecordId: this.record.PrimaryKey.ToString()
         });
       } else {
-        const errorMsg = 'Error deleting record';
+        const serverMsg = this.latestResultMessage();
+        const errorMsg = serverMsg ? `Delete failed: ${serverMsg}` : 'Error deleting record';
         this.Notification.emit({ Message: errorMsg, Type: 'error', Duration: 5000 });
         this.RecordDeleteFailed.emit({ EntityName: this.record.EntityInfo.Name, ErrorMessage: errorMsg });
       }
@@ -1693,3 +1933,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   // #endregion
 }
+
+// ClassFactory asks for this wildcard before the core forms chunk runs its decorators.
+// Keep the lookup stable when production builds shorten the constructor name.
+StampClassName(BaseFormComponent, 'BaseFormComponent');

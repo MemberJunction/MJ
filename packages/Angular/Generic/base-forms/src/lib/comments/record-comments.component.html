@@ -1,0 +1,510 @@
+<ng-template #commentsInlineAndDrawerBody>
+        <!-- Filter Bar -->
+        <div class="mj-record-comments__filters">
+            <div class="mj-record-comments__status-tabs" role="tablist" aria-label="Filter by status">
+                <button
+                    type="button"
+                    role="tab"
+                    class="mj-record-comments__status-tab"
+                    [class.mj-record-comments__status-tab--active]="StatusFilter === 'open'"
+                    [attr.aria-selected]="StatusFilter === 'open'"
+                    (click)="OnStatusFilterChange('open')">
+                    Open ({{ OpenCount }})
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    class="mj-record-comments__status-tab"
+                    [class.mj-record-comments__status-tab--active]="StatusFilter === 'resolved'"
+                    [attr.aria-selected]="StatusFilter === 'resolved'"
+                    (click)="OnStatusFilterChange('resolved')">
+                    Resolved ({{ ResolvedCount }})
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    class="mj-record-comments__status-tab"
+                    [class.mj-record-comments__status-tab--active]="StatusFilter === 'all'"
+                    [attr.aria-selected]="StatusFilter === 'all'"
+                    (click)="OnStatusFilterChange('all')">
+                    All
+                </button>
+            </div>
+
+            <div class="mj-record-comments__type-pills" role="group" aria-label="Filter by type">
+                @for (opt of AvailableTypeFilters; track opt.Code) {
+                    <button
+                        type="button"
+                        class="mj-record-comments__type-pill"
+                        [class.mj-record-comments__type-pill--active]="TypeFilter.toUpperCase() === opt.Code.toUpperCase()"
+                        [attr.aria-pressed]="TypeFilter.toUpperCase() === opt.Code.toUpperCase()"
+                        (click)="OnTypeFilterChange(opt.Code)">
+                        @if (opt.Icon) {
+                            <i [class]="opt.Icon" aria-hidden="true"></i>
+                        }
+                        <span>{{ opt.Label }}</span>
+                        <span class="mj-record-comments__type-pill-count">{{ opt.Count }}</span>
+                    </button>
+                }
+            </div>
+
+            @if (TargetFilter) {
+                <div class="mj-record-comments__target-filter-banner">
+                    <span class="mj-record-comments__target-filter-label">
+                        <i class="fa-solid fa-crosshairs" aria-hidden="true"></i>
+                        Anchored to: <strong>{{ TargetFilter.Label }}</strong>
+                    </span>
+                    <button
+                        type="button"
+                        class="mj-record-comments__target-filter-clear"
+                        title="Show all record comments"
+                        (click)="OnClearTargetFilter()">
+                        Show all
+                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                </div>
+            }
+        </div>
+
+        @if (ErrorBannerMessage) {
+            <div class="mj-record-comments__error-banner" role="alert">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ ErrorBannerMessage }}</span>
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    aria-label="Dismiss error"
+                    (click)="ErrorBannerMessage = null">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </div>
+        }
+
+        <!-- New Thread Composer (Unified L2 Composer) -->
+        @if (CanUserPostComments) {
+            <div class="mj-record-comments__composer mj-record-comments__composer--top">
+                <mj-comment-composer
+                    [Provider]="ProviderToUse"
+                    [InputId]="'mj-record-comments-new-thread-drawer'"
+                    [Placeholder]="TargetFilter ? 'Comment on ' + TargetFilter.Label + '... (@ to mention people or agents)' : 'Comment on this record... (@ to mention people or agents)'"
+                    [SubmitLabel]="IsSubmittingNewThread ? 'Posting...' : 'Comment'"
+                    [Disabled]="IsSubmittingNewThread"
+                    [AutoFocus]="IsOpen"
+                    [DraftText]="NewThreadMessage"
+                    [HintText]="'Enter to send · Shift+Enter for newline · @ to mention'"
+                    (DraftChange)="OnNewThreadDraftChange($event)"
+                    (Submitted)="OnNewThreadComposerSubmit($event)">
+                </mj-comment-composer>
+            </div>
+        }
+
+        <!-- Thread List -->
+        <div class="mj-record-comments__body">
+            @if (IsLoading && VisibleThreads.length === 0) {
+                <div class="mj-record-comments__empty">
+                    <i class="fa-solid fa-spinner fa-spin mj-record-comments__empty-icon" aria-hidden="true"></i>
+                    <p>Loading conversations...</p>
+                </div>
+            } @else if (VisibleThreads.length === 0) {
+                <div class="mj-record-comments__empty">
+                    <i class="fa-regular fa-comments mj-record-comments__empty-icon" aria-hidden="true"></i>
+                    <p class="mj-record-comments__empty-title">No {{ StatusFilter === 'all' ? '' : StatusFilter }} comments yet</p>
+                    <p class="mj-record-comments__empty-sub">
+                        Hover over any field or section header to anchor a discussion directly to that part of the record.
+                    </p>
+                </div>
+            } @else {
+                @for (group of GroupedVisibleThreads; track group.GroupKey) {
+                    <section class="mj-record-comments__section-group">
+                        @if (!TargetFilter) {
+                            <div class="mj-record-comments__section-group-header">
+                                <i [class]="group.GroupIcon + ' mj-record-comments__section-group-icon'" aria-hidden="true"></i>
+                                <span class="mj-record-comments__section-group-title">{{ group.GroupTitle }}</span>
+                                <span class="mj-record-comments__section-group-count">{{ group.Threads.length }}</span>
+                            </div>
+                        }
+                        @for (thread of group.Threads; track thread.Conversation.ID) {
+                            <article
+                                class="mj-record-comments__thread"
+                                [attr.data-conversation-id]="thread.Conversation.ID"
+                                [class.mj-record-comments__thread--resolved]="thread.Conversation.IsResolved"
+                                [class.mj-record-comments__thread--suggestion]="thread.IsFieldSuggestion"
+                                [class.mj-record-comments__thread--deeplink]="thread.IsDeepLinkActive">
+                                <div class="mj-record-comments__thread-header">
+                                    <button
+                                        type="button"
+                                        class="mj-record-comments__anchor-chip"
+                                        [attr.data-anchor-type]="thread.AnchorType"
+                                        title="Jump to {{ thread.AnchorBadgeLabel }} on form"
+                                        (click)="OnAnchorBadgeClick(thread)">
+                                        <i [class]="thread.AnchorIcon" aria-hidden="true"></i>
+                                        <span>{{ thread.AnchorBadgeLabel }}</span>
+                                        <i class="fa-solid fa-arrow-up-right-from-square mj-record-comments__anchor-jump-icon" aria-hidden="true"></i>
+                                    </button>
+
+                                    @if (thread.RestrictedFields.length > 0) {
+                                        <span
+                                            class="mj-record-comments__fls-chip"
+                                            [title]="'FLS-protected fields referenced: ' + thread.RestrictedFields.join(', ')">
+                                            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                            FLS
+                                        </span>
+                                    }
+
+                                    @if (CanUserPostComments && !thread.IsFieldSuggestion) {
+                                        <div class="mj-record-comments__thread-actions">
+                                            <button
+                                                type="button"
+                                                class="mj-record-comments__resolve-btn"
+                                                [class.mj-record-comments__resolve-btn--resolved]="thread.Conversation.IsResolved"
+                                                [disabled]="ResolvingConversationId === thread.Conversation.ID"
+                                                [title]="thread.Conversation.IsResolved ? 'Reopen thread' : 'Resolve thread'"
+                                                (click)="OnToggleResolve(thread, $event)">
+                                                <i [class]="thread.Conversation.IsResolved ? 'fa-solid fa-rotate-left' : 'fa-solid fa-check'" aria-hidden="true"></i>
+                                                <span>{{ thread.Conversation.IsResolved ? 'Reopen' : 'Resolve' }}</span>
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+
+                                @if (thread.UIDriverClass) {
+                                    <mj-comment-card-driver-host
+                                        [Provider]="ProviderToUse"
+                                        [UIDriverKey]="thread.UIDriverClass"
+                                        [CommentRecord]="thread.Comment"
+                                        [ChildRecord]="thread.FieldSuggestion"
+                                        [TargetRecord]="Record"
+                                        [DriverContext]="thread.DriverContext"
+                                        (Navigate)="OnMentionRecordNavigate($event)"
+                                        (RecordMutated)="OnDriverRecordMutated()">
+                                    </mj-comment-card-driver-host>
+                                } @else if (thread.QuotedValue !== null) {
+                                    <div
+                                        class="mj-record-comments__quoted-value"
+                                        [class.mj-record-comments__quoted-value--changed]="thread.HasValueChangedSinceComment">
+                                        <span class="mj-record-comments__quoted-label">Value when commented:</span>
+                                        <code class="mj-record-comments__quoted-code">{{ thread.QuotedValue }}</code>
+                                        @if (thread.HasValueChangedSinceComment && thread.CurrentLiveValue !== null) {
+                                            <span class="mj-record-comments__quoted-diff" title="Field value has changed since this thread started">
+                                                <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                                                Now: <code>{{ thread.CurrentLiveValue }}</code>
+                                            </span>
+                                        }
+                                    </div>
+                                }
+
+                                @if (thread.Messages.length > 0) {
+                                    <div class="mj-record-comments__messages">
+                                        @for (msg of thread.Messages; track msg.ID) {
+                                            <div
+                                                class="mj-record-comments__message"
+                                                [attr.data-message-id]="msg.ID"
+                                                [class.mj-record-comments__message--ai]="msg.Role === 'AI'"
+                                                [class.mj-record-comments__message--deeplink]="IsMessageDeepLinkActive(msg.ID)">
+                                                <div class="mj-record-comments__avatar" [class.mj-record-comments__avatar--ai]="msg.Role === 'AI'">
+                                                    {{ FormatAuthorInitials(msg) }}
+                                                </div>
+                                                <div class="mj-record-comments__message-content">
+                                                    <div class="mj-record-comments__message-meta">
+                                                        <span class="mj-record-comments__author">
+                                                            {{ FormatAuthorName(msg) }}
+                                                        </span>
+                                                        <span class="mj-record-comments__timestamp">
+                                                            {{ FormatRelativeTime(msg.__mj_CreatedAt) }}
+                                                        </span>
+                                                    </div>
+                                                    <div class="mj-record-comments__message-body">
+                                                        <mj-comment-mention-text
+                                                            [Provider]="ProviderToUse"
+                                                            [Text]="msg.Message || ''"
+                                                            (MentionClicked)="OnMentionPillClick($event)">
+                                                        </mj-comment-mention-text>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+
+                                @if (thread.WorkingAgentName) {
+                                    <div class="mj-record-comments__working-pill" role="status" aria-live="polite">
+                                        <span class="mj-record-comments__working-sparkle" aria-hidden="true">&#10022;</span>
+                                        <span>{{ thread.WorkingAgentName }} is working&hellip;</span>
+                                    </div>
+                                }
+
+                                <!-- Reply Composer -->
+                                @if (CanUserPostComments && thread.ShowReplyComposer) {
+                                    <mj-comment-composer
+                                        [Provider]="ProviderToUse"
+                                        [InputId]="'mj-reply-' + thread.Conversation.ID"
+                                        [Placeholder]="'Reply... (@ to mention)'"
+                                        [SubmitLabel]="'Reply'"
+                                        [Compact]="true"
+                                        [Disabled]="SubmittingReplyConversationId === thread.Conversation.ID"
+                                        [DraftText]="GetReplyDraft(thread.Conversation.ID)"
+                                        (DraftChange)="OnReplyDraftChange(thread.Conversation.ID, $event)"
+                                        (Submitted)="OnReplyComposerSubmit(thread.Conversation.ID, $event)">
+                                    </mj-comment-composer>
+                                }
+                            </article>
+                        }
+                    </section>
+                }
+            }
+        </div>
+</ng-template>
+
+@if (Mode === 'inline') {
+    <div class="mj-record-comments-inline" data-inline-comments="true" role="region" aria-label="Notes and suggestions">
+        <ng-container *ngTemplateOutlet="commentsInlineAndDrawerBody"></ng-container>
+    </div>
+} @else if (Mode === 'drawer' && IsOpen) {
+    <div class="mj-record-comments-backdrop" (click)="OnClose()"></div>
+    <aside
+        class="mj-record-comments-drawer"
+        [class.mj-record-comments-drawer--resizing]="IsResizingDrawer"
+        [style.width.px]="EffectiveDrawerWidthPx"
+        role="complementary"
+        aria-label="Notes and suggestions">
+        <div
+            class="mj-record-comments-drawer__resize-handle"
+            title="Drag to resize notes and suggestions panel"
+            (mousedown)="OnDrawerResizeStart($event)"></div>
+        <!-- Header -->
+        <header class="mj-record-comments__header">
+            <div class="mj-record-comments__title-group">
+                <i class="fa-regular fa-comment-dots mj-record-comments__title-icon" aria-hidden="true"></i>
+                <h3 class="mj-record-comments__title">Notes &amp; suggestions</h3>
+                @if (OpenCount > 0) {
+                    <span class="mj-record-comments__count-badge" [attr.aria-label]="OpenCount + ' open items'">
+                        {{ OpenCount }}
+                    </span>
+                }
+            </div>
+            <div class="mj-record-comments__header-actions">
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="Refresh notes and suggestions"
+                    aria-label="Refresh notes and suggestions"
+                    [disabled]="IsLoading"
+                    (click)="OnRefresh()">
+                    <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
+                </button>
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="Close notes and suggestions"
+                    aria-label="Close notes and suggestions"
+                    (click)="OnClose()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </div>
+        </header>
+
+        <ng-container *ngTemplateOutlet="commentsInlineAndDrawerBody"></ng-container>
+    </aside>
+}
+
+@if (Mode === 'popover' && PopoverTarget) {
+    <div class="mj-record-comments-popover-backdrop" (click)="OnClose()"></div>
+    <section
+        class="mj-record-comments-popover"
+        [class.mj-record-comments-popover--expanded]="IsPopoverExpanded"
+        [ngStyle]="PopoverStyle"
+        role="dialog"
+        [attr.aria-label]="'Comments on ' + PopoverTarget.Label">
+        <header class="mj-record-comments__header mj-record-comments__header--popover">
+            <div class="mj-record-comments__title-group">
+                <i class="fa-regular fa-comment-dots mj-record-comments__title-icon" aria-hidden="true"></i>
+                <h4 class="mj-record-comments__title">{{ PopoverTarget.Label }}</h4>
+            </div>
+            <div class="mj-record-comments__header-actions">
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    [title]="IsPopoverExpanded ? 'Restore dialog size' : 'Expand dialog'"
+                    [attr.aria-label]="IsPopoverExpanded ? 'Restore dialog size' : 'Expand dialog'"
+                    (click)="OnTogglePopoverExpand()">
+                    <i [class]="IsPopoverExpanded ? 'fa-solid fa-compress' : 'fa-solid fa-expand'" aria-hidden="true"></i>
+                </button>
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="View all record comments in side rail"
+                    aria-label="View all record comments in side rail"
+                    (click)="OnSwitchPopoverToDrawer()">
+                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                </button>
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="Close popover"
+                    aria-label="Close popover"
+                    (click)="OnClose()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </div>
+        </header>
+
+        @if (ShowPopoverTypeFilters) {
+            <div class="mj-record-comments__filters mj-record-comments__filters--popover">
+                <div class="mj-record-comments__type-pills" role="group" aria-label="Filter by type">
+                    @for (opt of AvailableTypeFilters; track opt.Code) {
+                        <button
+                            type="button"
+                            class="mj-record-comments__type-pill"
+                            [class.mj-record-comments__type-pill--active]="TypeFilter.toUpperCase() === opt.Code.toUpperCase()"
+                            [attr.aria-pressed]="TypeFilter.toUpperCase() === opt.Code.toUpperCase()"
+                            (click)="OnTypeFilterChange(opt.Code)">
+                            @if (opt.Icon) {
+                                <i [class]="opt.Icon" aria-hidden="true"></i>
+                            }
+                            <span>{{ opt.Label }}</span>
+                            <span class="mj-record-comments__type-pill-count">{{ opt.Count }}</span>
+                        </button>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (ErrorBannerMessage) {
+            <div class="mj-record-comments__error-banner" role="alert">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ ErrorBannerMessage }}</span>
+            </div>
+        }
+
+        <div class="mj-record-comments__body mj-record-comments__body--popover">
+            @for (thread of VisibleThreads; track thread.Conversation.ID) {
+                <article
+                    class="mj-record-comments__thread mj-record-comments__thread--compact"
+                    [attr.data-conversation-id]="thread.Conversation.ID"
+                    [class.mj-record-comments__thread--suggestion]="thread.IsFieldSuggestion">
+                    @if (!thread.IsFieldSuggestion || thread.RestrictedFields.length > 0) {
+                        <div class="mj-record-comments__thread-header">
+                            @if (!thread.IsFieldSuggestion) {
+                                <span class="mj-record-comments__thread-title">
+                                    {{ thread.Messages.length }} {{ thread.Messages.length === 1 ? 'comment' : 'comments' }}
+                                </span>
+                            }
+                            @if (thread.RestrictedFields.length > 0) {
+                                <span
+                                    class="mj-record-comments__fls-chip"
+                                    [title]="'FLS-protected fields referenced: ' + thread.RestrictedFields.join(', ')">
+                                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                    FLS
+                                </span>
+                            }
+                            @if (CanUserPostComments && !thread.IsFieldSuggestion) {
+                                <button
+                                    type="button"
+                                    class="mj-record-comments__resolve-btn"
+                                    [disabled]="ResolvingConversationId === thread.Conversation.ID"
+                                    (click)="OnToggleResolve(thread, $event)">
+                                    <i class="fa-solid fa-check" aria-hidden="true"></i>
+                                    <span>Resolve</span>
+                                </button>
+                            }
+                        </div>
+                    }
+
+                    @if (thread.UIDriverClass) {
+                        <mj-comment-card-driver-host
+                            [Provider]="ProviderToUse"
+                            [UIDriverKey]="thread.UIDriverClass"
+                            [CommentRecord]="thread.Comment"
+                            [ChildRecord]="thread.FieldSuggestion"
+                            [TargetRecord]="Record"
+                            [DriverContext]="thread.DriverContext"
+                            (Navigate)="OnMentionRecordNavigate($event)"
+                            (RecordMutated)="OnDriverRecordMutated()">
+                        </mj-comment-card-driver-host>
+                    } @else if (thread.QuotedValue !== null) {
+                        <div
+                            class="mj-record-comments__quoted-value"
+                            [class.mj-record-comments__quoted-value--changed]="thread.HasValueChangedSinceComment">
+                            <span class="mj-record-comments__quoted-label">Value when commented:</span>
+                            <code class="mj-record-comments__quoted-code">{{ thread.QuotedValue }}</code>
+                            @if (thread.HasValueChangedSinceComment && thread.CurrentLiveValue !== null) {
+                                <span class="mj-record-comments__quoted-diff" title="Field value has changed since this thread started">
+                                    <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                                    Now: <code>{{ thread.CurrentLiveValue }}</code>
+                                </span>
+                            }
+                        </div>
+                    }
+
+                    @if (thread.Messages.length > 0) {
+                        <div class="mj-record-comments__messages">
+                            @for (msg of thread.Messages; track msg.ID) {
+                                <div class="mj-record-comments__message" [class.mj-record-comments__message--ai]="msg.Role === 'AI'">
+                                    <div class="mj-record-comments__avatar" [class.mj-record-comments__avatar--ai]="msg.Role === 'AI'">
+                                        {{ FormatAuthorInitials(msg) }}
+                                    </div>
+                                    <div class="mj-record-comments__message-content">
+                                        <div class="mj-record-comments__message-meta">
+                                            <span class="mj-record-comments__author">
+                                                {{ FormatAuthorName(msg) }}
+                                            </span>
+                                            <span class="mj-record-comments__timestamp">
+                                                {{ FormatRelativeTime(msg.__mj_CreatedAt) }}
+                                            </span>
+                                        </div>
+                                        <div class="mj-record-comments__message-body">
+                                            <mj-comment-mention-text
+                                                [Provider]="ProviderToUse"
+                                                [Text]="msg.Message || ''"
+                                                (MentionClicked)="OnMentionPillClick($event)">
+                                            </mj-comment-mention-text>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @if (thread.WorkingAgentName) {
+                        <div class="mj-record-comments__working-pill" role="status" aria-live="polite">
+                            <span class="mj-record-comments__working-sparkle" aria-hidden="true">&#10022;</span>
+                            <span>{{ thread.WorkingAgentName }} is working&hellip;</span>
+                        </div>
+                    }
+
+                    @if (CanUserPostComments && thread.ShowReplyComposer) {
+                        <mj-comment-composer
+                            [Provider]="ProviderToUse"
+                            [InputId]="'mj-popover-reply-' + thread.Conversation.ID"
+                            [Placeholder]="'Reply... (@ to mention)'"
+                            [SubmitLabel]="'Reply'"
+                            [Compact]="true"
+                            [Disabled]="SubmittingReplyConversationId === thread.Conversation.ID"
+                            [DraftText]="GetReplyDraft(thread.Conversation.ID)"
+                            (DraftChange)="OnReplyDraftChange(thread.Conversation.ID, $event)"
+                            (Submitted)="OnReplyComposerSubmit(thread.Conversation.ID, $event)">
+                        </mj-comment-composer>
+                    }
+                </article>
+            }
+        </div>
+
+        <!-- Start new thread on this field/section -->
+        @if (CanUserPostComments) {
+            <div class="mj-record-comments__composer mj-record-comments__composer--popover">
+                <mj-comment-composer
+                    [Provider]="ProviderToUse"
+                    [InputId]="'mj-record-comments-new-thread-popover'"
+                    [Placeholder]="VisibleThreads.length > 0 ? 'Start another thread on ' + PopoverTarget.Label + '...' : 'Comment on ' + PopoverTarget.Label + '... (@ to mention)'"
+                    [SubmitLabel]="'Comment'"
+                    [ShowCancel]="true"
+                    [Disabled]="IsSubmittingNewThread"
+                    [DraftText]="NewThreadMessage"
+                    (DraftChange)="OnNewThreadDraftChange($event)"
+                    (Submitted)="OnNewThreadComposerSubmit($event)"
+                    (Cancelled)="OnClose()">
+                </mj-comment-composer>
+            </div>
+        }
+    </section>
+}

@@ -21,6 +21,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@memberjunction/actions', () => ({
+    BaseAction: class BaseAction {},
     ActionEngineServer: {
         Instance: {
             Config: vi.fn(),
@@ -114,6 +115,13 @@ describe('TaskGraphActionRunner — durable payload round-trips by param name (#
         expect(sentParams.some((p) => p.Name === 'InternalNotes')).toBe(false);
     });
 
+    it('uses the dispatcher provider even when a payload names a different provider', async () => {
+        const params = baseRunParams({ Provider: 'not-a-provider', TaskID: 'forged' });
+        await new TaskGraphActionRunner().RunActionForTask(params);
+        const [call] = vi.mocked(ActionEngineServer.Instance.RunAction).mock.calls[0];
+        expect(call.Provider).toBe(params.Provider);
+    });
+
     it('does not turn dependency outputs into params named by the upstream task ID', async () => {
         // The dispatcher keys DependencyOutputs by the upstream task's ID and has ALREADY merged their
         // values into InputPayload (TaskGraphDispatcher.mergedPayload). A runner that also spread the
@@ -169,4 +177,29 @@ describe('TaskGraphActionRunner: outputs must be storable', () => {
 
         expect(result).toMatchObject({ Success: true, Output: { AgentRunID: 'RUN-1' }, ActionLogID: 'LOG-2' });
     });
+
+    it('merges structured JSON Message properties into Output without synthesizing handle/Handle aliases', async () => {
+        vi.mocked(ActionEngineServer.Instance.RunAction).mockResolvedValue({
+            Success: true,
+            Message: JSON.stringify({
+                message: 'Created new PDF document.',
+                handle: 'doc-handle-99',
+                documentType: 'pdf',
+                fileName: 'Sales_Demo_Report.pdf',
+            }),
+            Params: [],
+            LogEntry: { ID: 'LOG-3' },
+        } as never);
+
+        const result = await new TaskGraphActionRunner().RunActionForTask(baseRunParams({ DocumentType: 'pdf' }));
+
+        expect(result.Success).toBe(true);
+        expect(result.Output).toMatchObject({
+            handle: 'doc-handle-99',
+            documentType: 'pdf',
+            fileName: 'Sales_Demo_Report.pdf',
+        });
+        expect(result.Output).not.toHaveProperty('Handle');
+    });
 });
+

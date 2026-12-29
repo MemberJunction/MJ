@@ -235,10 +235,15 @@
     transition: all 0.15s;
 }
 
-.schedule-btn:hover {
+.schedule-btn:hover:not(:disabled) {
     background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
     color: var(--mj-brand-primary);
     border-color: var(--mj-brand-primary);
+}
+
+.schedule-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 .edit-btn {

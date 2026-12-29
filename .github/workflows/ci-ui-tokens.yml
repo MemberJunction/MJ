@@ -1,4 +1,4 @@
-name: UI design tokens — hardcoded colors + focus-ring misuse
+name: UI design tokens — hardcoded colors, focus-ring misuse, on-color pairing
 
 on:
   pull_request:
@@ -8,10 +8,20 @@ on:
       - 'packages/Angular/**/*.css'
       - 'packages/Angular/**/*.scss'
       - 'packages/Angular/**/*.ts'
+      # check-on-color-pairing.sh also reads inline styles in templates
+      - 'packages/Angular/**/*.html'
       - '.github/scripts/check-css-hex-tokens.sh'
       - '.github/scripts/check-focus-ring.sh'
+      - '.github/scripts/check-on-color-pairing.sh'
       - '.github/scripts/ci/hex-allowlist.txt'
       - '.github/workflows/ci-ui-tokens.yml'
+
+# Cancel superseded runs for the same ref. Without this a second push to a PR leaves the
+# first run burning a runner for a commit nobody will merge; 108 such runner-minutes were
+# measured across this repo in a single 23-hour window (2026-10-27).
+concurrency:
+  group: ci-ui-tokens-${{ github.ref }}
+  cancel-in-progress: true
 
 # Least-privilege token: nothing in this workflow writes to the repository.
 permissions:
@@ -23,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout PR
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -42,3 +52,9 @@ jobs:
       - name: Check changed files for --mj-focus-ring outline misuse
         run: |
           ./.github/scripts/check-focus-ring.sh --base "$BASE_REF"
+
+      # A solid --mj-status-* fill keeps its 500 tone in both themes; --mj-text-inverse flips,
+      # so the pair fails WCAG AA in one theme (MJ#3372). Labels must use --mj-status-on-*.
+      - name: Check changed files for status fill / label pairing
+        run: |
+          ./.github/scripts/check-on-color-pairing.sh --base "$BASE_REF"

@@ -70,6 +70,7 @@ export {
     EncryptedStoreRotationContext,
     RotateKeyParams,
     RotateKeyResult,
+    VersionedEnvelopeWriteMode,
     EnableFieldEncryptionParams,
     EnableFieldEncryptionResult
 } from './interfaces';

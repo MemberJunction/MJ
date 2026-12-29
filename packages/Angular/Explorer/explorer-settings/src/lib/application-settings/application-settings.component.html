@@ -46,6 +46,10 @@
                 }
               </div>
               <button
+                type="button"
+                mjButton
+                variant="icon"
+                size="sm"
                 class="app-action add-btn"
                 (click)="AddApp(item); $event.stopPropagation()"
                 title="Add to selected"
@@ -131,6 +135,9 @@
     <!-- Action Buttons -->
     <div class="action-bar">
       <button
+        type="button"
+        mjButton
+        variant="outline"
         class="btn btn-secondary"
         (click)="Reset()"
         [disabled]="!HasChanges() || IsSaving"
@@ -139,6 +146,9 @@
         Reset
       </button>
       <button
+        type="button"
+        mjButton
+        variant="primary"
         class="btn btn-primary"
         (click)="Save()"
         [disabled]="!HasChanges() || IsSaving"

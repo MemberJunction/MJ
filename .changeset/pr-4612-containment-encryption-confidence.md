@@ -1,10 +1,12 @@
 ---
+"@memberjunction/core": patch
+"@memberjunction/generic-database-provider": patch
 "@memberjunction/ai-core-plus": patch
 "@memberjunction/ai-agents": patch
 "@memberjunction/encryption": patch
 "@memberjunction/ng-ui-components": patch
 ---
 
-Add byte-based agent payload guardrails (`PayloadSizeGuard`), self-describing versioned `$ENC$<keyId>:<keyVersion>$...` encryption envelopes with out-of-band store registration (`RegisterEncryptedStore`), and the shared `AIConfidenceSignal` contract with `<mj-ai-confidence-badge>` and `<mj-ai-explanation-panel>` L1 Angular components.
+Add bounded iterative agent payload guardrails (`PayloadSizeGuard` + `WorkflowBudget` `PayloadBytes` ceiling), reader-first versioned encryption envelopes (`$ENC$<keyId>:<keyVersion>$...`) with atomic single-transaction key rotation (`PreserveAllCiphertext` + `RegisterEncryptedStore`), and the shared `AIConfidenceSignal` contract with `<mj-ai-confidence-badge>` and `<mj-ai-explanation-panel>` L1 Angular components.
 
-Encrypted values written by this release carry their key version in the envelope, and earlier releases cannot read them: do not roll back past this release, or run older and newer MJAPI instances against one database, once it has written encrypted values. Key rotation now validates the new lookup value at the version it rotates into (name it `<base>_V<n>`), and a value left at an older version decrypts from that version's sibling key (`<base>_V<n-1>`, or `<base>` for version 1) through the new `EncryptionKeySourceBase.GetHistoricalKey`.
+By default (`on-rotation` mode), version 1 keys continue emitting rolling-upgrade-compatible envelopes while rotated keys (`keyVersion >= 2`) always emit self-describing `<keyId>:<keyVersion>` envelopes; set `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` once all readers are upgraded to embed `:1` on version 1 writes as well. For AEAD ciphers (such as `AES-256-GCM`), unversioned legacy envelopes remain decryptable after rotation via authenticated historical fallback; key rotation executes inside a single outer database transaction and validates target-version and historical key reachability in preflight.

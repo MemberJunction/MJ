@@ -85,8 +85,8 @@ export interface APIKeysAgentContextInput {
     NeverUsedKeys: number;
     ApplicationCount: number;
     ScopeCount: number;
-    /** 0-100 security health score derived from the counts above. */
-    HealthScore: number;
+    /** 0-100 security health score derived from the counts above; null when there are no keys to score. */
+    HealthScore: number | null;
 
     // ---- Bounded display NAMES (friendly labels, never key material) ----
     /** Friendly Labels of the keys (e.g. "CI pipeline") — never the key value. */

@@ -25,6 +25,12 @@ export interface EnumGateConfig {
   MaxCardinalityRatio: number;
   /** Regex patterns for column names to always exclude */
   ExcludeColumnNamePatterns: RegExp[];
+  /**
+   * Treat spellings that differ only by letter case or surrounding whitespace ('Active',
+   * 'ACTIVE', 'Active ') as one value, kept in its most frequent spelling (default false).
+   * Turned on by the data quality phase's CaseWhitespaceVariants check.
+   */
+  FoldSpellingVariants: boolean;
 }
 
 /** Result returned when a column passes the gate */
@@ -48,8 +54,20 @@ const DEFAULT_CONFIG: EnumGateConfig = {
     /Description$/i,
     /Comment$/i,
     /Address/i,
+    // MJ's own system columns: their domain is defined by MJ, not by whatever a sample holds.
+    /^__mj_/i,
+    // Audit columns naming who wrote the row (e.g. CreatedBy, cst_add_user): a list of users, not a closed set.
+    /(^|_)(add|change|changed|create|created|modify|modified|update|updated|delete|deleted|insert|inserted)_?(user|usr|by|login)$/i,
   ],
+  FoldSpellingVariants: false,
 };
+
+/** Value shapes that make a column a poor closed list even when its cardinality is low. */
+const VALUE_SHAPES_NOT_ENUM: RegExp[] = [
+  /^(19|20)\d{2}$/, // years
+  /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i, // GUIDs
+  /^\d{4}-\d{2}-\d{2}([ T].*)?$/, // ISO dates and timestamps
+];
 
 /** Set of data-type base names eligible for enum detection (string types) */
 const STRING_TYPES = new Set([
@@ -101,7 +119,7 @@ export class EnumCandidateGate {
     tableRowCount: number
   ): EnumCandidateContext | null {
     if (!this.passesDataTypeGate(column.dataType)) return null;
-    if (!this.passesColumnLengthGate(column.dataType)) return null;
+    if (!this.passesColumnLengthGate(column)) return null;
     if (!this.passesNameExclusionGate(column.name)) return null;
     if (!this.passesKeyGate(column)) return null;
     if (!this.passesPatternGate(column.statistics)) return null;
@@ -112,8 +130,9 @@ export class EnumCandidateGate {
     if (!this.passesDistinctCountGate(stats.distinctCount)) return null;
     if (!this.passesCardinalityGate(stats, tableRowCount)) return null;
 
-    const values = this.extractValues(stats);
+    const { Values: values, Folded: folded } = this.extractValues(stats);
     if (values.length < 2) return null;
+    if (!this.passesValueShapeGate(values)) return null;
 
     return {
       columnName: column.name,
@@ -122,8 +141,37 @@ export class EnumCandidateGate {
       totalRows: tableRowCount,
       cardinalityRatio: tableRowCount > 0 ? stats.distinctCount / tableRowCount : 1,
       dataType: column.dataType,
-      maxLength: this.parseDeclaredLength(column.dataType) ?? undefined,
+      maxLength: this.declaredLength(column) ?? undefined,
+      ...(folded > 0 ? { variantsFolded: folded } : {}),
     };
+  }
+
+  /**
+   * Checks an LLM value-list verdict against the data. The verdict counts only for a column that
+   * passes every gate here, and its values are cut down to the ones observed in that column, so a
+   * value the model invented never reaches the output. Returns the values to keep, or null when
+   * the verdict should be dropped (not a candidate, or fewer than two observed values remain).
+   */
+  public FilterVerdictValues(
+    column: ColumnDefinition,
+    tableRowCount: number,
+    verdictValues: string[]
+  ): string[] | null {
+    const candidate = this.EvaluateColumn(column, tableRowCount);
+    if (!candidate) return null;
+    if (!this.config.FoldSpellingVariants) {
+      const observed = new Set(candidate.values);
+      const kept = verdictValues.filter(v => observed.has(v));
+      return kept.length >= 2 ? kept : null;
+    }
+    // Match on the folded spelling and return the observed (canonical) one, once.
+    const canonical = new Map(candidate.values.map(v => [foldSpelling(v), v]));
+    const kept: string[] = [];
+    for (const v of verdictValues) {
+      const match = canonical.get(foldSpelling(v));
+      if (match !== undefined && !kept.includes(match)) kept.push(match);
+    }
+    return kept.length >= 2 ? kept : null;
   }
 
   /** @deprecated Use {@link EvaluateColumn}. */
@@ -148,10 +196,15 @@ export class EnumCandidateGate {
   /**
    * Gate: declared column length must be ≤ maxColumnLength.
    * Unbounded text/varchar(max) is excluded.
+   *
+   * The drivers report the bare type name (`varchar`, `nvarchar`) with the length in
+   * `column.maxLength`, so the length comes from there when the type string carries none.
+   * Reading only the type string made every varchar/nvarchar column look unbounded, so no
+   * string column was ever a candidate.
    */
-  private passesColumnLengthGate(dataType: string): boolean {
-    const baseType = this.parseBaseType(dataType);
-    const length = this.parseDeclaredLength(dataType);
+  private passesColumnLengthGate(column: ColumnDefinition): boolean {
+    const baseType = this.parseBaseType(column.dataType);
+    const length = this.declaredLength(column);
 
     // Unbounded text type — exclude
     if (baseType === 'text' && length === null) return false;
@@ -183,6 +236,14 @@ export class EnumCandidateGate {
   private passesPatternGate(stats: ColumnStatistics | undefined): boolean {
     if (!stats?.dataPattern) return true;
     return !EXCLUDED_PATTERNS.has(stats.dataPattern);
+  }
+
+  /**
+   * Gate: the observed values must not all be years, GUIDs or dates. A year column grows every
+   * year, and GUIDs and dates are keys or timestamps, so none of them is a closed set.
+   */
+  private passesValueShapeGate(values: string[]): boolean {
+    return !VALUE_SHAPES_NOT_ENUM.some(shape => values.every(v => shape.test(v)));
   }
 
   /**
@@ -220,6 +281,11 @@ export class EnumCandidateGate {
     return base;
   }
 
+  /** The declared length: from the type string when it carries one, else from the driver's maxLength. */
+  private declaredLength(column: ColumnDefinition): number | null {
+    return this.parseDeclaredLength(column.dataType) ?? column.maxLength ?? null;
+  }
+
   /**
    * Parse the declared length from a type string.
    * Returns null for unbounded types or types without length.
@@ -236,7 +302,7 @@ export class EnumCandidateGate {
    * Extract distinct string values from column statistics.
    * Trims whitespace, drops empty strings and null-like sentinels.
    */
-  private extractValues(stats: ColumnStatistics): string[] {
+  private extractValues(stats: ColumnStatistics): { Values: string[]; Folded: number } {
     const rawValues = this.collectRawValues(stats);
     return this.normalizeValues(rawValues);
   }
@@ -261,22 +327,44 @@ export class EnumCandidateGate {
   }
 
   /**
-   * Trim whitespace, drop empty strings and null-like sentinels.
-   * Does NOT case-normalize — case differences may be meaningful.
+   * Trim whitespace, drop empty strings and null-like sentinels. Case is kept as written unless
+   * `FoldSpellingVariants` is on; then spellings that differ only by case collapse into the first
+   * one seen, which is the most frequent because values arrive in frequency order.
    */
-  private normalizeValues(values: string[]): string[] {
+  private normalizeValues(values: string[] | undefined): { Values: string[]; Folded: number } {
+    if (!Array.isArray(values)) return { Values: [], Folded: 0 };
     const NULL_SENTINELS = new Set(['', 'NULL', 'null', 'N/A', 'n/a', '-', '--']);
     const seen = new Set<string>();
+    const seenFolded = new Set<string>();
     const result: string[] = [];
+    let folded = 0;
 
     for (const raw of values) {
+      if (typeof raw !== 'string') continue;
       const trimmed = raw.trim();
       if (NULL_SENTINELS.has(trimmed)) continue;
-      if (seen.has(trimmed)) continue;
+      if (seen.has(trimmed)) {
+        // Differs from an earlier value only by surrounding whitespace.
+        if (this.config.FoldSpellingVariants && raw !== trimmed) folded++;
+        continue;
+      }
       seen.add(trimmed);
+      if (this.config.FoldSpellingVariants) {
+        const key = foldSpelling(trimmed);
+        if (seenFolded.has(key)) {
+          folded++;
+          continue;
+        }
+        seenFolded.add(key);
+      }
       result.push(trimmed);
     }
 
-    return result;
+    return { Values: result, Folded: folded };
   }
+}
+
+/** The key two spellings share when they differ only by letter case or surrounding whitespace. */
+function foldSpelling(value: string): string {
+  return value.trim().toLowerCase();
 }

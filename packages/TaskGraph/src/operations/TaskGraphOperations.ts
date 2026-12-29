@@ -18,9 +18,12 @@
  *
  * @module @memberjunction/task-graph
  */
-import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { BaseRemotableOperation, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { AgentRunner } from '@memberjunction/ai-agents';
 import {
+    MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJTaskEntity,
     TaskGraphSubmitOperation,
     TaskGraphCancelOperation,
@@ -33,10 +36,12 @@ import {
     type TaskGraphRetryInput,
     type TaskGraphStatusOutput,
 } from '@memberjunction/core-entities';
-import { ComputeParentRollup, type TaskGraphInvocationEnvelope, type TaskGraphNodeStatus, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
+import { ComputeParentRollup, type TaskGraphNodeStatus } from '@memberjunction/graph';
+import type { TaskGraphDispatchMode, TaskGraphInvocationEnvelope, TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import { ClampReinvokeDepth, TaskGraphService, TaskGraphSubmitContext } from '../TaskGraphService';
 import { LoadWorkflowDraftOperation } from './WorkflowDraftOperation';
-import { LoadTaskGraphDebugOperations } from './TaskGraphDebugOperations';
+import { LoadTaskGraphDebugOperations, AuthorizeGraphControl, GraphOfTask } from './TaskGraphDebugOperations';
+import { LoadTaskGraphWaitingStepOperations } from './TaskGraphWaitingStepOperations';
 
 /**
  * The columns `GetStatus` reads. `Status` is pinned to the algorithm's own node-status union rather
@@ -91,6 +96,11 @@ function submitContext(
  */
 @RegisterClass(BaseRemotableOperation, 'TaskGraph.Submit')
 export class TaskGraphSubmitServerOperation extends TaskGraphSubmitOperation {
+    /** Magic Link sessions may not submit a graph: `RunAction` refuses them too. */
+    public override get DisallowMagicLinkScope(): boolean {
+        return true;
+    }
+
     protected async InternalExecute(
         // Widened locally until CodeGen re-emits the base from the updated metadata row, the
         // RetryTask precedent. Two of the three fields the in-process path carries now ride the
@@ -99,37 +109,136 @@ export class TaskGraphSubmitServerOperation extends TaskGraphSubmitOperation {
         // documented `data.*`/`context.*` conditions (R3-3) are dead on arrival without it.
         // `AgentRunID` stays deliberately absent — whether a remote caller's graph should BIND to
         // an agent run is the D1 execution-identity design question, not a dropped field.
-        input: TaskGraphSubmitInput & {
-            reinvokeDepth?: number;
-            invocation?: { data?: unknown; context?: unknown };
-        },
+        // `postStatusMessage` asks for the workflow's status bubble (see postWorkflowStatus).
+        input: TaskGraphSubmitServerInput,
         provider: IMetadataProvider,
         user: UserInfo,
-    ): Promise<TaskGraphSubmitOutput> {
+    ): Promise<TaskGraphSubmitServerOutput> {
         if (!input?.spec) throw new Error('spec is required');
         if (!input?.environmentID) throw new Error('environmentID is required');
 
         const spec: TaskGraphSpec = input.spec;
+        const taskCount = Array.isArray(spec.tasks) ? spec.tasks.length : 0;
         const invocation: TaskGraphInvocationEnvelope | undefined =
             input.invocation && (input.invocation.data !== undefined || input.invocation.context !== undefined)
                 ? { Data: input.invocation.data, Context: input.invocation.context }
                 : undefined;
-        const result = await new TaskGraphService().Submit(
-            spec,
-            {
-                ...submitContext(provider, user, input.environmentID, input.conversationDetailID),
-                // CLAMPED, not merely finite — see ClampReinvokeDepth: a negative caller-supplied
-                // seed would buy hops against the runaway-loop cap.
-                ReinvokeDepth: ClampReinvokeDepth(input.reinvokeDepth),
-                Invocation: invocation,
-            },
-        );
+        // The bubble is the graph's conversation detail when there is one, as the chat's own status row was.
+        const status = input.postStatusMessage && input.conversationDetailID
+            ? await postWorkflowStatus(provider, user, input.conversationDetailID, taskCount)
+            : null;
+        let result: Awaited<ReturnType<TaskGraphService['Submit']>>;
+        try {
+            result = await new TaskGraphService().Submit(
+                spec,
+                {
+                    ...submitContext(provider, user, input.environmentID, status?.ID ?? input.conversationDetailID),
+                    // CLAMPED, not merely finite — see ClampReinvokeDepth: a negative caller-supplied
+                    // seed would buy hops against the runaway-loop cap.
+                    ReinvokeDepth: ClampReinvokeDepth(input.reinvokeDepth),
+                    Invocation: invocation,
+                    Dispatch: input.dispatch,
+                    QueueTopic: input.queueTopic,
+                },
+            );
+        } catch (e) {
+            if (status) await settleWorkflowStatus(status, WORKFLOW_STATUS.Failed, 'Error');
+            throw e;
+        }
+        if (status) {
+            await settleWorkflowStatus(status, result.Success ? WORKFLOW_STATUS.Started(taskCount) : WORKFLOW_STATUS.Rejected, result.Success ? 'In-Progress' : 'Error');
+        }
         return {
             success: result.Success,
             parentTaskID: result.ParentTaskID,
             errorMessage: result.ErrorMessage,
+            ...(result.Dispatch ? { dispatch: result.Dispatch } : {}),
+            ...(result.QueueMessageID ? { queueMessageID: result.QueueMessageID } : {}),
+            ...(status ? { statusConversationDetailID: status.ID } : {}),
         };
     }
+}
+
+/** What `TaskGraph.Submit` reads beyond its generated input (see the operation). */
+type TaskGraphSubmitServerInput = TaskGraphSubmitInput & {
+    reinvokeDepth?: number;
+    invocation?: { data?: unknown; context?: unknown };
+    dispatch?: TaskGraphDispatchMode;
+    queueTopic?: string;
+    /**
+     * Post the workflow's status bubble under `conversationDetailID` (the reply that planned it) and bind the graph to
+     * the bubble, so its progress and outcome land there. MJ's chat asks for it.
+     */
+    postStatusMessage?: boolean;
+};
+
+/** What `TaskGraph.Submit` returns beyond its generated output: the status bubble's ID, when it posted one. */
+type TaskGraphSubmitServerOutput = TaskGraphSubmitOutput & {
+    statusConversationDetailID?: string;
+    dispatch?: TaskGraphDispatchMode;
+    queueMessageID?: string;
+};
+
+/**
+ * The workflow status bubble's text. Only facts the server knows itself: how many tasks, and whether the submission
+ * was accepted. Never the spec's workflow name or reasoning, which the caller supplies: written into an agent reply,
+ * they would let any caller who can submit a workflow put agent-looking text into a shared conversation.
+ */
+const WORKFLOW_STATUS = {
+    Submitting: (taskCount: number): string => `⏳ Submitting a workflow of ${taskCount} task(s)…`,
+    Started: (taskCount: number): string => `▶️ Workflow started — ${taskCount} task(s) running.`,
+    Rejected: '❌ The workflow was rejected.',
+    Failed: '❌ The workflow could not be submitted.',
+};
+
+/**
+ * Posts the workflow's status bubble, as the chat's own status row used to look, but written by the server: a reply
+ * under `anchorID` (a message `user` can read), marked as server-authored and written as `user`, who must own the
+ * conversation or hold a grant on it.
+ */
+async function postWorkflowStatus(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    anchorID: string,
+    taskCount: number,
+): Promise<MJConversationDetailEntityExtended> {
+    const anchor = await provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', user);
+    if (!(await anchor.Load(anchorID))) {
+        throw new Error(`Conversation detail ${anchorID} not found`);
+    }
+    return new AgentRunner(provider).CreateAgentReplyDetail({
+        conversationId: anchor.ConversationID,
+        branchId: anchor.BranchID ?? null, // on the anchor's fork, as the chat's own status row was
+        agentId: null,
+        contextUser: user,
+        parentId: anchor.ID,
+        message: WORKFLOW_STATUS.Submitting(taskCount),
+        status: 'In-Progress',
+        provider,
+    });
+}
+
+/** Moves the status bubble on once the submission is decided. A refused save is logged; the submission stands. */
+async function settleWorkflowStatus(
+    status: MJConversationDetailEntityExtended,
+    message: string,
+    state: MJConversationDetailEntity['Status'],
+): Promise<void> {
+    status.Message = message;
+    status.Status = state;
+    if (!(await status.Save())) {
+        LogError(`TaskGraph.Submit: could not update workflow status ${status.ID}: ${status.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+}
+
+/**
+ * Why the caller may not act on the workflow run, or null when it may. The ID must be a UUID, and the
+ * caller must be the run's owner or an Owner-type user.
+ */
+async function authorizeGraphRequest(parentTaskID: string | undefined, provider: IMetadataProvider, user: UserInfo): Promise<string | null> {
+    if (!parentTaskID) throw new Error('parentTaskID is required');
+    if (!IsValidUUID(parentTaskID)) return 'parentTaskID must be a valid UUID.';
+    return AuthorizeGraphControl(parentTaskID, provider, user);
 }
 
 /** `TaskGraph.Cancel` — cancel a graph and every task in it that has not already settled. */
@@ -140,7 +249,8 @@ export class TaskGraphCancelServerOperation extends TaskGraphCancelOperation {
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<TaskGraphControlOutput> {
-        if (!input?.parentTaskID) throw new Error('parentTaskID is required');
+        const denied = await authorizeGraphRequest(input?.parentTaskID, provider, user);
+        if (denied) return { success: false, errorMessage: denied };
 
         // EnvironmentID is unused on the cancel path — the graph already exists, so nothing new is
         // created that would need one.
@@ -178,13 +288,16 @@ export class TaskGraphRetryTaskServerOperation extends TaskGraphRetryTaskOperati
         user: UserInfo,
     ): Promise<TaskGraphControlOutput> {
         if (!input?.taskID) throw new Error('taskID is required');
+        // Only the run's owner retries its steps, as with the debug verbs: a retry can carry an edited input,
+        // and its save writes the step in the dispatcher's scope.
+        const graph = await GraphOfTask(input.taskID, provider, user);
+        if ('error' in graph) return { success: false, errorMessage: graph.error };
+        const denied = await AuthorizeGraphControl(graph.parentTaskID, provider, user);
+        if (denied) return { success: false, errorMessage: denied };
 
-        const ok = await new TaskGraphService().Retry(input.taskID, submitContext(provider, user, ''), input.inputPayload);
-        if (!ok) {
-            return {
-                success: false,
-                errorMessage: 'Retry failed; the task may be neither Failed nor a Decision step holding an answer below its minConfidence.',
-            };
+        const outcome = await new TaskGraphService().RetryTask(input.taskID, submitContext(provider, user, ''), input.inputPayload);
+        if (!outcome.Success) {
+            return { success: false, errorMessage: outcome.ErrorMessage ?? 'The task could not be retried.' };
         }
 
         const task = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', user);
@@ -208,24 +321,38 @@ export class TaskGraphGetStatusServerOperation extends TaskGraphGetStatusOperati
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<TaskGraphStatusOutput> {
-        if (!input?.parentTaskID) throw new Error('parentTaskID is required');
+        const denied = await authorizeGraphRequest(input?.parentTaskID, provider, user);
+        if (denied) return { success: false, errorMessage: denied };
 
         // Read-only snapshot, so `simple` + a narrow field list — no reason to pay for entity
         // objects here. Scoped to the operation's own provider rather than the global default.
         const children = await RunView.FromMetadataProvider(provider).RunView<TaskStatusRow>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `ParentID='${input.parentTaskID}'`,
+                ExtraFilter: `ParentID='${EscapeSQLString(input.parentTaskID)}'`,
                 Fields: ['ID', 'Name', 'Status', 'AgentRunID', 'ErrorMessage'],
                 ResultType: 'simple',
             },
             user,
         );
         if (!children.Success) {
-            return { success: false, errorMessage: children.ErrorMessage ?? 'Could not load the graph.' };
+            LogError(`TaskGraph.GetStatus: could not load graph ${input.parentTaskID}: ${children.ErrorMessage ?? 'unknown error'}`);
+            return { success: false, errorMessage: 'Could not load the graph.' };
         }
 
         const rows = children.Results ?? [];
+        if (rows.length === 0) {
+            const parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', user);
+            if (await parent.Load(input.parentTaskID)) {
+                return {
+                    success: true,
+                    status: parent.Status,
+                    percentComplete: parent.PercentComplete ?? 0,
+                    tasks: [],
+                    ...(parent.ErrorMessage ? { errorMessage: parent.ErrorMessage } : {}),
+                };
+            }
+        }
         const rollup = ComputeParentRollup(rows.map((r) => ({ id: r.ID, status: r.Status })));
 
         return {
@@ -256,4 +383,5 @@ export function LoadTaskGraphOperations(): void {
     // the same reason — a host with the dispatcher but no debug verbs would accept a console's
     // pause request and route it to the throwing base.
     LoadTaskGraphDebugOperations();
+    LoadTaskGraphWaitingStepOperations();
 }

@@ -5,9 +5,21 @@
  * @module @memberjunction/record-set-processor
  */
 
-import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
-import { MJProcessRunEntity } from '@memberjunction/core-entities';
+import { RegisterClass, SafeJSONParse, type FieldRuleSet } from '@memberjunction/global';
+import {
+    BaseRemotableOperation,
+    CheckBulkEditRuleSetAuthorization,
+    DatabaseProviderBase,
+    HasBulkEditAuthorization,
+    IMetadataProvider,
+    IsScopeLimitedBulkEditPrincipal,
+    IsValidFieldRuleShape,
+    RemoteOpServerContext,
+    RunInEntityTransaction,
+    UserInfo,
+} from '@memberjunction/core';
+import { MJProcessRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
+import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import {
     RecordProcessRunNowOperation,
     RecordProcessPauseRunOperation,
@@ -20,29 +32,98 @@ import {
 } from '@memberjunction/core-entities';
 import { RecordProcessExecutor } from '../RecordProcessExecutor';
 
+const RUN_RECORD_PROCESSES_AUTH_NAME = 'Run Record Processes';
+
+/**
+ * Extracts explicit record selection count when a Bulk Edit user invokes a `FieldRules` process
+ * over selected rows (`input.scope.Kind === 'records'` or `input.singleRecordID`).
+ * Returns `null` for stored-scope or broad view/list/filter runs, which require `Run Record Processes`.
+ */
+function resolveExplicitBulkEditRecordCount(input: RecordProcessRunNowInput): number | null {
+    if (input.scope) {
+        if (input.scope.Kind !== 'records' || !Array.isArray(input.scope.RecordIDs) || input.scope.RecordIDs.length === 0) {
+            return null;
+        }
+        return input.scope.RecordIDs.length;
+    }
+    if (typeof input.singleRecordID === 'string' && input.singleRecordID.trim().length > 0) {
+        return 1;
+    }
+    return null;
+}
+
+/**
+ * Parses `MJRecordProcessEntity.Configuration` in the exact top-level `FieldRuleSet` shape required
+ * by {@link RecordProcessExecutor.BuildProcessor}. Fails closed (`null`) on malformed or empty configs.
+ */
+function parseCanonicalFieldRuleSet(configJson: string | null | undefined): FieldRuleSet | null {
+    if (!configJson) return null;
+    const parsed = SafeJSONParse<FieldRuleSet>(configJson);
+    if (!parsed || !Array.isArray(parsed.Rules) || parsed.Rules.length === 0) {
+        return null;
+    }
+    if (!parsed.Rules.every((rule) => IsValidFieldRuleShape(rule))) {
+        return null;
+    }
+    return parsed;
+}
+
 /**
  * Server implementation of `RecordProcess.RunNow` — runs a Record Process on demand, honoring an optional
- * dry-run (compute-only preview) and runtime scope override (the rows a UI selected). Extends the
- * client-safe {@link RecordProcessRunNowOperation} base in `-base` (which carries the key + typed I/O) and
- * supplies the server body; registered last so it wins server-side dispatch. Marked `LongRunning` (the
- * handle is a `ProcessRunID`).
+ * dry-run (compute-only preview) and runtime scope override (the rows a UI selected).
  */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.RunNow')
 export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOperation {
+    protected override async Authorize(
+        input: RecordProcessRunNowInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false) return false;
+        const provider = context?.provider;
+        if (!provider || !input?.recordProcessID) return false;
+
+        // Primary gate: holders of `Run Record Processes` (or ancestor `Record Processing`) may run any permitted process.
+        if (HasBulkEditAuthorization(user, RUN_RECORD_PROCESSES_AUTH_NAME, provider)) {
+            return true;
+        }
+
+        // Secondary scoped Bulk Edit allowance: strictly bounded to non-scope-limited principals running
+        // a readable `FieldRules` process over an explicit record-key selection within their row cap & capabilities.
+        if (IsScopeLimitedBulkEditPrincipal(user)) return false;
+
+        const rowCount = resolveExplicitBulkEditRecordCount(input);
+        if (rowCount === null) return false;
+
+        const rp = await provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', user);
+        const loaded = await rp.Load(input.recordProcessID);
+        if (!loaded || rp.WorkType !== 'FieldRules') return false;
+
+        const targetEntity = rp.EntityID ? provider.EntityByID(rp.EntityID) : undefined;
+        if (!targetEntity || targetEntity.AllowUpdateAPI === false || !targetEntity.GetUserPermisions(user).CanUpdate) {
+            return false;
+        }
+
+        const ruleSet = parseCanonicalFieldRuleSet(rp.Configuration);
+        if (!ruleSet) return false;
+
+        const check = CheckBulkEditRuleSetAuthorization(ruleSet, rowCount, user, provider);
+        return check.Authorized;
+    }
+
     protected async InternalExecute(input: RecordProcessRunNowInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<RecordProcessRunNowOutput> {
         if (!input?.recordProcessID) {
             throw new Error('recordProcessID is required');
         }
         const result = await new RecordProcessExecutor().RunByID(input.recordProcessID, {
-            contextUser: user,
-            provider,
-            triggeredBy: 'OnDemand',
-            singleRecordID: input.singleRecordID,
-            dryRun: input.dryRun,
-            scope: input.scope,
-            // RO-3: forward the executor's per-batch progress as typed RemoteOpProgress, so an `attached`
-            // caller's onProgress (and, over the wire, the progress channel) sees live run progress.
-            onProgress: (p) =>
+            ContextUser: user,
+            Provider: provider,
+            TriggeredBy: 'OnDemand',
+            SingleRecordID: input.singleRecordID,
+            DryRun: input.dryRun,
+            Scope: input.scope,
+            OverwriteHumanValues: input.overwriteHumanValues === true,
+            OnProgress: (p) =>
                 context.emitProgress({
                     OperationKey: this.OperationKey,
                     Processed: p.Processed,
@@ -60,6 +141,7 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
             error: result.Error,
             skipped: result.Skipped,
             errorMessage: result.ErrorMessage,
+            ...(result.WouldRefuse ? { wouldRefuse: result.WouldRefuse } : {}),
         };
     }
 }
@@ -67,26 +149,59 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
 // ProcessRunControlInput / ProcessRunControlOutput are now CodeGen-emitted into @memberjunction/core-entities
 // (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
 
-/** Sets `CancellationRequested` on a run to the given value, returning the run's status. */
+const ACTIVE_CANCELLABLE_STATUSES = ['Pending', 'Running'] as const;
+const RESUMABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
+
+/**
+ * Sets `CancellationRequested` on a run that has not finished and returns the run's status; a finished run is not
+ * saved. The run's row is locked from the status check to the save, so the run cannot finish in between.
+ * @throws Error when the run does not exist or the save is refused (the caller needs Update permission)
+ */
 async function setCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     if (!processRunID) {
         throw new Error('processRunID is required');
     }
+    return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
+        RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unit) ? unit : null, async () => {
+            await lockProcessRun(processRunID, unit, user);
+            return saveCancellation(processRunID, value, unit, user);
+        }));
+}
+
+/** Locks the run's row until the transaction ends. A provider that is not a database provider takes no lock. */
+async function lockProcessRun(processRunID: string, provider: IMetadataProvider, user: UserInfo): Promise<void> {
+    if (!(provider instanceof DatabaseProviderBase)) {
+        return;
+    }
+    const entity = provider.EntityByName('MJ: Process Runs');
+    if (!entity) {
+        throw new Error("Entity 'MJ: Process Runs' not found in metadata");
+    }
+    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+    const id = provider.QuoteIdentifier('ID');
+    const where = `WHERE ${id} = ${provider.BuildParameterPlaceholder(0)}`;
+    const sql = provider.PlatformKey === 'postgresql'
+        ? `SELECT ${id} FROM ${table} ${where} FOR UPDATE`
+        : `SELECT ${id} FROM ${table} WITH (UPDLOCK, ROWLOCK) ${where}`;
+    await provider.ExecuteSQL<{ ID: string }>(sql, [processRunID], { description: 'Lock Process Run' }, user);
+}
+
+/** Loads the run and saves the flag through the entity when the run's status allows it. */
+async function saveCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     const run = await provider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', user);
-    const loaded = await run.Load(processRunID);
-    if (!loaded) {
+    if (!(await run.Load(processRunID))) {
         throw new Error(`Process Run '${processRunID}' not found`);
     }
+    const allowedStatuses: readonly string[] = value ? ACTIVE_CANCELLABLE_STATUSES : RESUMABLE_STATUSES;
+    if (!allowedStatuses.includes(run.Status) || run.CancellationRequested === value) {
+        return { status: run.Status };
+    }
     run.CancellationRequested = value;
-    const saved = await run.Save();
-    if (!saved) {
+    if (!(await run.Save())) {
         throw new Error(`Failed updating Process Run '${processRunID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
     return { status: run.Status };
 }
-
-// Each server operation extends its CodeGen-emitted base (which carries OperationKey / ExecutionMode /
-// RequiredScope / RequiresSystemUser from metadata) and supplies only the InternalExecute body + @RegisterClass.
 
 /** Requests a graceful pause of a running process (honored at the next checkpoint). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.PauseRun')

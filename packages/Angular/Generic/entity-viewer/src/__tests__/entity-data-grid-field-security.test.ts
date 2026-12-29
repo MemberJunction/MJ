@@ -69,7 +69,12 @@ function userWithRoles(roleIds: string[]): UserInfo {
  */
 function makeGrid(entity: EntityInfo, user: UserInfo | null): EntityDataGridComponent {
     const cdr = { detectChanges: () => {}, markForCheck: () => {} } as unknown as ChangeDetectorRef;
-    const elementRef = { nativeElement: { querySelector: () => null } } as unknown as ElementRef;
+    const elementRef = {
+        nativeElement: {
+            querySelector: () => null,
+            style: { setProperty: () => {}, removeProperty: () => {} }
+        }
+    } as unknown as ElementRef;
     const exportService = {} as never;
     const ngZone = { run: (fn: () => void) => fn(), runOutsideAngular: (fn: () => void) => fn() } as unknown as NgZone;
 
@@ -242,5 +247,97 @@ describe('EntityDataGridComponent — a denial is never written into the saved p
         const grid = makeGrid(entity, userWithRoles([PAYROLL_ROLE_ID]));
         expect(capturedColumnNames(grid, ['Name', 'ContractValue', 'Status']))
             .toEqual(['Name', 'ContractValue', 'Status']);
+    });
+});
+
+describe('EntityDataGridComponent — template getter memoization (MJ-NG-4)', () => {
+    it('memoizes EffectiveVisualConfig, CardAggregates, ColumnAggregates, VisibleRows, and VisibleColumnStates across CD passes', () => {
+        const entity = makeSecuredEntityInfo();
+        const grid = makeGrid(entity, userWithRoles([PAYROLL_ROLE_ID]));
+
+        // EffectiveVisualConfig returns the exact same object until VisualConfig changes
+        const vis1 = grid.EffectiveVisualConfig;
+        const vis2 = grid.EffectiveVisualConfig;
+        expect(vis2).toBe(vis1);
+        grid.VisualConfig = { alternateRows: false };
+        const vis3 = grid.EffectiveVisualConfig;
+        expect(vis3).not.toBe(vis1);
+        expect(grid.EffectiveVisualConfig).toBe(vis3);
+
+        // CardAggregates and ColumnAggregates return stable references when expressions are unchanged
+        grid.AggregatesConfig = {
+            expressions: [
+                { id: 'c1', expression: 'COUNT(*)', label: 'Total', displayType: 'card', order: 1, enabled: true },
+                { id: 'f1', expression: 'SUM(ContractValue)', label: 'Sum', displayType: 'column', column: 'ContractValue', order: 1, enabled: true },
+            ],
+        };
+        const cards1 = grid.CardAggregates;
+        const cards2 = grid.CardAggregates;
+        expect(cards2).toBe(cards1);
+        expect(cards1).toHaveLength(1);
+
+        const cols1 = grid.ColumnAggregates;
+        const cols2 = grid.ColumnAggregates;
+        expect(cols2).toBe(cols1);
+        expect(cols1).toHaveLength(1);
+
+        // VisibleRows & VisibleColumnStates return stable array references across repeated reads
+        const rows1 = grid.VisibleRows;
+        expect(grid.VisibleRows).toBe(rows1);
+        const colStates1 = grid.VisibleColumnStates;
+        expect(grid.VisibleColumnStates).toBe(colStates1);
+    });
+});
+
+describe('Grid agent projections', () => {
+    it('requires the displayed plain-text name column, active permission and unencrypted metadata', () => {
+        const entity = makeSecuredEntityInfo();
+        const grid = makeGrid(entity, userWithRoles([INTERN_ROLE_ID]));
+        const field = entity.NameField!;
+        const definition = grid['mapColumnConfigToColDef']({ field: 'Name' });
+        const column = { getColId: () => 'Name', getColDef: () => definition };
+        let visible = false;
+        const [data] = grid['buildGridRows']([{ ID: 'internal-key', Name: 'Raw name' }], 0);
+        Object.defineProperty(grid, 'gridApi', { value: {
+            getAllDisplayedColumns: () => visible ? [column] : [],
+            getDisplayedRowAtIndex: () => ({ data }),
+            getCellValue: (options: { useFormatter: boolean }) => options.useFormatter ? 'Presented name' : 'Raw name'
+        } });
+        expect(grid['agentNameReader']()).toBeNull();
+        visible = true;
+        expect(grid['agentNameReader']()?.(0)).toBe('Presented name');
+        const readable = entity.IsFieldReadableByUser;
+        entity.IsFieldReadableByUser = () => false;
+        expect(grid['agentNameReader']()).toBeNull();
+        entity.IsFieldReadableByUser = readable;
+        field.Encrypt = true;
+        expect(grid['agentNameReader']()).toBeNull();
+        field.Encrypt = false;
+        field.DisplayName = 'API key';
+        expect(grid['agentNameReader']()).toBeNull();
+        field.DisplayName = 'Name';
+        definition.cellRenderer = () => 'masked';
+        expect(grid['agentNameReader']()).toBeNull();
+        const restricted = makeGrid(entity, userWithRoles([]));
+        Object.defineProperty(restricted, 'gridApi', { value: { getAllDisplayedColumns: () => [column] } });
+        expect(restricted['agentNameReader']()).toBeNull();
+    });
+
+    it('preserves the previous selection and viewport when a click is cancelled', () => {
+        const grid = makeGrid(makeSecuredEntityInfo(), userWithRoles([INTERN_ROLE_ID]));
+        const [data] = grid['buildGridRows']([{ ID: 'sample', Name: 'Example' }], 0);
+        let selected = false;
+        let scrolled = false;
+        const node = { data, selectable: true, setSelected: () => { selected = true; }, isSelected: () => selected };
+        Object.defineProperty(grid, 'gridApi', { value: {
+            getDisplayedRowAtIndex: () => node,
+            ensureIndexVisible: () => { scrolled = true; }
+        } });
+        const sub = grid.BeforeRowClick.subscribe(e => { e.cancel = true; });
+        expect(grid['activateDisplayedRow'](0, false)).toBe(false);
+        expect([selected, scrolled]).toEqual([false, false]);
+        sub.unsubscribe();
+        expect(grid['activateDisplayedRow'](0, false)).toBe(true);
+        expect([selected, scrolled]).toEqual([true, true]);
     });
 });

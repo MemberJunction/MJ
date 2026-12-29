@@ -18,6 +18,8 @@ export type {
   SyncErrorCode,
   ErrorSeverity,
   SyncProgress,
+  SyncProgressPhase,
+  MapProgressSummary,
   SyncProgressSnapshot,
   OnProgressCallback,
   SyncNotificationEvent,
@@ -48,10 +50,9 @@ export type {
 } from './types.js';
 
 // Error classification helpers
-export { IsRetryableError, ClassifyError } from './types.js';
-// Standard Retry-After extraction — exported so a connector overriding ExtractRetryAfterMs for a
-// non-standard vendor signal can still fall back to the header when the vendor sends one.
-export { ExtractRetryAfterFromError, ParseRetryAfterValue, MAX_HONORED_RETRY_AFTER_MS } from './RetryAfter.js';
+export { IsRetryableError, ClassifyError, RecordWriteError } from './types.js';
+// Standard Retry-After extraction (ExtractRetryAfterFromError, ParseRetryAfterValue), WithRetry and RateLimiter
+// live in @memberjunction/network-utils (shared with the website crawl); a connector imports them from there.
 
 // Transforms
 export type {
@@ -98,10 +99,8 @@ export { SerializeKeyValue, serializeKeyValue } from './KeySerialization.js';
 
 // Services
 export { WatermarkService } from './WatermarkService.js';
-
-// Retry
-export { WithRetry, DEFAULT_RETRY_CONFIG } from './RetryRunner.js';
-export type { RetryConfig } from './RetryRunner.js';
+export { SyncProgressAggregator } from './SyncProgressAggregator.js';
+export type { PriorMapSeed, AggregatedProgressTotals } from './SyncProgressAggregator.js';
 
 // Action Metadata Generator
 export { ActionMetadataGenerator } from './ActionMetadataGenerator.js';
@@ -126,13 +125,22 @@ export { IntegrationSchemaSync } from './IntegrationSchemaSync.js';
 export type { PersistSchemaOptions, PersistSchemaResult } from './IntegrationSchemaSync.js';
 
 // ── Restored module exports dropped by the origin/next index.ts merge (union) ──
-export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN } from './ContentHash.js';
+export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN } from './ContentHash.js';
 export { CollapseDuplicateIdentities } from './BatchIdentity.js';
 export { CUSTOM_OVERFLOW_COLUMN, ComputeUnmappedFields, computeUnmappedFields, HasUnmappedFields, hasUnmappedFields, FoldCustomKeyStats, foldCustomKeyStats, CUSTOM_KEY_SAMPLE_CAP } from './CustomOverflow.js';
-export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, StripExcludedFields } from './SyncDirectives.js';
+export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, CreateExclusionTest, StripExcludedFields } from './SyncDirectives.js';
 export type { FieldSyncDirective, FieldWithConfiguration } from './SyncDirectives.js';
 export { FindUnbindableFieldMaps, DescribeUnbindableFieldMaps } from './FieldMapValidation.js';
+export { RECORD_FILTER_CONFIG_KEY, ParseRecordFilter, RecordPassesFilter, ApplyRecordFilter } from './RecordFilter.js';
+export type { RecordFilterCondition, ParsedRecordFilter, RecordFilterResult } from './RecordFilter.js';
+export { IsPullEligibleFieldMap, HasPullEligibleFieldMaps, SelectPullKeyFieldMaps, SelectPushFieldMappings } from './FieldMapEligibility.js';
+export { CollectRequestedSourceFields } from './RequestedSourceFields.js';
+export type { RequestableFieldMap, RequestedSourceFieldInputs } from './RequestedSourceFields.js';
+export { RESOLVE_REFERENCES_CONFIG_KEY, ParseReferenceFields, CollectReferenceValues, ApplyResolvedReferences, DescribeUnresolvedReference, LoadReferenceLookups } from './ReferenceResolver.js';
+export type { ReferenceField, ReferenceLookups, UnresolvedReference, ReferenceResolution } from './ReferenceResolver.js';
 export type { ValidatableFieldMap, UnbindableFieldMap } from './FieldMapValidation.js';
+export { DescribePersistCounts } from './SchemaPersistCounts.js';
+export type { PersistCountsLike } from './SchemaPersistCounts.js';
 export type { CustomKeyAccumulator } from './CustomOverflow.js';
 export type { HasExternalID, BatchIdentityResult } from './BatchIdentity.js';
 export { PlanPromotions, planPromotions, PlanColumnReclamations, planColumnReclamations, InferColumnTypeFromSamples, inferColumnTypeFromSamples, InferColumnTypeFromStats, inferColumnTypeFromStats, BuildOverflowStats, buildOverflowStats, SanitizeColumnName, sanitizeColumnName } from './CustomColumnPromotion.js';
@@ -145,8 +153,6 @@ export { MostRecentWinner, mostRecentWinner, ParseTimestamp, parseTimestamp } fr
 export type { RecencyWinner } from './ConflictRecency.js';
 export { EnrichSchemaConstraints } from './EnrichSchemaConstraints.js';
 export type { EnrichOptions, EnrichResult, DescribeFn } from './EnrichSchemaConstraints.js';
-export { RateLimiter } from './RateLimiter.js';
-export type { RateLimiterOptions, RateLimiterKeyState, NowFn, SleepFn } from './RateLimiter.js';
 export { IntegrationConnectorCreationPipeline } from './IntegrationConnectorCreationPipeline.js';
 export type { ConnectorCreationPipelineOptions, ConnectorCreationPipelineResult } from './IntegrationConnectorCreationPipeline.js';
 export { DiscoveryWatchdog, ResolveWatchdogIntervalMs } from './DiscoveryWatchdog.js';
@@ -154,8 +160,11 @@ export type { DiscoveryWatchEntry, DiscoveryWatchPatch, DiscoveryWatchdogOptions
 export { AdaptiveConcurrencyController, RunAdaptive } from './AdaptiveConcurrency.js';
 export type { AdaptiveConcurrencyOptions, AdaptiveItemOutcome, AdaptiveRunResult } from './AdaptiveConcurrency.js';
 export type { FetchWarning } from './BaseIntegrationConnector.js';
+export type { ConnectorSettingDescriptor } from './BaseIntegrationConnector.js';
 export type { FieldMergeLog, ObjectMergeLog } from './IntegrationSchemaSync.js';
-export { DecideSchemaLimitViolations, decideSchemaLimitViolations } from './IntegrationSchemaSync.js';
+export { DecideSchemaLimitViolations, decideSchemaLimitViolations, DecideTypeOverlay, decideTypeOverlay } from './IntegrationSchemaSync.js';
+// MJ-RUN-37 — the persist layer's watermark-invalidation signal, consumed by the schema evolution.
+export { ObjectsWithWatermarkFieldChange, WATERMARK_INVALIDATING_ATTRIBUTES } from './IntegrationSchemaSync.js';
 export type { SchemaLimitInput } from './IntegrationSchemaSync.js';
 
 // ── Auth helpers (shared OAuth2/token primitives for connectors) ──
@@ -165,3 +174,46 @@ export { OAuth1aSigner, percentEncodeRFC3986 } from './auth-helpers/index.js';
 export type { OAuth1aSignRequest, OAuth1aSignatureMethod } from './auth-helpers/index.js';
 export { buildBasicAuthHeaderValue, buildBasicAuthHeader } from './auth-helpers/index.js';
 export type { BasicAuthRequest } from './auth-helpers/index.js';
+export {
+    CurrentCatalogCI,
+    RunInCatalogScope,
+    RunInWarmedCatalogScope,
+    WithCatalogScope,
+    RunOutsideCatalogScope,
+    InstallCatalogScopeResolver,
+    LoadCatalogScope,
+    RefreshCatalogScope,
+    WarmCatalogObject,
+    WarmCatalogObjects,
+    UnpinCatalogObjects,
+    ReleaseTransientCatalogObjects,
+    EvictCatalogScope,
+    CatalogFieldCacheStats,
+    CatalogFieldCacheVersion,
+    FIELD_ROW_BUDGET,
+} from './CatalogScope.js';
+export type { CatalogScopeState, WarmCatalogObjectsOptions, WarmCatalogObjectsResult } from './CatalogScope.js';
+export { CatalogRow, CompanyIntegrationCatalogStore } from './CompanyIntegrationCatalogStore.js';
+export { BuildCatalogWriter, GlobalCatalogSourceOverride, ResolveCatalogSource } from './CatalogSource.js';
+export type { CatalogSource } from './CatalogSource.js';
+export { SharedCatalogWriter, PerConnectionCatalogWriter } from './CatalogWriter.js';
+export type { CatalogWriter } from './CatalogWriter.js';
+export * from './ResourcePressure.js';
+export * from './ConnectorRunRecorder.js';
+export * from './telemetry/ConnectorRunShareRows.js';
+export * from './telemetry/ConnectorRunsTelemetryProvider.js';
+
+// ── Three-Way Field Merge & Match Strategy (spec §10 / §11 / §19) ──
+export { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
+export type {
+    ThreeWayFieldMapping,
+    ThreeWayMergeOptions,
+    ThreeWayMergeResult,
+} from './ThreeWayMerge.js';
+export { ParseMatchStrategy } from './MatchEngine.js';
+export type { MatchStrategyConfig } from './MatchEngine.js';
+export type { ConnectorPipelineContext } from './BaseIntegrationConnector.js';
+
+// ── MJ Peer Sync Connector & Protocol Modules ──
+export * from './peer-sync/index.js';
+

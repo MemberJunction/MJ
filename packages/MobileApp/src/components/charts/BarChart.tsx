@@ -7,7 +7,8 @@
  */
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { G, Rect, Text as SvgText } from 'react-native-svg';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { ChartColorAt, type ChartDatum } from './chart-spec';
 
 /** Props for {@link BarChart}. */
@@ -40,6 +41,8 @@ const BAR_HEIGHT = 16;
  * @returns A `<View>` wrapping the title and the `react-native-svg` plot.
  */
 export function BarChart({ Data: data, Width: width, title }: BarChartProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const plotHeight = Math.max(ROW_HEIGHT, data.length * ROW_HEIGHT);
     const maxValue = Math.max(...data.map((d) => d.value), 0) || 1;
     const barMax = Math.max(24, width - LABEL_WIDTH - VALUE_WIDTH);
@@ -57,7 +60,7 @@ export function BarChart({ Data: data, Width: width, title }: BarChartProps) {
                             <SvgText x={0} y={midY} fill={Colors.ink2} fontSize={11} alignmentBaseline="middle">
                                 {truncate(datum.label, 14)}
                             </SvgText>
-                            <Rect x={LABEL_WIDTH} y={barY} width={barWidth} height={BAR_HEIGHT} rx={4} fill={ChartColorAt(idx)} />
+                            <Rect x={LABEL_WIDTH} y={barY} width={barWidth} height={BAR_HEIGHT} rx={4} fill={ChartColorAt(idx, Colors)} />
                             <SvgText x={LABEL_WIDTH + barWidth + 6} y={midY} fill={Colors.ink3} fontSize={11} alignmentBaseline="middle">
                                 {formatValue(datum.value)}
                             </SvgText>
@@ -82,7 +85,7 @@ function formatValue(value: number): string {
     return String(value);
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     title: {
         fontSize: Type.small,
         fontWeight: Type.semibold,

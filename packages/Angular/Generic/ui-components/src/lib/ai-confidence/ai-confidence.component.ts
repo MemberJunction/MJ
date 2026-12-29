@@ -120,27 +120,27 @@ export interface MJAISourceRunEvent {
         }
 
         :host(.mj-ai-confidence-badge--high) {
-            background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
-            border-color: color-mix(in srgb, var(--mj-status-success) 30%, var(--mj-border-default));
-            color: var(--mj-status-success);
+            background: var(--mj-status-success-bg);
+            border-color: var(--mj-status-success-border);
+            color: var(--mj-status-success-text);
         }
 
         :host(.mj-ai-confidence-badge--medium) {
-            background: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
-            border-color: color-mix(in srgb, var(--mj-status-warning) 30%, var(--mj-border-default));
-            color: var(--mj-status-warning);
+            background: var(--mj-status-warning-bg);
+            border-color: var(--mj-status-warning-border);
+            color: var(--mj-status-warning-text);
         }
 
         :host(.mj-ai-confidence-badge--low) {
-            background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
-            border-color: color-mix(in srgb, var(--mj-status-error) 30%, var(--mj-border-default));
-            color: var(--mj-status-error);
+            background: var(--mj-status-error-bg);
+            border-color: var(--mj-status-error-border);
+            color: var(--mj-status-error-text);
         }
 
         :host(.mj-ai-confidence-badge--unknown) {
             background: var(--mj-bg-surface-sunken);
             border-color: var(--mj-border-subtle);
-            color: var(--mj-text-muted);
+            color: var(--mj-text-secondary);
         }
     `]
 })
@@ -206,15 +206,14 @@ export class MJAIConfidenceBadgeComponent {
     }
 
     public get ShowGradeDots(): boolean {
-        return (
-            this.Signal?.scale === 'grade' &&
-            this.Signal.gradeDots != null &&
-            this.Signal.gradeDots > 0
-        );
+        return this.Signal?.scale === 'grade' && this.FilledDotCount > 0;
     }
 
     public get FilledDotCount(): number {
-        const raw = this.Signal?.gradeDots ?? 0;
+        const raw = this.Signal?.gradeDots;
+        if (raw == null || !Number.isFinite(raw) || raw <= 0) {
+            return 0;
+        }
         return Math.min(5, Math.max(0, Math.round(raw)));
     }
 
@@ -248,40 +247,40 @@ export class MJAIConfidenceBadgeComponent {
     standalone: true,
     imports: [MJAIConfidenceBadgeComponent],
     template: `
-        <div
+        <button
+            type="button"
             class="mj-ai-explanation-header"
-            role="button"
-            tabindex="0"
-            [attr.aria-expanded]="Expanded"
+            [disabled]="!Signal"
+            [attr.aria-expanded]="IsExpanded"
+            [attr.aria-controls]="BodyId"
             (click)="Toggle()"
-            (keydown)="OnToggleKeydown($event)"
         >
-            <div class="mj-ai-explanation-header-main">
+            <span class="mj-ai-explanation-header-main">
                 <i
                     class="fa-solid mj-ai-explanation-chevron"
-                    [class.fa-chevron-right]="!Expanded"
-                    [class.fa-chevron-down]="Expanded"
+                    [class.fa-chevron-right]="!IsExpanded"
+                    [class.fa-chevron-down]="IsExpanded"
                     aria-hidden="true"
                 ></i>
                 <span class="mj-ai-explanation-title">{{ Title }}</span>
                 @if (Signal?.recommendation) {
                     <span class="mj-ai-explanation-rec-chip">{{ Signal?.recommendation }}</span>
                 }
-            </div>
+            </span>
             <mj-ai-confidence-badge [Signal]="Signal" [Compact]="true" />
-        </div>
+        </button>
 
-        @if (Expanded && Signal) {
-            <div class="mj-ai-explanation-body">
+        @if (IsExpanded && Signal) {
+            <div class="mj-ai-explanation-body" [attr.id]="BodyId">
                 @if (Signal.headline) {
                     <p class="mj-ai-explanation-headline">{{ Signal.headline }}</p>
                 }
                 <p class="mj-ai-explanation-reasoning">{{ Signal.reasoning }}</p>
 
-                @if (Signal.canAct === false && Signal.gateReason) {
+                @if (Signal.canAct === false) {
                     <div class="mj-ai-explanation-gate-banner" role="alert">
                         <i class="fa-solid fa-lock" aria-hidden="true"></i>
-                        <span>{{ Signal.gateReason }}</span>
+                        <span>{{ GateMessage }}</span>
                     </div>
                 }
 
@@ -327,13 +326,21 @@ export class MJAIConfidenceBadgeComponent {
             align-items: center;
             justify-content: space-between;
             gap: var(--mj-space-3);
+            width: 100%;
+            border: none;
+            text-align: left;
+            font: inherit;
             padding: var(--mj-space-2-5) var(--mj-space-3);
             cursor: pointer;
             user-select: none;
             background: var(--mj-bg-surface);
         }
 
-        .mj-ai-explanation-header:hover {
+        .mj-ai-explanation-header:disabled {
+            cursor: default;
+        }
+
+        .mj-ai-explanation-header:hover:not(:disabled) {
             background: var(--mj-bg-surface-hover);
         }
 
@@ -399,9 +406,9 @@ export class MJAIConfidenceBadgeComponent {
             gap: var(--mj-space-2);
             padding: var(--mj-space-2) var(--mj-space-2-5);
             border-radius: var(--mj-radius-sm);
-            background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
-            border: 1px solid color-mix(in srgb, var(--mj-status-error) 30%, var(--mj-border-default));
-            color: var(--mj-status-error);
+            background: var(--mj-status-error-bg);
+            border: 1px solid var(--mj-status-error-border);
+            color: var(--mj-status-error-text);
             font-size: var(--mj-text-xs);
             font-weight: 500;
         }
@@ -440,6 +447,11 @@ export class MJAIConfidenceBadgeComponent {
     `]
 })
 export class MJAIExplanationPanelComponent {
+    private static _nextBodyId = 0;
+
+    /** Unique DOM ID linking the disclosure button (`aria-controls`) to the expanded body. */
+    public readonly BodyId = `mj-ai-explanation-body-${++MJAIExplanationPanelComponent._nextBodyId}`;
+
     /** Standardized confidence and rationale signal to render. */
     @Input() Signal: MJAIConfidenceSignalData | null = null;
 
@@ -458,11 +470,23 @@ export class MJAIExplanationPanelComponent {
      */
     @Output() OpenSourceRun = new EventEmitter<MJAISourceRunEvent>();
 
+    public get IsExpanded(): boolean {
+        return this.Expanded && this.Signal !== null;
+    }
+
+    public get GateMessage(): string {
+        const reason = this.Signal?.gateReason?.trim();
+        return reason || 'Action is currently locked until this AI output is reviewed.';
+    }
+
     public get HasProvenance(): boolean {
         return Boolean(this.Signal?.sourceAgentRunID || this.Signal?.sourcePromptRunID);
     }
 
     public Toggle(): void {
+        if (!this.Signal) {
+            return;
+        }
         this.Expanded = !this.Expanded;
         this.ExpandedChange.emit(this.Expanded);
     }

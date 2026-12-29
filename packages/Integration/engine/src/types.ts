@@ -1,4 +1,6 @@
 import type { TransformStep } from './transforms.js';
+import type { ConnectorRunSummary } from './ConnectorRunRecorder.js';
+import type { WriteConstraintViolation } from '@memberjunction/core';
 
 /** Direction of data synchronization between MJ and external system */
 export type SyncDirection = 'Pull' | 'Push' | 'Bidirectional';
@@ -36,6 +38,8 @@ export type SyncErrorCode =
     | 'WATERMARK_INVALID'
     | 'CONFIGURATION_ERROR'
     | 'OBJECT_UNAVAILABLE'
+    /** An object reached the per-run page cap (`maxBatchesPerMap`) before the source said it was done. */
+    | 'BATCH_CAP_REACHED'
     | 'UNKNOWN_ERROR';
 
 /** Severity level of a sync error */
@@ -103,8 +107,39 @@ const TRANSIENT_NETWORK_SIGNALS = [
     'terminated',        // undici body/stream termination mid-response
 ];
 
+/**
+ * A failed save or delete of an MJ record during a sync, carrying the database constraint it broke
+ * (the entity's `LatestResult.ConstraintViolation`). The provider gives `LatestResult` a sentence
+ * for people ("A Contact with this Email already exists."), not the driver's text, so
+ * {@link ClassifyError} reads the kind from here to keep a duplicate a `DUPLICATE_KEY`.
+ */
+export class RecordWriteError extends Error {
+    public readonly ConstraintViolation: WriteConstraintViolation | null;
+
+    constructor(message: string, constraintViolation: WriteConstraintViolation | null | undefined) {
+        super(message);
+        this.name = 'RecordWriteError';
+        this.ConstraintViolation = constraintViolation ?? null;
+    }
+}
+
+/** The classification of a {@link RecordWriteError} that broke a key constraint; null otherwise. */
+function classifyConstraintViolation(error: unknown): { Code: SyncErrorCode; Severity: ErrorSeverity } | null {
+    if (!(error instanceof RecordWriteError) || !error.ConstraintViolation) {
+        return null;
+    }
+    return error.ConstraintViolation.Kind === 'unique'
+        ? { Code: 'DUPLICATE_KEY', Severity: 'Warning' }
+        : { Code: 'FK_CONSTRAINT_VIOLATION', Severity: 'Critical' };
+}
+
 /** Classify an error from its message/type into a structured code and severity */
 export function ClassifyError(error: unknown): { Code: SyncErrorCode; Severity: ErrorSeverity } {
+    // A key violation the database reported is a verdict, read from its typed form.
+    const constraint = classifyConstraintViolation(error);
+    if (constraint) {
+        return constraint;
+    }
     const message = error instanceof Error ? error.message : String(error);
     const lower = ErrorTextChain(error).toLowerCase() || message.toLowerCase();
 
@@ -194,6 +229,15 @@ export interface MappedRecord {
     /** ID of an existing MJ record if matched */
     MatchedMJRecordID?: string;
     /**
+     * True when key-field or duplicate-detection matching found multiple distinct candidate
+     * records in the destination entity (spec §11 / §19.5).
+     */
+    AmbiguousMatch?: boolean;
+    /**
+     * Candidate MJ record IDs when `AmbiguousMatch === true`.
+     */
+    AmbiguousCandidateIDs?: string[];
+    /**
      * Source keys the record returned that have NO active field map — the "extra" fields
      * the target table has no column for (yet). Computed at {@link MapSingleRecord} as
      * `keys(ExternalRecord.Fields) − active map SourceFieldNames`. Empty/undefined in the
@@ -202,6 +246,11 @@ export interface MappedRecord {
      * pervasive keys to real columns. Backend staging only — see {@link CustomOverflow}.
      */
     UnmappedFields?: Record<string, unknown>;
+    /**
+     * #5202 — the source flags this record as deleted (entity-map Configuration `sourceDeleteField` /
+     * `sourceDeleteValue`) and the map's DeleteBehavior is SoftDelete: the row is written tombstoned.
+     */
+    SourceDeleted?: boolean;
 }
 
 /**
@@ -232,6 +281,15 @@ export interface SyncResult {
     Success: boolean;
     /** Summary error message when the sync fails or completes with errors */
     ErrorMessage?: string;
+    /**
+     * Objects whose fetch stopped early, so their result set for this run is INCOMPLETE.
+     *
+     * Not a failure — the watermark is held and the unfetched window retries next run — but the
+     * run cannot be reported as an unqualified success either. Without this, a nightly sync that
+     * abandons sixteen objects reads as a clean Success with a small TotalRecords, and the only
+     * evidence is a warning buried in the event stream.
+     */
+    IncompleteObjects?: string[];
     /** The CompanyIntegrationRun ID created for this sync */
     RunID?: string;
     /** Total records processed */
@@ -252,6 +310,8 @@ export interface SyncResult {
     WatermarkAfter?: string;
     /** Per-entity-map results breakdown */
     EntityMapResults?: EntityMapSyncResult[];
+    /** What the connector did during the run. Set on the result of a full run only. */
+    Analytics?: ConnectorRunSummary;
     /** Duration of the sync in milliseconds */
     Duration?: number;
     /**
@@ -358,6 +418,9 @@ export interface SyncRecordError {
     ExternalRecord?: ExternalRecord;
 }
 
+/** Direction phase of a per-map progress update */
+export type SyncProgressPhase = 'Pull' | 'Push';
+
 /** Progress tracking for a running sync operation */
 export interface SyncProgress {
     /** Index of the current entity map being processed (0-based) */
@@ -366,16 +429,49 @@ export interface SyncProgress {
     TotalEntityMaps: number;
     /** Number of records processed in the current entity map */
     RecordsProcessedInCurrentMap: number;
-    /** Total records fetched for the current entity map */
+    /** Total records known for the current entity map (0 when indeterminate while fetching) */
     TotalRecordsInCurrentMap: number;
     /** Overall percent complete (0-100) */
     PercentComplete: number;
+    /** ID of the entity map emitting this progress update */
+    EntityMapID?: string;
+    /** Display name of the external object or MJ entity being processed */
+    EntityName?: string;
+    /** Direction phase for this tick so bidirectional pull and push accumulate independently */
+    Phase?: SyncProgressPhase;
+    /** Cumulative records created in the current map and phase */
+    RecordsCreatedInCurrentMap?: number;
+    /** Cumulative records updated in the current map and phase */
+    RecordsUpdatedInCurrentMap?: number;
+    /** Cumulative records deleted in the current map and phase */
+    RecordsDeletedInCurrentMap?: number;
+    /** Cumulative records skipped in the current map and phase */
+    RecordsSkippedInCurrentMap?: number;
+    /** Cumulative records errored in the current map and phase */
+    RecordsErroredInCurrentMap?: number;
+    /** True when emitted as the map starts work (before its first batch completes) */
+    MapStarted?: boolean;
+    /** True when the map has finished all phases */
+    MapCompleted?: boolean;
 }
 
 /** Callback for progress tracking during sync */
 export type OnProgressCallback = (progress: SyncProgress) => void;
 
-/** Snapshot of sync progress for a connector — stored in IntegrationEngine's static map */
+/** Per-entity-map progress summary persisted inside SyncProgressSnapshot */
+export interface MapProgressSummary {
+    EntityMapID: string;
+    EntityName: string;
+    Processed: number;
+    Created: number;
+    Updated: number;
+    Deleted: number;
+    Skipped: number;
+    Errored: number;
+    Completed: boolean;
+}
+
+/** Snapshot of sync progress for a connector — persisted to ProgressJSON and mirrored in memory */
 export interface SyncProgressSnapshot {
     StartedAt: Date;
     CurrentEntity: string;
@@ -384,8 +480,21 @@ export interface SyncProgressSnapshot {
     RecordsProcessed: number;
     RecordsCreated: number;
     RecordsUpdated: number;
+    RecordsDeleted?: number;
     RecordsErrored: number;
+    /**
+     * Records the sync decided not to write because the content hash matched or a filter excluded them.
+     */
+    RecordsSkipped: number;
     TriggerType: string;
+    /**
+     * The run this progress belongs to, when it is known.
+     */
+    RunID?: string;
+    /** Live execution state of the run ('Queued' | 'In Progress'). */
+    Status?: 'Queued' | 'In Progress';
+    /** Bounded per-map live breakdown used for UI display and non-double-counted resume seeding. */
+    Maps?: MapProgressSummary[];
 }
 
 /** Notification event type — what triggered the notification */
@@ -461,6 +570,16 @@ export interface SourceSchemaInfo {
      * Set by the connector's `DiscoveryIsAuthoritative` getter; never assume true.
      */
     IsAuthoritative?: boolean;
+    /**
+     * TRUE when the connector handed each object to {@link IntrospectSchemaOptions.OnObject} as it
+     * was built instead of accumulating it. `Objects` then holds only what was NOT streamed — empty
+     * for both base implementations — so a caller that passed a handler must read this before
+     * treating an empty `Objects` as "the source has nothing".
+     *
+     * Falsy when no handler was passed, and also when a connector override ignored the handler and
+     * accumulated anyway; either way `Objects` is the whole schema, exactly as before the seam.
+     */
+    Streamed?: boolean;
 }
 
 /** Options controlling scope of IntrospectSchema. */
@@ -480,6 +599,17 @@ export interface IntrospectSchemaOptions {
      * default IntrospectSchema invokes it; connector overrides may or may not.
      */
     OnProgress?: (scanned: number, total: number) => void;
+    /**
+     * Optional streaming handler. When supplied, the base implementations hand each object to it
+     * as soon as that object is built, AWAIT it, and then drop the object instead of adding it to
+     * `SourceSchemaInfo.Objects` — so a caller that persists inside the handler holds one object
+     * (per describe in flight) instead of the whole catalog. The result carries `Streamed: true`.
+     *
+     * Opt-in on purpose. Without a handler nothing changes, and a connector override that never
+     * forwards this option simply returns a populated schema with `Streamed` falsy — overrides in
+     * other repositories keep working untouched.
+     */
+    OnObject?: (obj: SourceObjectInfo) => Promise<void>;
 }
 
 /** One source object (table, API entity) discovered during introspection. */

@@ -12,8 +12,9 @@
  * @module @memberjunction/server/widget
  */
 
-import { BuildSessionClaims } from '../auth/magicLink/magicLinkCore.js';
+import { BuildSessionClaims, IsRoleGrantable } from '../auth/magicLink/magicLinkCore.js';
 import type { MagicLinkJWTClaims } from '../auth/magicLink/types.js';
+import { NormalizeOrigin } from '../requestOrigin.js';
 
 /**
  * The magic-link resource-scope `resourceType` used for a widget guest session. Pairs with the
@@ -21,6 +22,9 @@ import type { MagicLinkJWTClaims } from '../auth/magicLink/types.js';
  * the session id — the discriminator the Widget Guest RLS filters key on for per-session isolation.
  */
 export const WIDGET_SESSION_RESOURCE_TYPE = 'Widget Session';
+
+/** The magic-link resource-scope `resourceType` used for a standalone `MJ: Tour Surfaces` guest session. */
+export const TOUR_SURFACE_RESOURCE_TYPE = 'Tour Surface';
 
 /** Why a guest-session mint was rejected. Drives the HTTP status in the router. */
 export type WidgetMintErrorCode =
@@ -31,7 +35,72 @@ export type WidgetMintErrorCode =
     | 'host_assertion_invalid'
     | 'upgrade_not_enabled'
     | 'invalid_email'
+    | 'guest_role_not_isolated'
     | 'server_error';
+
+/**
+ * The one stock role whose row filters key on the per-visitor scope id (`{{ScopeResourceID}}`) rather than on
+ * `UserID`. Every anonymous widget guest authenticates as the ONE shared Anonymous user, so a role whose filters
+ * compare `UserID` (the stock `UI` role, for instance) lets every guest read and update every other guest's rows
+ * through the generic API (MJ#6043). A widget may therefore grant only this role, or a role the deployment has
+ * explicitly listed as safe for anonymous visitors — the same opt-in list magic-link invites use.
+ */
+export const WIDGET_GUEST_ROLE_NAME = 'Widget Guest';
+
+/**
+ * Isolated baseline role for standalone `MJ: Tour Surfaces` guest sessions (`Tour Guest` has zero
+ * entity CRUD and interacts strictly via `Tours.GetSurfaceTours` and `Tours.RecordEvents`).
+ */
+export const TOUR_GUEST_ROLE_NAME = 'Tour Guest';
+
+/** Which roles, beyond {@link WIDGET_GUEST_ROLE_NAME}, a deployment allows a widget to hand to an anonymous guest. */
+export interface GuestRolePolicy {
+  /** Role names (case-insensitive) the deployment has opted in, normally `magicLink.grantableRoleNames`. */
+  GrantableRoleNames: readonly string[];
+}
+
+/** Pure check: may a widget grant `roleName` to an anonymous guest under `policy`? See {@link WIDGET_GUEST_ROLE_NAME}. */
+export function IsIsolatedGuestRole(roleName: string | null | undefined, policy: GuestRolePolicy): boolean {
+  return IsRoleGrantable(roleName, WIDGET_GUEST_ROLE_NAME, policy.GrantableRoleNames);
+}
+
+/**
+ * Pure check: may a `Tour Surface` grant `roleName` to an anonymous guest under `policy`?
+ * Allows {@link TOUR_GUEST_ROLE_NAME}, {@link WIDGET_GUEST_ROLE_NAME} (for linked widget surfaces),
+ * or any role explicitly opted into `policy.GrantableRoleNames`.
+ */
+export function IsIsolatedTourSurfaceGuestRole(roleName: string | null | undefined, policy: GuestRolePolicy): boolean {
+  return IsRoleGrantable(roleName, TOUR_GUEST_ROLE_NAME, [WIDGET_GUEST_ROLE_NAME, ...policy.GrantableRoleNames]);
+}
+
+/** The minimal tour-surface shape needed by pure mint eligibility validation. */
+export interface SurfaceMintEligibilityInput {
+  Status: string;
+  AllowedOrigins: string | null;
+  AuthStrategy?: string | null;
+}
+
+/**
+ * Pure eligibility check for a `MJ: Tour Surfaces` guest mint: the surface must be `Active`,
+ * must allow guest authentication (`Guest` or `Either`), and the request `Origin` must be on
+ * the surface's `AllowedOrigins` allowlist.
+ */
+export function EvaluateTourSurfaceMint(
+  surface: SurfaceMintEligibilityInput,
+  requestOrigin: string | null | undefined,
+): { ok: boolean; errorCode?: WidgetMintErrorCode } {
+  if (surface.Status.trim().toLowerCase() !== 'active') {
+    return { ok: false, errorCode: 'disabled' };
+  }
+  const authStrategy = (surface.AuthStrategy ?? 'Guest').trim().toLowerCase();
+  if (authStrategy === 'mj user') {
+    return { ok: false, errorCode: 'disabled' };
+  }
+  if (!IsOriginAllowed(requestOrigin, ParseAllowedOrigins(surface.AllowedOrigins))) {
+    return { ok: false, errorCode: 'origin_not_allowed' };
+  }
+  return { ok: true };
+}
 
 /** The minimal widget-instance shape the pure validators need (a subset of the entity). */
 export interface WidgetInstanceEligibilityInput {
@@ -56,22 +125,17 @@ export function ParseAllowedOrigins(allowedOrigins: string | null | undefined): 
     list = JSON.parse(raw);
   } catch {
     // Not JSON — tolerate a CSV form.
-    return raw.split(',').map((s) => normalizeOrigin(s)).filter((s): s is string => !!s);
+    return raw.split(',').map((s) => NormalizeOrigin(s)).filter((s): s is string => !!s);
   }
   if (!Array.isArray(list)) {
     return [];
   }
-  return list.filter((s): s is string => typeof s === 'string').map(normalizeOrigin).filter((s): s is string => !!s);
+  return list.filter((s): s is string => typeof s === 'string').map(NormalizeOrigin).filter((s): s is string => !!s);
 }
 
 /** @deprecated Use {@link ParseAllowedOrigins}. */
 export function parseAllowedOrigins(allowedOrigins: string | null | undefined): string[] {
   return ParseAllowedOrigins(allowedOrigins);
-}
-
-/** Lowercases + trims an origin and strips a trailing slash for stable comparison. */
-function normalizeOrigin(origin: string): string {
-  return origin.trim().toLowerCase().replace(/\/+$/, '');
 }
 
 /**
@@ -108,7 +172,7 @@ export function IsOriginAllowed(requestOrigin: string | null | undefined, allowe
   if (!requestOrigin || allowedOrigins.length === 0) {
     return false;
   }
-  const candidate = normalizeOrigin(requestOrigin);
+  const candidate = NormalizeOrigin(requestOrigin);
   return allowedOrigins.some((o) => o === candidate);
 }
 
@@ -206,6 +270,10 @@ export function BuildWidgetGuestClaims(args: {
   guestRoleName: string;
   nowSeconds: number;
   ttlSeconds: number;
+  /** When `sessionId` was first minted (`mj_sid_iat`); a refresh passes the original. Defaults to `nowSeconds`. */
+  sessionStartedAtSeconds?: number;
+  /** Thumbprint of the widget's proof key (`cnf.jkt`). Without it the token cannot be refreshed. */
+  proofKeyThumbprint?: string;
   /**
    * Host-asserted identity for a `host-identity` session. Its email/name are carried as
    * INFORMATIONAL claims only — the principal-resolving `email`/`sub` remain the shared
@@ -248,6 +316,10 @@ export function BuildWidgetGuestClaims(args: {
   });
   // Additive widget claim — lets the synthesized principal be bound to one widget.
   claims.mj_widget_id = args.widgetId;
+  claims.mj_sid_iat = args.sessionStartedAtSeconds ?? args.nowSeconds;
+  if (args.proofKeyThumbprint) {
+    claims.cnf = { jkt: args.proofKeyThumbprint };
+  }
   if (args.hostIdentity) {
     claims.given_name = args.hostIdentity.firstName ?? claims.given_name;
     claims.family_name = args.hostIdentity.lastName ?? claims.family_name;
@@ -259,6 +331,50 @@ export function BuildWidgetGuestClaims(args: {
     claims.mj_last_conversation_id = args.returningVisitor.lastConversationId;
     claims.mj_linked_entity_id = args.returningVisitor.linkedEntityId;
     claims.mj_linked_record_id = args.returningVisitor.linkedRecordId;
+  }
+  return claims;
+}
+
+/**
+ * Builds the guest-session JWT claims for a standalone `MJ: Tour Surfaces` guest visitor
+ * (without a linked `MJ: Conversation Widget Instances` record). Uses `resourceType = 'Tour Surface'`
+ * and `resourceId = surfaceId` so `Tours.GetSurfaceTours` and `Tours.RecordEvents` enforce
+ * surface isolation purely from signed claims.
+ */
+export function BuildSurfaceGuestClaims(args: {
+  issuer: string;
+  audience: string;
+  surfaceId: string;
+  sessionId: string;
+  anonymousEmail: string;
+  applicationId?: string;
+  guestRoleName: string;
+  nowSeconds: number;
+  ttlSeconds: number;
+  sessionStartedAtSeconds?: number;
+  proofKeyThumbprint?: string;
+  visitorKey?: string;
+}): MagicLinkJWTClaims {
+  const claims = BuildSessionClaims({
+    issuer: args.issuer,
+    audience: args.audience,
+    inviteId: args.sessionId,
+    email: args.anonymousEmail,
+    applicationId: args.applicationId ?? '',
+    roleName: args.guestRoleName,
+    anonymous: true,
+    sessionId: args.sessionId,
+    resourceType: TOUR_SURFACE_RESOURCE_TYPE,
+    resourceId: args.surfaceId,
+    nowSeconds: args.nowSeconds,
+    ttlSeconds: args.ttlSeconds,
+  });
+  claims.mj_sid_iat = args.sessionStartedAtSeconds ?? args.nowSeconds;
+  if (args.proofKeyThumbprint) {
+    claims.cnf = { jkt: args.proofKeyThumbprint };
+  }
+  if (args.visitorKey) {
+    claims.mj_visitor_key = args.visitorKey;
   }
   return claims;
 }

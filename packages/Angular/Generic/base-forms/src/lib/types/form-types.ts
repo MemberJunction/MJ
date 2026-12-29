@@ -2,6 +2,15 @@ import type { BaseEntity } from '@memberjunction/core';
 import { ValidationErrorInfo } from '@memberjunction/global';
 
 /**
+ * Host-supplied callback for switching between the entity's default (custom) form
+ * and its CodeGen standard form when a standard alternative exists.
+ */
+export interface FormModeSwitch {
+  Mode: 'default' | 'standard';
+  Switch: (mode: 'default' | 'standard') => boolean;
+}
+
+/**
  * Width mode for the form panels container.
  * - 'centered': Max-width constrained and centered (default, good for readability)
  * - 'full-width': No max-width constraint, uses full available width
@@ -93,6 +102,12 @@ export interface FormContext {
   validationRevision?: number;
   /** Whether drag-and-drop section reordering is allowed. Read by panels to show/hide drag handles. */
   allowSectionReorder?: boolean;
+  /**
+   * When true, the form panel is mounted inside an already-framed Grid Master-Detail row.
+   * `<mj-collapsible-panel>` renders cleanly frameless (no duplicate outer card border,
+   * header bar, toggle chevron, or 600px inner scroll cap) and stays permanently expanded.
+   */
+  EmbeddedInDetailRow?: boolean;
   /**
    * Whether section headers may collapse/expand. When false, panels render
    * always-expanded with no toggle chevron. Read by collapsible panels.

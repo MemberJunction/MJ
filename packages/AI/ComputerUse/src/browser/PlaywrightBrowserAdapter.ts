@@ -39,15 +39,22 @@ import {
     WaitForLoadState,
     GetAccessibilitySnapshot,
     QueryElement,
+    EvaluateInPage,
 } from './page-perception.js';
 import { RetryPastDismissableOverlay } from './overlay-dismiss.js';
 import {
     ExtractInteractiveElements,
+    ExtractElementAtPoint,
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
+    SelectOptionOfInteractiveElement,
+    HoverInteractiveElement,
+    HoverLocator,
 } from './element-extraction.js';
-// ambiguous-selector narrowing, shared with SharedContextBrowserAdapter.
-import { ResolveActionLocator } from './selector-resolution.js';
+import { NetworkActivity } from './network-activity.js';
+import { PlaywrightSelector, ResolveActionLocator } from './selector-resolution.js';
+import { ClickCenter, ReadHitSelector, ResolveClickPosition } from './click-point.js';
+import { NavigationGuard } from './NavigationGuard.js';
 // warm-seed in-page storage helpers, shared with SharedContextBrowserAdapter.
 import { StorageSnapshot, CaptureStorageInPage, RestoreStorageInPage } from './page-storage.js';
 
@@ -247,6 +254,8 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     private browser: Browser | null = null;
     private context: BrowserContext | null = null;
     private page: Page | null = null;
+    private activity?: NetworkActivity;
+
 
     private config: BrowserConfig = new BrowserConfig();
 
@@ -257,6 +266,15 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     /** Per-domain extra headers. Key = domain, Value = headers map */
     private domainHeaders: Map<string, Record<string, string>> = new Map();
+    /** Where navigation may go once {@link RestrictNavigation} is called; `null` = unrestricted. */
+    private navigationPolicy: { AllowedPrivateHosts: string[] | null } | null = null;
+    /** Whether the private-network route and landing check are installed. */
+    private privateNetworkGuardActive = false;
+    /**
+     * The `about:blank` navigation the landing listener started for a blocked page. Awaited before the
+     * next navigation, which it would otherwise interrupt (or be interrupted by).
+     */
+    private pendingBlankNavigation: Promise<void> = Promise.resolve();
     /** Whether the route interceptor has been set up */
     private routeInterceptorActive: boolean = false;
 
@@ -342,6 +360,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         // Set default navigation timeout
         this.page.setDefaultNavigationTimeout(config.NavigationTimeoutMs);
         this.page.setDefaultTimeout(config.ActionTimeoutMs);
+        this.activity = new NetworkActivity(this.page);
     }
 
     /**
@@ -385,6 +404,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         if (this.page) {
             await this.page.close().catch(() => {});
             this.page = null;
+            this.activity = undefined;
         }
 
         if (this.context) {
@@ -411,7 +431,97 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     public override async Navigate(url: string): Promise<void> {
         this.requirePage();
-        await this.page!.goto(url, { waitUntil: 'load' });
+        this.assertNavigable(url);
+        await this.pendingBlankNavigation;
+        const response = await this.page!.goto(url, { waitUntil: 'load', timeout: this.config.NavigationTimeoutMs });
+        await this.refuseBlockedLanding(response?.url());
+    }
+
+    /**
+     * Restricts where this browser may go, for a browser an agent drives (a test harness leaves it
+     * unrestricted). Navigation then opens only http(s) pages and `about:blank`. With
+     * `allowedPrivateHosts`, a request to a loopback, link-local or private-network host (listed ones,
+     * as `host` or `host:port`, excepted) is aborted, and a main-frame navigation that lands on one (a
+     * redirect) is sent back to `about:blank`. Can be called again to replace the list.
+     *
+     * ponytail: best effort, by hostname, for the main frame (see {@link NavigationGuard.IsPrivateNetworkHost}).
+     * Gets through: names that resolve to private addresses, WebSockets, service-worker fetches, an
+     * iframe whose source redirects to a private host, redirects of the page's own requests, and the
+     * redirect request itself (only where it lands is refused). Real isolation is network egress rules
+     * on the machine the browser runs on.
+     */
+    public async RestrictNavigation(allowedPrivateHosts: string[] | null): Promise<void> {
+        this.navigationPolicy = { AllowedPrivateHosts: allowedPrivateHosts?.map((h) => h.trim().toLowerCase().replace(/\.$/, '')) ?? null };
+        if (!allowedPrivateHosts || this.privateNetworkGuardActive) {
+            return;
+        }
+        this.requirePage();
+        this.privateNetworkGuardActive = true;
+        if (!this.routeInterceptorActive) {
+            await this.setupRouteInterceptor();
+            this.routeInterceptorActive = true;
+        }
+        // The route sees a request's first URL only; a redirect's landing shows up here.
+        const page = this.page!;
+        page.on('framenavigated', (frame) => {
+            if (frame === page.mainFrame() && this.isBlockedLanding(frame.url())) {
+                this.pendingBlankNavigation = page.goto('about:blank').then(() => undefined, () => undefined);
+            }
+        });
+    }
+
+    /**
+     * Refuses when a redirect landed a navigation on a blocked host, and sends the page back to
+     * `about:blank`. Reads the landing from the navigation's response: the main-frame listener may
+     * already have moved the page away, so `page.url()` can read `about:blank` by now.
+     */
+    private async refuseBlockedLanding(responseUrl: string | undefined): Promise<void> {
+        const landed = responseUrl ?? this.page!.url();
+        if (this.isBlockedLanding(landed)) {
+            await this.pendingBlankNavigation;
+            if (this.page!.url() !== 'about:blank') {
+                await this.page!.goto('about:blank');
+            }
+            const where = /^https?:/i.test(landed) ? `${new URL(landed).host}, which is on a private network` : `a ${landed.split(':')[0]}: page`;
+            throw new Error(`Navigation refused: it was redirected to ${where}.`);
+        }
+    }
+
+    /** Whether a page landed somewhere the policy refuses: a scheme other than http(s), or a blocked host. */
+    private isBlockedLanding(url: string): boolean {
+        if (!this.navigationPolicy || /^about:blank(#|$)/i.test(url)) {
+            return false;
+        }
+        return !/^https?:/i.test(url) || this.isBlockedPrivateHost(new URL(url));
+    }
+
+    /** Throws when the navigation policy refuses `url`. */
+    private assertNavigable(url: string): void {
+        if (!this.navigationPolicy || url.trim().toLowerCase() === 'about:blank') {
+            return;
+        }
+        let parsed: URL;
+        try {
+            parsed = new URL(url);
+        } catch {
+            throw new Error(`Navigation refused: "${url}" is not a URL.`);
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error(`Navigation refused: only http and https pages can be opened (got ${parsed.protocol}).`);
+        }
+        if (this.isBlockedPrivateHost(parsed)) {
+            throw new Error(`Navigation refused: ${parsed.host} is on a private network.`);
+        }
+    }
+
+    /** Whether the policy's private-network rule blocks this http(s) URL. */
+    private isBlockedPrivateHost(url: URL): boolean {
+        const allowed = this.navigationPolicy?.AllowedPrivateHosts;
+        if (!allowed || !NavigationGuard.IsPrivateNetworkHost(url.hostname)) {
+            return false;
+        }
+        const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+        return !allowed.includes(hostname) && !allowed.includes(url.port ? `${hostname}:${url.port}` : hostname);
     }
 
     // ─── Screenshot ────────────────────────────────────────
@@ -456,6 +566,10 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         return GetAccessibilitySnapshot(this.page);
     }
 
+    public override async EvaluateInPage<R, A>(fn: (arg: A) => R, arg: A): Promise<R | null> {
+        return EvaluateInPage(this.page, fn, arg, this.config.ActionTimeoutMs);
+    }
+
     public override async QueryElement(selector: string): Promise<ElementInfo> {
         return QueryElement(this.page, selector, this.config.ActionTimeoutMs);
     }
@@ -466,6 +580,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     public override async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
         this.lastInteractiveElements = await ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs);
         return this.lastInteractiveElements;
+    }
+
+    public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs, true);
+    }
+
+    public override async ExtractElementAtPoint(x: number, y: number): Promise<InteractiveElement | null> {
+        return ExtractElementAtPoint(this.page, x, y, this.config.ActionTimeoutMs);
     }
 
     /** Resolve an index against the last extracted list, or throw a clear error. */
@@ -597,6 +719,29 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         onFrame(frame);
     }
 
+    /**
+     * Resize the active browser page's viewport in place without navigating or reloading.
+     *
+     * Updates {@link BrowserConfig.ViewportWidth} and {@link BrowserConfig.ViewportHeight} so subsequent
+     * {@link CaptureScreencastFrame} keyframes stamp the new dimensions, and invokes Playwright's
+     * `page.setViewportSize({ width, height })` when a page is currently open.
+     *
+     * @param width - Target viewport width in CSS pixels (must be a positive finite number).
+     * @param height - Target viewport height in CSS pixels (must be a positive finite number).
+     */
+    public override async SetViewportSize(width: number, height: number): Promise<void> {
+        const nextWidth = Math.round(width);
+        const nextHeight = Math.round(height);
+        if (!Number.isFinite(nextWidth) || !Number.isFinite(nextHeight) || nextWidth <= 0 || nextHeight <= 0) {
+            return;
+        }
+        this.config.ViewportWidth = nextWidth;
+        this.config.ViewportHeight = nextHeight;
+        if (this.page) {
+            await this.page.setViewportSize({ width: nextWidth, height: nextHeight });
+        }
+    }
+
     // ─── Audio capture (in-page tab-audio feed) ────────────
 
     /**
@@ -709,6 +854,9 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         const startTime = performance.now();
 
         try {
+            if (action.Type === 'Click' && !action.Selector) {
+                result.HitSelector = await ReadHitSelector(this.page!, ClickCenter(action));
+            }
             await this.executeActionInternal(action);
             result.Success = true;
         } catch (error) {
@@ -738,12 +886,16 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     const target = await ResolveActionLocator(page, action.Selector);
                     // An open popover's backdrop makes this unwinnable by waiting —
                     // the replay tier's every click comes through here.
-                    await RetryPastDismissableOverlay(page, timeout => target.click({
-                        button: action.Button,
-                        clickCount: action.ClickCount,
-                        timeout,
-                        ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
-                    }), this.config.ActionTimeoutMs);
+                    await RetryPastDismissableOverlay(page, async timeout => {
+                        const position = await ResolveClickPosition(target);
+                        await target.click({
+                            button: action.Button,
+                            clickCount: action.ClickCount,
+                            timeout,
+                            ...(position ? { position } : {}),
+                            ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
+                        });
+                    }, this.config.ActionTimeoutMs);
                 } else {
                     await this.executeClick(page, action);
                 }
@@ -755,8 +907,12 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     // Selector path: focus the matched element, then type so that
                     // keystroke events (and any input handlers) fire naturally.
                     const target = await ResolveActionLocator(page, action.Selector);
-                    await target.focus({ timeout: this.config.ActionTimeoutMs });
-                    await page.keyboard.type(action.Text);
+                    if (action.ReplaceContent) {
+                        await target.fill(action.Text, { timeout: this.config.ActionTimeoutMs });
+                    } else {
+                        await target.focus({ timeout: this.config.ActionTimeoutMs });
+                        await page.keyboard.type(action.Text);
+                    }
                 } else {
                     await page.keyboard.type(action.Text);
                 }
@@ -774,6 +930,15 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 );
                 break;
 
+            case 'SelectOption':
+                if (action.Selector) {
+                    const dropdown = await ResolveActionLocator(page, action.Selector);
+                    await dropdown.selectOption({ label: action.Option }, { timeout: this.config.ActionTimeoutMs });
+                } else {
+                    await SelectOptionOfInteractiveElement(page, this.resolveElementByIndex(action.Index), action.Option, this.config.ActionTimeoutMs);
+                }
+                break;
+
             case 'TypeIntoElement':
                 await TypeIntoInteractiveElement(
                     page,
@@ -782,6 +947,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     action.PressEnter,
                     this.config.ActionTimeoutMs
                 );
+                break;
+
+            case 'HoverElement':
+                if (action.Selector) {
+                    await HoverLocator(await ResolveActionLocator(page, action.Selector), this.config.ActionTimeoutMs);
+                } else {
+                    await HoverInteractiveElement(page, this.resolveElementByIndex(action.Index), this.config.ActionTimeoutMs);
+                }
                 break;
 
             case 'Keypress':
@@ -836,14 +1009,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 if (action.Selector) {
                     // Selector path: wait for the element to appear, bounded by
                     // the configured action timeout; DurationMs is ignored.
-                    await page.waitForSelector(action.Selector, { timeout: this.config.ActionTimeoutMs });
+                    await page.waitForSelector(PlaywrightSelector(action.Selector), { timeout: this.config.ActionTimeoutMs });
                 } else {
                     await page.waitForTimeout(action.DurationMs);
                 }
                 break;
 
             case 'Navigate':
-                await page.goto(action.Url, { waitUntil: 'load' });
+                await this.Navigate(action.Url);
                 break;
 
             case 'GoBack':
@@ -1013,13 +1186,20 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     }
 
     /**
-     * Set up a single route interceptor that handles all domain-scoped
-     * header injection. Matches every request URL against our domain
-     * headers map and adds matching headers.
+     * Set up the single route interceptor: it aborts a request the navigation policy's private-network
+     * rule blocks, and otherwise adds any domain-scoped extra headers. One interceptor, because a second
+     * one could run first and `continue()` past the other.
      */
     private async setupRouteInterceptor(): Promise<void> {
-        await this.page!.route('**/*', async (route: Route) => {
+        // On the context, so a popup (`window.open`, `target=_blank`), a new page that a page route never
+        // sees, is covered too. A context this adapter attached to is someone else's, with pages of its own
+        // to leave alone, so there it covers this page only.
+        await (this.ownsContext ? this.context! : this.page!).route('**/*', async (route: Route) => {
             const requestUrl = route.request().url();
+            if (this.navigationPolicy?.AllowedPrivateHosts && /^https?:/i.test(requestUrl) && this.isBlockedPrivateHost(new URL(requestUrl))) {
+                await route.abort('blockedbyclient');
+                return;
+            }
             const requestDomain = this.ExtractDomain(requestUrl);
 
             // Find matching domain headers
@@ -1169,6 +1349,10 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     public override get CurrentUrl(): string {
         return this.page?.url() ?? '';
+    }
+
+    public override get IsNetworkQuiet(): boolean | undefined {
+        return this.activity?.IsQuiet;
     }
 
     public override get IsOpen(): boolean {

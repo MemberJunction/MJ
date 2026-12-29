@@ -8,6 +8,11 @@ vi.mock('os', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1' },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn().mockResolvedValue({
             ScheduledJobID: '',
@@ -83,7 +88,8 @@ vi.mock('@memberjunction/core-entities', () => ({
 const singletonStore: Record<string, unknown> = {};
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -100,12 +106,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass,
         MJGlobal: {
             Instance: {
-                ClassFactory: {
-                    CreateInstance: vi.fn()
-                }
+                ClassFactory: FakeClassFactory(() => ({ NextWorkDueAt: () => undefined, PrepareWorkGate: async () => undefined }))
             }
         },
         UUIDsEqual: (a: string, b: string) => a === b
@@ -117,14 +121,15 @@ vi.mock('@memberjunction/scheduling-base-types', () => ({
     NotificationChannel: {}
 }));
 
-vi.mock('@memberjunction/scheduling-engine-base', async () => {
-    // Real rxjs Subject so JobsChanged$ is genuinely subscribable and the wake-on-
-    // activation path can be exercised by tests via the __emitJobsChanged() helper.
+// The scheduling engine base the engine reads jobs and its provider from (the mocked module's Instance). Hoisted so
+// the tests read the same typed object. A real rxjs Subject so JobsChanged$ is genuinely subscribable and the
+// wake-on-activation path can be exercised via __emitJobsChanged().
+const { fakeBase } = await vi.hoisted(async () => {
     const { Subject } = await import('rxjs');
     const jobsChanged = new Subject<void>();
     const fakeBase = {
         ScheduledJobs: [] as Array<Record<string, unknown>>,
-        ScheduledJobTypes: [] as Array<Record<string, unknown>>,
+        ScheduledJobTypes: [{ ID: 'type-1', DriverClass: 'TestDriver' }] as Array<Record<string, unknown>>,
         ScheduledJobRuns: [] as Array<Record<string, unknown>>,
         ActivePollingInterval: 60000 as number | null,
         Config: vi.fn().mockResolvedValue(true),
@@ -149,12 +154,14 @@ vi.mock('@memberjunction/scheduling-engine-base', async () => {
         RunViewProviderToUse: {}
     };
 
-    return {
-        SchedulingEngineBase: {
-            get Instance() { return fakeBase; }
-        }
-    };
+    return { fakeBase };
 });
+
+vi.mock('@memberjunction/scheduling-engine-base', () => ({
+    SchedulingEngineBase: {
+        get Instance() { return fakeBase; }
+    }
+}));
 
 vi.mock('../CronExpressionHelper', () => ({
     CronExpressionHelper: {
@@ -171,13 +178,12 @@ vi.mock('../NotificationManager', () => ({
 }));
 
 import { SchedulingEngine } from '../ScheduledJobEngine';
-import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { CronExpressionHelper } from '../CronExpressionHelper';
 
 describe('SchedulingEngine', () => {
     let engine: SchedulingEngine;
     // Access the mock base for setting up test state
-    const mockBase = SchedulingEngineBase.Instance as Record<string, unknown>;
+    const mockBase = fakeBase;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -529,6 +535,7 @@ describe('SchedulingEngine', () => {
     describe('a job activated while polling (null NextRunAt)', () => {
         const buildJob = (overrides: Partial<Record<string, unknown>>): Record<string, unknown> => ({
             ID: 'job-activated',
+            JobTypeID: 'type-1',
             Name: 'Activated Job',
             Status: 'Active',
             CronExpression: '0 4 * * *',
@@ -645,19 +652,20 @@ describe('SchedulingEngine', () => {
      *            activation window silently stops being enforced and a job can fire outside its
      *            StartAt/EndAt range with nothing in the logs. No prior test covered this.
      *
-     * `isJobDue` is private and uses no `this`, so it is invoked off the prototype rather than by
-     * widening production visibility.
+     * `isJobDue` is private, so it is reached through a cast rather than by widening production
+     * visibility.
      */
     describe('isJobDue with string dates (poisoned cache)', () => {
         const NOW = new Date('2026-08-13T12:00:00.000Z');
 
         type IsJobDue = (job: Record<string, unknown>, evalTime: Date) => boolean;
         const isJobDue = (job: Record<string, unknown>, evalTime: Date): boolean =>
-            (SchedulingEngine.prototype as unknown as { isJobDue: IsJobDue }).isJobDue(job, evalTime);
+            (engine as unknown as { isJobDue: IsJobDue }).isJobDue(job, evalTime);
 
         /** A job as a poisoned cache holds it: plain object, dates as ISO STRINGS. */
         const stringDatedJob = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
             ID: 'job-1',
+            JobTypeID: 'type-1',
             Name: 'IT probe',
             Status: 'Active',
             NextRunAt: '2026-08-13T11:59:00.000Z', // one minute past -> due

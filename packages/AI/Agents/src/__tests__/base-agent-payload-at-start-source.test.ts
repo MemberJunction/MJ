@@ -865,6 +865,79 @@ describe("BaseAgent — the Rule: a step's PayloadAtEnd does not change after a 
         expect(h.SavedStart(next)).toBe(JSON.stringify(rewritten));
     });
 
+    it('action post-processing chains PayloadAtEndSourceStepID after an in-flight source step instead of falling back inline', async () => {
+        const h = new Harness();
+        const start = { account: 'ACME' };
+        const rewritten = { account: 'ACME', owner: 'Dana' };
+        h.InsertDelayMs = 25;
+        const inFlightSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: rewritten });
+        await h.Internals.finalizeStepEntity(inFlightSource, true);
+        h.InsertDelayMs = 0;
+
+        expect(inFlightSource.IsSaved).toBe(false);
+        h.Internals._agentTypeInstance = {
+            PreProcessActionStep: async () => undefined,
+            PostProcessActionStep: async () => ({ newElements: { owner: 'Dana' } }),
+        };
+        h.Internals._effectiveActions = [LOOKUP_ACTION];
+        h.Internals.ExecuteSingleAction = async () => ACTION_SUCCEEDED;
+
+        const result = await h.Internals.executeActionsStep(parentParams(), {
+            step: 'Actions',
+            terminate: false,
+            newPayload: start,
+            actions: [{ name: LOOKUP_ACTION.Name, params: {} }],
+        });
+        expect(result.newPayload).toEqual(rewritten);
+
+        const actionStep = h.Only('Actions');
+        expect(actionStep.PayloadAtEnd).toBeNull();
+        expect(actionStep.PayloadAtEndSourceStepID).toBe(inFlightSource.ID);
+
+        await h.ExpectRuleHolds();
+        expect(inFlightSource.IsSaved).toBe(true);
+        expect(actionStep.SavedRow?.PayloadAtEnd).toBeNull();
+        expect(actionStep.SavedRow?.PayloadAtEndSourceStepID).toBe(inFlightSource.ID);
+        expect(h.SaveIndex(actionStep, 3, 'start')).toBeGreaterThan(h.SaveIndex(inFlightSource, 2, 'end'));
+        expect(h.SavedEnd(actionStep)).toBe(JSON.stringify(rewritten));
+    });
+
+    it('action post-processing falls back to inline PayloadAtEnd when the in-flight source step insert fails', async () => {
+        const h = new Harness();
+        const start = { account: 'ACME' };
+        const rewritten = { account: 'ACME', owner: 'Dana' };
+        h.InsertDelayMs = 25;
+        const failingSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: rewritten });
+        failingSource.Save = async () => {
+            await wait(25);
+            return false;
+        };
+        await h.Internals.finalizeStepEntity(failingSource, true);
+        h.InsertDelayMs = 0;
+
+        h.Internals._agentTypeInstance = {
+            PreProcessActionStep: async () => undefined,
+            PostProcessActionStep: async () => ({ newElements: { owner: 'Dana' } }),
+        };
+        h.Internals._effectiveActions = [LOOKUP_ACTION];
+        h.Internals.ExecuteSingleAction = async () => ACTION_SUCCEEDED;
+
+        await h.Internals.executeActionsStep(parentParams(), {
+            step: 'Actions',
+            terminate: false,
+            newPayload: start,
+            actions: [{ name: LOOKUP_ACTION.Name, params: {} }],
+        });
+
+        const actionStep = h.Only('Actions');
+        expect(actionStep.PayloadAtEndSourceStepID).toBe(failingSource.ID);
+
+        await h.Flush();
+        expect(failingSource.IsSaved).toBe(false);
+        expect(actionStep.SavedRow?.PayloadAtEnd).toBe(JSON.stringify(rewritten));
+        expect(actionStep.SavedRow?.PayloadAtEndSourceStepID).toBeNull();
+    });
+
     it.each(PROMPT_FAILURES)('prompt failure (the model call %s): the end set on the failed step is the end that is saved, and retry deduplicates both start and end via PayloadAtStartSourceStepID/PayloadAtEndSourceStepID', async (_kind, executePrompt) => {
         const h = new Harness();
         const payload = { question: 'Which renewals are due?' };
@@ -955,6 +1028,53 @@ describe('BaseAgent.finalizeStepEntity — PayloadAtEndSourceStepID deduplicates
             expect(h.SavedEnd(laterStep)).toBe(JSON.stringify(payload));
         }
         expect(BaseAgent.LastStepPayload(h.Steps.map(s => s.SavedRow!))).toBe(JSON.stringify(payload));
+    });
+
+    it('chains PayloadAtEndSourceStepID after an in-flight source step instead of falling back inline (PB7 SQL latency fix)', async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+
+        h.InsertDelayMs = 20;
+        const step1 = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step1, true);
+        h.InsertDelayMs = 0;
+
+        // Immediately finalize step2 while step1's INSERT + finalize UPDATE are still in flight:
+        expect(step1.IsSaved).toBe(false);
+        const step2 = await h.Create({ stepType: 'Actions', stepName: 'Execute Action: Lookup', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step2, true);
+        expect(step2.PayloadAtEnd).toBeNull();
+        expect(step2.PayloadAtEndSourceStepID).toBe(step1.ID);
+
+        await h.Flush();
+        expect(step1.IsSaved).toBe(true);
+        expect(step2.SavedRow?.PayloadAtEnd).toBeNull();
+        expect(step2.SavedRow?.PayloadAtEndSourceStepID).toBe(step1.ID);
+        expect(h.SaveIndex(step2, 2, 'start')).toBeGreaterThan(h.SaveIndex(step1, 2, 'end'));
+        await h.ExpectRuleHolds();
+    });
+
+    it('falls back to storing inline PayloadAtEnd when an in-flight source step INSERT fails', async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+
+        h.InsertDelayMs = 20;
+        const failingSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: payload });
+        failingSource.Save = async () => {
+            await wait(20);
+            return false;
+        };
+        await h.Internals.finalizeStepEntity(failingSource, true);
+        h.InsertDelayMs = 0;
+
+        const step2 = await h.Create({ stepType: 'Actions', stepName: 'Execute Action: Lookup', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step2, true);
+        expect(step2.PayloadAtEndSourceStepID).toBe(failingSource.ID);
+
+        await h.Flush();
+        expect(failingSource.IsSaved).toBe(false);
+        expect(step2.SavedRow?.PayloadAtEnd).toBe(JSON.stringify(payload));
+        expect(step2.SavedRow?.PayloadAtEndSourceStepID).toBeNull();
     });
 });
 

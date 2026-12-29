@@ -12,9 +12,10 @@ import {
   WHITEBOARD_DEFAULTS, WhiteboardBounds, WhiteboardConnectorItem, WhiteboardFontFamily,
   WhiteboardHighlightItem, WhiteboardHtmlItem, WhiteboardImageItem, WhiteboardInkItem,
   WhiteboardItem, WhiteboardItemPatch, WhiteboardMarkdownItem, WhiteboardPageInfo,
-  WhiteboardPoint, WhiteboardShapeItem, WhiteboardState, WhiteboardStickyItem, WhiteboardTextItem
+  WhiteboardPoint, WhiteboardShapeItem, WhiteboardState, WhiteboardStickyItem, WhiteboardTagClass, WhiteboardTextItem
 } from './whiteboard-state';
-import { WhiteboardTextStyleEvent, WHITEBOARD_PEN_COLORS } from './whiteboard-toolbar.component';
+import { WhiteboardTextStyleEvent } from './whiteboard-toolbar.component';
+import { WHITEBOARD_PEN_COLORS } from './whiteboard-state';
 import {
   EvaluateWidgetInteractionMessage, EvaluateWidgetSubmitMessage,
   WHITEBOARD_WIDGET_INTERACTION_MAX_CHARS, WHITEBOARD_WIDGET_SUBMIT_MAX_CHARS,
@@ -22,11 +23,34 @@ import {
 } from './whiteboard-widget-bridge';
 import { WhiteboardWidgetSrcdocPipe } from './whiteboard-srcdoc.pipe';
 import {
+  WhiteboardWidgetBroker, WhiteboardWidgetBrokerHost, WhiteboardWidgetCommandOutcome, WhiteboardWidgetCommandRequest
+} from './whiteboard-widget-broker';
+import {
+  EvaluateWidgetChannelMessage, WhiteboardWidgetActionInfo, WhiteboardWidgetChannelMessage, WhiteboardWidgetErrorCode
+} from './whiteboard-widget-protocol';
+import { WHITEBOARD_TOOL_NAMES, WhiteboardWidgetActionsChangedEventArgs } from './whiteboard-tools';
+import {
   BuildWhiteboardContextMenu, BuildWhiteboardPageContextMenu,
   WhiteboardContextMenuAction, WhiteboardContextMenuActionID
 } from './whiteboard-context-menu';
 import { WhiteboardTool, WhiteboardToolRoster } from './whiteboard-tool-roster';
+import {
+  CanUserApply, CanUserDelete, HoldsUndeletableItem, NormalizeWhiteboardItemProtection,
+  WhiteboardItemOperation, WhiteboardItemProtection
+} from './whiteboard-item-protection';
 import { RealtimeWhiteboardPagesComponent, WhiteboardPageChipContextMenuEvent } from './whiteboard-pages.component';
+
+/** True when a DOM mutation added or removed a widget iframe (directly or inside a subtree). */
+function mutationTouchesWidgetFrame(record: MutationRecord): boolean {
+  const nodes = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+  return nodes.some((n) => n instanceof Element
+    && (n.matches('iframe.html-card__frame') || n.querySelector('iframe.html-card__frame') !== null));
+}
+
+/** A broker-shaped failure outcome (board-side validation before a command reaches the broker). */
+function widgetFailure(code: WhiteboardWidgetErrorCode, error: string): WhiteboardWidgetCommandOutcome {
+  return { Ok: false, Code: code, Error: error };
+}
 
 /** The agent presence cursor state (input-driven; the host animates it to mutation points). */
 export interface WhiteboardAgentPresence {
@@ -125,6 +149,12 @@ interface RichEditorState {
   TitleDraft: string;
   /** Markdown only: show the rendered preview instead of the source editor. */
   Preview: boolean;
+  /**
+   * The editor was opened by PLACING this item (markdown / widget click-place). Its commits are
+   * part of creating the item, which item protection never gates — the rich-editor twin of the
+   * inline editor's `editIsNew`.
+   */
+  IsNew: boolean;
 }
 
 /**
@@ -167,6 +197,22 @@ const STARTER_MARKDOWN = '## New note\n\n- point one';
 
 /** Zoom presets stepped by the zoom cluster (25%–200%, matching the mockup's range). */
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 0.9, 1, 1.25, 1.5, 2] as const;
+/**
+ * Wheel zoom reads the delta MAGNITUDE, capped per event: a mouse notch is ~100px, a trackpad
+ * pinch sample ~1–10px, so a pinch tracks finger travel instead of the hardware's sample rate.
+ */
+const WHEEL_ZOOM_DELTA_CAP_PX = 50;
+/** Tuned so one capped notch is exactly the familiar 10% step; a 5px trackpad sample is then ~1%. */
+const WHEEL_ZOOM_RATE = Math.log(1.1) / WHEEL_ZOOM_DELTA_CAP_PX;
+/** `deltaMode` → px: a line is ~16px (Firefox mouse wheel); a page is at least a full notch. */
+const WHEEL_LINE_PX = 16;
+const WHEEL_PAGE_PX = 800;
+/**
+ * How long the stepped (button) zoom's transform transition runs — wheel and hold-to-zoom never use it.
+ * MUST match the `transition` duration on `.board-viewport--stepping` in whiteboard-board.component.css:
+ * this timer drops the class, so a CSS duration longer than this is cut short (visible snap).
+ */
+export const ZOOM_STEP_TRANSITION_MS = 180;
 const GRID_SIZE = 22;
 /** How long an agent-added item keeps its pop-in/flash class. */
 const POP_IN_MS = 3200;
@@ -233,6 +279,76 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    */
   @Input() ReadOnly = false;
 
+  /**
+   * Render the page strip (the OneNote-style page tabs). `false` removes it from the DOM —
+   * the page chips, their rename / delete affordances and the "+" button. Pages still work
+   * through the engine ({@link WhiteboardState.AddPage} / `SwitchPage`), so a host drawing its
+   * own page control loses nothing but the default one.
+   */
+  @Input() ShowPageStrip = true;
+  /**
+   * Render the mini-map panel when it is toggled open. `false` keeps it out of the DOM even if
+   * {@link ToggleMinimap} is called; the host pairs it with the zoom cluster's button.
+   */
+  @Input() ShowMinimap = true;
+  /**
+   * Render the per-item authorship MARKS: the "You" / agent chip above sticky, shape, markdown
+   * and image items, and the agent feather before an agent text label. `false` removes them.
+   *
+   * Scope, deliberately: item marks only. An HTML widget's header caption (the inline chip in
+   * the widget's title bar) is part of that title bar and stays, as do the agent's violet
+   * styling, the ownership legend and the page-strip agent dot.
+   */
+  @Input() ShowAuthorship = true;
+
+  /**
+   * Which EXISTING items the user may not change, and what they may still do to them — see
+   * {@link WhiteboardItemProtection}. `null` (default) protects nothing: today's behaviour.
+   *
+   * Read by every user-gesture door on the board through ONE predicate
+   * ({@link CanUserApply}): the item context menu and its dispatcher, the dblclick editors and
+   * the rich editor's Apply, the HTML widget header's Edit / Remove buttons, the resize handles,
+   * drag (single and group), the eraser, highlight dismissal, toolbar style picks on a selection,
+   * and page deletion. The engine is never gated, so agent tools and embedder code still update
+   * and remove protected items, and a protected HTML widget stays fully interactive inside.
+   *
+   * A normalizing setter (junk reads as `null`, a frozen copy is held), not `ngOnChanges`: a
+   * realtime channel's `BindSurface` assigns inputs directly on a dynamically-created component.
+   */
+  @Input()
+  set ItemProtection(value: WhiteboardItemProtection) {
+    this._itemProtection = NormalizeWhiteboardItemProtection(value);
+  }
+  get ItemProtection(): WhiteboardItemProtection {
+    return this._itemProtection;
+  }
+  private _itemProtection: WhiteboardItemProtection = null;
+
+  /**
+   * May the USER apply `op` to `item` here: the board is not read-only AND the host's
+   * {@link ItemProtection} allows it. The board's single gesture gate — every door reads it.
+   * A `delete` also counts the connectors it would move (their anchored ends freeze in place):
+   * one that may not move refuses the delete, so the user is never left with an Undo they
+   * cannot apply (see {@link CanUserDelete}).
+   */
+  public CanUser(item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
+    if (this.ReadOnly) {
+      return false;
+    }
+    if (op === 'delete') {
+      return CanUserDelete(this._itemProtection, item, this.deletePageItems());
+    }
+    return CanUserApply(this._itemProtection, item, op);
+  }
+
+  /**
+   * The items a user delete on the active page could touch (where `RemoveItem` re-anchors
+   * connectors). Empty with no policy, so the unprotected path never builds the page list.
+   */
+  private deletePageItems(): readonly WhiteboardItem[] {
+    return this._itemProtection == null ? [] : this.State.Items;
+  }
+
   /** Requests a tool switch decided by a board gesture (e.g. Esc → select). */
   @Output() ToolChangeRequest = new EventEmitter<WhiteboardTool>();
   /**
@@ -266,6 +382,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   @Output() ContentApplying = new EventEmitter<WhiteboardContentApplyingEventArgs>();
   /** AFTER event: an editor commit applied to the state engine. */
   @Output() ContentApplied = new EventEmitter<WhiteboardContentAppliedEventArgs>();
+  /**
+   * AFTER event: a widget reported the actions it offers (on ready, and whenever it
+   * registers or removes one). Consumers tell their agent what a widget can do.
+   */
+  @Output() WidgetActionsChanged = new EventEmitter<WhiteboardWidgetActionsChangedEventArgs>();
 
   @ViewChild('canvas') private canvasRef?: ElementRef<HTMLDivElement>;
   /** The page strip — the context menu's "Rename page" routes to its inline editor. */
@@ -275,6 +396,13 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   public PanX = 0;
   public PanY = 0;
   public Zoom = 0.9;
+  /**
+   * True for {@link ZOOM_STEP_TRANSITION_MS} after a stepped zoom (ZoomIn / ZoomOut), so the
+   * template can transition the transform for the BUTTON path only. The wheel and the
+   * hold-to-zoom tick path leave it false: a transition on a continuous gesture lags it.
+   */
+  public ViewportStepping = false;
+  private steppingTimer: ReturnType<typeof setTimeout> | null = null;
   public MinimapOpen = false;
 
   // transient interaction state
@@ -304,7 +432,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private popInTimers: ReturnType<typeof setTimeout>[] = [];
 
   private _tool: WhiteboardTool = 'select';
-  private changedSub?: Subscription;
+  private changedSub?: { unsubscribe(): void };
   private cdr = inject(ChangeDetectorRef);
 
   // ── Precomputed render buckets ──────────────────────────────────────────────
@@ -322,6 +450,32 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Whether the single window 'message' listener (the widget input bridge) is attached. */
   private widgetMessageListenerAttached = false;
+
+  // ── Two-way widget protocol ─────────────────────────────────────────────────
+  /** Refcounted "keep this widget's frame mounted" pins (item ID → count), see {@link PinMount}. */
+  private readonly pinnedMounts = new Map<string, number>();
+  /** The widget frames rendered at the last view check (item ID → its contentWindow). */
+  private readonly mountedFrames = new Map<string, Window>();
+  private contentChangingSub?: { unsubscribe(): void };
+  private contentChangedSub?: { unsubscribe(): void };
+  /** The HTML each widget had before the content patch that is being applied. */
+  private readonly htmlBeforePatch = new WeakMap<WhiteboardItem, string>();
+  private destroyed = false;
+  /** What the broker needs from this board: mount / reveal, restore source, and change hooks. */
+  private readonly brokerHost: WhiteboardWidgetBrokerHost = {
+    RequestMount: (itemId, reveal) => {
+      this.PinMount(itemId);
+      if (reveal) {
+        this.RevealItem(itemId);
+      }
+    },
+    ReleaseMount: (itemId) => this.UnpinMount(itemId),
+    GetRestoreState: (itemId) => this.State.GetWidgetState(itemId),
+    ActionsChanged: (itemId, actions) => this.emitActionsChanged(itemId, actions),
+    StateChanged: (itemId, stateJson) => this.State.SetWidgetState(itemId, stateJson)
+  };
+  /** Request/reply bookkeeping for commands sent into this board's widgets. */
+  private readonly widgetBroker = new WhiteboardWidgetBroker(this.brokerHost);
 
   ngOnInit(): void {
     this.changedSub = this.State.Changed$.subscribe((change) => {
@@ -350,6 +504,19 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       this.recomputeRenderBuckets();
       this.syncWidgetMessageListener();
       this.cdr.markForCheck();
+    });
+    // A new Html on a widget reloads its document in place (same window object): tell
+    // the broker before the new document's ready arrives, so in-flight commands fail fast.
+    // A patch that leaves the Html as it was does not reload the document.
+    this.contentChangingSub = this.State.ContentChanging$.subscribe((e) => {
+      if (e.Item.Kind === 'html') {
+        this.htmlBeforePatch.set(e.Item, e.Item.Html);
+      }
+    });
+    this.contentChangedSub = this.State.ContentChanged$.subscribe((e) => {
+      if (e.Item.Kind === 'html' && e.Item.Html !== this.htmlBeforePatch.get(e.Item)) {
+        this.widgetBroker.OnContentReloading(e.Item.ID);
+      }
     });
     this.recomputeRenderBuckets();
     this.syncWidgetMessageListener();
@@ -391,10 +558,20 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     this._inkItems = ink;
     this._connectorItems = connectors;
     this._highlightItems = highlights;
+    this._minimapItemsCache = null;
+    this._contentBoundsCacheComputed = false;
   }
 
   ngOnDestroy(): void {
+    if (this.steppingTimer) {
+      clearTimeout(this.steppingTimer);
+      this.steppingTimer = null;
+    }
+    this.destroyed = true;
     this.changedSub?.unsubscribe();
+    this.contentChangingSub?.unsubscribe();
+    this.contentChangedSub?.unsubscribe();
+    this.widgetBroker.Dispose();
     for (const t of this.popInTimers) {
       clearTimeout(t);
     }
@@ -402,6 +579,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       window.removeEventListener('message', this.onWindowMessage);
       this.widgetMessageListenerAttached = false;
     }
+    if (this.canvasResizeObserver) {
+      this.canvasResizeObserver.disconnect();
+      this.canvasResizeObserver = null;
+    }
+    this.widgetFrameObserver?.disconnect();
+    this.widgetFrameObserver = null;
   }
 
   ngAfterViewChecked(): void {
@@ -411,6 +594,27 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       editor?.focus();
     }
     this.observeCanvasSize();
+    this.observeWidgetFrames();
+    this.syncMountedWidgetFrames();
+  }
+
+  /**
+   * Watches the canvas for widget frames entering or leaving the DOM. `ngAfterViewChecked`
+   * alone is not enough: a local `detectChanges()` (pan, zoom, pin refresh) re-renders this
+   * board's template without running its own view-checked hook, so a frame could unmount
+   * unseen and the broker would keep sending to a dead window. Attached once.
+   */
+  private observeWidgetFrames(): void {
+    const el = this.canvasRef?.nativeElement;
+    if (!el || this.widgetFrameObserver || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    this.widgetFrameObserver = new MutationObserver((records) => {
+      if (records.some((r) => mutationTouchesWidgetFrame(r))) {
+        this.syncMountedWidgetFrames();
+      }
+    });
+    this.widgetFrameObserver.observe(el, { childList: true, subtree: true });
   }
 
   // ── Hidden-host layout recovery ─────────────────────────────────────────────
@@ -425,6 +629,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Observer driving {@link onCanvasResize}; created once the canvas element exists. */
   private canvasResizeObserver: ResizeObserver | null = null;
+  /** Observer keeping the broker's mount view current, see {@link observeWidgetFrames}. */
+  private widgetFrameObserver: MutationObserver | null = null;
   /** True once the canvas has had a real (non-zero) layout. */
   private hadRealLayout = false;
   /** True once the user pans/zooms — the auto-fit must never fight a chosen viewport. */
@@ -586,15 +792,17 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (i?.Type !== 'move' || !i.Moved) {
       return false;
     }
-    return UUIDsEqual(i.ItemID, item.ID) || (i.Group && this.State.IsItemSelected(item.ID));
+    return this.previewsMove(i, item.ID);
   }
 
   /**
    * 8 handles render on the selected, resizable item (gate: {@link IsResizableKind}) —
-   * but only for a SINGLE selection; a multi-selection shows the outline treatment only.
+   * but only for a SINGLE selection; a multi-selection shows the outline treatment only — and
+   * never on an item whose {@link ItemProtection} forbids `resize` (absent, not inert).
    */
   public ShowHandles(item: WhiteboardItem): boolean {
-    return this.IsSelected(item) && this.State.SelectedIDs.length === 1 && IsResizableKind(item.Kind);
+    return this.IsSelected(item) && this.State.SelectedIDs.length === 1 && IsResizableKind(item.Kind)
+      && CanUserApply(this._itemProtection, item, 'resize');
   }
 
   public readonly Handles: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -635,6 +843,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   public StickyRotation(item: WhiteboardStickyItem): string {
     return `rotate(${item.Rotation ?? 0}deg)`;
+  }
+
+  /** The `wb-tag-<slug>` wrapper class for a tagged item, '' otherwise (see {@link WhiteboardTagClass}). */
+  public TagClass(item: WhiteboardItem): string {
+    return WhiteboardTagClass(item.Tag);
   }
 
   public StickyTintClass(item: WhiteboardStickyItem): string {
@@ -688,7 +901,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   public ApplyTextStyleToSelection(style: WhiteboardTextStyleEvent): void {
     const id = this.State.SelectedID;
     const item = id ? this.State.GetItem(id) : undefined;
-    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text')) {
+    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text') || !this.CanUser(item, 'restyle')) {
       return;
     }
     const patch: WhiteboardItemPatch = {};
@@ -884,6 +1097,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         if (!group) {
           this.State.Select(item.ID);
         }
+        // A protected item whose rules forbid `move` still selects, but never starts a drag. In
+        // a group the grabbed item may be the immovable one while the others can move, so the
+        // group drag still starts and the commit moves only the movable members.
+        if (!group && !this.CanUser(item, 'move')) {
+          break;
+        }
         const p = this.toBoard(event);
         const bounds = this.State.ItemBounds(item);
         this.Interaction = { Type: 'move', ItemID: item.ID, StartX: p.X, StartY: p.Y, OrigBounds: bounds, DX: 0, DY: 0, Moved: false, Group: group };
@@ -891,7 +1110,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       }
       case 'eraser':
         event.stopPropagation();
-        this.State.RemoveItem(item.ID, 'user');
+        if (this.CanUser(item, 'delete')) {
+          this.State.RemoveItem(item.ID, 'user');
+        }
         break;
       case 'connector': {
         event.stopPropagation();
@@ -908,7 +1129,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (this.ReadOnly) {
       return;
     }
-    if (event.button !== 0 || this.Tool !== 'select') {
+    if (event.button !== 0 || this.Tool !== 'select' || !this.CanUser(item, 'resize')) {
       return;
     }
     event.stopPropagation();
@@ -933,6 +1154,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   /** Click on a highlight region dismisses it (mockup: "click dismisses"). */
   public OnHighlightClick(event: MouseEvent, item: WhiteboardHighlightItem): void {
     event.stopPropagation();
+    if (!this.CanUser(item, 'delete')) {
+      return;
+    }
     this.State.RemoveItem(item.ID, 'user');
   }
 
@@ -1005,11 +1229,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       case 'move':
         if (i.Moved) {
           if (i.Group) {
-            // group drag: every selected item moves by the same delta — ONE undo step
-            this.State.MoveSelectedBy(i.DX, i.DY, 'user');
+            this.commitGroupMove(i.DX, i.DY);
           }
           else {
-            this.State.MoveItem(i.ItemID, i.OrigBounds.X + i.DX, i.OrigBounds.Y + i.DY, 'user');
+            // re-check at commit: the policy may have changed mid-gesture
+            const moving = this.State.GetItem(i.ItemID);
+            if (moving && this.CanUser(moving, 'move')) {
+              this.State.MoveItem(i.ItemID, i.OrigBounds.X + i.DX, i.OrigBounds.Y + i.DY, 'user');
+            }
           }
         }
         else if (i.Group) {
@@ -1042,6 +1269,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
           break;
         }
         const item = this.State.GetItem(i.ItemID);
+        if (!item || !this.CanUser(item, 'resize')) {
+          break; // re-check at commit: the policy may have changed mid-gesture
+        }
         // per-kind commit: full-box kinds and markdown take X/Y/W/H; content-driven-height
         // kinds (sticky/text/image) take X/Y/W only — see BuildResizeCommitPatch. A markdown
         // panel's H is its max-height cap, and the gesture starts from the rendered height, so H
@@ -1083,15 +1313,47 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
   }
 
+  /**
+   * Group drag commit: every selected item moves by the same delta — ONE undo step. Members
+   * whose {@link ItemProtection} forbids `move` stay put; with none of those (always, when no
+   * protection is set) this is exactly the engine's `MoveSelectedBy`.
+   */
+  private commitGroupMove(dx: number, dy: number): void {
+    const selected = this.State.SelectedIDs
+      .map((id) => this.State.GetItem(id))
+      .filter((it): it is WhiteboardItem => !!it);
+    const movable = selected.filter((it) => CanUserApply(this._itemProtection, it, 'move'));
+    if (movable.length === selected.length) {
+      this.State.MoveSelectedBy(dx, dy, 'user');
+      return;
+    }
+    // the engine's capture-bounds-first group move, over the movable subset
+    this.State.MoveItemsBy(movable.map((it) => it.ID), dx, dy, 'user');
+  }
+
   public OnWheel(event: WheelEvent): void {
     event.preventDefault();
-    if (event.ctrlKey || event.metaKey) {
-      const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+    // ctrlKey only: a trackpad pinch arrives as ctrl+wheel. metaKey used to zoom too, which made a
+    // Cmd+two-finger scroll zoom — and macOS momentum kept delivering events after the fingers
+    // lifted, so the zoom carried on by itself. Cmd-scroll now pans like a plain scroll.
+    if (event.ctrlKey) {
+      const px = this.wheelDeltaPx(event);
+      const clamped = Math.sign(px) * Math.min(Math.abs(px), WHEEL_ZOOM_DELTA_CAP_PX);
+      const factor = Math.exp(-clamped * WHEEL_ZOOM_RATE);
       this.zoomAt(this.clampZoom(this.Zoom * factor), event.clientX, event.clientY);
     }
     else {
       this.PanX -= event.deltaX;
       this.PanY -= event.deltaY;
+    }
+  }
+
+  /** `deltaY` in pixels whatever the event's `deltaMode` (0 px, 1 lines, 2 pages). */
+  private wheelDeltaPx(event: WheelEvent): number {
+    switch (event.deltaMode) {
+      case 1: return event.deltaY * WHEEL_LINE_PX;
+      case 2: return event.deltaY * WHEEL_PAGE_PX;
+      default: return event.deltaY;
     }
   }
 
@@ -1119,7 +1381,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   // ────────────────────────────────────────────── inline editing
 
   public BeginItemEdit(event: Event, item: WhiteboardItem): void {
-    if (item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') {
+    // `CanUser` folds in ReadOnly too: a read-only board used to open this editor on dblclick.
+    if ((item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') || !this.CanUser(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1147,13 +1410,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       this.State.RemoveItem(id, 'user'); // abandoned placement
       return;
     }
+    const creating = this.editIsNew;
+    this.editIsNew = false;
     if (item.Kind === 'shape') {
-      this.applyContent(id, 'shape', text);
+      this.applyContent(id, 'shape', text, undefined, creating);
     }
     else if (item.Kind === 'sticky' || item.Kind === 'text') {
-      this.applyContent(id, item.Kind, text);
+      this.applyContent(id, item.Kind, text, undefined, creating);
     }
-    this.editIsNew = false;
   }
 
   /**
@@ -1162,7 +1426,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * via the state engine when not canceled, and raise the AFTER event when the engine
    * applied it (an engine-level `ItemUpdating$` veto also suppresses the AFTER event).
    */
-  private applyContent(itemId: string, kind: WhiteboardEditableContentKind, content: string, title?: string): void {
+  private applyContent(itemId: string, kind: WhiteboardEditableContentKind, content: string, title?: string, creating = false): void {
+    // Re-check protection at the commit, not only where the editor opens: an editor opened
+    // before the host set (or widened) `ItemProtection` must not write through it. The inline
+    // edit that completes PLACING a new item is part of creating it, which is never gated.
+    const target = this.State.GetItem(itemId);
+    if (!creating && (!target || !this.CanUser(target, 'edit'))) {
+      return;
+    }
     const applying: WhiteboardContentApplyingEventArgs = { ItemID: itemId, Kind: kind, Content: content, Title: title, Cancel: false };
     this.ContentApplying.emit(applying);
     if (applying.Cancel) {
@@ -1221,9 +1492,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * {@link WidgetSubmitted} event pair.
    */
   private onWindowMessage = (event: MessageEvent): void => {
-    const widget = this.resolveWidgetFromSource(event.source);
+    const frame = this.resolveWidgetFrame(event.source);
+    const widget = frame ? { ItemID: frame.ItemID, Title: frame.Title } : null;
     const outcome = EvaluateWidgetSubmitMessage(event.data, widget);
     if (outcome.Kind === 'submit') {
+      this.gateAgentAuthor(outcome.Event);
       const submitting: WhiteboardWidgetSubmittingEventArgs = { Event: outcome.Event, Cancel: false };
       this.WidgetSubmitting.emit(submitting);
       if (!submitting.Cancel) {
@@ -1239,23 +1512,30 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       console.warn('Whiteboard widget submit dropped: message source is not a tracked widget frame.');
     }
     else {
-      // 'not-submit' — may be the injected recorder's AMBIENT interaction batch instead.
-      this.handleInteractionMessage(event.data, widget);
+      // 'not-submit' — may be the injected recorder's AMBIENT interaction batch, or a
+      // two-way protocol message (ready / actions / state / reply).
+      if (!this.handleInteractionMessage(event.data, widget)) {
+        this.handleWidgetChannelMessage(event.data, frame);
+      }
     }
   };
 
   /**
    * Second leg of the message listener: evaluate a non-submit message against the ambient
    * interaction contract and surface accepted batches through {@link WidgetInteraction}.
-   * `'not-interaction'` is unrelated postMessage traffic — ignored silently, like the
-   * submit path's `'not-submit'`.
+   * Returns `false` only for `'not-interaction'` (no interaction marker), so the caller can
+   * try the two-way protocol next; anything else was handled (emitted or dropped) here.
    */
-  private handleInteractionMessage(messageData: unknown, widget: { ItemID: string; Title?: string } | null): void {
+  private handleInteractionMessage(messageData: unknown, widget: { ItemID: string; Title?: string } | null): boolean {
     const outcome = EvaluateWidgetInteractionMessage(messageData, widget);
     if (outcome.Kind === 'interaction') {
+      this.gateAgentAuthor(outcome.Event);
       this.WidgetInteraction.emit(outcome.Event);
       this.cdr.markForCheck();
-      return;
+      return true;
+    }
+    if (outcome.Reason === 'not-interaction') {
+      return false;
     }
     if (outcome.Reason === 'oversize') {
       console.warn(`Whiteboard widget interaction dropped: batch exceeds ${WHITEBOARD_WIDGET_INTERACTION_MAX_CHARS} chars.`);
@@ -1266,34 +1546,225 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     else if (outcome.Reason === 'bad-shape') {
       console.warn('Whiteboard widget interaction dropped: events batch is malformed.');
     }
+    return true;
   }
 
   /** Resolve a message `event.source` to the tracked widget iframe (window → item) it belongs to. */
   private resolveWidgetFromSource(source: MessageEventSource | null): { ItemID: string; Title?: string } | null {
+    const frame = this.resolveWidgetFrame(source);
+    return frame ? { ItemID: frame.ItemID, Title: frame.Title } : null;
+  }
+
+  /** Like {@link resolveWidgetFromSource}, also returning the frame's window (the reply/command address). */
+  private resolveWidgetFrame(source: MessageEventSource | null): { ItemID: string; Title?: string; Window: Window } | null {
     if (!source) {
       return null;
     }
-    const frames = this.canvasRef?.nativeElement.querySelectorAll<HTMLIFrameElement>('iframe.html-card__frame[data-item-id]');
-    if (!frames) {
-      return null;
-    }
-    for (const frame of Array.from(frames)) {
-      if (frame.contentWindow === source) {
+    for (const frame of this.renderedWidgetFrames()) {
+      if (frame.contentWindow && frame.contentWindow === source) {
         const id = frame.dataset['itemId'];
         const item = id ? this.State.GetItem(id) : undefined;
         if (item && item.Kind === 'html') {
-          return { ItemID: item.ID, Title: item.Title };
+          return { ItemID: item.ID, Title: item.Title, Window: frame.contentWindow };
         }
       }
     }
     return null;
   }
 
+  /** The widget iframes currently in the DOM. */
+  private renderedWidgetFrames(): HTMLIFrameElement[] {
+    const frames = this.canvasRef?.nativeElement.querySelectorAll<HTMLIFrameElement>('iframe.html-card__frame[data-item-id]');
+    return frames ? Array.from(frames) : [];
+  }
+
+  // ────────────────────────────────────────────── two-way widget protocol (commands → widgets)
+
+  /**
+   * Run one command (inspect / operate / call) against a widget on the ACTIVE page through
+   * the board's {@link WhiteboardWidgetBroker}. Always resolves: the widget's raw result, or
+   * a failure with a {@link WhiteboardWidgetErrorCode} the caller can hand to its agent
+   * (`widget_not_found` names {@link WHITEBOARD_TOOL_NAMES.SwitchPage} when the item lives
+   * on another page; `not_html` for a non-widget item).
+   */
+  public SendWidgetCommand(request: WhiteboardWidgetCommandRequest): Promise<WhiteboardWidgetCommandOutcome> {
+    const item = this.State.GetItem(request.ItemID);
+    if (!item) {
+      return Promise.resolve(widgetFailure('widget_not_found', this.widgetNotFoundMessage(request.ItemID)));
+    }
+    if (item.Kind !== 'html') {
+      return Promise.resolve(widgetFailure('not_html', `Item ${item.ID} is a ${item.Kind}, not an HTML widget.`));
+    }
+    // Reconcile mounts first so the broker never acts on a frame that already left the DOM.
+    this.syncMountedWidgetFrames();
+    return this.widgetBroker.Send(request);
+  }
+
+  /** The actions a widget currently offers (empty until its helper reports ready). */
+  public GetWidgetActions(itemId: string): WhiteboardWidgetActionInfo[] {
+    return this.widgetBroker.GetActions(itemId);
+  }
+
+  /**
+   * Keep a widget's frame mounted even when it is off-screen, WITHOUT moving the viewport
+   * (an agent reading a widget must never yank the user's view). Refcounted: every call is
+   * matched by one {@link UnpinMount}.
+   */
+  public PinMount(itemId: string): void {
+    this.pinnedMounts.set(itemId, (this.pinnedMounts.get(itemId) ?? 0) + 1);
+    this.refreshView();
+  }
+
+  /** Release one {@link PinMount}; the frame unmounts again if it is off-screen. */
+  public UnpinMount(itemId: string): void {
+    const count = this.pinnedMounts.get(itemId) ?? 0;
+    if (count <= 1) {
+      this.pinnedMounts.delete(itemId);
+    }
+    else {
+      this.pinnedMounts.set(itemId, count - 1);
+    }
+    this.refreshView();
+  }
+
+  /** Whether a widget's frame is pinned mounted by {@link PinMount}. */
+  public IsMountPinned(itemId: string): boolean {
+    return this.pinnedMounts.has(itemId);
+  }
+
+  /** Template gate for a widget's live frame: near the viewport, or pinned by a command. */
+  public ShouldMountWidget(item: WhiteboardItem): boolean {
+    return this.IsNearViewport(item) || this.pinnedMounts.has(item.ID);
+  }
+
+  /**
+   * Pan so the item is centered (zoom unchanged) — only when it is NOT already near the
+   * viewport and the user is not mid-gesture, so an agent operating a visible widget never
+   * moves the board. Used for operate / call, so the user sees what the agent does.
+   */
+  public RevealItem(itemId: string): void {
+    const item = this.State.GetItem(itemId);
+    const el = this.canvasRef?.nativeElement;
+    if (!item || !el || el.clientWidth === 0 || el.clientHeight === 0 || this.Interaction || this.IsNearViewport(item)) {
+      return;
+    }
+    const b = this.State.ItemBounds(item);
+    this.PanX = el.clientWidth / 2 - (b.X + b.W / 2) * this.Zoom;
+    this.PanY = el.clientHeight / 2 - (b.Y + b.H / 2) * this.Zoom;
+    this.viewportTouched = true; // a chosen viewport — the first-layout auto-fit must not fight it
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Route one validated two-way protocol message to the broker. `frame` is the resolved
+   * sender; its window is the only address replies are matched against.
+   */
+  private handleWidgetChannelMessage(messageData: unknown, frame: { ItemID: string; Window: Window } | null): void {
+    const outcome = EvaluateWidgetChannelMessage(messageData, frame);
+    if (outcome.Kind === 'dropped') {
+      if (outcome.Reason !== 'not-widget-channel') {
+        console.warn(`Whiteboard widget message dropped (${outcome.Reason}).`);
+      }
+      return;
+    }
+    if (frame) {
+      this.dispatchWidgetChannelMessage(outcome.Message, frame.Window);
+    }
+  }
+
+  private dispatchWidgetChannelMessage(message: WhiteboardWidgetChannelMessage, source: Window): void {
+    switch (message.Kind) {
+      case 'ready':
+        this.widgetBroker.OnReady(message.ItemID, source, message.DocumentToken, message.Actions, message.HasState);
+        break;
+      case 'actions':
+        this.widgetBroker.OnActions(message.ItemID, source, message.Actions);
+        break;
+      case 'state':
+        this.widgetBroker.OnState(message.ItemID, source, message.StateJson, message.DocumentToken);
+        break;
+      case 'reply':
+        this.widgetBroker.OnReply(message.ItemID, source, message.Reply);
+        break;
+    }
+  }
+
+  /**
+   * Host-side gate on a frame's `agent` tag: honoured only while the broker's agent window
+   * for that widget is open (an agent command running, or just ended). Anything else is
+   * the user's own input, whatever the frame claims.
+   */
+  private gateAgentAuthor(event: WhiteboardWidgetSubmitEvent | WhiteboardWidgetInteractionEvent): void {
+    if (event.Author === 'agent' && !this.widgetBroker.IsAgentWindowOpen(event.ItemID)) {
+      event.Author = 'user';
+    }
+  }
+
+  /**
+   * Diff the rendered widget frames (item ID + contentWindow identity) against the last
+   * check and tell the broker about mounts and unmounts. Runs after every view check; cheap
+   * (one query over the iframes) and skipped while the board has no widgets.
+   */
+  private syncMountedWidgetFrames(): void {
+    if (!this.widgetMessageListenerAttached && this.mountedFrames.size === 0) {
+      return;
+    }
+    const seen = new Map<string, Window>();
+    for (const frame of this.renderedWidgetFrames()) {
+      const id = frame.dataset['itemId'];
+      if (id && frame.contentWindow) {
+        seen.set(id, frame.contentWindow);
+      }
+    }
+    for (const [id, win] of Array.from(this.mountedFrames)) {
+      if (seen.get(id) !== win) {
+        this.mountedFrames.delete(id);
+        this.widgetBroker.OnUnmounted(id);
+      }
+    }
+    for (const [id, win] of seen) {
+      if (!this.mountedFrames.has(id)) {
+        this.mountedFrames.set(id, win);
+        this.widgetBroker.OnMounted(id, win);
+      }
+    }
+  }
+
+  private emitActionsChanged(itemId: string, actions: WhiteboardWidgetActionInfo[]): void {
+    const item = this.State.GetItem(itemId);
+    const title = item && item.Kind === 'html' ? item.Title ?? '' : '';
+    this.WidgetActionsChanged.emit(new WhiteboardWidgetActionsChangedEventArgs(itemId, title, actions));
+  }
+
+  /** Re-render after a pin change so a pinned frame mounts (or an unpinned one leaves) promptly. */
+  private refreshView(): void {
+    this.cdr.markForCheck();
+    void Promise.resolve().then(() => {
+      if (!this.destroyed) {
+        this.cdr.detectChanges();
+      }
+    });
+  }
+
+  /** The `widget_not_found` message: names the page the item is on, or lists the widgets here. */
+  private widgetNotFoundMessage(itemId: string): string {
+    const page = this.State.FindItemPage(itemId);
+    if (page) {
+      return `Widget "${itemId}" is on page "${page.Name}", not the active page "${this.State.ActivePageName}". ` +
+        `Switch first with ${WHITEBOARD_TOOL_NAMES.SwitchPage}.`;
+    }
+    const widgets = this.State.Items.filter((i) => i.Kind === 'html').map((i) => i.ID).join(', ') || '(none)';
+    return `No widget with id "${itemId}" on the active page "${this.State.ActivePageName}". Widgets here: ${widgets}.`;
+  }
+
   /**
    * Cheap "on-screen-ish" check that gates iframe instantiation for HTML widgets: only
    * widgets within (or near) the current viewport get a live sandboxed frame; the rest
    * render a static placeholder until panned/zoomed into view. Re-entering view re-creates
-   * the frame (any internal widget state resets — acceptable for board decorations).
+   * the frame from a freshly built document; on its ready the broker hands back the saved
+   * widget state ({@link WhiteboardState.GetWidgetState}), so widgets that use
+   * `setState`/`onRestore`, or automatic form state, come back where they were. Agent
+   * commands keep an off-screen frame mounted via {@link ShouldMountWidget} / {@link PinMount}.
    */
   public IsNearViewport(item: WhiteboardItem): boolean {
     const el = this.canvasRef?.nativeElement;
@@ -1320,7 +1791,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Open the rich editor for a markdown panel / HTML widget (dblclick or header edit). */
   public BeginRichEdit(event: Event, item: WhiteboardItem): void {
-    if (this.ReadOnly || (item.Kind !== 'markdown' && item.Kind !== 'html')) {
+    if ((item.Kind !== 'markdown' && item.Kind !== 'html') || !this.CanUser(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1329,7 +1800,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Delete affordance on the HTML widget header (the user removing their own widget). */
   public RemoveItemClick(event: Event, item: WhiteboardItem): void {
-    if (this.ReadOnly) {
+    if (!this.CanUser(item, 'delete')) {
       return;
     }
     event.stopPropagation();
@@ -1365,11 +1836,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return;
     }
     if (editor.Kind === 'markdown') {
-      this.applyContent(editor.ItemID, 'markdown', editor.Draft);
+      this.applyContent(editor.ItemID, 'markdown', editor.Draft, undefined, editor.IsNew);
     }
     else {
       // empty title clears the header label (UpdateItem skips undefined, so pass '' to clear)
-      this.applyContent(editor.ItemID, 'html', editor.Draft, editor.TitleDraft.trim());
+      this.applyContent(editor.ItemID, 'html', editor.Draft, editor.TitleDraft.trim(), editor.IsNew);
     }
   }
 
@@ -1393,10 +1864,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
   }
 
-  private openRichEditor(item: WhiteboardMarkdownItem | WhiteboardHtmlItem): void {
+  private openRichEditor(item: WhiteboardMarkdownItem | WhiteboardHtmlItem, isNew = false): void {
     this.RichEditor = item.Kind === 'markdown'
-      ? { ItemID: item.ID, Kind: 'markdown', Draft: item.Markdown, TitleDraft: '', Preview: false }
-      : { ItemID: item.ID, Kind: 'html', Draft: item.Html, TitleDraft: item.Title ?? '', Preview: false };
+      ? { ItemID: item.ID, Kind: 'markdown', Draft: item.Markdown, TitleDraft: '', Preview: false, IsNew: isNew }
+      : { ItemID: item.ID, Kind: 'html', Draft: item.Html, TitleDraft: item.Title ?? '', Preview: false, IsNew: isNew };
   }
 
   // ────────────────────────────────────────────── context menu (right-click)
@@ -1415,12 +1886,20 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (this.ReadOnly) {
       return;
     }
+    const actions = this.itemMenuActions(item);
+    if (actions.length === 0) {
+      // Every action is protected away: no board menu. Stop the event here, or it bubbles to
+      // the canvas and opens the empty-canvas "add … here" menu over the item instead. The
+      // browser's own menu stays available (no preventDefault), as on a read-only board.
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (item.Kind !== 'highlight') {
       this.State.Select(item.ID);
     }
-    this.openContextMenu(event, item);
+    this.showContextMenu(event, actions, item.ID, null);
   }
 
   /** Dispatch one picked context-menu action, then close the menu. */
@@ -1430,7 +1909,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (!menu) {
       return;
     }
-    const item = menu.ItemID ? this.State.GetItem(menu.ItemID) : undefined;
+    const target = menu.ItemID ? this.State.GetItem(menu.ItemID) : undefined;
+    // Re-check the protection predicate at dispatch: a menu opened before the host changed
+    // `ItemProtection` must not act. `undefined` here makes every item case a no-op.
+    const op = RealtimeWhiteboardBoardComponent.menuOperation(actionId);
+    const item = target && (op === null || this.CanUser(target, op)) ? target : undefined;
     switch (actionId) {
       case 'edit':
         // same paths as dblclick: inline edit for sticky/text/shape, rich editor for md/html
@@ -1495,7 +1978,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         }
         break;
       case 'page-delete':
-        if (menu.PageID) {
+        if (menu.PageID && this.CanUserDeletePage(menu.PageID)) {
           this.State.RemovePage(menu.PageID, 'user'); // engine guards the last page
         }
         break;
@@ -1521,7 +2004,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return;
     }
     const actions = BuildWhiteboardPageContextMenu(payload.Page, {
-      CanDelete: this.State.Pages.length > 1,
+      CanDelete: this.State.Pages.length > 1 && this.CanUserDeletePage(payload.Page.ID),
       ReadOnly: this.ReadOnly
     });
     if (actions.length === 0) {
@@ -1531,7 +2014,34 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   }
 
   private openContextMenu(event: MouseEvent, item: WhiteboardItem | null): void {
-    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster), item ? item.ID : null, null);
+    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection, this.deletePageItems()), item ? item.ID : null, null);
+  }
+
+  /** The item menu under the current roster and protection. */
+  private itemMenuActions(item: WhiteboardItem): WhiteboardContextMenuAction[] {
+    return BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection, this.deletePageItems());
+  }
+
+  /**
+   * Whether the user may delete the page `pageId`: deleting a page deletes everything on it,
+   * so a page holding an item whose {@link ItemProtection} forbids `delete` is not deletable.
+   * (The engine's last-page guard is separate and still applies.)
+   */
+  public CanUserDeletePage(pageId: string): boolean {
+    return !this.ReadOnly && !HoldsUndeletableItem(this._itemProtection, this.State.GetPageItems(pageId));
+  }
+
+  /** The protected operation an item context-menu action performs (`null` for non-item actions). */
+  private static menuOperation(actionId: WhiteboardContextMenuActionID): WhiteboardItemOperation | null {
+    switch (actionId) {
+      case 'edit': return 'edit';
+      case 'restyle': return 'restyle';
+      case 'duplicate': return 'duplicate';
+      case 'bring-front':
+      case 'send-back': return 'reorder';
+      case 'delete': return 'delete';
+      default: return null;
+    }
   }
 
   /** Position + open the shared context-menu panel for any target (item / canvas / page chip). */
@@ -1557,6 +2067,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   public ZoomIn(): void {
     const next = ZOOM_STEPS.find((z) => z > this.Zoom + 0.001);
+    this.flagSteppedZoom();
     this.zoomCentered(next ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]);
   }
 
@@ -1574,7 +2085,21 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   public ZoomOut(): void {
     const lower = [...ZOOM_STEPS].reverse().find((z) => z < this.Zoom - 0.001);
+    this.flagSteppedZoom();
     this.zoomCentered(lower ?? ZOOM_STEPS[0]);
+  }
+
+  /** Arm the stepped-zoom transition; a second step within the window restarts the clock. */
+  private flagSteppedZoom(): void {
+    this.ViewportStepping = true;
+    if (this.steppingTimer) {
+      clearTimeout(this.steppingTimer);
+    }
+    this.steppingTimer = setTimeout(() => {
+      this.steppingTimer = null;
+      this.ViewportStepping = false;
+      this.cdr.markForCheck();
+    }, ZOOM_STEP_TRANSITION_MS);
   }
 
   /** Fit all content into the viewport (25%–200%, 60px padding). */
@@ -1603,19 +2128,30 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     this.ContextMenu = null;
   }
 
+  private _minimapItemsCache: { X: number; Y: number; W: number; H: number; Agent: boolean }[] | null = null;
+  private _contentBoundsCache: WhiteboardBounds | null = null;
+  private _contentBoundsCacheComputed = false;
+
   // minimap render model
   public get MinimapViewBox(): string {
     const world = this.minimapWorld();
     return `${world.X} ${world.Y} ${world.W} ${world.H}`;
   }
 
+  /**
+   * Precomputed minimap item bounds, invalidated when `State.Changed$` fires (via `recomputeRenderBuckets`)
+   * so 60fps pointer-move pan/zoom passes do not recompute `State.Items` or `ItemBounds` across all shapes.
+   */
   public get MinimapItems(): { X: number; Y: number; W: number; H: number; Agent: boolean }[] {
-    return this.State.Items
-      .filter((i) => i.Kind !== 'highlight')
-      .map((i) => {
-        const b = this.State.ItemBounds(i);
-        return { X: b.X, Y: b.Y, W: Math.max(b.W, 8), H: Math.max(b.H, 8), Agent: i.Author === 'agent' };
-      });
+    if (this._minimapItemsCache === null) {
+      this._minimapItemsCache = this.State.Items
+        .filter((i) => i.Kind !== 'highlight')
+        .map((i) => {
+          const b = this.State.ItemBounds(i);
+          return { X: b.X, Y: b.Y, W: Math.max(b.W, 8), H: Math.max(b.H, 8), Agent: i.Author === 'agent' };
+        });
+    }
+    return this._minimapItemsCache;
   }
 
   public get MinimapViewport(): WhiteboardBounds {
@@ -1625,8 +2161,16 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     return { X: -this.PanX / this.Zoom, Y: -this.PanY / this.Zoom, W: w / this.Zoom, H: h / this.Zoom };
   }
 
+  private getCachedContentBounds(): WhiteboardBounds | null {
+    if (!this._contentBoundsCacheComputed) {
+      this._contentBoundsCache = this.State.ContentBounds();
+      this._contentBoundsCacheComputed = true;
+    }
+    return this._contentBoundsCache;
+  }
+
   private minimapWorld(): WhiteboardBounds {
-    const content = this.State.ContentBounds();
+    const content = this.getCachedContentBounds();
     const vp = this.MinimapViewport;
     const minX = Math.min(content?.X ?? vp.X, vp.X) - 40;
     const minY = Math.min(content?.Y ?? vp.Y, vp.Y) - 40;
@@ -1717,13 +2261,13 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   private transientBounds(itemId: string): WhiteboardBounds | null {
     const i = this.Interaction;
-    if (i?.Type === 'move' && i.Moved) {
-      if (i.ItemID === itemId) {
+    if (i?.Type === 'move' && i.Moved && this.previewsMove(i, itemId)) {
+      if (UUIDsEqual(i.ItemID, itemId)) {
         return { X: i.OrigBounds.X + i.DX, Y: i.OrigBounds.Y + i.DY, W: i.OrigBounds.W, H: i.OrigBounds.H };
       }
       // GROUP drag: every other selected member previews at the same live delta
       // (state is untouched mid-drag, so ItemBounds still reports the original spot)
-      if (i.Group && this.State.IsItemSelected(itemId)) {
+      if (i.Group) {
         const item = this.State.GetItem(itemId);
         if (item) {
           const b = this.State.ItemBounds(item);
@@ -1735,6 +2279,20 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return i.CurBounds;
     }
     return null;
+  }
+
+  /**
+   * Whether `itemId` travels with the in-flight move gesture: the grabbed item, or (group drag)
+   * any selected member — in both cases only when its {@link ItemProtection} allows `move`, so the
+   * live preview matches what the commit will do instead of snapping a protected member back.
+   */
+  private previewsMove(i: Extract<BoardInteraction, { Type: 'move' }>, itemId: string): boolean {
+    const isMember = UUIDsEqual(i.ItemID, itemId) || (i.Group && this.State.IsItemSelected(itemId));
+    if (!isMember) {
+      return false;
+    }
+    const item = this.State.GetItem(itemId);
+    return !!item && CanUserApply(this._itemProtection, item, 'move');
   }
 
   private placeSticky(p: WhiteboardPoint): void {
@@ -1790,7 +2348,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return; // canceled via ItemAdding
     }
     this.State.Select(item.ID);
-    this.openRichEditor(item);
+    this.openRichEditor(item, true);
   }
 
   /** Click-place a starter HTML widget (sandboxed) and open its editor. */
@@ -1808,7 +2366,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return; // canceled via ItemAdding
     }
     this.State.Select(item.ID);
-    this.openRichEditor(item);
+    this.openRichEditor(item, true);
   }
 
   private beginEdit(id: string, isNew: boolean): void {

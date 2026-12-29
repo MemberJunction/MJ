@@ -109,6 +109,10 @@ vi.mock('@memberjunction/core', () => {
     RunQuery: vi.fn(),
     EntitySaveOptions: vi.fn(),
     EntityMergeOptions: vi.fn(),
+    DEFAULT_DATABASE_PLATFORM: 'sqlserver',
+    ResolvePlatformKey: vi.fn((provider: { PlatformKey?: string } | null | undefined, fallback = 'sqlserver') =>
+      provider?.PlatformKey === 'postgresql' || provider?.PlatformKey === 'sqlserver' ? provider.PlatformKey : fallback
+    ),
   };
 });
 
@@ -374,5 +378,56 @@ describe('GraphQLDataProvider - refresh policy after a metadata member change', 
     // Coalesce, never re-arm: with a window this long, re-arming would let steady org-wide
     // write activity postpone the refresh forever.
     expect((provider as unknown as { MetadataMemberRefreshRearmsOnNewEvents: boolean }).MetadataMemberRefreshRearmsOnNewEvents).toBe(false);
+  });
+});
+
+describe('GraphQLDataProvider - dataset failure status preservation (MJ#6106)', () => {
+  it('preserves DatasetID and Status when GetDatasetByName returns Success=false', async () => {
+    const provider = Object.create(GraphQLDataProvider.prototype) as GraphQLDataProvider;
+    (provider as unknown as { ExecuteGQL: unknown }).ExecuteGQL = vi.fn().mockResolvedValue({
+      GetDatasetByName: {
+        DatasetID: 'DS-TEMPLATE',
+        DatasetName: 'Template_Metadata',
+        Success: false,
+        Status: 'User restricted@example.com does not have read permissions on MJ: Templates',
+        LatestUpdateDate: null,
+        Results: null,
+      },
+    });
+
+    const result = await provider.GetDatasetByName('Template_Metadata');
+    expect(result).toEqual({
+      DatasetID: 'DS-TEMPLATE',
+      DatasetName: 'Template_Metadata',
+      Success: false,
+      Status: 'User restricted@example.com does not have read permissions on MJ: Templates',
+      LatestUpdateDate: null,
+      Results: null,
+    });
+  });
+
+  it('preserves DatasetID and Status when GetDatasetStatusByName returns Success=false', async () => {
+    const provider = new GraphQLDataProvider(true);
+    vi.spyOn(provider, 'ExecuteGQL').mockResolvedValue({
+      GetDatasetStatusByName: {
+        DatasetID: 'DS-TEMPLATE',
+        DatasetName: 'Template_Metadata',
+        Success: false,
+        Status: 'User restricted@example.com does not have read permissions on MJ: Templates',
+        LatestUpdateDate: null,
+        EntityUpdateDates: null,
+      },
+    });
+
+    // Explicit item filters exercise the single-query path through the public API.
+    const result = await provider.GetDatasetStatusByName('Template_Metadata', []);
+    expect(result).toEqual({
+      DatasetID: 'DS-TEMPLATE',
+      DatasetName: 'Template_Metadata',
+      Success: false,
+      Status: 'User restricted@example.com does not have read permissions on MJ: Templates',
+      LatestUpdateDate: null,
+      EntityUpdateDates: null,
+    });
   });
 });

@@ -219,6 +219,79 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AutoK",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (and K is omitted), automatically selects K via Silhouette/X-Means.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "692784F5-E611-4D8B-B016-F7575C711841"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:03.395Z",
+            "checksum": "ec112169b4498add4601524cd8715eeeed6bcd2e358478752b84d0c1f80648db"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Seed",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional deterministic PRNG seed for reproducible clustering, projection, and sampled silhouette scoring.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3A67099B-2C06-4A39-8EBA-06FEEC022399"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:03.425Z",
+            "checksum": "2f41166caca7f669d76293fc225ad1bc2284ae425e10d42c533e9c4b5aa0ceba"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxVectors",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional upper bound on streamed vectors when clustering large corpora.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "23349702-D5ED-4626-92E1-207CBC3AFF58"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:03.457Z",
+            "checksum": "fdb9165bb2d8f2699a1ccdcb80f25c511080570619b5824916e27be239f09609"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DriverKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ClassFactory cluster algorithm driver key (e.g. 'InProcess' or 'RemoteEMeans').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "77D5D303-0FB3-45C0-824B-D32A15E5F5C3"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:03.485Z",
+            "checksum": "982fa07e399aeca013bbdf0b86d28ec142eb0ba34a1d2573aa3f39e27a3d0ea8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "AnalysisID",
             "Type": "Output",
             "ValueType": "Scalar",

@@ -21,6 +21,7 @@ import { FormContext } from '../types/form-types';
 import { BaseFormPanel, FormPanelSlot } from './base-form-panel';
 import { FormSlotCoordinator } from './form-slot-coordinator.service';
 import {
+    RegistrationsForRecordState,
     ContributionDrawsInSection,
     FormContributionEntityMatches,
     ResolveFormContributionWinners,
@@ -139,6 +140,11 @@ export class FormPanelSlotComponent implements OnInit, OnChanges, OnDestroy {
         this.recordRefresh?.Refreshed$.pipe(takeUntil(this.destroy$)).subscribe((record) => {
             this.notifyMountedPanels(record);
         });
+        this.recordRefresh?.VersionPreviewChanged$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+            for (const ref of this.mounted) {
+                ref.changeDetectorRef.detectChanges();
+            }
+        });
         // Rows can arrive after the first paint (cold engine, a contribution saved in another
         // tab). Without this the slot would keep showing whatever it mounted first. The engine's
         // subject replays the current rows on subscribe, which ngOnChanges has already mounted.
@@ -193,6 +199,7 @@ export class FormPanelSlotComponent implements OnInit, OnChanges, OnDestroy {
     private notifyMountedPanels(record: BaseEntity): void {
         for (const ref of this.mounted) {
             ref.instance.OnRecordRefreshed(record);
+            ref.changeDetectorRef.detectChanges();
         }
     }
 
@@ -281,7 +288,9 @@ export class FormPanelSlotComponent implements OnInit, OnChanges, OnDestroy {
         const provider = this.FormComponent?.ProviderToUse ?? null;
         const all = CollectFormContributionRegistrations(entity, provider, { Preview: this.preview });
         this.warnOnLooseRegistrations(all);
-        return ResolveFormContributionWinners(this.Entity, all).Winners.filter((reg) => {
+        // A contribution whose `visibleWhen` does not match the record's state is not mounted.
+        const applicable = RegistrationsForRecordState(all, this.Record?.IsSaved);
+        return ResolveFormContributionWinners(this.Entity, applicable).Winners.filter((reg) => {
             if (ContributionDrawsInSection(reg.Metadata)) return false;
             const slot = reg.Metadata.slot;
             if (slot === this.Slot) return true;
