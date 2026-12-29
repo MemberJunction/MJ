@@ -322,7 +322,7 @@ export interface AgentHelperSubclassHooks {
     MergeSkillIDs(explicit: readonly string[], persisted: readonly string[]): string[];
 
     // --- Limits, budgets, guardrails & pause hooks (Slice s7) ---
-    HasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended): Promise<GuardrailVerdict>;
+    HasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown): Promise<GuardrailVerdict>;
     CheckTreeBudgetLimit(params?: ExecuteAgentParams): GuardrailVerdict;
     GetActionExecutionCount(agentRunId: string, actionId: string): Promise<number>;
     GetSubAgentExecutionCount(agentRunId: string, subAgentId: string): Promise<number>;

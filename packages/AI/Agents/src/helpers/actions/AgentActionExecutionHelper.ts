@@ -39,6 +39,7 @@ import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, GuardToolPayloadOutcome } from '../limits/PayloadGuardrailHelper';
 import {
     CircuitBreakerActionResult,
     type ActionResultSummary,
@@ -564,6 +565,8 @@ export class AgentActionExecutionHelper {
                         verbose: params.verbose === true || IsVerboseLoggingEnabled(),
                     });
 
+                    const candidateGuard = EvaluateContextPayloadGuardrail(ctx, params, changeResult.result);
+                    if (candidateGuard.Exceeded) return BuildPayloadGuardrailFailureStep(previousDecision, candidateGuard.Reason);
                     finalPayload = changeResult.result;
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
@@ -845,6 +848,7 @@ export class AgentActionExecutionHelper {
             };
             this.RecordAgentToolOutcome(ctx, call.toolName, breakerKey, true);
         } finally {
+            outcome = GuardToolPayloadOutcome(ctx, params, outcome, payload);
             step.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(outcome.payload);
             await ctx.Hooks.FinalizeStepEntity(
                 step,

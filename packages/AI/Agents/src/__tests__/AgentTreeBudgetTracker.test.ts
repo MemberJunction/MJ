@@ -388,6 +388,7 @@ describe('AgentTreeBudgetTracker', () => {
                 limit: 3,
                 current: 3,
                 reason: verdict.Reason,
+                diagnostic: verdict.Diagnostic,
             });
         });
     });
