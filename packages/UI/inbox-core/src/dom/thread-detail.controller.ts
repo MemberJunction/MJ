@@ -494,6 +494,7 @@ export class MJInboxThreadDetailController {
       this.options.ActivePreviewAttachmentKey ?? '',
       this.resolvedThumbByKey.size,
       this.inFlightThumbKeys.size,
+      this.failedThumbKeys.size,
       Boolean(this.options.OnRetryHydrateThread),
       Boolean(this.options.OnOpenTriageSettings),
       Boolean(this.options.OnExecuteProviderAction),
@@ -3791,6 +3792,9 @@ export class MJInboxThreadDetailController {
     void Promise.resolve()
       .then(() => fetcher(message.ID, att.ID))
       .then((res) => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
         if (this.isDestroyed || this.thumbFetchGeneration !== generation) return;
         const safeUrl = res.Success
           ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? 'image/jpeg')
@@ -3803,6 +3807,9 @@ export class MJInboxThreadDetailController {
         this.scheduleCoalescedThumbRender(generation, threadID);
       })
       .catch(() => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
         if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
           this.failedThumbKeys.add(thumbKey);
           this.scheduleCoalescedThumbRender(generation, threadID);

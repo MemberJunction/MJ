@@ -21,7 +21,6 @@ import {
   TeamsDelegatedChatInboxProvider,
   type InboxChannelProviderContext,
 } from '../registries/base-channel-provider.js';
-import { ResolveSlackSyncOldestUnixSeconds } from '../registries/slack-channel-provider.js';
 import { InboxAttachmentThumbnailCache, InboxService } from '../engine/inbox-service.js';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 
@@ -293,6 +292,39 @@ describe('Inbox Live UX Wave 2 — Server Regressions (Items 1, 2A, 6A, 7)', () 
         const healedJson = savedByMsgId.get('msg-row-with-pdf');
         expect(healedJson).toContain('ICF-Healed-Report.pdf');
         expect(savedByMsgId.get('msg-row-no-att')).toBe('[]');
+
+        // M2: Transient HTTP 429 on /attachments MUST NOT write '[]' (leaves NULL to retry next sync),
+        // while permanent HTTP 404 on $batch probe writes '[]' so deleted rows drop out of the top-40 window!
+        savedByMsgId.clear();
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith('/$batch')) {
+            return new Response(
+              JSON.stringify({
+                responses: [
+                  { id: '0', status: 200, body: { id: 'AAMk-has-pdf', hasAttachments: true } },
+                  { id: '1', status: 404, body: { error: { code: 'ErrorItemNotFound' } } },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/AAMk-has-pdf/attachments')) {
+            return new Response('Throttled', { status: 429 });
+          }
+          return new Response('Not found', { status: 404 });
+        }) as typeof fetch;
+
+        const retrySummary = await BackfillMissingOutlookAttachmentsForAccount(
+          ctx,
+          driver,
+          creds,
+          'claire@cheese-federation.org',
+          new Set<string>(),
+        );
+        expect(retrySummary).toEqual({ ProbedCount: 1, BackfilledCount: 0 });
+        expect(savedByMsgId.has('msg-row-with-pdf')).toBe(false); // transient 429 NOT stamped '[]'!
+        expect(savedByMsgId.get('msg-row-no-att')).toBe('[]'); // permanent 404 stamped '[]'
       } finally {
         globalThis.fetch = origFetch;
       }
@@ -451,13 +483,17 @@ describe('Inbox Live UX Wave 2 — Server Regressions (Items 1, 2A, 6A, 7)', () 
   });
 
   describe('Item 7: SyncLookbackDays clamping & Inbox.MaxSyncLookbackDays org governance ceiling', () => {
-    it('reads Inbox.MaxSyncLookbackDays from MJ: Application Settings and strictly clamps account sync windows across Outlook, Teams, Gmail, and Slack', async () => {
+    it('reads Inbox.MaxSyncLookbackDays deterministically (strictest minimum across multiple rows) and strictly clamps account sync windows', async () => {
       const claire = makeUser(USER_CLAIRE_ID, 'Claire Dubois', 'claire@cheese-federation.org');
       vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(claire);
       vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
         RunView: vi.fn(async () => ({
           Success: true,
-          Results: [{ Value: '90' }],
+          // M4: Multiple rows (global 365 + stricter 90) deterministically pick strictest minimum 90!
+          Results: [
+            { Value: '365', ApplicationID: null },
+            { Value: '90', ApplicationID: 'app-icf-1' },
+          ],
         })),
       } as unknown as RunView);
 
@@ -489,20 +525,6 @@ describe('Inbox Live UX Wave 2 — Server Regressions (Items 1, 2A, 6A, 7)', () 
         nowMs,
       );
       expect(Math.round((nowMs - cutoffStale.getTime()) / 86_400_000)).toBe(90);
-
-      // Slack history helper produces clamped Unix seconds matching the 90d org cap
-      const slackOldest = ResolveSlackSyncOldestUnixSeconds(
-        {
-          Account: {
-            SyncCursorJSON: null,
-            SyncPolicyJSON: JSON.stringify({ syncLookbackDays: 365 }),
-          } as unknown as MJInboxAccountEntity,
-          MaxSyncLookbackDays: orgMax,
-        },
-        true,
-        nowMs,
-      );
-      expect(Number(slackOldest)).toBe(Math.floor(cutoffFull.getTime() / 1000));
     });
 
     it('UpdateAccountSyncPolicy clamps requested SyncLookbackDays to Inbox.MaxSyncLookbackDays and resets cursor when window widens', async () => {

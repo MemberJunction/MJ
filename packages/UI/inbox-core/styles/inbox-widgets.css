@@ -3252,6 +3252,20 @@
     flex-wrap: wrap;
   }
 
+  /* Keep the pinned thread-header attachment strip compact so it never duplicates the full
+     Teams-style large thumbnail cards rendered inside individual message bubbles and email cards. */
+  .mj-inbox-thread-attachments .mj-inbox-att-doc-card {
+    width: auto;
+    max-width: 248px;
+    border-radius: var(--mj-inbox-radius-md);
+  }
+  .mj-inbox-thread-attachments .mj-inbox-att-card-stage {
+    display: none;
+  }
+  .mj-inbox-thread-attachments .mj-inbox-att-card-footer {
+    padding: 5px 9px;
+  }
+
   .mj-inbox-collapsed-att-chip {
     display: inline-flex;
     align-items: center;

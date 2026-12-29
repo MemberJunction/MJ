@@ -1855,17 +1855,6 @@ export class MJInboxConnectedWorkspaceComponent
         }
         if (!this.isDestroyed) {
           await this.refreshWorkspaceInPlace();
-          if (firstError) {
-            this.Notification.emit({ Message: firstError, Style: 'error' });
-          } else {
-            this.Notification.emit({
-              Message:
-                totalMessages > 0
-                  ? `Loaded ${totalMessages} older message${totalMessages === 1 ? '' : 's'} within your sync window.`
-                  : 'History is already up to date for your configured sync window.',
-              Style: 'info',
-            });
-          }
         }
         return {
           Success: !firstError,

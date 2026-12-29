@@ -506,19 +506,19 @@ export class MJInboxRulesController {
     if (autoMarkReadMode === 'on-open') {
       const currentDelaySec =
         prefs.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
-      list.appendChild(
-        this.buildSegmentedPrefRow(
-          doc,
-          'Wait before marking read',
-          'Wait this many seconds after opening an unread conversation before marking it read. Switching away earlier keeps it unread.',
-          INBOX_AUTO_MARK_READ_DELAY_PRESETS.map((sec) => ({
-            Label: sec === 0 ? 'Instant' : `${sec}s`,
-            Active: currentDelaySec === sec,
-            TestId: `inbox-pref-auto-mark-read-delay-${sec}`,
-            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadDelaySeconds: sec }),
-          })),
-        ),
+      const delayRow = this.buildSegmentedPrefRow(
+        doc,
+        'Wait before marking read',
+        'Wait this many seconds after opening an unread conversation before marking it read. Switching away earlier keeps it unread.',
+        INBOX_AUTO_MARK_READ_DELAY_PRESETS.map((sec) => ({
+          Label: sec === 0 ? 'Instant' : `${sec}s`,
+          Active: currentDelaySec === sec,
+          TestId: `inbox-pref-auto-mark-read-delay-${sec}`,
+          OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadDelaySeconds: sec }),
+        })),
       );
+      delayRow.dataset['testid'] = 'inbox-pref-auto-mark-read-delay-row';
+      list.appendChild(delayRow);
     }
 
     list.appendChild(this.buildTrustedImageSendersRow(doc, prefs.TrustedImageSenders ?? []));

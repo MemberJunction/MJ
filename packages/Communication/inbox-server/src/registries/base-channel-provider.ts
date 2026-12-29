@@ -457,7 +457,9 @@ const MS_PER_DAY = 86_400_000; // milliseconds in one 24-hour calendar day
 /**
  * Resolve the authoritative org-level maximum sync lookback ceiling (`Inbox.MaxSyncLookbackDays`)
  * from `MJ: Application Settings` using the system principal so non-admin users cannot bypass or
- * fail to read org governance caps.
+ * fail to read org governance caps. Evaluates all matching rows deterministically and takes the
+ * strictest (minimum) valid positive ceiling so a looser unrelated per-application row can never
+ * weaken org governance regardless of database row order.
  */
 export async function ResolveOrgMaxSyncLookbackDays(
   provider: IMetadataProvider,
@@ -466,21 +468,30 @@ export async function ResolveOrgMaxSyncLookbackDays(
   try {
     const rv = RunView.FromMetadataProvider(provider);
     const lookupUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, contextUser);
-    const res = await rv.RunView<{ Value?: string | null }>(
+    const res = await rv.RunView<{ Value?: string | null; ApplicationID?: string | null }>(
       {
         EntityName: 'MJ: Application Settings',
-        Fields: ['Value'],
+        Fields: ['Value', 'ApplicationID'],
         ExtraFilter: `Name = '${EscapeSQLString(INBOX_MAX_SYNC_LOOKBACK_DAYS_SETTING_NAME)}'`,
-        MaxRows: 1,
+        OrderBy: 'ID ASC',
+        IgnoreMaxRows: true,
         ResultType: 'simple',
       },
       lookupUser,
     );
-    const raw = res.Success ? res.Results[0]?.Value : null;
-    if (typeof raw === 'string' && raw.trim()) {
-      const parsed = Number.parseInt(raw.trim(), 10);
-      if (Number.isFinite(parsed) && parsed >= MIN_INBOX_SYNC_LOOKBACK_DAYS) {
-        return Math.min(ABSOLUTE_MAX_INBOX_SYNC_LOOKBACK_DAYS, parsed);
+    if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+      let strictestCap: number | null = null;
+      for (const row of res.Results) {
+        const raw = row?.Value;
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const parsed = Number.parseInt(raw.trim(), 10);
+        if (Number.isFinite(parsed) && parsed >= MIN_INBOX_SYNC_LOOKBACK_DAYS) {
+          const clamped = Math.min(ABSOLUTE_MAX_INBOX_SYNC_LOOKBACK_DAYS, parsed);
+          strictestCap = strictestCap === null ? clamped : Math.min(strictestCap, clamped);
+        }
+      }
+      if (strictestCap !== null) {
+        return strictestCap;
       }
     }
   } catch (err) {
@@ -3869,10 +3880,13 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
         : ctx.Principal.ContextUser.Name,
       ctx.Account.AccountScope === 'Org Shared',
     );
-    const sharedMessagesBase =
-      ctx.Account.AddressOrHandle?.trim() || mailbox?.trim()
-        ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(ctx.Account.AddressOrHandle?.trim() || mailbox.trim())}/messages`
-        : undefined;
+    const isSharedMailbox = ctx.Account.AccountScope === 'Org Shared';
+    const targetSharedMailbox = isSharedMailbox
+      ? (ctx.Account.AddressOrHandle?.trim() || mailbox?.trim() || '')
+      : '';
+    const sharedMessagesBase = targetSharedMailbox
+      ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(targetSharedMailbox)}/messages`
+      : undefined;
     const attachmentsByMessageId = await fetchOutlookMessageAttachmentsBatch(
       driver,
       credentials,
@@ -4939,20 +4953,13 @@ function mapGraphOutlookAttachmentItems(
   return out;
 }
 
-/**
- * Fetch attachment metadata for a single Outlook message without downloading multi-megabyte
- * `contentBytes`. In Microsoft Graph OData v4, `contentId` exists only on the derived subtype
- * `microsoft.graph.fileAttachment` (not base `microsoft.graph.attachment`), so this uses the
- * subtype-cast `$select` and falls back to base `$select` (never unfiltered `/attachments`) if
- * Graph rejects the cast with HTTP 400, logging any non-2xx failure via `LogError`.
- */
-export async function FetchOutlookAttachmentMetadataForMessage(
+async function fetchOutlookAttachmentMetadataWithStatus(
   driver: BaseCommunicationProvider,
   credentials: ProviderCredentialsBase,
   mailbox: string,
   providerMessageId: string,
   messagesBaseUrl: string = `${GRAPH_V1_BASE_URL}/me/messages`,
-): Promise<PersistedInboxAttachmentMetadata[]> {
+): Promise<{ Ok: true; Items: PersistedInboxAttachmentMetadata[] } | { Ok: false }> {
   const delegatedToken = extractDelegatedAccessToken(credentials);
   if (delegatedToken) {
     const cleanBase = messagesBaseUrl.replace(/\/+$/, '');
@@ -4981,7 +4988,7 @@ export async function FetchOutlookAttachmentMetadataForMessage(
       LogError(
         `Inbox OutlookGraph failed to list attachments for message '${providerMessageId}' (HTTP ${res.status}): ${errText.slice(0, 200).trim() || res.statusText}`,
       );
-      return [];
+      return { Ok: false };
     }
 
     const collected: GraphOutlookAttachmentItem[] = [];
@@ -5007,12 +5014,12 @@ export async function FetchOutlookAttachmentMetadataForMessage(
         LogError(
           `Inbox OutlookGraph attachment pagination failed for message '${providerMessageId}' (HTTP ${nextRes.status}): ${errText.slice(0, 200).trim() || nextRes.statusText}`,
         );
-        break;
+        return { Ok: false };
       }
       currentRes = nextRes;
     }
 
-    return mapGraphOutlookAttachmentItems(collected);
+    return { Ok: true, Items: mapGraphOutlookAttachmentItems(collected) };
   }
 
   const listed = await driver.ListAttachments(
@@ -5025,24 +5032,51 @@ export async function FetchOutlookAttachmentMetadataForMessage(
         `Inbox OutlookGraph driver.ListAttachments failed for message '${providerMessageId}': ${listed.ErrorMessage}`,
       );
     }
-    return [];
+    return { Ok: false };
   }
-  return listed.Attachments
-    .filter((att) => Boolean(att.ID && (att.Filename || att.ContentID)))
-    .map((att) => {
-      const normCid = normalizeProviderContentId(att.ContentID);
-      const isInline = att.IsInline === true;
-      const fileName = att.Filename || normCid || 'attachment';
-      return {
-        ID: att.ID,
-        FileName: fileName,
-        ContentType: InferAttachmentMimeType(fileName, att.ContentType),
-        SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
-        IsInline: isInline,
-        AttachmentKind: 'File' as const,
-        ...(normCid ? { ContentID: normCid } : {}),
-      };
-    });
+  return {
+    Ok: true,
+    Items: listed.Attachments
+      .filter((att) => Boolean(att.ID && (att.Filename || att.ContentID)))
+      .map((att) => {
+        const normCid = normalizeProviderContentId(att.ContentID);
+        const isInline = att.IsInline === true;
+        const fileName = att.Filename || normCid || 'attachment';
+        return {
+          ID: att.ID,
+          FileName: fileName,
+          ContentType: InferAttachmentMimeType(fileName, att.ContentType),
+          SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
+          IsInline: isInline,
+          AttachmentKind: 'File' as const,
+          ...(normCid ? { ContentID: normCid } : {}),
+        };
+      }),
+  };
+}
+
+/**
+ * Fetch attachment metadata for a single Outlook message without downloading multi-megabyte
+ * `contentBytes`. In Microsoft Graph OData v4, `contentId` exists only on the derived subtype
+ * `microsoft.graph.fileAttachment` (not base `microsoft.graph.attachment`), so this uses the
+ * subtype-cast `$select` and falls back to base `$select` (never unfiltered `/attachments`) if
+ * Graph rejects the cast with HTTP 400, logging any non-2xx failure via `LogError`.
+ */
+export async function FetchOutlookAttachmentMetadataForMessage(
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  providerMessageId: string,
+  messagesBaseUrl: string = `${GRAPH_V1_BASE_URL}/me/messages`,
+): Promise<PersistedInboxAttachmentMetadata[]> {
+  const res = await fetchOutlookAttachmentMetadataWithStatus(
+    driver,
+    credentials,
+    mailbox,
+    providerMessageId,
+    messagesBaseUrl,
+  );
+  return res.Ok ? res.Items : [];
 }
 
 async function fetchOutlookAttachmentMetadataForMessage(
@@ -5296,6 +5330,7 @@ export async function BackfillMissingOutlookAttachmentsForAccount(
       ? MessagesBaseUrl.slice(GRAPH_V1_BASE_URL.length)
       : '/me/messages';
     const hasAttachmentsByProviderId = new Map<string, boolean>();
+    const permanentlyMissingProviderIds = new Set<string>();
     for (let i = 0; i < candidates.length; i += GRAPH_BATCH_CHUNK_SIZE) {
       const chunk = candidates.slice(i, i + GRAPH_BATCH_CHUNK_SIZE);
       const requests = chunk.map((c, idx) => ({
@@ -5327,12 +5362,15 @@ export async function BackfillMissingOutlookAttachmentsForAccount(
         }>;
       };
       for (const resp of batchPayload.responses ?? []) {
-        if (resp.status !== 200 || !resp.body || typeof resp.body.hasAttachments !== 'boolean') {
-          continue;
-        }
         const idx = Number.parseInt(resp.id ?? '', 10);
         const orig = Number.isInteger(idx) && idx >= 0 && idx < chunk.length ? chunk[idx] : undefined;
-        if (orig) {
+        if (!orig) continue;
+        if (resp.status === 404) {
+          // Deleted in Exchange or permanently unresolvable ID — stamp '[]' so it does not stall the top-40 window forever.
+          permanentlyMissingProviderIds.add(orig.ProviderMessageID);
+          continue;
+        }
+        if (resp.status === 200 && resp.body && typeof resp.body.hasAttachments === 'boolean') {
           hasAttachmentsByProviderId.set(orig.ProviderMessageID, resp.body.hasAttachments);
         }
       }
@@ -5340,20 +5378,26 @@ export async function BackfillMissingOutlookAttachmentsForAccount(
 
     let backfilledCount = 0;
     for (const candidate of candidates) {
+      const isPermanentlyMissing = permanentlyMissingProviderIds.has(candidate.ProviderMessageID);
       const graphHasAttachments = hasAttachmentsByProviderId.get(candidate.ProviderMessageID);
-      if (graphHasAttachments === undefined && !candidate.HasInlineCid) {
+      if (!isPermanentlyMissing && graphHasAttachments === undefined && !candidate.HasInlineCid) {
         continue;
       }
       let nextAttachments: PersistedInboxAttachmentMetadata[] = [];
-      if (graphHasAttachments === true || candidate.HasInlineCid) {
+      if (!isPermanentlyMissing && (graphHasAttachments === true || candidate.HasInlineCid)) {
         try {
-          nextAttachments = await fetchOutlookAttachmentMetadataForMessage(
+          const fetchResult = await fetchOutlookAttachmentMetadataWithStatus(
             driver,
             credentials,
             mailbox,
             candidate.ProviderMessageID,
             MessagesBaseUrl,
           );
+          if (!fetchResult.Ok) {
+            // Transient Graph failure (e.g. 429/503/401) — leave AttachmentsJSON NULL so the next sync retries cleanly.
+            continue;
+          }
+          nextAttachments = fetchResult.Items;
         } catch (err) {
           LogError(
             `Inbox Outlook attachment backfill failed for message '${candidate.ProviderMessageID}': ${err instanceof Error ? err.message : String(err)}`,
@@ -9924,10 +9968,13 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       ctx.Account.DisplayLabel || mailbox,
       true,
     );
-    const sharedMessagesBase =
-      ctx.Account.AddressOrHandle?.trim() || mailbox?.trim()
-        ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(ctx.Account.AddressOrHandle?.trim() || mailbox.trim())}/messages`
-        : undefined;
+    const isSharedMailbox = ctx.Account.AccountScope === 'Org Shared';
+    const targetSharedMailbox = isSharedMailbox
+      ? (ctx.Account.AddressOrHandle?.trim() || mailbox?.trim() || '')
+      : '';
+    const sharedMessagesBase = targetSharedMailbox
+      ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(targetSharedMailbox)}/messages`
+      : undefined;
     const attachmentsByMessageId = await fetchOutlookMessageAttachmentsBatch(
       driver,
       credentials,

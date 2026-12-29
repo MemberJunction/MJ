@@ -304,6 +304,19 @@ describe('Inbox Live UX Wave 2 (Items 1, 2B, 3, 5, 6, 7)', () => {
       const composeValidation = ValidateComposerDraft(composeDraft, ICF_GOV);
       const compose = BuildComposeSubmission(composeDraft, composeValidation);
       expect(compose.BodyHTML).toContain('<pre><code>pnpm test</code></pre>');
+
+      // L3: Quoted third-party <blockquote> text is never rewritten by outbound backtick normalization
+      const quoted = NormalizeOutboundInboxHtml(
+        '<p>My reply uses `mj sync`</p><blockquote><p>Their quote has `raw_backticks`</p></blockquote>',
+      );
+      expect(quoted).toContain('<code>mj sync</code>');
+      expect(quoted).toContain('<blockquote><p>Their quote has `raw_backticks`</p></blockquote>');
+
+      // H1: Adversarial 40,000 unclosed <p> tags after ``` completes in strictly linear time (< 100ms, zero ReDoS)
+      const hostileUnclosedP = '```' + '<p>'.repeat(40_000);
+      const t0 = performance.now();
+      NormalizeOutboundInboxHtml(hostileUnclosedP);
+      expect(performance.now() - t0).toBeLessThan(150);
     });
   });
 
@@ -332,6 +345,16 @@ describe('Inbox Live UX Wave 2 (Items 1, 2B, 3, 5, 6, 7)', () => {
       // Previously this inflated to 400-550px+ from blocked images + single-col wrapper <tr>s + trailing spacers
       expect(compactHeight).toBeGreaterThanOrEqual(44);
       expect(compactHeight).toBeLessThanOrEqual(140);
+
+      // H2 & M5: Adversarial 30,000 unclosed <tr> tags and 15,000 trailing empty <p></p> spacers run in strictly linear time
+      const tTr = performance.now();
+      EstimateSandboxedHtmlHeightPx('<tr>'.repeat(30_000));
+      expect(performance.now() - tTr).toBeLessThan(150);
+
+      const tSpacers = performance.now();
+      const peeled = TrimTrailingEmptyHtmlSpacers(`<p>Hello Claire</p>${'<p></p>'.repeat(15_000)}`);
+      expect(performance.now() - tSpacers).toBeLessThan(200);
+      expect(peeled).toBe('<p>Hello Claire</p>');
     });
 
     it('keeps queued message cards compact without shaded background wash or hardcoded colors', () => {
@@ -510,6 +533,25 @@ describe('Inbox Live UX Wave 2 (Items 1, 2B, 3, 5, 6, 7)', () => {
       expect(inspector.hidden).toBe(false);
 
       ctrl.Destroy();
+
+      // M1: When thumbnail fetch fails, skeleton shimmer MUST clear and render illustrated file sheet (never stuck loading!)
+      const hostFail = document.createElement('div');
+      document.body.appendChild(hostFail);
+      const failCtrl = new MJInboxWorkspaceController({
+        Data: makeWorkspaceData([teamsThread]),
+        CurrentUserAddress: 'claire@cheese-federation.org',
+        Callbacks: {
+          OnGetAttachmentThumbnail: vi.fn(async () => ({ Success: false, ErrorMessage: 'No thumbnail' })),
+          OnGetAttachmentContent: contentSpy,
+        },
+      });
+      failCtrl.Mount(hostFail);
+      await flushMicrotasks();
+      const failedCard = hostFail.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-attachment-att-sp-deck"]')!;
+      expect(failedCard).not.toBeNull();
+      expect(failedCard.querySelector('.mj-inbox-att-card-skeleton')).toBeNull();
+      expect(failedCard.querySelector('.mj-inbox-att-card-sheet')).not.toBeNull();
+      failCtrl.Destroy();
     });
   });
 

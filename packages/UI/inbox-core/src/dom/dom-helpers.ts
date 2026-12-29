@@ -272,11 +272,34 @@ function estimateVisibleEmailImagesHeightPx(htmlWithoutMetadata: string): number
 }
 
 function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
-  const rowRe = /<\s*tr\b[^>]*>([\s\S]*?)<\/\s*tr\s*>/gi;
+  // Strictly linear O(n) forward scan — never uses `[\s\S]*?` so unmatched `<tr>` tags cannot cause ReDoS.
+  const lower = htmlWithoutMetadata.toLowerCase();
+  const maxDataRows = 24; // bounds height contribution of large tabular emails
   let dataRows = 0;
-  let match: RegExpExecArray | null = rowRe.exec(htmlWithoutMetadata);
-  while (match !== null && dataRows < 24) {
-    const inner = match[1] ?? '';
+  let pos = 0;
+
+  while (pos < lower.length && dataRows < maxDataRows) {
+    const trStart = lower.indexOf('<tr', pos);
+    if (trStart < 0) break;
+    const afterName = lower[trStart + 3] ?? '';
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      pos = trStart + 3;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', trStart + 3);
+    if (openEnd < 0) break;
+    const closeStart = lower.indexOf('</tr', openEnd + 1);
+    if (closeStart < 0) {
+      // No closing </tr> anywhere in remainder -> stop immediately in O(n) time.
+      break;
+    }
+    const nextOpen = lower.indexOf('<tr', openEnd + 1);
+    if (nextOpen >= 0 && nextOpen < closeStart) {
+      // Nested or unclosed inner <tr>: advance cleanly to the inner row without quadratic rescan.
+      pos = nextOpen;
+      continue;
+    }
+    const inner = htmlWithoutMetadata.slice(openEnd + 1, closeStart);
     const cellCount = (inner.match(/<\s*t[dh]\b/gi) ?? []).length;
     if (cellCount >= 2) {
       const visibleText = inner
@@ -287,7 +310,8 @@ function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
         dataRows++;
       }
     }
-    match = rowRe.exec(htmlWithoutMetadata);
+    const closeEnd = lower.indexOf('>', closeStart + 4);
+    pos = closeEnd < 0 ? lower.length : closeEnd + 1;
   }
   return dataRows;
 }
@@ -298,8 +322,13 @@ function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
  * in linear `O(n)` time, ignores blocked/pending/1x1-tracking images and empty wrapper tables,
  * and preserves intentional internal blank lines, headings (`h1`-`h6`), and `<hr>` dividers.
  */
-export function EstimateSandboxedHtmlHeightPx(rawHtml: string, containerWidthPx?: number): number {
-  let withoutMetadata = stripHtmlCommentsLinear(TrimTrailingEmptyHtmlSpacers(rawHtml));
+export function EstimateSandboxedHtmlHeightPx(
+  rawHtml: string,
+  containerWidthPx?: number,
+  options?: { AlreadyTrimmed?: boolean },
+): number {
+  const trimmedSource = options?.AlreadyTrimmed ? rawHtml : TrimTrailingEmptyHtmlSpacers(rawHtml);
+  let withoutMetadata = stripHtmlCommentsLinear(trimmedSource);
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'head');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'style');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'script');
@@ -539,7 +568,7 @@ export function CreateSandboxedHtmlFrame(
   });
   frame.dataset['allowExternalImages'] = String(allowExternalImages);
   frame.dataset['blockedExternalImages'] = String(prepared.BlockedExternalImageCount);
-  frame.style.height = `${EstimateSandboxedHtmlHeightPx(prepared.Html)}px`;
+  frame.style.height = `${EstimateSandboxedHtmlHeightPx(prepared.Html, undefined, { AlreadyTrimmed: true })}px`;
 
   const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;

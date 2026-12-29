@@ -624,6 +624,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     // Open Settings drawer -> verify Outlook-style Auto-Mark-Read mode, Linger Delay presets & Trusted Image Senders
     ctrl.OpenSettings('display');
     expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-on-open"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-delay-row"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-delay-2"]')?.getAttribute('aria-pressed')).toBe('true');
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-auto-mark-read-delay-5"]')!.click();
     expect(layoutChangeSpy).toHaveBeenLastCalledWith(

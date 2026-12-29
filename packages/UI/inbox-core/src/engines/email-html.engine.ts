@@ -848,23 +848,30 @@ export function TrimTrailingEmptyHtmlSpacers(html: string): string {
 }
 
 function trimTrailingSpacerSequence(input: string): string {
-  let current = input.trimEnd();
-  // Every continuing iteration strictly decreases `current.length` (via `lastLt` or `openStart`),
-  // guaranteeing finite termination without an arbitrary iteration cap.
-  while (current.length > 0) {
-    const prevLength = current.length;
-    const lastGt = current.lastIndexOf('>');
-    if (lastGt === -1 || lastGt !== current.length - 1) {
+  // Lowercase once and shrink `endIdx` monotonically so peeling thousands of trailing empty
+  // spacers runs in strictly O(n) time instead of O(n^2) repeated string lowercasing/slicing.
+  let endIdx = input.length;
+  while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) {
+    endIdx--;
+  }
+  if (endIdx === 0) return '';
+  const lower = input.slice(0, endIdx).toLowerCase();
+
+  while (endIdx > 0) {
+    const prevEnd = endIdx;
+    const lastGt = endIdx - 1;
+    if (input[lastGt] !== '>') {
       break;
     }
-    const lastLt = current.lastIndexOf('<', lastGt);
+    const lastLt = input.lastIndexOf('<', lastGt);
     if (lastLt === -1) {
       break;
     }
-    const tailTag = current.slice(lastLt, lastGt + 1);
+    const tailTag = input.slice(lastLt, lastGt + 1);
     if (TRAILING_SINGLE_BR_RE.test(tailTag)) {
-      current = current.slice(0, lastLt).trimEnd();
-      if (current.length >= prevLength) break;
+      endIdx = lastLt;
+      while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) endIdx--;
+      if (endIdx >= prevEnd) break;
       continue;
     }
     const closeMatch = /^<\/\s*([a-z][a-z0-9:-]*)\s*>$/i.exec(tailTag);
@@ -875,26 +882,31 @@ function trimTrailingSpacerSequence(input: string): string {
     if (!TRAILING_SPACER_BLOCK_TAGS.has(tagName)) {
       break;
     }
-    const openStart = findMatchingOpenTagBefore(current, lastLt, tagName);
+    const openStart = findMatchingOpenTagBefore(input, lower, lastLt, tagName);
     if (openStart < 0 || openStart >= lastLt) {
       break;
     }
-    const openEnd = current.indexOf('>', openStart);
+    const openEnd = input.indexOf('>', openStart);
     if (openEnd < 0 || openEnd >= lastLt) {
       break;
     }
-    const inner = current.slice(openEnd + 1, lastLt);
+    const inner = input.slice(openEnd + 1, lastLt);
     if (!isBlankSpacerContent(inner)) {
       break;
     }
-    current = current.slice(0, openStart).trimEnd();
-    if (current.length >= prevLength) break;
+    endIdx = openStart;
+    while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) endIdx--;
+    if (endIdx >= prevEnd) break;
   }
-  return current;
+  return input.slice(0, endIdx);
 }
 
-function findMatchingOpenTagBefore(html: string, closeTagStart: number, tagName: string): number {
-  const lower = html.toLowerCase();
+function findMatchingOpenTagBefore(
+  html: string,
+  lower: string,
+  closeTagStart: number,
+  tagName: string,
+): number {
   const openNeedle = `<${tagName}`;
   const closeNeedle = `</${tagName}`;
   let depth = 1;

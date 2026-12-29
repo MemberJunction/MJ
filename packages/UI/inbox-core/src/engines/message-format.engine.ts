@@ -930,6 +930,7 @@ const PROTECTED_MARKDOWN_HTML_TAGS: ReadonlySet<string> = new Set([
   'a',
   'style',
   'script',
+  'blockquote',
 ]);
 
 /**
@@ -1001,19 +1002,73 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
   if (!html.includes('```')) {
     return html;
   }
-  const blockRe = /<(p|div)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+
+  // Strictly linear O(n) single-pass scanner collecting non-nested top-level <p>/<div> blocks
+  // outside protected tags (<code>, <pre>, <a>, <style>, <script>, <blockquote>).
+  // Never uses polynomial `[\s\S]*?` or `/<[^>]+>/` regexes so unclosed tags cannot cause ReDoS.
+  const lower = html.toLowerCase();
   const blocks: Array<{ Start: number; End: number; Inner: string; Plain: string }> = [];
-  let match: RegExpExecArray | null = blockRe.exec(html);
-  while (match !== null) {
-    const inner = match[2] ?? '';
-    const plain = inner
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&nbsp;/gi, ' ')
-      .trim();
-    blocks.push({ Start: match.index, End: match.index + match[0].length, Inner: inner, Plain: plain });
-    match = blockRe.exec(html);
+  const protectedDepthByTag = new Map<string, number>();
+  let protectedDepth = 0;
+  let openBlock: { Tag: 'p' | 'div'; Start: number; InnerStart: number; Nested: boolean } | null = null;
+  let pos = 0;
+
+  while (pos < html.length) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) break;
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) break;
+
+    const rawTag = html.slice(lt + 1, gt);
+    const parsed = parseHtmlTagName(rawTag);
+    const tag = parsed.TagName;
+
+    if (PROTECTED_MARKDOWN_HTML_TAGS.has(tag) && !parsed.IsSelfClosing) {
+      const current = protectedDepthByTag.get(tag) ?? 0;
+      if (parsed.IsClosing) {
+        if (current > 0) {
+          protectedDepthByTag.set(tag, current - 1);
+          protectedDepth = Math.max(0, protectedDepth - 1);
+        }
+      } else {
+        protectedDepthByTag.set(tag, current + 1);
+        protectedDepth++;
+        openBlock = null;
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    if (protectedDepth === 0 && (tag === 'p' || tag === 'div') && !parsed.IsSelfClosing) {
+      if (!parsed.IsClosing) {
+        if (openBlock) {
+          // Nested <p>/<div>: discard outer candidate and start tracking innermost leaf block.
+          openBlock = { Tag: tag, Start: lt, InnerStart: gt + 1, Nested: true };
+        } else {
+          openBlock = { Tag: tag, Start: lt, InnerStart: gt + 1, Nested: false };
+        }
+      } else if (openBlock && openBlock.Tag === tag) {
+        const inner = html.slice(openBlock.InnerStart, lt);
+        const plain = inner
+          .replace(/<br\b[^<>]*\/?>/gi, '\n')
+          .replace(/<[^<>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .trim();
+        blocks.push({
+          Start: openBlock.Start,
+          End: gt + 1,
+          Inner: inner,
+          Plain: plain,
+        });
+        openBlock = null;
+      } else {
+        openBlock = null;
+      }
+    }
+
+    pos = gt + 1;
   }
+
   if (blocks.length === 0) {
     return html;
   }
@@ -1039,8 +1094,8 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
       }
     }
     if (closeIdx === -1) {
-      bIdx++;
-      continue;
+      // No closing fence anywhere after this opener: stop scanning further fences linearly.
+      break;
     }
     // Only collapse contiguous sibling blocks (whitespace only between them) so we never swallow nested markup.
     let contiguous = true;
@@ -1057,12 +1112,14 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
     out.push(html.slice(cursor, blk.Start));
     const codeLines = blocks
       .slice(bIdx + 1, closeIdx)
-      .map((item) => item.Inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''));
+      .map((item) => item.Inner.replace(/<br\b[^<>]*\/?>/gi, '\n').replace(/<[^<>]+>/g, ''));
     out.push(`<pre><code>${codeLines.join('\n')}</code></pre>`);
     cursor = blocks[closeIdx]!.End;
     bIdx = closeIdx + 1;
   }
 
+  // Silence unused variable if lower is only needed when scanning case-insensitively
+  void lower;
   if (cursor === 0) {
     return html;
   }
