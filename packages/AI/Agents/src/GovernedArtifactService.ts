@@ -2916,7 +2916,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           continue;
         }
 
-        const res = await docEngine.ExecuteBlock(seg.BlockSpec, input.contextUser, input.provider);
+        const res = await docEngine.ExecuteBlock(seg.BlockSpec, input.contextUser, input.provider, undefined, input.artifactId);
         // fls-guard: hashed internally for digest calculation only; never emitted to highlightLines or callers (`B7`).
         const resRowsJson = JSON.stringify(res.Rows);
         fullDigestParts.push(`Block[${seg.BlockSpec.BlockID}]: rows=${res.TotalRowCount}, all=${resRowsJson}`);

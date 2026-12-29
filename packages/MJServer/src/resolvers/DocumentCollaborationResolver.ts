@@ -649,7 +649,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     };
                 }
             }
-            const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, user, provider);
+            const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, user, provider, undefined, normalizedHostId);
             return {
                 Success: execResult.Success,
                 AccessDenied: execResult.AccessDenied,

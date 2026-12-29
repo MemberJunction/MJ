@@ -888,4 +888,70 @@ describe('Inline artifact resolution, cards, traversal budgets, anchors & host a
         expect(cmpRenamed.RemovedNodes).toBe(0);
         expect(cmpRenamed.ModifiedNodes).toBe(1);
     });
+
+    it("PR1-M06 F-2: UnfreezeDocumentBlock clears PageID when PagePinnedByFreeze is true and preserves author-selected PageID when false, with HMAC coverage", () => {
+        const scene = ProjectDiagramForFreeze(buildIcfDiagram(), {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: SOURCE_VERSION_ID,
+            PageID: 'page-overview',
+        });
+        const baseSpec: DocumentBlockSpec = {
+            BlockID: "blk-unfreeze-f2",
+            Kind: "Artifact",
+            Mode: "Frozen",
+            ArtifactID: SOURCE_DIAGRAM_ID,
+            ArtifactType: "Diagram",
+            VersionID: SOURCE_VERSION_ID,
+            PageID: "page-overview",
+            EmbedMode: "Link",
+            EmbedDisplayMode: "snapshot",
+        };
+        const binding = BuildBlockIdentityBinding(baseSpec, HOST_ARTIFACT_ID);
+        const blankPageSnapBase: FrozenBlockSnapshot = {
+            FrozenAt: "2026-12-29T14:00:00.000Z",
+            FrozenByUserID: "user-claire",
+            FrozenByUserName: "Claire Dubois",
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+            ArtifactContentSnapshot: JSON.stringify(scene),
+            ArtifactTypeSnapshot: "Diagram",
+            SecurityWarningAcknowledged: true,
+            EmbedDisplayMode: "snapshot",
+            VersionPinnedByFreeze: true,
+            PagePinnedByFreeze: true,
+            Binding: binding,
+        };
+        const hash1 = ComputeFrozenSnapshotHash(blankPageSnapBase, TEST_HMAC_SECRET);
+        const frozenBlank: DocumentBlockSpec = {
+            ...baseSpec,
+            FrozenSnapshot: { ...blankPageSnapBase, SnapshotContentHash: hash1 },
+        };
+        expect(VerifyProtectedDiagramFrozenBlock(frozenBlank, HOST_ARTIFACT_ID, TEST_HMAC_SECRET).Valid).toBe(true);
+        expect(
+            VerifyProtectedDiagramFrozenBlock(
+                { ...frozenBlank, FrozenSnapshot: { ...frozenBlank.FrozenSnapshot!, PagePinnedByFreeze: false } },
+                HOST_ARTIFACT_ID,
+                TEST_HMAC_SECRET,
+            ).Valid,
+        ).toBe(false);
+        const unfrozenBlank = UnfreezeDocumentBlock(frozenBlank);
+        expect(unfrozenBlank.Mode).toBe("Live");
+        expect(unfrozenBlank.PageID).toBeUndefined();
+        expect(unfrozenBlank.VersionID).toBeNull();
+
+        const authorPageSnapBase: FrozenBlockSnapshot = {
+            ...blankPageSnapBase,
+            PagePinnedByFreeze: false,
+        };
+        const hash2 = ComputeFrozenSnapshotHash(authorPageSnapBase, TEST_HMAC_SECRET);
+        const frozenAuthor: DocumentBlockSpec = {
+            ...baseSpec,
+            FrozenSnapshot: { ...authorPageSnapBase, SnapshotContentHash: hash2 },
+        };
+        const unfrozenAuthor = UnfreezeDocumentBlock(frozenAuthor);
+        expect(unfrozenAuthor.Mode).toBe("Live");
+        expect(unfrozenAuthor.PageID).toBe("page-overview");
+    });
 });

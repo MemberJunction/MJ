@@ -75,6 +75,7 @@ export function BuildSignedFrozenDiagramBlockSpec(params: {
     SigningSecret?: string;
     /** Explicit override recording whether the version pin was introduced by freezing rather than the author. */
     VersionPinnedByFreeze?: boolean;
+    PagePinnedByFreeze?: boolean;
 }): { Success: boolean; UpdatedSpec?: DocumentBlockSpec; ErrorMessage?: string } {
     const normalizedHostId = typeof params.HostArtifactID === 'string' ? params.HostArtifactID.trim() : '';
     if (!normalizedHostId) {
@@ -178,6 +179,10 @@ export function BuildSignedFrozenDiagramBlockSpec(params: {
         params.VersionPinnedByFreeze !== undefined
             ? params.VersionPinnedByFreeze
             : !(typeof params.Spec.VersionID === 'string' && params.Spec.VersionID.trim().length > 0);
+    const pagePinnedByFreeze =
+        params.PagePinnedByFreeze !== undefined
+            ? params.PagePinnedByFreeze
+            : !(typeof params.Spec.PageID === 'string' && params.Spec.PageID.trim().length > 0);
     const binding = BuildBlockIdentityBinding(allowlistedSpec, normalizedHostId);
     const snapshotBase: FrozenBlockSnapshot = {
         FrozenAt: new Date().toISOString(),
@@ -191,6 +196,7 @@ export function BuildSignedFrozenDiagramBlockSpec(params: {
         SecurityWarningAcknowledged: true,
         EmbedDisplayMode: 'snapshot',
         VersionPinnedByFreeze: versionPinnedByFreeze,
+        PagePinnedByFreeze: pagePinnedByFreeze,
         Binding: binding,
     };
     const signedSnapshot: FrozenBlockSnapshot = {

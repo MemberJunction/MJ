@@ -1745,6 +1745,17 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         expect(liveExec.ResultJSON).toContain('Motion Intake');
         expect(liveExec.ResultJSON).not.toContain('SENTINEL_SERVER_');
 
+        // 3b. ExecuteDocumentLiveBlock for frozen block with the CORRECT host succeeds (PR1-M06 F-1)
+        const frozenCorrectHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(frozenCorrectHostExec.Success).toBe(true);
+        expect(frozenCorrectHostExec.AccessDenied).not.toBe(true);
+        expect(frozenCorrectHostExec.ResultJSON).toContain("Motion Intake");
+        expect(frozenCorrectHostExec.ResultJSON).not.toContain("SENTINEL_SERVER_");
+
         // 4. ExecuteDocumentLiveBlock for frozen block with wrong host or no host fails closed
         const frozenWrongHostExec = await collabResolver.ExecuteDocumentLiveBlock(
             resolverFreeze.UpdatedSpecJSON!,

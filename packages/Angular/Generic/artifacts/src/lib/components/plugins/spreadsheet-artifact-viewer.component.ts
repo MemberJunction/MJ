@@ -12015,11 +12015,15 @@ export class SpreadsheetArtifactViewerComponent
         item.Mode = 'Frozen';
       } else {
         const clearFreezePinnedVersion = item.FrozenSnapshot?.VersionPinnedByFreeze === true;
+        const clearFreezePinnedPage = item.FrozenSnapshot?.PagePinnedByFreeze === true;
         delete item.FrozenSnapshot;
         item.Mode = 'Live';
         if (clearFreezePinnedVersion) {
           item.VersionID = null;
           item.ArtifactVersionID = null;
+        }
+        if (clearFreezePinnedPage) {
+          delete item.PageID;
         }
       }
     };

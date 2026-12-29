@@ -224,6 +224,8 @@ export interface FrozenBlockSnapshot {
      * `false` when the author deliberately pinned `VersionID` before freezing.
      */
     VersionPinnedByFreeze?: boolean;
+    /** True when PageID was blank before freezing and was pinned solely by freezing (§2.7.3). */
+    PagePinnedByFreeze?: boolean;
     /** Optional identity binding covered by `SnapshotContentHash` to stop snapshot transplants (`S3`). */
     Binding?: FrozenSnapshotIdentityBinding;
     /** Deterministic HMAC-SHA256 content hash over the snapshot payload computed at freeze time (`B7`). */
@@ -519,6 +521,7 @@ export type FrozenSnapshotHashablePayload = Pick<
     | 'DisplayState'
     | 'EmbedDisplayMode'
     | 'VersionPinnedByFreeze'
+    | 'PagePinnedByFreeze'
     | 'Binding'
 >;
 
@@ -643,6 +646,7 @@ export function PatchDocumentBlockSpec(original: DocumentBlockSpec, patch: Parti
  */
 export function UnfreezeDocumentBlock(spec: DocumentBlockSpec): DocumentBlockSpec {
     const clearFreezePinnedVersion = spec.FrozenSnapshot?.VersionPinnedByFreeze === true;
+    const clearFreezePinnedPage = spec.FrozenSnapshot?.PagePinnedByFreeze === true;
     const copy: DocumentBlockSpec = {
         ...spec,
         Mode: 'Live'
@@ -650,6 +654,9 @@ export function UnfreezeDocumentBlock(spec: DocumentBlockSpec): DocumentBlockSpe
     delete copy.FrozenSnapshot;
     if (clearFreezePinnedVersion) {
         copy.VersionID = null;
+    }
+    if (clearFreezePinnedPage) {
+        delete copy.PageID;
     }
     if (copy.EmbedDisplayMode === 'snapshot') {
         copy.EmbedDisplayMode = 'live';
@@ -1227,6 +1234,7 @@ export function BuildFrozenSnapshotCanonicalPayload(snap: FrozenSnapshotHashable
         ...(snap.DisplayState !== undefined ? { DisplayState: snap.DisplayState } : {}),
         ...(snap.EmbedDisplayMode !== undefined ? { EmbedDisplayMode: snap.EmbedDisplayMode } : {}),
         ...(snap.VersionPinnedByFreeze !== undefined ? { VersionPinnedByFreeze: snap.VersionPinnedByFreeze } : {}),
+        ...(snap.PagePinnedByFreeze !== undefined ? { PagePinnedByFreeze: snap.PagePinnedByFreeze } : {}),
         ...(normalizedBinding ? { Binding: normalizedBinding } : {})
     });
 }

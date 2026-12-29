@@ -1461,6 +1461,10 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         const versionPinnedByFreeze = isRefreeze
             ? spec.FrozenSnapshot?.VersionPinnedByFreeze === true || !hasVersionId
             : !hasVersionId;
+        const hasPageId = typeof spec.PageID === 'string' && spec.PageID.trim().length > 0;
+        const pagePinnedByFreeze = isRefreeze
+            ? spec.FrozenSnapshot?.PagePinnedByFreeze === true || !hasPageId
+            : !hasPageId;
         const requestedVersionId = versionPinnedByFreeze ? undefined : spec.VersionID?.trim();
         const versionFilter = requestedVersionId
             ? `ArtifactID='${safeArtifactId}' AND ID='${EscapeSQLString(requestedVersionId)}'`
@@ -1514,6 +1518,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
                 ...sanitizedSpec,
                 Mode: 'Live',
                 VersionID: versionPinnedByFreeze ? null : requestedVersionId ?? null,
+                PageID: pagePinnedByFreeze ? undefined : spec.PageID?.trim(),
             },
             AuthoritativeLeaf: authoritativeLeaf,
             RawSourceContent: versionRow.Content ?? '',
@@ -1524,6 +1529,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             HostArtifactID: hostArtifactId,
             SigningSecret: signingSecret,
             VersionPinnedByFreeze: versionPinnedByFreeze,
+            PagePinnedByFreeze: pagePinnedByFreeze,
         });
     }
 
