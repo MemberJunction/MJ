@@ -17,6 +17,7 @@ import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from './connec
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+  ResolveThreadAttachmentCount,
 } from './stream-state.engine.js';
 
 const FNV_OFFSET_SEED_A = 0x811c9dc5; // FNV-1a 32-bit standard offset basis
@@ -171,6 +172,7 @@ export function ComputeInboxThreadRowFingerprint(
     avatarLookupParticipants,
     thread.IsRead,
     thread.UnreadCount ?? 0,
+    ResolveThreadAttachmentCount(thread),
     thread.LastActivityAt,
     thread.Subject,
     thread.Snippet,
@@ -273,6 +275,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.NeedsReply,
     thread.IsExternalAudience,
     thread.HasSentMessage,
+    ResolveThreadAttachmentCount(thread),
     thread.MessageCount,
     thread.MessagesPerHour,
     thread.MentionsCurrentUser,

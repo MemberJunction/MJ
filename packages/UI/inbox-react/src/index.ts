@@ -10,6 +10,7 @@ export {
   MJInboxComposeModal,
   MJInboxAttachModal,
   MJInboxChannelRegistryModal,
+  MJInboxAttachmentPreviewModal,
   MJInboxRulesModal,
   type CommonInboxReactProps,
   type MJInboxWorkspaceHandle,
@@ -20,5 +21,7 @@ export {
   type MJInboxComposeModalProps,
   type MJInboxAttachModalProps,
   type MJInboxChannelRegistryModalProps,
+  type MJInboxAttachmentPreviewModalHandle,
+  type MJInboxAttachmentPreviewModalProps,
   type MJInboxRulesModalProps,
 } from './components/inbox-react-wrappers.js';
