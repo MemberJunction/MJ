@@ -330,6 +330,18 @@
               </table>
             </div>
           }
+        } @else if (FrozenDiagramSvgHtml) {
+          <div class="mj-embed-frame__snapshot-diagram" data-testid="embed-snapshot-diagram-svg">
+            <div class="mj-embed-frame__snapshot-diagram-canvas" [innerHTML]="FrozenDiagramSvgHtml"></div>
+            @if (FrozenDiagramScene; as dScene) {
+              <div class="mj-embed-frame__snapshot-diagram-meta" data-testid="embed-snapshot-diagram-meta">
+                <span>{{ dScene.SourceType }} · Page {{ dScene.Primitives.PageName }}</span>
+                @if (dScene.Cards.length > 0) {
+                  <span data-testid="embed-snapshot-card-masks">· {{ dScene.Cards.length }} Restricted card mask{{ dScene.Cards.length === 1 ? '' : 's' }}</span>
+                }
+              </div>
+            }
+          </div>
         } @else if (EffectiveFrozenSnapshot?.ArtifactContentSnapshot) {
           <div class="mj-embed-frame__snapshot-artifact" data-testid="embed-snapshot-artifact">
             <i [class]="SourceIconClass" aria-hidden="true"></i>
@@ -378,7 +390,27 @@
           (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
         ></mj-react-component>
       </div>
-    } @else if (IsArtifactSource && ResolvedArtifactVersion) {
+    } @else if (IsArtifactSource && LiveProjectedDiagramSvgHtml) {
+      <div class="mj-embed-frame__viewer-host mj-embed-frame__snapshot-diagram" [style.height.px]="EffectiveHeightPx" data-testid="embed-live-diagram-svg">
+        @if (IsWorkflowArtifactSource) {
+          <div class="mj-embed-frame__workflow-banner" data-testid="embed-workflow-readonly-banner">
+            <span><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> Read-only Workflow Preview</span>
+            <button type="button" mjButton variant="outline" size="sm" data-testid="embed-workflow-open-studio" (click)="OnOpenInTabClick()">
+              Open in Studio
+            </button>
+          </div>
+        }
+        <div class="mj-embed-frame__snapshot-diagram-canvas" [innerHTML]="LiveProjectedDiagramSvgHtml"></div>
+        @if (LiveProjectedDiagramScene; as liveScene) {
+          <div class="mj-embed-frame__snapshot-diagram-meta" data-testid="embed-live-diagram-meta">
+            <span>{{ liveScene.SourceType }} · Page {{ liveScene.Primitives.PageName }}</span>
+            @if (liveScene.Cards.length > 0) {
+              <span data-testid="embed-live-card-masks">· {{ liveScene.Cards.length }} Restricted card mask{{ liveScene.Cards.length === 1 ? '' : 's' }}</span>
+            }
+          </div>
+        }
+      </div>
+    } @else if (IsArtifactSource && ResolvedArtifactVersion && !IsProtectedDiagramOrWorkflowSource) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-artifact-viewer-host">
         <mj-artifact-type-plugin-viewer
           [Provider]="Provider"
@@ -386,7 +418,7 @@
           [ArtifactTypeName]="ResolvedArtifactTypeName"
           [DriverClass]="DriverClass || undefined"
           [AncestorArtifactIDs]="ChildAncestorArtifactIDs"
-          [readonly]="!Editable"
+          [readonly]="EffectiveArtifactViewerReadOnly"
           (OpenEntityRecord)="OpenEntityRecord.emit($event)"
           (navigationRequest)="NavigationRequested.emit($event)"
           (ContentCommitted)="ContentCommitted.emit($event)"

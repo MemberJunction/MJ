@@ -1,5 +1,9 @@
-import { Component, Input } from '@angular/core';
-import { RealtimeWhiteboardBoardComponent } from './whiteboard-board.component';
+import { Component, EventEmitter, Input, Output, TemplateRef } from '@angular/core';
+import {
+  RealtimeWhiteboardBoardComponent,
+  type WhiteboardNativeWidgetIntentEvent,
+  type WhiteboardNativeWidgetSlotContext
+} from './whiteboard-board.component';
 import { WhiteboardState } from './whiteboard-state';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 
@@ -36,7 +40,9 @@ export function ParseBoardStateJson(json: string | null | undefined): Whiteboard
     @if (State) {
       <div class="wb-snapshot-board">
         <mj-realtime-whiteboard [State]="State" [AgentName]="AgentName" [ReadOnly]="true" [Tool]="'pan'"
-                                [ShowPageStrip]="ShowPageStrip" [ShowAuthorship]="ShowAuthorship" />
+                                [ShowPageStrip]="ShowPageStrip" [ShowAuthorship]="ShowAuthorship"
+                                [NativeWidgetTemplate]="NativeWidgetTemplate"
+                                (NativeWidgetIntent)="NativeWidgetIntent.emit($event)" />
       </div>
     } @else {
       <mj-empty-state class="wb-snapshot-empty" Size="compact"
@@ -105,4 +111,10 @@ export class WhiteboardSnapshotComponent {
    * board's input: an HTML widget's header caption stays.
    */
   @Input() ShowAuthorship = true;
+
+  /** Optional host-supplied native widget slot template for embedded Diagram/Workflow cards (§5.7). */
+  @Input() NativeWidgetTemplate: TemplateRef<WhiteboardNativeWidgetSlotContext> | null = null;
+
+  /** Host intents emitted by native widget cards inside the read-only board snapshot. */
+  @Output() NativeWidgetIntent = new EventEmitter<WhiteboardNativeWidgetIntentEvent>();
 }

@@ -3,7 +3,9 @@ import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import type { BaseCommunicationProvider, ParseNotificationResult } from '@memberjunction/communication-types';
 import type { CommsInboundWorkPayload } from '@memberjunction/communication-engine';
+import crypto from 'node:crypto';
 import { PostmarkProvider } from '@memberjunction/communication-postmark';
+import { SendGridProvider } from '@memberjunction/communication-sendgrid';
 import {
     ComputeClientStateHash,
     CreateCommsInboundHandler,
@@ -508,5 +510,257 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
             }
         );
+    });
+
+    it('returns 401 BEFORE buffering or calling ParseNotification on unauthenticated 25 MiB SendGrid multipart requests', async () => {
+        const secret = 'sg-preauth-secret-123';
+        const parseSpy = vi.fn(async () => ({
+            Success: true,
+            Notifications: [],
+            SuggestedResponseStatus: 200,
+        }));
+        const enqueued: CommsInboundWorkPayload[] = [];
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: { ParseNotification: parseSpy } as unknown as BaseCommunicationProvider,
+                CredentialID: credentialId,
+                Credentials: { inboundSharedSecret: secret },
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // Send an unauthenticated 6 MiB multipart body (larger than the 5 MiB default cap)
+                // — MUST be rejected with 401 pre-parse BEFORE ParseNotification is invoked!
+                const bigBody = Buffer.alloc(6 * 1024 * 1024, 0x41);
+                const resp = await fetch(`${baseUrl}/comms/inbound/sendgrid/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'multipart/form-data; boundary=UnauthBound' },
+                    body: bigBody,
+                });
+                expect(resp.status).toBe(401);
+                expect(parseSpy).not.toHaveBeenCalled();
+                expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
+
+    it('persists binary PDF/PNG attachments byte-for-byte via FileStorage, blocks executables, neutralizes HTML/SVG MIME, and strips raw binary from WorkQueue', async () => {
+        const secret = 'sg-binary-secret-456';
+        const boundary = 'LiveSendGridBoundary';
+        const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0xff, 0xfe, 0x80, 0x99]);
+        const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
+        const exeBytes = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]);
+
+        const multipartBody = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="envelope"\r\n\r\n{"from":"alex@icf-demo.org","to":["assistant@agents.icf-demo.org"]}\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="subject"\r\n\r\nAttachments check\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nPlease inspect these files.\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="headers"\r\n\r\nMessage-ID: <att-check-1@icf-demo.org>\r\n\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="../docs/report.pdf"\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+            pdfBytes,
+            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="attachment2"; filename="diagram.svg"\r\nContent-Type: image/svg+xml\r\n\r\n`, 'utf8'),
+            svgBytes,
+            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="attachment3"; filename="installer.exe"\r\nContent-Type: application/x-msdownload\r\n\r\n`, 'utf8'),
+            exeBytes,
+            Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+        ]);
+
+        const storedUploads: Array<{ FileName: string; ContentType: string; Bytes: Buffer; Sha256Hex: string }> = [];
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const realSendGrid = new SendGridProvider();
+
+        const app = express();
+        app.use(
+            '/comms/inbound',
+            CreateCommsInboundHandler({
+                ResolveIngressContext: async (providerKey, credentialId) => ({
+                    ProviderKey: providerKey,
+                    CommunicationProviderID: PROVIDER_ID,
+                    ProviderInstance: realSendGrid,
+                    CredentialID: credentialId,
+                    Credentials: { inboundSharedSecret: secret },
+                    Subscriptions: [
+                        {
+                            ID: SUB_ID,
+                            BaseMessageTypeID: EMAIL_TYPE_ID,
+                            ClientStateHash: ComputeClientStateHash(secret),
+                            AddressOrMailbox: 'agents.icf-demo.org',
+                            Status: 'Active',
+                        },
+                    ],
+                }),
+                EnqueueInbound: async (items) => {
+                    enqueued.push(...items);
+                },
+                PersistInboundAttachment: async (att, ctx) => {
+                    storedUploads.push({
+                        FileName: ctx.SafeFileName,
+                        ContentType: ctx.SafeContentType,
+                        Bytes: Buffer.from(att.ContentBytes),
+                        Sha256Hex: ctx.Sha256Hex,
+                    });
+                    return { FileID: `file-${storedUploads.length}` };
+                },
+            })
+        );
+
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        try {
+            const basic = Buffer.from(`mj:${secret}`).toString('base64');
+            const resp = await fetch(`http://127.0.0.1:${port}/comms/inbound/sendgrid/${CRED_ID}`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Basic ${basic}`,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                body: multipartBody,
+            });
+            expect(resp.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+
+            // Binary PDF round-tripped byte-for-byte with matching SHA-256; path traversal stripped
+            expect(storedUploads).toHaveLength(2); // .exe blocked and never uploaded!
+            expect(storedUploads[0].FileName).toBe('_docs_report.pdf');
+            expect(storedUploads[0].ContentType).toBe('application/pdf');
+            expect(storedUploads[0].Bytes.equals(pdfBytes)).toBe(true);
+            expect(storedUploads[0].Sha256Hex).toBe(crypto.createHash('sha256').update(pdfBytes).digest('hex'));
+
+            // Active SVG downgraded to application/octet-stream
+            expect(storedUploads[1].FileName).toBe('diagram.svg');
+            expect(storedUploads[1].ContentType).toBe('application/octet-stream');
+            expect(storedUploads[1].Bytes.equals(svgBytes)).toBe(true);
+
+            // WorkQueue payload contains ONLY opaque StoredAttachments refs and zero BinaryAttachments
+            const queuedNotification = enqueued[0].Notification;
+            expect(queuedNotification.BinaryAttachments).toBeUndefined();
+            expect(queuedNotification.StoredAttachments).toHaveLength(3);
+            expect(queuedNotification.StoredAttachments![0].FileID).toBe('file-1');
+            expect(queuedNotification.StoredAttachments![1].FileID).toBe('file-2');
+            expect(queuedNotification.StoredAttachments![1].ContentType).toBe('application/octet-stream');
+            expect(queuedNotification.StoredAttachments![2].FileID).toBeNull();
+            expect(queuedNotification.StoredAttachments![2].Blocked).toBe(true);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it('keeps non-multipart routes (e.g. Twilio) capped at 5 MiB while allowing >5 MiB authenticated SendGrid multipart', async () => {
+        const secret = 'sg-limit-secret-789';
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const realSendGrid = new SendGridProvider();
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance:
+                    providerKey === 'sendgrid'
+                        ? realSendGrid
+                        : makeFakeProvider({ Success: true, SignatureValid: true, Notifications: [], SuggestedResponseStatus: 202 }),
+                CredentialID: credentialId,
+                Credentials: { inboundSharedSecret: secret, authToken: 'twilio-tok' },
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // Twilio >5 MiB rejected with 413 Payload Too Large
+                const sixMbForm = Buffer.alloc(6 * 1024 * 1024, 0x61);
+                const twilioRes = await fetch(`${baseUrl}/comms/inbound/twilio/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                    body: sixMbForm,
+                });
+                expect(twilioRes.status).toBe(413);
+
+                // Authenticated SendGrid multipart >5 MiB accepted
+                const boundary = 'LargeBound';
+                const bigText = 'x'.repeat(6 * 1024 * 1024);
+                const largeMultipart =
+                    `--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n` +
+                    `--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n` +
+                    `--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n${bigText}\r\n` +
+                    `--${boundary}--\r\n`;
+                const basic = Buffer.from(`mj:${secret}`).toString('base64');
+                const sgRes = await fetch(`${baseUrl}/comms/inbound/sendgrid/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        authorization: `Basic ${basic}`,
+                        'content-type': `multipart/form-data; boundary=${boundary}`,
+                    },
+                    body: largeMultipart,
+                });
+                expect(sgRes.status).toBe(200);
+                expect(enqueued).toHaveLength(1);
+            }
+        );
+    });
+
+    it('fails closed with 503 (zero WorkQueue enqueue) when binary attachment persistence fails', async () => {
+        const secret = 'sg-storage-fail-secret';
+        const boundary = 'StorageFailBoundary';
+        const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe]);
+        const multipartBody = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nAttachment must not be lost\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="contract.pdf"\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+            pdfBytes,
+            Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+        ]);
+
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const app = express();
+        app.use(
+            '/comms/inbound',
+            CreateCommsInboundHandler({
+                ResolveIngressContext: async (providerKey, credentialId) => ({
+                    ProviderKey: providerKey,
+                    CommunicationProviderID: PROVIDER_ID,
+                    ProviderInstance: new SendGridProvider(),
+                    CredentialID: credentialId,
+                    Credentials: { inboundSharedSecret: secret },
+                    Subscriptions: [],
+                }),
+                EnqueueInbound: async (items) => {
+                    enqueued.push(...items);
+                },
+                PersistInboundAttachment: async () => ({
+                    FileID: null,
+                    ErrorMessage: 'Simulated blob storage outage',
+                }),
+            })
+        );
+
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        try {
+            const basic = Buffer.from(`mj:${secret}`).toString('base64');
+            const resp = await fetch(`http://127.0.0.1:${port}/comms/inbound/sendgrid/${CRED_ID}`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Basic ${basic}`,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                body: multipartBody,
+            });
+            expect(resp.status).toBe(503);
+            expect(enqueued).toHaveLength(0);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
     });
 });

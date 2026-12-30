@@ -23,6 +23,7 @@ const DATE_FNS_STUB = path.join(STUBS_DIR, 'date-fns-stub.cjs');
 const LODASH_SHIM_STUB = path.join(STUBS_DIR, 'lodash-shim.cjs');
 const DATABASE_PROVIDER_BASE_STUB = path.join(STUBS_DIR, 'database-provider-base-stub.cjs');
 const VIEWING_UTILITIES_STUB = path.join(STUBS_DIR, 'viewing-utilities-stub.cjs');
+const ARTIFACTS_CORE_STUB = path.join(STUBS_DIR, 'artifacts-core-stub.cjs');
 const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs');
 const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
@@ -180,7 +181,7 @@ const STUB_MANIFEST = Object.freeze([
   }),
   createManifestEntry({
     id: 'artifacts-core-specifier',
-    stubFile: 'empty-module.cjs',
+    stubFile: 'artifacts-core-stub.cjs',
     ownerPackage: '@memberjunction/artifacts-core',
     category: 'desktop-only',
     matchKind: 'specifier',
@@ -931,6 +932,7 @@ module.exports = {
   LODASH_SHIM_STUB,
   DATABASE_PROVIDER_BASE_STUB,
   VIEWING_UTILITIES_STUB,
+  ARTIFACTS_CORE_STUB,
   AI_VECTORS_MEMORY_STUB,
   LIMITS_DIAGNOSTICS_STUB,
   RUNAWAY_GOVERNANCE_STUB,

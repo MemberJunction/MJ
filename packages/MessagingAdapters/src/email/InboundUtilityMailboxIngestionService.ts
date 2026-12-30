@@ -22,6 +22,8 @@ export interface RawInboundMailboxMessage {
     bodyPreview?: string;
     receivedAtISO?: string;
     providerID?: string;
+    /** Provider SPF/DKIM/DMARC sender authentication pass result for the From domain. */
+    senderAuthVerified?: boolean;
 }
 
 /**
@@ -205,6 +207,8 @@ export class InboundUtilityMailboxIngestionService extends BaseSingleton<Inbound
             messageID: message.messageID,
             receivedAtISO: message.receivedAtISO,
             providerID: message.providerID,
+            requireSenderAuth: true,
+            senderAuthVerified: message.senderAuthVerified === true,
             systemContextUser: effectiveUser,
             metadataProvider,
         };

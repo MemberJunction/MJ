@@ -39,6 +39,11 @@ export interface ERDField {
   autoIncrement?: boolean;
   /** Possible values for the field (for enums/dropdowns) */
   possibleValues?: ERDFieldValue[];
+  /**
+   * Whether the current viewer is authorized to see this field (defaults to true).
+   * When explicitly false, the field is omitted from rendered cards, ports, and all exports.
+   */
+  isAuthorized?: boolean;
   /** Additional custom data */
   customData?: Record<string, unknown>;
 }
@@ -81,6 +86,30 @@ export interface ERDNode {
   customData?: Record<string, unknown>;
 }
 
+/** Crow's-foot cardinality notation for an ERD relationship endpoint. */
+export type ERDCardinality = 'zero-or-one' | 'one' | 'zero-or-many' | 'one-or-many';
+
+/** Supported ERD export formats powered by `@memberjunction/diagram-core`. */
+export type ERDExportFormat = 'vsdx' | 'drawio' | 'mermaid' | 'svg' | 'png' | 'json';
+
+/** Aggregate routing diagnostics separated by failure class (§5.5, §6.8). */
+export interface ERDRouteDiagnostics {
+  TotalEdges: number;
+  DegradedCount: number;
+  FallbackCount: number;
+  LabelOverlapCount: number;
+}
+
+/** Result returned by ERD export helpers. */
+export interface ERDExportOutput {
+  Format: ERDExportFormat;
+  MimeType: string;
+  FileName: string;
+  Bytes: Uint8Array;
+  Warnings: readonly string[];
+  Losses: readonly string[];
+}
+
 /**
  * Represents a link (relationship) between two nodes in the ERD.
  */
@@ -97,6 +126,10 @@ export interface ERDLink {
   isSelfReference: boolean;
   /** Relationship type (e.g., 'one-to-many', 'many-to-one') */
   relationshipType?: 'one-to-one' | 'one-to-many' | 'many-to-one' | 'many-to-many';
+  /** Resolved crow's-foot cardinality at the source (FK) endpoint */
+  sourceCardinality?: ERDCardinality;
+  /** Resolved crow's-foot cardinality at the target (PK) endpoint */
+  targetCardinality?: ERDCardinality;
   /** Optional label for the relationship */
   label?: string;
 }
@@ -527,6 +560,18 @@ export interface ERDConfig {
 
   /** Draw crow's-foot markers at the source end of edges (many side). Default: true */
   crowsFoot?: boolean;
+
+  /** Show magnetic alignment snap guides while dragging cards. Default: true */
+  showSnapGuides?: boolean;
+
+  /** Show align/distribute controls in the ERD toolbar when multiple cards are selected. Default: true */
+  enableAlignmentTools?: boolean;
+
+  /** Show the diagram export menu (.vsdx, .drawio, Mermaid erDiagram, SVG, PNG, JSON). Default: true */
+  showExportMenu?: boolean;
+
+  /** Grid snap increment in canvas pixels when dragging cards (0 disables grid snap). Default: 10 */
+  gridSize?: number;
 
   /**
    * Max visible fields on a node before the "+N more" toggle kicks in.

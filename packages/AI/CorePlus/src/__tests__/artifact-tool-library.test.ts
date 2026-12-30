@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+    AssertValidArtifactToolDefinitions,
     BaseArtifactToolLibrary,
+    ValidateArtifactToolDefinition,
     type ArtifactToolDefinition,
     type ArtifactToolResult,
 } from '../artifact-tool-library';
@@ -29,6 +31,8 @@ class OverrideToolLibrary extends BaseArtifactToolLibrary {
             name: 'get_full',
             description: 'Override description',
             inputSchema: { type: 'object', properties: {}, required: [] },
+            Mutates: false,
+            Permission: 'read',
         };
     }
     protected async getFull(): Promise<ArtifactToolResult> {
@@ -86,5 +90,60 @@ describe('BaseArtifactToolLibrary', () => {
         expect(tools[0].description).toBe('Override description');
         const result = await lib.InvokeTool('get_full', {}, 'should be ignored');
         expect(result.data).toEqual({ content: 'OVERRIDDEN', encoding: 'utf8' });
+    });
+
+    it('enforces required Mutates and consistent Permission pairs at catalog construction', () => {
+        const lib = new StubToolLibrary();
+        const [getFull] = lib.GetToolList();
+        expect(getFull.Mutates).toBe(false);
+        expect(getFull.Permission).toBe('read');
+
+        expect(ValidateArtifactToolDefinition({
+            name: 'read_ok',
+            description: 'ok',
+            inputSchema: {},
+            Mutates: false,
+            Permission: 'read',
+        }).Valid).toBe(true);
+
+        expect(ValidateArtifactToolDefinition({
+            name: 'edit_ok',
+            description: 'ok',
+            inputSchema: {},
+            Mutates: true,
+            Permission: 'edit',
+        }).Valid).toBe(true);
+
+        expect(ValidateArtifactToolDefinition({
+            name: 'contradiction_read_mutates',
+            description: 'bad',
+            inputSchema: {},
+            Mutates: true,
+            Permission: 'read',
+        }).Valid).toBe(false);
+
+        expect(ValidateArtifactToolDefinition({
+            name: 'contradiction_edit_no_mutate',
+            description: 'bad',
+            inputSchema: {},
+            Mutates: false,
+            Permission: 'edit',
+        }).Valid).toBe(false);
+
+        expect(ValidateArtifactToolDefinition({
+            name: 'missing_flags',
+            description: 'bad',
+            inputSchema: {},
+        }).Valid).toBe(false);
+
+        expect(() => AssertValidArtifactToolDefinitions([
+            {
+                name: 'bad_tool',
+                description: 'bad',
+                inputSchema: {},
+                Mutates: false,
+                Permission: 'comment',
+            },
+        ])).toThrow(/contradictory classification/i);
     });
 });

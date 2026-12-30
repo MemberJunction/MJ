@@ -1,9 +1,24 @@
 import {
   AfterViewChecked, ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener,
-  Input, OnDestroy, OnInit, Output, ViewChild, inject
+  Input, OnDestroy, OnInit, Output, TemplateRef, ViewChild, inject
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { UUIDsEqual } from '@memberjunction/global';
+import type { DiagramSnapGuide } from '@memberjunction/diagram-core';
+import {
+  ComputeWhiteboardAlignmentGuides,
+  ComputeWhiteboardConnectorGeometry,
+  MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+  MIN_WHITEBOARD_ARTIFACT_WIDTH_PX,
+  ShouldDefaultConnectorToOrthogonal,
+  WHITEBOARD_RESTRICTED_CARD_LABEL,
+  WhiteboardArtifactDisplayTitle,
+  type WhiteboardArtifactItem,
+  type WhiteboardArtifactType,
+  type WhiteboardConnectorStateView,
+  type WhiteboardNativeWidgetActionName,
+  type WhiteboardNativeWidgetHandler,
+} from '@memberjunction/whiteboard-core';
 import { Subscription } from 'rxjs';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
@@ -58,6 +73,26 @@ export interface WhiteboardAgentPresence {
   X: number;
   Y: number;
   Label: string;
+}
+
+/** Intent emitted by a native embedded Diagram or Workflow widget card to its host (§5.7). */
+export interface WhiteboardNativeWidgetIntentEvent {
+  ItemID: string;
+  ArtifactID: string;
+  ArtifactType: WhiteboardArtifactType;
+  Action: WhiteboardNativeWidgetActionName;
+  PageID?: string | null;
+  ElementID?: string | null;
+}
+
+/** Typed template context passed to host-provided native Diagram/Workflow widget slots (§5.7). */
+export interface WhiteboardNativeWidgetSlotContext {
+  $implicit: WhiteboardArtifactItem;
+  Item: WhiteboardArtifactItem;
+  ReadOnly: boolean;
+  Visible: boolean;
+  RegisterNativeHandler: (handler: WhiteboardNativeWidgetHandler) => () => void;
+  EmitIntent: (intent: WhiteboardNativeWidgetIntentEvent) => void;
 }
 
 /** Item kinds whose content can be committed through an in-board editor. */
@@ -126,7 +161,7 @@ function renderedMarkdownBodyHeight(handleEl: EventTarget | null): number | null
 
 type BoardInteraction =
   | { Type: 'move'; ItemID: string; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; DX: number; DY: number; Moved: boolean; Group: boolean }
-  | { Type: 'resize'; ItemID: string; Handle: ResizeHandle; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; CurBounds: WhiteboardBounds; MinH: number; Moved: boolean }
+  | { Type: 'resize'; ItemID: string; Handle: ResizeHandle; StartX: number; StartY: number; OrigBounds: WhiteboardBounds; CurBounds: WhiteboardBounds; MinW: number; MinH: number; Moved: boolean }
   | { Type: 'pen'; Points: WhiteboardPoint[] }
   | { Type: 'shape'; StartX: number; StartY: number; CurX: number; CurY: number }
   | { Type: 'marquee'; StartX: number; StartY: number; CurX: number; CurY: number; Additive: boolean }
@@ -273,11 +308,17 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   @Input() TextColor: string | null = null;
   /** Agent presence cursor (pulsing ring + "… is drawing" label), driven by the host. */
   @Input() AgentPresence: WhiteboardAgentPresence | null = null;
-  /**
-   * Read-only mode (artifact viewer / session review): all mutating pointer interactions,
+  /** Read-only mode (artifact viewer / session review): all mutating pointer interactions,
    * paste, and inline editing are disabled; pan + zoom remain available for navigation.
    */
   @Input() ReadOnly = false;
+  /**
+   * Optional host-supplied Angular template rendered inside native `'artifact'` (Diagram / Workflow)
+   * cards when mounted near the viewport (§5.7). Isolated from sandboxed HTML iframes.
+   */
+  @Input() NativeWidgetTemplate: TemplateRef<WhiteboardNativeWidgetSlotContext> | null = null;
+  /** Host-level intents emitted by mounted native Diagram/Workflow widget cards (open, refresh, freeze, edit). */
+  @Output() NativeWidgetIntent = new EventEmitter<WhiteboardNativeWidgetIntentEvent>();
 
   /**
    * Render the page strip (the OneNote-style page tabs). `false` removes it from the DOM —
@@ -443,7 +484,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   // into these four buckets ONCE whenever the items/state actually change
   // (initial load + every Changed$ emission, which covers adds/updates/removes
   // AND page switches), and the template binds to the plain array fields.
-  private _boxItems: (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem)[] = [];
+  private _boxItems: (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem | WhiteboardArtifactItem)[] = [];
+  private readonly nativeSlotContexts = new Map<string, WhiteboardNativeWidgetSlotContext>();
+  /** Live magnetic alignment snap guides painted during card drag gestures (shared with diagram-core). */
+  public ActiveSnapGuides: DiagramSnapGuide[] = [];
+  /** Constant masked label shown for offscreen or unbound native artifact cards. */
+  public readonly RestrictedCardLabel = WHITEBOARD_RESTRICTED_CARD_LABEL;
   private _inkItems: WhiteboardInkItem[] = [];
   private _connectorItems: WhiteboardConnectorItem[] = [];
   private _highlightItems: WhiteboardHighlightItem[] = [];
@@ -529,10 +575,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * the buckets always reflect the active page's current items.
    */
   private recomputeRenderBuckets(): void {
-    const box: (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem)[] = [];
+    const box: (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem | WhiteboardArtifactItem)[] = [];
     const ink: WhiteboardInkItem[] = [];
     const connectors: WhiteboardConnectorItem[] = [];
     const highlights: WhiteboardHighlightItem[] = [];
+    const activeArtifactIds = new Set<string>();
     for (const i of this.State.Items) {
       switch (i.Kind) {
         case 'sticky':
@@ -543,6 +590,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         case 'html':
           box.push(i);
           break;
+        case 'artifact':
+          box.push(i);
+          activeArtifactIds.add(i.ID);
+          break;
         case 'ink':
           ink.push(i);
           break;
@@ -552,6 +603,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         case 'highlight':
           highlights.push(i);
           break;
+      }
+    }
+    for (const cachedId of Array.from(this.nativeSlotContexts.keys())) {
+      if (!activeArtifactIds.has(cachedId)) {
+        this.nativeSlotContexts.delete(cachedId);
+        this.widgetBroker.UnmountNativeWidget(cachedId);
       }
     }
     this._boxItems = box;
@@ -568,6 +625,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       this.steppingTimer = null;
     }
     this.destroyed = true;
+    this.ActiveSnapGuides = [];
+    this.nativeSlotContexts.clear();
     this.changedSub?.unsubscribe();
     this.contentChangingSub?.unsubscribe();
     this.contentChangedSub?.unsubscribe();
@@ -664,7 +723,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   // These four return precomputed buckets (see recomputeRenderBuckets); they are
   // refreshed only when the items/state change, not re-filtered every CD pass.
-  public get BoxItems(): (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem)[] {
+  public get BoxItems(): (WhiteboardStickyItem | WhiteboardShapeItem | WhiteboardTextItem | WhiteboardImageItem | WhiteboardMarkdownItem | WhiteboardHtmlItem | WhiteboardArtifactItem)[] {
     return this._boxItems;
   }
 
@@ -753,7 +812,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (item.Kind === 'image') {
       return item.W ?? WHITEBOARD_DEFAULTS.ImageW;
     }
-    if (item.Kind === 'markdown' || item.Kind === 'html') {
+    if (item.Kind === 'markdown' || item.Kind === 'html' || item.Kind === 'artifact') {
       return item.W;
     }
     return null;
@@ -761,10 +820,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   public ItemH(item: WhiteboardItem): number | null {
     const t = this.transientBounds(item.ID);
-    if (t && (item.Kind === 'shape' || item.Kind === 'highlight' || item.Kind === 'html')) {
+    if (t && (item.Kind === 'shape' || item.Kind === 'highlight' || item.Kind === 'html' || item.Kind === 'artifact')) {
       return t.H;
     }
-    if (item.Kind === 'shape' || item.Kind === 'highlight' || item.Kind === 'html') {
+    if (item.Kind === 'shape' || item.Kind === 'highlight' || item.Kind === 'html' || item.Kind === 'artifact') {
       return item.H;
     }
     return null;
@@ -944,16 +1003,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     return d;
   }
 
-  /** Curved connector path between resolved (edge-clipped) endpoints. */
+  /** Connector path between resolved endpoints (shared orthogonal router for card connectors; legacy curved default). */
   public ConnectorPath(conn: WhiteboardConnectorItem): string {
-    const { from, to } = this.connectorEndpoints(conn);
-    return this.curveBetween(from, to);
+    return ComputeWhiteboardConnectorGeometry(conn, this.connectorStateView()).PathD;
   }
 
-  /** Two short arrowhead strokes at the connector's target end. */
+  /** Two short arrowhead strokes aligned strictly to the connector's final segment tangent. */
   public ConnectorArrow(conn: WhiteboardConnectorItem): string {
-    const { from, to } = this.connectorEndpoints(conn);
-    return this.arrowAt(from, to);
+    return ComputeWhiteboardConnectorGeometry(conn, this.connectorStateView()).ArrowPathD;
   }
 
   public get PendingConnectorPath(): string {
@@ -968,34 +1025,33 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     return this.Interaction?.Type === 'pen' ? this.InkPath(this.Interaction.Points) : '';
   }
 
-  private connectorEndpoints(conn: WhiteboardConnectorItem): { from: WhiteboardPoint; to: WhiteboardPoint } {
-    let from = this.State.ResolveEndpoint(conn, 'from');
-    let to = this.State.ResolveEndpoint(conn, 'to');
-    // clip anchored endpoints to the referenced item's bounds edge
-    const fromItem = conn.FromItemID ? this.State.GetItem(conn.FromItemID) : undefined;
-    const toItem = conn.ToItemID ? this.State.GetItem(conn.ToItemID) : undefined;
-    if (fromItem) {
-      from = this.edgePoint(this.State.ItemBounds(fromItem), to);
+  /**
+   * Returns `this.State` when idle (guaranteeing bit-for-bit DOM/export parity) or a transient-bounds
+   * projection during active move/resize gestures so orthogonal connectors reroute live around cards.
+   */
+  private connectorStateView(): WhiteboardConnectorStateView {
+    const active = this.Interaction;
+    if (!active || (active.Type !== 'move' && active.Type !== 'resize') || !active.Moved) {
+      return this.State;
     }
-    if (toItem) {
-      to = this.edgePoint(this.State.ItemBounds(toItem), from);
-    }
-    return { from, to };
-  }
-
-  /** Intersect the segment bounds-center → towards with the bounds rectangle edge. */
-  private edgePoint(b: WhiteboardBounds, towards: WhiteboardPoint): WhiteboardPoint {
-    const cx = b.X + b.W / 2;
-    const cy = b.Y + b.H / 2;
-    const dx = towards.X - cx;
-    const dy = towards.Y - cy;
-    if (dx === 0 && dy === 0) {
-      return { X: cx, Y: cy };
-    }
-    const sx = dx !== 0 ? (b.W / 2) / Math.abs(dx) : Infinity;
-    const sy = dy !== 0 ? (b.H / 2) / Math.abs(dy) : Infinity;
-    const s = Math.min(sx, sy);
-    return { X: cx + dx * s, Y: cy + dy * s };
+    const state = this.State;
+    const itemBounds = (item: WhiteboardItem): WhiteboardBounds => this.transientBounds(item.ID) ?? state.ItemBounds(item);
+    return {
+      Items: state.Items,
+      GetItem: (id: string) => state.GetItem(id),
+      ItemBounds: itemBounds,
+      ResolveEndpoint: (conn: WhiteboardConnectorItem, end: 'from' | 'to'): WhiteboardPoint => {
+        const refId = end === 'from' ? conn.FromItemID : conn.ToItemID;
+        if (refId) {
+          const refItem = state.GetItem(refId);
+          if (refItem) {
+            const b = itemBounds(refItem);
+            return { X: b.X + b.W / 2, Y: b.Y + b.H / 2 };
+          }
+        }
+        return state.ResolveEndpoint(conn, end);
+      },
+    };
   }
 
   private curveBetween(from: WhiteboardPoint, to: WhiteboardPoint): string {
@@ -1006,17 +1062,6 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return `M ${from.X} ${from.Y} C ${from.X + dx * 0.08} ${from.Y + dy * 0.45}, ${to.X - dx * 0.08} ${to.Y - dy * 0.45}, ${to.X} ${to.Y}`;
     }
     return `M ${from.X} ${from.Y} C ${from.X + dx * 0.45} ${from.Y + dy * 0.08}, ${to.X - dx * 0.45} ${to.Y - dy * 0.08}, ${to.X} ${to.Y}`;
-  }
-
-  private arrowAt(from: WhiteboardPoint, to: WhiteboardPoint): string {
-    const angle = Math.atan2(to.Y - from.Y, to.X - from.X);
-    const len = 13;
-    const spread = 0.46; // ~26°
-    const a1 = angle + Math.PI - spread;
-    const a2 = angle + Math.PI + spread;
-    const p1 = { X: to.X + Math.cos(a1) * len, Y: to.Y + Math.sin(a1) * len };
-    const p2 = { X: to.X + Math.cos(a2) * len, Y: to.Y + Math.sin(a2) * len };
-    return `M ${to.X} ${to.Y} L ${p1.X.toFixed(1)} ${p1.Y.toFixed(1)} M ${to.X} ${to.Y} L ${p2.X.toFixed(1)} ${p2.Y.toFixed(1)}`;
   }
 
   // ────────────────────────────────────────────── pointer interactions
@@ -1135,9 +1180,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     event.stopPropagation();
     const p = this.toBoard(event);
     const bounds = this.resizeStartBounds(item, event);
-    // a markdown panel can't be dragged below its minimum, unless its content is already shorter
-    const minH = item.Kind === 'markdown' ? Math.min(WHITEBOARD_DEFAULTS.MarkdownMinH, bounds.H) : RESIZE_MIN_SIZE;
-    this.Interaction = { Type: 'resize', ItemID: item.ID, Handle: handle, StartX: p.X, StartY: p.Y, OrigBounds: bounds, CurBounds: { ...bounds }, MinH: minH, Moved: false };
+    // Native artifact cards clamp at their minimum legible footprint; markdown panels honor MarkdownMinH
+    const minW = item.Kind === 'artifact' ? MIN_WHITEBOARD_ARTIFACT_WIDTH_PX : RESIZE_MIN_SIZE;
+    const minH = item.Kind === 'artifact'
+      ? MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX
+      : item.Kind === 'markdown'
+        ? Math.min(WHITEBOARD_DEFAULTS.MarkdownMinH, bounds.H)
+        : RESIZE_MIN_SIZE;
+    this.Interaction = { Type: 'resize', ItemID: item.ID, Handle: handle, StartX: p.X, StartY: p.Y, OrigBounds: bounds, CurBounds: { ...bounds }, MinW: minW, MinH: minH, Moved: false };
   }
 
   /**
@@ -1176,11 +1226,34 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
     switch (i.Type) {
       case 'move': {
-        i.DX = p.X - i.StartX;
-        i.DY = p.Y - i.StartY;
-        if (!i.Moved && Math.hypot(i.DX, i.DY) > 3) {
+        let dx = p.X - i.StartX;
+        let dy = p.Y - i.StartY;
+        if (!i.Moved && Math.hypot(dx, dy) > 3) {
           i.Moved = true;
         }
+        if (i.Moved && !event.altKey) {
+          const movingBounds: WhiteboardBounds = {
+            X: i.OrigBounds.X + dx,
+            Y: i.OrigBounds.Y + dy,
+            W: i.OrigBounds.W,
+            H: i.OrigBounds.H,
+          };
+          const excluded = i.Group ? new Set<string>(this.State.SelectedIDs) : new Set<string>([i.ItemID]);
+          const snap = ComputeWhiteboardAlignmentGuides(
+            movingBounds,
+            this.State.Items,
+            (item) => this.State.ItemBounds(item),
+            excluded,
+          );
+          dx = snap.Position.X - i.OrigBounds.X;
+          dy = snap.Position.Y - i.OrigBounds.Y;
+          this.ActiveSnapGuides = snap.Guides;
+        }
+        else {
+          this.ActiveSnapGuides = [];
+        }
+        i.DX = dx;
+        i.DY = dy;
         break;
       }
       case 'resize': {
@@ -1191,7 +1264,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
           i.Moved = true;
         }
         if (i.Moved) {
-          i.CurBounds = this.resizeBounds(i.OrigBounds, i.Handle, dx, dy, i.MinH);
+          i.CurBounds = this.resizeBounds(i.OrigBounds, i.Handle, dx, dy, i.MinW, i.MinH);
         }
         break;
       }
@@ -1225,6 +1298,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return;
     }
     this.Interaction = null;
+    this.ActiveSnapGuides = [];
     switch (i.Type) {
       case 'move':
         if (i.Moved) {
@@ -1592,12 +1666,92 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (!item) {
       return Promise.resolve(widgetFailure('widget_not_found', this.widgetNotFoundMessage(request.ItemID)));
     }
-    if (item.Kind !== 'html') {
-      return Promise.resolve(widgetFailure('not_html', `Item ${item.ID} is a ${item.Kind}, not an HTML widget.`));
+    if (item.Kind !== 'html' && item.Kind !== 'artifact') {
+      return Promise.resolve(widgetFailure('not_html', `Item ${item.ID} is a ${item.Kind}, not an HTML or native artifact widget.`));
     }
-    // Reconcile mounts first so the broker never acts on a frame that already left the DOM.
-    this.syncMountedWidgetFrames();
+    // Reconcile HTML iframe mounts first so the broker never acts on a frame that already left the DOM.
+    if (item.Kind === 'html') {
+      this.syncMountedWidgetFrames();
+    }
     return this.widgetBroker.Send(request);
+  }
+
+  /**
+   * Register a mounted native Diagram/Workflow widget handler with the board's broker.
+   * Returns a disposer that detaches and unmounts the native target cleanly.
+   */
+  public RegisterNativeWidgetHandler(itemId: string, handler: WhiteboardNativeWidgetHandler): () => void {
+    const target = this.widgetBroker.MountNativeHandler(handler);
+    return () => {
+      if (target && this.widgetBroker.GetNativeTarget(itemId) === target) {
+        this.widgetBroker.UnmountNativeWidget(itemId);
+      }
+    };
+  }
+
+  /** Stable template context for a native artifact card slot (prevents template churn on CD). */
+  public NativeWidgetSlotContextFor(item: WhiteboardArtifactItem): WhiteboardNativeWidgetSlotContext {
+    const visible = this.ShouldMountWidget(item);
+    const existing = this.nativeSlotContexts.get(item.ID);
+    if (existing) {
+      existing.$implicit = item;
+      existing.Item = item;
+      existing.ReadOnly = this.ReadOnly;
+      existing.Visible = visible;
+      return existing;
+    }
+    const ctx: WhiteboardNativeWidgetSlotContext = {
+      $implicit: item,
+      Item: item,
+      ReadOnly: this.ReadOnly,
+      Visible: visible,
+      RegisterNativeHandler: (handler) => this.RegisterNativeWidgetHandler(item.ID, handler),
+      EmitIntent: (intent) => this.NativeWidgetIntent.emit(intent),
+    };
+    this.nativeSlotContexts.set(item.ID, ctx);
+    return ctx;
+  }
+
+  /** Safe header title for a native artifact card (never exposes raw source content). */
+  public ArtifactTitle(item: WhiteboardArtifactItem): string {
+    return WhiteboardArtifactDisplayTitle(item);
+  }
+
+  /** Accessible label for a native artifact card container. */
+  public ArtifactAriaLabel(item: WhiteboardArtifactItem): string {
+    return `${item.ArtifactType} widget: ${this.ArtifactTitle(item)} (${item.Mode})`;
+  }
+
+  /** Keyboard interaction for focused native artifact cards: arrow nudges & Enter/Space open intent. */
+  public OnArtifactCardKeydown(event: KeyboardEvent, item: WhiteboardArtifactItem): void {
+    const target = event.target as HTMLElement | null;
+    if (target && target !== event.currentTarget && (target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+    const step = event.shiftKey ? 10 : 2;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      if (this.ReadOnly || !this.CanUser(item, 'move')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+      const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+      this.State.MoveItem(item.ID, item.X + dx, item.Y + dy, 'user');
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.State.Select(item.ID);
+      this.NativeWidgetIntent.emit({
+        ItemID: item.ID,
+        ArtifactID: item.ArtifactID,
+        ArtifactType: item.ArtifactType,
+        Action: 'open',
+        PageID: item.PageID ?? null,
+      });
+    }
   }
 
   /** The actions a widget currently offers (empty until its helper reports ready). */
@@ -1732,7 +1886,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   private emitActionsChanged(itemId: string, actions: WhiteboardWidgetActionInfo[]): void {
     const item = this.State.GetItem(itemId);
-    const title = item && item.Kind === 'html' ? item.Title ?? '' : '';
+    const title = item && (item.Kind === 'html' || item.Kind === 'artifact') ? item.Title ?? '' : '';
     this.WidgetActionsChanged.emit(new WhiteboardWidgetActionsChangedEventArgs(itemId, title, actions));
   }
 
@@ -1753,7 +1907,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return `Widget "${itemId}" is on page "${page.Name}", not the active page "${this.State.ActivePageName}". ` +
         `Switch first with ${WHITEBOARD_TOOL_NAMES.SwitchPage}.`;
     }
-    const widgets = this.State.Items.filter((i) => i.Kind === 'html').map((i) => i.ID).join(', ') || '(none)';
+    const widgets = this.State.Items.filter((i) => i.Kind === 'html' || i.Kind === 'artifact').map((i) => i.ID).join(', ') || '(none)';
     return `No widget with id "${itemId}" on the active page "${this.State.ActivePageName}". Widgets here: ${widgets}.`;
   }
 
@@ -2124,6 +2278,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   public CancelTransient(): void {
     this.Interaction = null;
     this.PendingConnector = null;
+    this.ActiveSnapGuides = [];
     this.RichEditor = null;
     this.ContextMenu = null;
   }
@@ -2228,7 +2383,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     this.PanY = py - by * next;
   }
 
-  private resizeBounds(orig: WhiteboardBounds, handle: ResizeHandle, dx: number, dy: number, minH = RESIZE_MIN_SIZE): WhiteboardBounds {
+  private resizeBounds(
+    orig: WhiteboardBounds,
+    handle: ResizeHandle,
+    dx: number,
+    dy: number,
+    minW = RESIZE_MIN_SIZE,
+    minH = RESIZE_MIN_SIZE,
+  ): WhiteboardBounds {
     let { X, Y, W, H } = orig;
     if (handle.includes('w')) {
       X = orig.X + dx;
@@ -2244,11 +2406,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (handle.includes('s')) {
       H = orig.H + dy;
     }
-    if (W < RESIZE_MIN_SIZE) {
+    if (W < minW) {
       if (handle.includes('w')) {
-        X -= RESIZE_MIN_SIZE - W;
+        X -= minW - W;
       }
-      W = RESIZE_MIN_SIZE;
+      W = minW;
     }
     if (H < minH) {
       if (handle.includes('n')) {
@@ -2390,12 +2552,16 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (itemId && pending.FromItemID === itemId) {
       return; // self-connector — ignore
     }
+    const fromItem = pending.FromItemID ? this.State.GetItem(pending.FromItemID) : undefined;
+    const toItem = itemId ? this.State.GetItem(itemId) : undefined;
+    const orthogonal = ShouldDefaultConnectorToOrthogonal(fromItem, toItem);
     this.State.AddItem({
       Kind: 'connector',
       FromItemID: pending.FromItemID,
       ToItemID: itemId,
       FromPoint: pending.FromPoint,
-      ToPoint: itemId ? null : p
+      ToPoint: itemId ? null : p,
+      ...(orthogonal ? { Routing: 'orthogonal' as const } : {}),
     }, 'user');
   }
 

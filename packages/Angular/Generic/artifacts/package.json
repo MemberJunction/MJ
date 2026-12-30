@@ -70,6 +70,7 @@
     "@memberjunction/public-pages-core": "6.3.0-edge.7",
     "@memberjunction/video-studio-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.7",
     "docx": "^9.5.1",
     "dompurify": "^3.3.0",
     "echarts": "^6.1.0",

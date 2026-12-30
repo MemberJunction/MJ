@@ -14,6 +14,7 @@ export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
 export * from './registries/snooze-mirror-helpers.js';
+export * from './registries/collaboration-scope-guard.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
@@ -51,9 +52,21 @@ export * from './registries/semantic-mention-recall.js';
 export * from './ai/semantic-span-extraction.js';
 export * from './ai/semantic-span-decision.js';
 export * from './engine/inbox-semantic-link-service.js';
+export * from './scheduling/index.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
 import { LoadInboxCalendarOperations } from './operations/calendar-remote-operations.js';
+import {
+  FindMutualMeetingTimesAction,
+  FindUnifiedAvailabilityAction,
+  InboxDispatchTeamBookingServerOperation,
+  InboxFindMutualMeetingTimesServerOperation,
+  InboxGetUnifiedAvailabilityServerOperation,
+  InboxRespondHostPoolConsentServerOperation,
+  InboxSaveCalendarAvailabilityAccountServerOperation,
+  RescheduleOrCancelBookingAction,
+  ScheduleCalendarInviteAction,
+} from './scheduling/index.js';
 import {
   InboxGetViewCountsServerOperation,
   InboxSearchRecipientsServerOperation,
@@ -120,4 +133,13 @@ export function LoadInboxServer(): void {
   void InboxAIClassifyThreadAction;
   void InboxApplyTriageOutcomesAction;
   void InboxHandleUrgentEscalationAction;
+  void FindUnifiedAvailabilityAction;
+  void FindMutualMeetingTimesAction;
+  void ScheduleCalendarInviteAction;
+  void RescheduleOrCancelBookingAction;
+  void InboxGetUnifiedAvailabilityServerOperation;
+  void InboxFindMutualMeetingTimesServerOperation;
+  void InboxDispatchTeamBookingServerOperation;
+  void InboxSaveCalendarAvailabilityAccountServerOperation;
+  void InboxRespondHostPoolConsentServerOperation;
 }

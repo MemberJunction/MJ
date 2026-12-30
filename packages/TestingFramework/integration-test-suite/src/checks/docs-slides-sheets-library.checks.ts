@@ -109,6 +109,16 @@ import {
 } from './fls-client.checks';
 import { CloseWireSession } from './wire-sessions';
 import { AssertGuestMediaDenied, CheckGuestMediaOverGraphQL } from './guest-media-client';
+import {
+    BuildFictionalIcfDiagramDocument,
+    RunDiagramFormatsRoundTripCheck,
+    RunDiagramFrozenProjectionSecurityCheck,
+    RunDiagramSixPeersTwoPodsRelayCheck,
+    RunDiagramToolLibraryContractCheck,
+    RunLiveDiagramTwoPeerWebSocketConvergence,
+    RunWorkflowDecorativePaletteAndEquivalenceCheck,
+} from './diagram-collaboration';
+import { ExportDiagramToJson } from '@memberjunction/diagram-core';
 
 // Ensure side-effect @RegisterClass registrations are active when this bundle is imported
 LoadArtifactPermissionDelegates();
@@ -2102,6 +2112,43 @@ async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContex
     Assert(odtBack.Markdown.includes('ODF Title'), 'DSL13 ODT round-trip must preserve title');
 }
 
+async function checkDsl14DiagramPillarAndWorkflowCollaboration(ctx: IntegrationCheckContext): Promise<void> {
+    // 1. Verify Diagram and Workflow artifact types & parent-chain hierarchy in live metadata
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const typeRes = await rv.RunView<{
+        ID: string;
+        Name: string;
+        ParentID: string | null;
+        DriverClass: string | null;
+        ToolLibraryClass: string | null;
+    }>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name IN ('JSON','Diagram','Workflow')",
+            Fields: ['ID', 'Name', 'ParentID', 'DriverClass', 'ToolLibraryClass'],
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success, `DSL14 artifact type lookup failed: ${typeRes.ErrorMessage}`);
+    const byName = new Map((typeRes.Results ?? []).map((row) => [row.Name, row]));
+    const jsonType = byName.get('JSON');
+    const diagramType = byName.get('Diagram');
+    const workflowType = byName.get('Workflow');
+    Assert(!!jsonType && !!diagramType && !!workflowType, 'DSL14 requires JSON, Diagram, and Workflow artifact types');
+    Assert(UUIDsEqual(diagramType!.ParentID ?? '', jsonType!.ID), 'DSL14: Diagram ParentID must point to JSON');
+    Assert(UUIDsEqual(workflowType!.ParentID ?? '', diagramType!.ID), 'DSL14: Workflow ParentID must point to Diagram');
+    AssertEqual(diagramType!.DriverClass, 'DiagramArtifactViewerPlugin', 'DSL14: Diagram DriverClass');
+    AssertEqual(diagramType!.ToolLibraryClass, 'DiagramToolLibrary', 'DSL14: Diagram ToolLibraryClass');
+
+    // 2. Run DiagramToolLibrary, formats round-trips, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette checks
+    await RunDiagramToolLibraryContractCheck();
+    RunDiagramFormatsRoundTripCheck();
+    RunDiagramFrozenProjectionSecurityCheck();
+    await RunDiagramSixPeersTwoPodsRelayCheck();
+    RunWorkflowDecorativePaletteAndEquivalenceCheck();
+}
+
 export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library.DSL1',
@@ -2171,6 +2218,11 @@ export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
         Id: 'docs-slides-sheets-library.DSL13',
         Name: 'DSL13: Office/ODF lossless round-trip adapters and 4 Office/Library Remote Operation metadata rows',
         Fn: checkDsl13OfficeRoundTripAndRemoteOps,
+    },
+    {
+        Id: 'docs-slides-sheets-library.DSL14',
+        Name: 'DSL14: Diagram pillar metadata, DiagramToolLibrary, multi-format import/export, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette',
+        Fn: checkDsl14DiagramPillarAndWorkflowCollaboration,
     },
 ];
 
@@ -3600,6 +3652,18 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         v1.UserID = ctx.User.ID;
         v1.ContentMode = 'Text';
         v1.Content = '# Baseline v1';
+        v1.Configuration = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'it171-dslc7-sugg-1',
+                    Domain: 'document',
+                    ArtifactID: tempArt.ID,
+                    OriginalSlice: 'Baseline v1',
+                    ProposedReplacement: 'Reviewed v1',
+                    Status: 'Pending',
+                },
+            ],
+        });
         Assert(await v1.Save(), 'Failed saving v1 for CommitArtifactInlineEdit');
 
         // Read-only grantee cannot CommitArtifactInlineEdit or RestoreArtifactVersion
@@ -3645,6 +3709,84 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         )) as { RestoreArtifactVersion?: { Success: boolean; VersionNumber?: number; ErrorMessage?: string | null } } | null;
         Assert(restoreRes?.RestoreArtifactVersion?.Success === true, `Owner RestoreArtifactVersion failed: ${restoreRes?.RestoreArtifactVersion?.ErrorMessage ?? ''}`);
         AssertEqual(restoreRes?.RestoreArtifactVersion?.VersionNumber, 3, 'RestoreArtifactVersion must append VersionNumber 3 with v1 content');
+
+        // ProposeArtifactSuggestion: unshared user is refused; authorized owner proposes successfully
+        const deniedPropose = (await granteeProvider.ExecuteGQL(
+            `mutation ProposeSugg($artifactId: String!, $proposedReplacement: String!, $originalSlice: String) {
+                ProposeArtifactSuggestion(artifactId: $artifactId, proposedReplacement: $proposedReplacement, originalSlice: $originalSlice) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, originalSlice: 'Baseline v1', proposedReplacement: 'Unauthorized proposal' },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedPropose?.ProposeArtifactSuggestion?.Success, false, 'Unshared user must be refused ProposeArtifactSuggestion');
+
+        const ownerPropose = (await ownerProvider.ExecuteGQL(
+            `mutation ProposeSugg(
+                $artifactId: String!
+                $suggestionId: String
+                $originalSlice: String
+                $proposedReplacement: String!
+                $rationale: String
+            ) {
+                ProposeArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    originalSlice: $originalSlice
+                    proposedReplacement: $proposedReplacement
+                    rationale: $rationale
+                ) {
+                    Success SuggestionID ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-proposed-1',
+                originalSlice: 'Baseline v1',
+                proposedReplacement: 'Proposed v1',
+                rationale: 'IT171 propose wire check',
+            },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean; SuggestionID?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerPropose?.ProposeArtifactSuggestion?.Success === true,
+            `Owner ProposeArtifactSuggestion failed: ${ownerPropose?.ProposeArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerPropose?.ProposeArtifactSuggestion?.SuggestionID, 'it171-dslc7-proposed-1', 'ProposeArtifactSuggestion must return SuggestionID');
+
+        // ReviewArtifactSuggestion: read-only grantee is refused; authorized owner succeeds
+        const deniedReview = (await granteeProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, suggestionId: 'it171-dslc7-sugg-1', decision: 'accept' },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedReview?.ReviewArtifactSuggestion?.Success, false, 'Unshared/non-editor must be refused ReviewArtifactSuggestion');
+
+        const ownerReview = (await ownerProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!, $reviewComment: String) {
+                ReviewArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    decision: $decision
+                    reviewComment: $reviewComment
+                ) {
+                    Success Status ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-sugg-1',
+                decision: 'reject',
+                reviewComment: 'IT171 wire check',
+            },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean; Status?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerReview?.ReviewArtifactSuggestion?.Success === true,
+            `Owner ReviewArtifactSuggestion failed: ${ownerReview?.ReviewArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerReview?.ReviewArtifactSuggestion?.Status, 'Rejected', 'ReviewArtifactSuggestion reject must return Status=Rejected');
     } finally {
         if (tempArt?.IsSaved) {
             const verList = await rv.RunView<{ ID: string }>(
@@ -4888,6 +5030,157 @@ async function checkDslc15InvokeAgentInCommentThreadAndA19(ctx: IntegrationCheck
     }
 }
 
+async function checkDslc17DiagramLeafRoomReadOnlyAndGuestGate(ctx: IntegrationCheckContext): Promise<void> {
+    const fx = requireDslClientFixture();
+    const ownerProvider = fx.OwnerProvider!;
+    const granteeProvider = fx.GranteeProvider!;
+
+    // 1. Resolve Diagram artifact type ID
+    const typeRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name='Diagram'",
+            Fields: ['ID'],
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success && (typeRes.Results ?? []).length > 0, 'DSLC17 requires Diagram artifact type in metadata');
+    const diagramTypeId = typeRes.Results![0].ID;
+
+    let diagramArtifact: MJArtifactEntity | null = null;
+    let diagramVersion: MJArtifactVersionEntity | null = null;
+    let diagramPerm: MJArtifactPermissionEntity | null = null;
+
+    try {
+        diagramArtifact = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+        diagramArtifact.NewRecord();
+        diagramArtifact.Name = `IT-DSLC17 ICF Diagram ${randomUUID().slice(0, 8)}`;
+        diagramArtifact.TypeID = diagramTypeId;
+        diagramArtifact.UserID = ctx.User.ID;
+        Assert(await diagramArtifact.Save(), `DSLC17 diagram artifact save failed: ${diagramArtifact.LatestResult?.CompleteMessage}`);
+
+        diagramVersion = await ctx.Provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
+        diagramVersion.NewRecord();
+        diagramVersion.ArtifactID = diagramArtifact.ID;
+        diagramVersion.VersionNumber = 1;
+        diagramVersion.Name = diagramArtifact.Name;
+        diagramVersion.ContentMode = 'Text';
+        diagramVersion.MimeType = 'application/vnd.mj.diagram+json';
+        diagramVersion.Content = ExportDiagramToJson(BuildFictionalIcfDiagramDocument());
+        diagramVersion.UserID = ctx.User.ID;
+        Assert(await diagramVersion.Save(), `DSLC17 diagram version save failed: ${diagramVersion.LatestResult?.CompleteMessage}`);
+
+        diagramPerm = await ctx.Provider.GetEntityObject<MJArtifactPermissionEntity>('MJ: Artifact Permissions', ctx.User);
+        diagramPerm.NewRecord();
+        diagramPerm.ArtifactID = diagramArtifact.ID;
+        diagramPerm.UserID = fx.GranteeUserID!;
+        diagramPerm.CanRead = true;
+        diagramPerm.CanEdit = false;
+        diagramPerm.CanShare = false;
+        Assert(await diagramPerm.Save(), `DSLC17 diagram permission save failed: ${diagramPerm.LatestResult?.CompleteMessage}`);
+
+        // 2. Restricted reader mints a read-only collaboration ticket for the Diagram leaf room
+        const MINT_TICKET = `
+            mutation MintArtifactCollaborationTicket($artifactId: String!) {
+                MintArtifactCollaborationTicket(artifactId: $artifactId) {
+                    Success ErrorMessage Ticket WsPath CanRead CanEdit
+                }
+            }
+        `;
+        const ticketRes = (await granteeProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID })) as {
+            MintArtifactCollaborationTicket?: {
+                Success: boolean;
+                ErrorMessage?: string | null;
+                Ticket?: string | null;
+                WsPath?: string | null;
+                CanRead: boolean;
+                CanEdit: boolean;
+            };
+        } | null;
+        const minted = ticketRes?.MintArtifactCollaborationTicket;
+        Assert(minted?.Success === true && Boolean(minted.Ticket), `DSLC17 ticket mint failed: ${minted?.ErrorMessage ?? ''}`);
+        AssertEqual(minted!.CanRead, true, 'DSLC17 restricted reader CanRead');
+        AssertEqual(minted!.CanEdit, false, 'DSLC17 restricted reader CanEdit');
+
+        // 3. Upgrade WebSocket to /collaboration/yjs and confirm write attempt on diagram room is rejected
+        const clientCfg = LoadClientConfig();
+        const httpUrl = new URL(clientCfg.Url);
+        const wsScheme = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+        const rawPath = minted!.WsPath && minted!.WsPath.startsWith('/') ? minted!.WsPath : '/collaboration/yjs';
+        const wsUrl = `${wsScheme}//${httpUrl.host}${rawPath}?ticket=${encodeURIComponent(minted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+
+        const rejected = await new Promise<boolean>((resolve, reject) => {
+            const socket = new WebSocket(wsUrl);
+            socket.binaryType = 'arraybuffer';
+            const timer = setTimeout(() => {
+                try { socket.close(); } catch { /* ignore */ }
+                reject(new Error(`DSLC17 timed out waiting for readonly-rejected on diagram room (${wsUrl})`));
+            }, 10_000);
+            socket.addEventListener('open', () => {
+                socket.send(new Uint8Array([0x00, 0x02, 0x00]));
+            });
+            socket.addEventListener('message', (event: MessageEvent) => {
+                const payload = typeof event.data === 'string'
+                    ? event.data
+                    : event.data instanceof ArrayBuffer
+                      ? new TextDecoder().decode(new Uint8Array(event.data))
+                      : '';
+                if (payload.includes('readonly-rejected')) {
+                    clearTimeout(timer);
+                    socket.close();
+                    resolve(true);
+                }
+            });
+            socket.addEventListener('error', () => {
+                clearTimeout(timer);
+                reject(new Error(`DSLC17 WebSocket error connecting to ${wsUrl}`));
+            });
+        });
+        Assert(rejected, 'DSLC17: read-only peer write on Diagram leaf room must emit readonly-rejected');
+
+        // 4. Owner attempting to guest-share a Diagram artifact must be refused (guest access stays closed per §2.2)
+        const guestOp = new ArtifactCreateGuestShareLinkOperation();
+        const guestRes = await guestOp.Execute(
+            { ArtifactID: diagramArtifact.ID, ExpiresInHours: 1 },
+            { provider: ownerProvider },
+        );
+        Assert(!guestRes.Success, 'DSLC17: Guest sharing must remain closed for Diagram artifacts');
+
+        // 5. Promote grantee to CanEdit=true and verify real two-peer WebSocket CRDT convergence on live MJAPI (PR1-M08 F-4)
+        diagramPerm.CanEdit = true;
+        Assert(await diagramPerm.Save(), `DSLC17 promoting grantee CanEdit failed: ${diagramPerm.LatestResult?.CompleteMessage}`);
+
+        const [ownerTicketRes, editorTicketRes] = (await Promise.all([
+            ownerProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+            granteeProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+        ])) as Array<{
+            MintArtifactCollaborationTicket?: {
+                Success: boolean;
+                ErrorMessage?: string | null;
+                Ticket?: string | null;
+                WsPath?: string | null;
+                CanRead: boolean;
+                CanEdit: boolean;
+            };
+        } | null>;
+        const ownerMinted = ownerTicketRes?.MintArtifactCollaborationTicket;
+        const editorMinted = editorTicketRes?.MintArtifactCollaborationTicket;
+        Assert(ownerMinted?.Success === true && Boolean(ownerMinted.Ticket) && ownerMinted.CanEdit, `DSLC17 owner edit ticket failed: ${ownerMinted?.ErrorMessage ?? ''}`);
+        Assert(editorMinted?.Success === true && Boolean(editorMinted.Ticket) && editorMinted.CanEdit, `DSLC17 grantee edit ticket failed: ${editorMinted?.ErrorMessage ?? ''}`);
+
+        const ownerPath = ownerMinted!.WsPath && ownerMinted!.WsPath.startsWith('/') ? ownerMinted!.WsPath : '/collaboration/yjs';
+        const editorPath = editorMinted!.WsPath && editorMinted!.WsPath.startsWith('/') ? editorMinted!.WsPath : '/collaboration/yjs';
+        const ownerWsUrl = `${wsScheme}//${httpUrl.host}${ownerPath}?ticket=${encodeURIComponent(ownerMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        const editorWsUrl = `${wsScheme}//${httpUrl.host}${editorPath}?ticket=${encodeURIComponent(editorMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        await RunLiveDiagramTwoPeerWebSocketConvergence(ownerWsUrl, editorWsUrl);
+    } finally {
+        if (diagramPerm?.IsSaved) await diagramPerm.Delete();
+        if (diagramVersion?.IsSaved) await diagramVersion.Delete();
+        if (diagramArtifact?.IsSaved) await diagramArtifact.Delete();
+    }
+}
+
 export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library-client.DSLC1',
@@ -4969,6 +5262,12 @@ export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
         Name: 'DSLC16: MintGuestMediaAccessToken grants one published file and stops on invite revocation',
         RequiresMutation: true,
         Fn: CheckGuestMediaOverGraphQL,
+    },
+    {
+        Id: 'docs-slides-sheets-library-client.DSLC17',
+        Name: 'DSLC17: Diagram leaf room WebSocket read-only rejection, two-peer live CRDT convergence, and closed guest-share gate over GraphQL',
+        RequiresMutation: true,
+        Fn: checkDslc17DiagramLeafRoomReadOnlyAndGuestGate,
     },
 ];
 

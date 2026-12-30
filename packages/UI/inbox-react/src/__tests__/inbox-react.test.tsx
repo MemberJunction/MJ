@@ -359,9 +359,10 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     data.Threads = [withAtt, withoutAtt];
     data.ViewCounts = {
       Inbox: 18,
+      InboxUnread: 3,
       NeedsReply: 4,
       Starred: 2,
-      Snoozed: 1,
+      Snoozed: 0,
       Archive: 9,
       Sent: 6,
       Attachments: 3,
@@ -375,15 +376,23 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
 
-    // Built-in Attachments view present in left rail with independent authoritative count
+    // Left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
     const attachmentsNav = getByTestId('inbox-view-attachments');
-    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-archive').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-sent').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-snoozed').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-needsReply').querySelector('.mj-inbox-rail-count')?.textContent).toBe('4');
+    expect(getByTestId('inbox-view-starred').querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
 
-    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    // Switching to Attachments filters to attachment threads, keeps center list header count, and preserves Inbox unread badge (3) + tooltip
     fireEvent.click(attachmentsNav);
     expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
-    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+    expect(container.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
+    const inboxNav = getByTestId('inbox-view-inbox');
+    expect(inboxNav.title).toBe('3 unread · 18 total');
+    expect(inboxNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
   });
 
   it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {

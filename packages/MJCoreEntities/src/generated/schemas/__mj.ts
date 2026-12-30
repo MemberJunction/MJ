@@ -14178,6 +14178,93 @@ export const MJAuthorizationSchema = /* @__PURE__ */ deferredEntitySchema(() => 
 export type MJAuthorizationEntityType = z.infer<typeof MJAuthorizationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Availability Schedules
+ */
+export const MJAvailabilityScheduleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Display name of this availability schedule.`),
+    TimeZone: z.string().describe(`
+        * * Field Name: TimeZone
+        * * Display Name: Time Zone
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: America/Chicago
+        * * Description: Authoritative IANA timezone identifier for evaluating working windows and date caps.`),
+    WeekStartsOn: z.number().describe(`
+        * * Field Name: WeekStartsOn
+        * * Display Name: Week Starts On
+        * * SQL Data Type: tinyint
+        * * Default Value: 0
+        * * Description: First day of week (0 = Sunday through 6 = Saturday).`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this schedule is the owner default.`),
+    MaxBookingsPerDay: z.number().nullable().describe(`
+        * * Field Name: MaxBookingsPerDay
+        * * Display Name: Max Bookings Per Day
+        * * SQL Data Type: int
+        * * Description: Optional maximum confirmed bookings allowed per host local day.`),
+    MaxBookingsPerWeek: z.number().nullable().describe(`
+        * * Field Name: MaxBookingsPerWeek
+        * * Display Name: Max Bookings Per Week
+        * * SQL Data Type: int
+        * * Description: Optional maximum confirmed bookings allowed per host local week.`),
+    WeeklyWindowsJSON: z.string().describe(`
+        * * Field Name: WeeklyWindowsJSON
+        * * Display Name: Weekly Windows JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Typed JSON array of weekly working-hour intervals in local wall-clock time.`),
+    DateOverridesJSON: z.string().nullable().describe(`
+        * * Field Name: DateOverridesJSON
+        * * Display Name: Date Overrides JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional typed JSON array of date-specific closed or replacement working windows.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+        * * Description: Lifecycle status: Active or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJAvailabilityScheduleEntityType = z.infer<typeof MJAvailabilityScheduleSchema>;
+
+/**
  * zod schema definition for the entity MJ: Brand Kit Assets
  */
 export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -14554,6 +14641,235 @@ export const MJBrandSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJBrandEntityType = z.infer<typeof MJBrandSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Calendar Availability Accounts
+ */
+export const MJCalendarAvailabilityAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)`),
+    InboxAccountID: z.string().nullable().describe(`
+        * * Field Name: InboxAccountID
+        * * Display Name: Inbox Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)`),
+    ProviderKey: z.union([z.literal('CalDAV'), z.literal('Google'), z.literal('LocalJson'), z.literal('MSGraph')]).describe(`
+        * * Field Name: ProviderKey
+        * * Display Name: Provider Key
+        * * SQL Data Type: nvarchar(64)
+        * * Default Value: LocalJson
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CalDAV
+    *   * Google
+    *   * LocalJson
+    *   * MSGraph
+        * * Description: Calendar provider key: MSGraph, Google, CalDAV, or LocalJson.`),
+    AccountIdentifier: z.string().describe(`
+        * * Field Name: AccountIdentifier
+        * * Display Name: Account Identifier
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Provider mailbox or account identifier used for calendar operations.`),
+    CalendarID: z.string().describe(`
+        * * Field Name: CalendarID
+        * * Display Name: Calendar ID
+        * * SQL Data Type: nvarchar(255)
+        * * Default Value: primary
+        * * Description: Calendar identifier within the provider account (default primary).`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-friendly label for this calendar account (visible only to the owner).`),
+    IncludeInFreeBusy: z.boolean().describe(`
+        * * Field Name: IncludeInFreeBusy
+        * * Display Name: Include In Free Busy
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this calendar contributes privacy-stripped busy blocks to unified free/busy calculations.`),
+    AvailabilityScope: z.union([z.literal('Both'), z.literal('OwnerOnly'), z.literal('PublicOnly')]).describe(`
+        * * Field Name: AvailabilityScope
+        * * Display Name: Availability Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Both
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Both
+    *   * OwnerOnly
+    *   * PublicOnly
+        * * Description: Controls who may include this account in free/busy checks: Both (colleagues and public links), PublicOnly (hides cadence from internal colleagues), or OwnerOnly.`),
+    ConflictCheckOnly: z.boolean().describe(`
+        * * Field Name: ConflictCheckOnly
+        * * Display Name: Conflict Check Only
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, calendar is used strictly for busy conflict checks and never accepts booking writes.`),
+    IsDefaultWriteTarget: z.boolean().describe(`
+        * * Field Name: IsDefaultWriteTarget
+        * * Display Name: Is Default Write Target
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks this calendar as the owner default write target for newly scheduled events.`),
+    BlockTentative: z.boolean().describe(`
+        * * Field Name: BlockTentative
+        * * Display Name: Block Tentative
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When true, Tentative events are projected as busy blocks.`),
+    BlockWorkingElsewhere: z.boolean().describe(`
+        * * Field Name: BlockWorkingElsewhere
+        * * Display Name: Block Working Elsewhere
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, Working Elsewhere events are projected as busy blocks.`),
+    ShadowSyncConfigJSON: z.string().nullable().describe(`
+        * * Field Name: ShadowSyncConfigJSON
+        * * Display Name: Shadow Sync Config JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON configuration for opt-in Phase 5 busy-block shadow sync targeting another calendar account.`),
+    HealthStatus: z.union([z.literal('Error'), z.literal('Healthy'), z.literal('Stale'), z.literal('TokenExpired')]).describe(`
+        * * Field Name: HealthStatus
+        * * Display Name: Health Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Healthy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Error
+    *   * Healthy
+    *   * Stale
+    *   * TokenExpired
+        * * Description: Current synchronization health of the calendar source: Healthy, Stale, TokenExpired, or Error.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this account last refreshed its stored busy projection.`),
+    Status: z.union([z.literal('Active'), z.literal('Disconnected'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disconnected
+    *   * Paused
+        * * Description: Lifecycle status of this availability account: Active, Paused, or Disconnected.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJCalendarAvailabilityAccountEntityType = z.infer<typeof MJCalendarAvailabilityAccountSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Calendar Availability Projections
+ */
+export const MJCalendarAvailabilityProjectionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    AvailabilityAccountID: z.string().describe(`
+        * * Field Name: AvailabilityAccountID
+        * * Display Name: Availability Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)`),
+    StartAt: z.date().describe(`
+        * * Field Name: StartAt
+        * * Display Name: Start At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC start instant of the projected busy window.`),
+    EndAt: z.date().describe(`
+        * * Field Name: EndAt
+        * * Display Name: End At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC end instant of the projected busy window.`),
+    BusyStatus: z.union([z.literal('Busy'), z.literal('OOO'), z.literal('Tentative'), z.literal('Unverified')]).describe(`
+        * * Field Name: BusyStatus
+        * * Display Name: Busy Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Busy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Busy
+    *   * OOO
+    *   * Tentative
+    *   * Unverified
+        * * Description: Normalized free/busy status: Busy, Tentative, OOO, or Unverified.`),
+    AvailabilityScope: z.union([z.literal('Both'), z.literal('OwnerOnly'), z.literal('PublicOnly')]).describe(`
+        * * Field Name: AvailabilityScope
+        * * Display Name: Availability Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Both
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Both
+    *   * OwnerOnly
+    *   * PublicOnly
+        * * Description: Inherited scope from the source CalendarAvailabilityAccount (Both, PublicOnly, or OwnerOnly).`),
+    SourceHash: z.string().describe(`
+        * * Field Name: SourceHash
+        * * Display Name: Source Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Opaque SHA-256 hash identifying the source occurrence for idempotent upsert without storing external event IDs or titles.`),
+    ProjectedAt: z.date().describe(`
+        * * Field Name: ProjectedAt
+        * * Display Name: Projected At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this projection row was last written.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJCalendarAvailabilityProjectionEntityType = z.infer<typeof MJCalendarAvailabilityProjectionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Calendar Event Links
@@ -44355,12 +44671,13 @@ export const MJPublicEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Display Name: Slug
         * * SQL Data Type: nvarchar(128)
         * * Description: Optional human-friendly URL slug, unique per ResourceType when non-null.`),
-    ResourceType: z.union([z.literal('Checkout'), z.literal('Form'), z.literal('Interview'), z.literal('Other'), z.literal('Page'), z.literal('Widget')]).describe(`
+    ResourceType: z.union([z.literal('Booking'), z.literal('Checkout'), z.literal('Form'), z.literal('Interview'), z.literal('Other'), z.literal('Page'), z.literal('Widget')]).describe(`
         * * Field Name: ResourceType
         * * Display Name: Resource Type
         * * SQL Data Type: nvarchar(40)
     * * Value List Type: List
     * * Possible Values 
+    *   * Booking
     *   * Checkout
     *   * Form
     *   * Interview
@@ -49313,6 +49630,70 @@ export const MJRubricCriterionSchema = /* @__PURE__ */ deferredEntitySchema(() =
 export type MJRubricCriterionEntityType = z.infer<typeof MJRubricCriterionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Rubric Criterion Examples
+ */
+export const MJRubricCriterionExampleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RubricCriterionID: z.string().describe(`
+        * * Field Name: RubricCriterionID
+        * * Display Name: Rubric Criterion
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Rubric Criteria (vwRubricCriteria.ID)`),
+    ScaleLevelID: z.string().nullable().describe(`
+        * * Field Name: ScaleLevelID
+        * * Display Name: Scale Level
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Rubric Scale Levels (vwRubricScaleLevels.ID)`),
+    NumericValue: z.number().nullable().describe(`
+        * * Field Name: NumericValue
+        * * Display Name: Numeric Value
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Numeric score for this example when the owning criterion uses a Numeric scale. Mutually exclusive with ScaleLevelID.`),
+    SampleAnswer: z.string().describe(`
+        * * Field Name: SampleAnswer
+        * * Display Name: Sample Answer
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Representative sample answer illustrating the target score level or numeric value.`),
+    Rationale: z.string().describe(`
+        * * Field Name: Rationale
+        * * Display Name: Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Explanation of why the sample answer deserves its assigned score.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Display and prompt presentation order of graded examples within a criterion.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RubricCriterion: z.string().nullable().describe(`
+        * * Field Name: RubricCriterion
+        * * Display Name: Rubric Criterion Name
+        * * SQL Data Type: nvarchar(255)`),
+    ScaleLevel: z.string().nullable().describe(`
+        * * Field Name: ScaleLevel
+        * * Display Name: Scale Level Name
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJRubricCriterionExampleEntityType = z.infer<typeof MJRubricCriterionExampleSchema>;
+
+/**
  * zod schema definition for the entity MJ: Rubric Criterion Levels
  */
 export const MJRubricCriterionLevelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -50627,6 +51008,689 @@ export const MJScheduledJobSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJScheduledJobEntityType = z.infer<typeof MJScheduledJobSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scheduling Bookings
+ */
+export const MJSchedulingBookingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EventTypeID: z.string().nullable().describe(`
+        * * Field Name: EventTypeID
+        * * Display Name: Event Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduling Event Types (vwSchedulingEventTypes.ID)`),
+    HostPoolID: z.string().nullable().describe(`
+        * * Field Name: HostPoolID
+        * * Display Name: Host Pool ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)`),
+    OrganizerUserID: z.string().describe(`
+        * * Field Name: OrganizerUserID
+        * * Display Name: Organizer User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    AssignedHostUserIDsJSON: z.string().describe(`
+        * * Field Name: AssignedHostUserIDsJSON
+        * * Display Name: Assigned Host User I Ds JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of assigned internal host UserIDs locked for this booking.`),
+    WriteAvailabilityAccountID: z.string().nullable().describe(`
+        * * Field Name: WriteAvailabilityAccountID
+        * * Display Name: Write Availability Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)`),
+    Title: z.string().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Meeting title recorded on the booking and host calendar event.`),
+    StartAt: z.date().describe(`
+        * * Field Name: StartAt
+        * * Display Name: Start At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC start instant of the booked meeting.`),
+    EndAt: z.date().describe(`
+        * * Field Name: EndAt
+        * * Display Name: End At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC end instant of the booked meeting.`),
+    ProtectedStartAt: z.date().describe(`
+        * * Field Name: ProtectedStartAt
+        * * Display Name: Protected Start At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC start instant including pre-buffer protection.`),
+    ProtectedEndAt: z.date().describe(`
+        * * Field Name: ProtectedEndAt
+        * * Display Name: Protected End At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC end instant including post-buffer protection.`),
+    AnchorTimeZone: z.string().describe(`
+        * * Field Name: AnchorTimeZone
+        * * Display Name: Anchor Time Zone
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Authoritative IANA timezone anchored at booking creation for DST drift detection.`),
+    LocalStart: z.string().describe(`
+        * * Field Name: LocalStart
+        * * Display Name: Local Start
+        * * SQL Data Type: nvarchar(32)
+        * * Description: Local wall-clock start timestamp (YYYY-MM-DDTHH:mm:ss) in AnchorTimeZone.`),
+    BookingOffsetMinutes: z.number().describe(`
+        * * Field Name: BookingOffsetMinutes
+        * * Display Name: Booking Offset Minutes
+        * * SQL Data Type: int
+        * * Description: UTC offset in minutes observed for AnchorTimeZone at booking time to detect tzdata DST law changes.`),
+    HostLocalDate: z.string().describe(`
+        * * Field Name: HostLocalDate
+        * * Display Name: Host Local Date
+        * * SQL Data Type: nvarchar(10)
+        * * Description: Host local calendar date (YYYY-MM-DD) for fast daily booking cap queries.`),
+    InviteeName: z.string().describe(`
+        * * Field Name: InviteeName
+        * * Display Name: Invitee Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Primary invitee display name.`),
+    InviteeEmail: z.string().describe(`
+        * * Field Name: InviteeEmail
+        * * Display Name: Invitee Email
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Primary invitee email address.`),
+    InviteeTimeZone: z.string().describe(`
+        * * Field Name: InviteeTimeZone
+        * * Display Name: Invitee Time Zone
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: UTC
+        * * Description: IANA timezone chosen by the invitee.`),
+    AdditionalGuestsJSON: z.string().nullable().describe(`
+        * * Field Name: AdditionalGuestsJSON
+        * * Display Name: Additional Guests JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON array of additional verified guest emails.`),
+    IntakeAnswersJSON: z.string().nullable().describe(`
+        * * Field Name: IntakeAnswersJSON
+        * * Display Name: Intake Answers JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object of submitted inline or linked intake form answers.`),
+    DurationMinutes: z.number().describe(`
+        * * Field Name: DurationMinutes
+        * * Display Name: Duration Minutes
+        * * SQL Data Type: int
+        * * Description: Booked meeting duration in minutes.`),
+    Origin: z.union([z.literal('AgentAction'), z.literal('InboxScheduler'), z.literal('PublicBooking'), z.literal('TimePoll')]).describe(`
+        * * Field Name: Origin
+        * * Display Name: Origin
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: PublicBooking
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentAction
+    *   * InboxScheduler
+    *   * PublicBooking
+    *   * TimePoll
+        * * Description: Originating surface: PublicBooking, InboxScheduler, AgentAction, or TimePoll.`),
+    OperationKey: z.string().describe(`
+        * * Field Name: OperationKey
+        * * Display Name: Operation Key
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Deterministic idempotency key preventing duplicate bookings and duplicate external calendar events.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Confirmed'), z.literal('Confirming'), z.literal('Expired'), z.literal('Failed'), z.literal('Held'), z.literal('PendingVerification'), z.literal('Rescheduled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Held
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Confirmed
+    *   * Confirming
+    *   * Expired
+    *   * Failed
+    *   * Held
+    *   * PendingVerification
+    *   * Rescheduled
+        * * Description: Booking lifecycle status: Held, PendingVerification, Confirming, Confirmed, Rescheduled, Cancelled, Expired, or Failed.`),
+    RiskLevel: z.union([z.literal('Elevated'), z.literal('High'), z.literal('Low')]).describe(`
+        * * Field Name: RiskLevel
+        * * Display Name: Risk Level
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Low
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Elevated
+    *   * High
+    *   * Low
+        * * Description: Evaluated abuse-risk tier: Low, Elevated, or High.`),
+    VerificationStatus: z.union([z.literal('Failed'), z.literal('NotRequired'), z.literal('Pending'), z.literal('Verified')]).describe(`
+        * * Field Name: VerificationStatus
+        * * Display Name: Verification Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: NotRequired
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * NotRequired
+    *   * Pending
+    *   * Verified
+        * * Description: Email verification state: NotRequired, Pending, Verified, or Failed.`),
+    VerificationCodeHash: z.string().nullable().describe(`
+        * * Field Name: VerificationCodeHash
+        * * Display Name: Verification Code Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: HMAC-SHA256 digest of the active 6-digit OTP verification code (never stored in plaintext).`),
+    HoldExpiresAt: z.date().nullable().describe(`
+        * * Field Name: HoldExpiresAt
+        * * Display Name: Hold Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiry timestamp for temporary reservation holds.`),
+    ExternalEventID: z.string().nullable().describe(`
+        * * Field Name: ExternalEventID
+        * * Display Name: External Event ID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Provider-assigned external calendar event ID used for idempotent updates and reschedule self-conflict exclusion.`),
+    ICalUID: z.string().nullable().describe(`
+        * * Field Name: ICalUID
+        * * Display Name: I Cal UID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: iCalendar UID shared across attendees for cross-calendar correlation and self-conflict exclusion.`),
+    ConferenceURL: z.string().nullable().describe(`
+        * * Field Name: ConferenceURL
+        * * Display Name: Conference URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Provisioned video conference join URL (Teams, Google Meet, or MJ Meet).`),
+    ConferenceStatus: z.union([z.literal('Failed'), z.literal('NotApplicable'), z.literal('PendingRetry'), z.literal('Provisioned')]).describe(`
+        * * Field Name: ConferenceStatus
+        * * Display Name: Conference Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: NotApplicable
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * NotApplicable
+    *   * PendingRetry
+    *   * Provisioned
+        * * Description: Asynchronous conferencing provisioning state: NotApplicable, Provisioned, PendingRetry, or Failed.`),
+    CancellationReason: z.string().nullable().describe(`
+        * * Field Name: CancellationReason
+        * * Display Name: Cancellation Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional reason recorded when a booking is cancelled.`),
+    Revision: z.number().describe(`
+        * * Field Name: Revision
+        * * Display Name: Revision
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonic booking revision incremented on every reschedule or cancel, automatically invalidating prior signed capability links.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    EventType: z.string().nullable().describe(`
+        * * Field Name: EventType
+        * * Display Name: Event Type
+        * * SQL Data Type: nvarchar(200)`),
+    HostPool: z.string().nullable().describe(`
+        * * Field Name: HostPool
+        * * Display Name: Host Pool
+        * * SQL Data Type: nvarchar(150)`),
+    OrganizerUser: z.string().nullable().describe(`
+        * * Field Name: OrganizerUser
+        * * Display Name: Organizer User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSchedulingBookingEntityType = z.infer<typeof MJSchedulingBookingSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scheduling Event Types
+ */
+export const MJSchedulingEventTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    HostPoolID: z.string().describe(`
+        * * Field Name: HostPoolID
+        * * Display Name: Host Pool ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)`),
+    DefaultScheduleID: z.string().nullable().describe(`
+        * * Field Name: DefaultScheduleID
+        * * Display Name: Default Schedule ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Availability Schedules (vwAvailabilitySchedules.ID)`),
+    PublicEndpointID: z.string().nullable().describe(`
+        * * Field Name: PublicEndpointID
+        * * Display Name: Public Endpoint ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Public Endpoints (vwPublicEndpoints.ID)`),
+    ProfileSlug: z.string().describe(`
+        * * Field Name: ProfileSlug
+        * * Display Name: Profile Slug
+        * * SQL Data Type: nvarchar(100)
+        * * Description: URL profile segment in /book/{profile}/{event}.`),
+    EventSlug: z.string().describe(`
+        * * Field Name: EventSlug
+        * * Display Name: Event Slug
+        * * SQL Data Type: nvarchar(100)
+        * * Description: URL event segment in /book/{profile}/{event}.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Public display title of the booking event type.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Public description shown to booking visitors.`),
+    HostMode: z.union([z.literal('Collective'), z.literal('OneOnOne'), z.literal('RoundRobin')]).describe(`
+        * * Field Name: HostMode
+        * * Display Name: Host Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: OneOnOne
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collective
+    *   * OneOnOne
+    *   * RoundRobin
+        * * Description: Booking host mode: OneOnOne, Collective, or RoundRobin.`),
+    DefaultDurationMinutes: z.number().describe(`
+        * * Field Name: DefaultDurationMinutes
+        * * Display Name: Default Duration Minutes
+        * * SQL Data Type: int
+        * * Default Value: 30
+        * * Description: Default meeting duration in minutes.`),
+    AllowedDurationsJSON: z.string().describe(`
+        * * Field Name: AllowedDurationsJSON
+        * * Display Name: Allowed Durations JSON
+        * * SQL Data Type: nvarchar(200)
+        * * Default Value: [30]
+        * * Description: JSON array of allowed selectable durations in minutes (for example [15, 30, 45]).`),
+    StartIncrementMinutes: z.number().describe(`
+        * * Field Name: StartIncrementMinutes
+        * * Display Name: Start Increment Minutes
+        * * SQL Data Type: int
+        * * Default Value: 15
+        * * Description: Start-time slot grid increment in minutes.`),
+    BufferBeforeMinutes: z.number().describe(`
+        * * Field Name: BufferBeforeMinutes
+        * * Display Name: Buffer Before Minutes
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Conflict-only buffer minutes required before an adjacent busy event or booking (never clips working-hours start).`),
+    BufferAfterMinutes: z.number().describe(`
+        * * Field Name: BufferAfterMinutes
+        * * Display Name: Buffer After Minutes
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Conflict-only buffer minutes required after an adjacent busy event or booking.`),
+    MinimumNoticeMinutes: z.number().describe(`
+        * * Field Name: MinimumNoticeMinutes
+        * * Display Name: Minimum Notice Minutes
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Minimum lead time in minutes required before a slot can be booked.`),
+    RollingHorizonDays: z.number().describe(`
+        * * Field Name: RollingHorizonDays
+        * * Display Name: Rolling Horizon Days
+        * * SQL Data Type: int
+        * * Default Value: 30
+        * * Description: Rolling forward booking horizon in calendar days.`),
+    MaxBookingsPerDay: z.number().nullable().describe(`
+        * * Field Name: MaxBookingsPerDay
+        * * Display Name: Max Bookings Per Day
+        * * SQL Data Type: int
+        * * Description: Optional daily cap on confirmed bookings for this event type.`),
+    MaxBookingsPerWeek: z.number().nullable().describe(`
+        * * Field Name: MaxBookingsPerWeek
+        * * Display Name: Max Bookings Per Week
+        * * SQL Data Type: int
+        * * Description: Optional weekly cap on confirmed bookings for this event type.`),
+    LocationMode: z.union([z.literal('AutoConference'), z.literal('Custom'), z.literal('GoogleMeet'), z.literal('InPerson'), z.literal('MJMeet'), z.literal('Phone'), z.literal('Teams')]).describe(`
+        * * Field Name: LocationMode
+        * * Display Name: Location Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: AutoConference
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AutoConference
+    *   * Custom
+    *   * GoogleMeet
+    *   * InPerson
+    *   * MJMeet
+    *   * Phone
+    *   * Teams
+        * * Description: Meeting location/conferencing strategy: AutoConference, Teams, GoogleMeet, MJMeet, InPerson, Phone, or Custom.`),
+    LocationDetails: z.string().nullable().describe(`
+        * * Field Name: LocationDetails
+        * * Display Name: Location Details
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional physical address, phone number, or custom meeting location instructions.`),
+    VerificationPolicy: z.union([z.literal('AlwaysVerify'), z.literal('RequestOnly'), z.literal('RiskBased')]).describe(`
+        * * Field Name: VerificationPolicy
+        * * Display Name: Verification Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: RiskBased
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AlwaysVerify
+    *   * RequestOnly
+    *   * RiskBased
+        * * Description: Public visitor verification policy: RiskBased, AlwaysVerify, or RequestOnly.`),
+    AllowGuests: z.boolean().describe(`
+        * * Field Name: AllowGuests
+        * * Display Name: Allow Guests
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether public invitees may add additional guest email addresses.`),
+    MaxAdditionalGuests: z.number().describe(`
+        * * Field Name: MaxAdditionalGuests
+        * * Display Name: Max Additional Guests
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Maximum number of additional guest emails allowed when AllowGuests is enabled.`),
+    AllowReschedule: z.boolean().describe(`
+        * * Field Name: AllowReschedule
+        * * Display Name: Allow Reschedule
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether invitees can reschedule confirmed bookings using signed revision-bound links.`),
+    AllowCancel: z.boolean().describe(`
+        * * Field Name: AllowCancel
+        * * Display Name: Allow Cancel
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether invitees can cancel confirmed bookings using signed revision-bound links.`),
+    ChangeNoticeMinutes: z.number().describe(`
+        * * Field Name: ChangeNoticeMinutes
+        * * Display Name: Change Notice Minutes
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Minimum notice in minutes required before start time for self-service reschedule or cancellation.`),
+    InlineQuestionsJSON: z.string().nullable().describe(`
+        * * Field Name: InlineQuestionsJSON
+        * * Display Name: Inline Questions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional typed JSON definition of lightweight inline intake questions.`),
+    LinkedFormID: z.string().nullable().describe(`
+        * * Field Name: LinkedFormID
+        * * Display Name: Linked Form ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Optional soft reference ID to an MJ Forms definition (bizapps-forms) for rich intake and routing.`),
+    PolicyRevision: z.number().describe(`
+        * * Field Name: PolicyRevision
+        * * Display Name: Policy Revision
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonic policy revision incremented on material booking policy edits.`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Paused'), z.literal('Published')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Published
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Paused
+    *   * Published
+        * * Description: Publication lifecycle status: Draft, Published, Paused, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    HostPool: z.string().nullable().describe(`
+        * * Field Name: HostPool
+        * * Display Name: Host Pool
+        * * SQL Data Type: nvarchar(150)`),
+    DefaultSchedule: z.string().nullable().describe(`
+        * * Field Name: DefaultSchedule
+        * * Display Name: Default Schedule
+        * * SQL Data Type: nvarchar(150)`),
+  });
+});
+
+export type MJSchedulingEventTypeEntityType = z.infer<typeof MJSchedulingEventTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scheduling Host Pool Members
+ */
+export const MJSchedulingHostPoolMemberSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    HostPoolID: z.string().describe(`
+        * * Field Name: HostPoolID
+        * * Display Name: Host Pool ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    HostRole: z.union([z.literal('Organizer'), z.literal('PoolMember'), z.literal('RequiredHost')]).describe(`
+        * * Field Name: HostRole
+        * * Display Name: Host Role
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: PoolMember
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Organizer
+    *   * PoolMember
+    *   * RequiredHost
+        * * Description: Role in the pool: Organizer, RequiredHost, or PoolMember.`),
+    WriteAvailabilityAccountID: z.string().nullable().describe(`
+        * * Field Name: WriteAvailabilityAccountID
+        * * Display Name: Write Availability Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)`),
+    AvailabilityScheduleID: z.string().nullable().describe(`
+        * * Field Name: AvailabilityScheduleID
+        * * Display Name: Availability Schedule ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Availability Schedules (vwAvailabilitySchedules.ID)`),
+    Weight: z.number().describe(`
+        * * Field Name: Weight
+        * * Display Name: Weight
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Relative assignment weight for Weighted RoundRobin distribution.`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Priority rank for Priority distribution and deterministic tie-breaking (lower value = higher priority).`),
+    ConsentStatus: z.union([z.literal('Accepted'), z.literal('Pending'), z.literal('Revoked')]).describe(`
+        * * Field Name: ConsentStatus
+        * * Display Name: Consent Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Accepted
+    *   * Pending
+    *   * Revoked
+        * * Description: Explicit per-host consent status: Pending, Accepted, or Revoked. Unconsented hosts are never exposed in availability or booking.`),
+    ConsentedPolicyRevision: z.number().nullable().describe(`
+        * * Field Name: ConsentedPolicyRevision
+        * * Display Name: Consented Policy Revision
+        * * SQL Data Type: int
+        * * Description: Host pool policy revision that this member explicitly consented to; must match HostPool.PolicyRevision to be eligible.`),
+    ConsentedAt: z.date().nullable().describe(`
+        * * Field Name: ConsentedAt
+        * * Display Name: Consented At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the member accepted consent for the current policy revision.`),
+    LastAssignedAt: z.date().nullable().describe(`
+        * * Field Name: LastAssignedAt
+        * * Display Name: Last Assigned At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent confirmed RoundRobin assignment for this host.`),
+    ColdStartBaselineCount: z.number().describe(`
+        * * Field Name: ColdStartBaselineCount
+        * * Display Name: Cold Start Baseline Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Cold-start baseline load seeded at pool average when a host joins or returns from OOO to avoid Day-1 lead flooding.`),
+    Status: z.union([z.literal('Active'), z.literal('Paused'), z.literal('Removed')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Paused
+    *   * Removed
+        * * Description: Membership status: Active, Paused, or Removed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    HostPool: z.string().nullable().describe(`
+        * * Field Name: HostPool
+        * * Display Name: Host Pool
+        * * SQL Data Type: nvarchar(150)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    AvailabilitySchedule: z.string().nullable().describe(`
+        * * Field Name: AvailabilitySchedule
+        * * Display Name: Availability Schedule
+        * * SQL Data Type: nvarchar(150)`),
+  });
+});
+
+export type MJSchedulingHostPoolMemberEntityType = z.infer<typeof MJSchedulingHostPoolMemberSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scheduling Host Pools
+ */
+export const MJSchedulingHostPoolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-friendly name of the scheduling host pool.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional description of this host pool purpose.`),
+    HostMode: z.union([z.literal('Collective'), z.literal('OneOnOne'), z.literal('RoundRobin')]).describe(`
+        * * Field Name: HostMode
+        * * Display Name: Host Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: OneOnOne
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collective
+    *   * OneOnOne
+    *   * RoundRobin
+        * * Description: Allocation mode: OneOnOne, Collective (all hosts free), or RoundRobin (union of available hosts).`),
+    DistributionPolicy: z.union([z.literal('Balanced'), z.literal('Priority'), z.literal('Weighted')]).describe(`
+        * * Field Name: DistributionPolicy
+        * * Display Name: Distribution Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Balanced
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Balanced
+    *   * Priority
+    *   * Weighted
+        * * Description: RoundRobin assignment strategy: Balanced, Weighted, or Priority.`),
+    FairnessWindowDays: z.number().describe(`
+        * * Field Name: FairnessWindowDays
+        * * Display Name: Fairness Window Days
+        * * SQL Data Type: int
+        * * Default Value: 30
+        * * Description: Rolling lookback window in days used to compute RoundRobin fairness load.`),
+    PolicyRevision: z.number().describe(`
+        * * Field Name: PolicyRevision
+        * * Display Name: Policy Revision
+        * * SQL Data Type: int
+        * * Default Value: 1
+        * * Description: Monotonic policy revision; incrementing this invalidates member consents until hosts re-accept.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Paused
+        * * Description: Lifecycle status: Active, Paused, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSchedulingHostPoolEntityType = z.infer<typeof MJSchedulingHostPoolSchema>;
 
 /**
  * zod schema definition for the entity MJ: Schema Info
@@ -53309,7 +54373,7 @@ export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
         * * Description: Optional parent SplitTestGroup coordinating consistent variant keys across channels.`),
-    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
+    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Form'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
         * * Field Name: TargetKind
         * * Display Name: Target Kind
         * * SQL Data Type: nvarchar(30)
@@ -53319,6 +54383,7 @@ export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     *   * Checkout
     *   * Custom
     *   * Email
+    *   * Form
     *   * Page
     *   * Prompt
     *   * Tour

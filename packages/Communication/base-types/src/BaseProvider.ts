@@ -439,6 +439,26 @@ export type GetMessageMessage = {
     Direction?: 'Inbound' | 'Outbound';
     Body: string;
     /**
+     * Optional HTML body when the inbound transport delivers both plain text and HTML.
+     */
+    HTMLBody?: string;
+    /**
+     * RFC 5322 Message-ID header value (e.g. `<abc@example.com>`) when supplied by the transport.
+     */
+    InternetMessageID?: string;
+    /**
+     * RFC 5322 In-Reply-To header value for email reply threading.
+     */
+    InReplyTo?: string;
+    /**
+     * Ordered RFC 5322 References message-ID chain for email thread reconstruction.
+     */
+    References?: string[];
+    /**
+     * Parsed RFC 5322 headers (lower-cased keys; scalar or string[] for repeated headers).
+     */
+    Headers?: Record<string, string | string[]>;
+    /**
      * In some providers, such as MS Graph, replies can be sent to multiple other recipients
      * rather than just the original sender
      */
@@ -1526,6 +1546,11 @@ export type WebhookNotificationInput = {
      */
     RawBody: string;
     /**
+     * Optional raw request body bytes (preserving binary multipart payloads without UTF-8 coercion).
+     * Providers parsing multipart/form-data MUST prefer this over `RawBody` when supplied.
+     */
+    RawBodyBuffer?: Uint8Array;
+    /**
      * The full public URL the notification was received on (used by signature schemes
      * such as Twilio's, which sign the URL plus params).
      */
@@ -1566,6 +1591,46 @@ export type WebhookNotificationInput = {
  * (SendGrid Inbound Parse) rely on the consumer's URL secret / network controls; this is
  * documented per-provider.
  */
+/**
+ * Ephemeral binary attachment extracted during inbound webhook parsing (e.g. SendGrid Inbound Parse).
+ * Ingress handlers persist these bytes to file storage and strip them before queueing work items.
+ */
+export type InboundBinaryAttachment = {
+    /** Original filename reported by the MIME Content-Disposition header. */
+    FileName: string;
+    /** Declared MIME content type (e.g. `application/pdf`). */
+    ContentType: string;
+    /** Exact raw attachment bytes without UTF-8 decoding. */
+    ContentBytes: Uint8Array;
+    /** Optional Content-ID for inline MIME parts. */
+    ContentID?: string;
+    /** Optional multipart form field name (e.g. `attachment1`). */
+    FieldName?: string;
+};
+
+/**
+ * Opaque storage reference for an inbound attachment persisted to MJ File Storage at ingress.
+ * Placed on `NormalizedNotification.StoredAttachments` so queued payloads stay compact and binary-free.
+ */
+export type StoredInboundAttachmentRef = {
+    /** `MJ: Files` ID when persisted to FileStorageEngine, or null when blocked/unpersisted. */
+    FileID: string | null;
+    /** Sanitized filename safe for display and storage paths. */
+    FileName: string;
+    /** Safe MIME content type (active HTML/SVG forced to `application/octet-stream`). */
+    ContentType: string;
+    /** Exact byte length of the attachment. */
+    SizeBytes: number;
+    /** Lowercase SHA-256 hex digest of the raw binary bytes. */
+    Sha256Hex: string;
+    /** Optional Content-ID for inline MIME parts. */
+    ContentID?: string;
+    /** True when attachment was rejected by count, size, or blocked executable/MIME policy. */
+    Blocked?: boolean;
+    /** Diagnostic reason when Blocked is true or storage was unavailable. */
+    BlockedReason?: string;
+};
+
 export type NormalizedNotification = {
     /**
      * `'message'` for a content-change notification, `'lifecycle'` for a subscription
@@ -1616,6 +1681,20 @@ export type NormalizedNotification = {
      * For `Kind: 'activity'`: normalized delivery and engagement events extracted from the webhook payload.
      */
     ActivityEvents?: NormalizedActivityEvent[];
+    /**
+     * All SMTP delivery recipient addresses (e.g. SendGrid `envelope.to`) normalized to bare emails.
+     * Used for multi-recipient agent routing while preserving RFC 5322 `To`/`CC` headers on `Message`.
+     */
+    DeliveryRecipients?: string[];
+    /**
+     * Ephemeral binary attachments extracted from `WebhookNotificationInput.RawBodyBuffer`.
+     * Stripped by HTTP ingress after persisting into MJ File Storage as `StoredAttachments`.
+     */
+    BinaryAttachments?: InboundBinaryAttachment[];
+    /**
+     * Opaque MJ File Storage references for persisted inbound attachments (safe for WorkQueue JSON).
+     */
+    StoredAttachments?: StoredInboundAttachmentRef[];
     /**
      * The raw provider payload for this item, for consumer needs beyond the normalized
      * fields above.

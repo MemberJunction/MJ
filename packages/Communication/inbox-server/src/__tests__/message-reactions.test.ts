@@ -151,6 +151,7 @@ function createInMemoryInboxProvider(tables: Record<string, Array<Record<string,
   for (const name of Object.keys(tables)) {
     entitiesByName.set(name.toLowerCase(), {
       Name: name,
+      FieldLevelSecurityApplies: false,
       Fields: [],
       CheckPermissions: () => true,
     });
@@ -550,13 +551,16 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         'MJ: Inbox Threads': [
           { ID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'conv-outlook-1', Subject: 'Brie Tasting', Status: 'Open', IsRead: true },
           { ID: THR_GMAIL_ID, AccountID: ACCT_GMAIL_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'gmail-t-1', Subject: 'Vendor Quote', Status: 'Open', IsRead: true },
-          { ID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'collab-1', Subject: 'Design Review', Status: 'Open', IsRead: true },
+          { ID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'c011ab00-0000-4000-8000-000000000002', Subject: 'Design Review', Status: 'Open', IsRead: true },
         ],
         'MJ: Inbox Messages': [
           { ID: MSG_OUTLOOK_ID, ThreadID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'AAMk-live-1', SourceChannelKind: 'Email', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Ready for tasting.', MetadataJSON: '{}' },
           { ID: MSG_GMAIL_ID, ThreadID: THR_GMAIL_ID, AccountID: ACCT_GMAIL_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'gmail-m-1', SourceChannelKind: 'Email', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Quote attached.', MetadataJSON: '{}' },
           { ID: MSG_DRAFT_ID, ThreadID: THR_OUTLOOK_ID, AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'draft-local-1', SourceChannelKind: 'Email', Direction: 'Outbound', MessageKind: 'Draft', IsDraft: true, BodyPlainText: 'Work in progress.', MetadataJSON: '{}' },
           { ID: MSG_COLLAB_ID, ThreadID: THR_COLLAB_ID, AccountID: ACCT_COLLAB_ID, OwnerUserID: USER_CLAIRE_ID, ProviderMessageID: 'collab-m-1', SourceChannelKind: 'Collaboration', Direction: 'Inbound', MessageKind: 'Original', IsDraft: false, BodyPlainText: 'Great work team!', MetadataJSON: '{}' },
+        ],
+        'MJ: Conversations': [
+          { ID: 'c011ab00-0000-4000-8000-000000000002', UserID: USER_CLAIRE_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Design Review', IsArchived: false },
         ],
         'MJ: Inbox Governance Policies': [],
         'MJ: Inbox Entity Links': [],

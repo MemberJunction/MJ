@@ -86,13 +86,15 @@
     [ShowMinimap]="ShowMinimap"
     [ShowAuthorship]="ShowAuthorship"
     [ItemProtection]="ItemProtection"
+    [NativeWidgetTemplate]="NativeWidgetTemplate"
     (ToolChangeRequest)="OnToolChangeRequest($event)"
     (WidgetSubmitting)="WidgetSubmitting.emit($event)"
     (WidgetSubmitted)="WidgetSubmitted.emit($event)"
     (WidgetInteraction)="WidgetInteraction.emit($event)"
     (ContentApplying)="ContentApplying.emit($event)"
     (ContentApplied)="ContentApplied.emit($event)"
-    (WidgetActionsChanged)="WidgetActionsChanged.emit($event)"/>
+    (WidgetActionsChanged)="WidgetActionsChanged.emit($event)"
+    (NativeWidgetIntent)="NativeWidgetIntent.emit($event)"/>
 
   <!-- the toolbar is authoring chrome: a read-only board renders none, matching
        WhiteboardSnapshotComponent. Zoom stays — navigation is not mutation. -->

@@ -374,6 +374,7 @@ export * from './checks/eval-architect.checks';
 export * from './checks/eval-promotion-fork.checks';
 export * from './checks/harbor-substrate-driver.checks';
 export * from './checks/workflow-artifact-studio.checks';
+export * from './checks/diagram-collaboration';
 export * from './checks/media-artifact-suite.checks';
 export * from './checks/editable-erd-live-diagrams.checks';
 export * from './checks/graphql-resolver-pen-it.checks';
@@ -387,6 +388,8 @@ export * from './checks/inbox-semantic-mentions-live.checks.js';
 export * from './checks/inbox-snooze-mirror.checks.js';
 export * from './checks/inbox-user-calendars.checks.js';
 export * from './checks/inbox-media-preview-tiles.checks.js';
+export * from './checks/inbox-collab-scope-guard.checks.js';
 export * from './checks/record-digests.checks';
+export * from './checks/unified-scheduling-booking.checks.js';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';
