@@ -5,6 +5,40 @@ import { QueryExecutionSpec } from './queryExecutionSpec';
 import { RunQueryEnrichment } from './queryResultEnricher';
 
 /**
+ * Sort direction for a single {@link RunQueryOrderBy} column.
+ */
+export type RunQueryOrderByDirection = 'ASC' | 'DESC';
+
+/**
+ * Structured sort specification for {@link RunQueryParams.OrderBy}.
+ *
+ * Uses structured `{ Field, Direction }` entries (never raw SQL) so the server can validate
+ * each field against the query's described output columns and quote identifiers safely per dialect.
+ */
+export type RunQueryOrderBy = {
+    /** Output column name returned by the query. */
+    Field: string;
+    /** Sort direction (`'ASC'` or `'DESC'`). */
+    Direction: RunQueryOrderByDirection;
+};
+
+/**
+ * Returns a canonical copy of a non-empty `OrderBy` list (trimmed field names),
+ * or `undefined` when absent/empty so cache keys stay identical for unsorted queries.
+ */
+export function NormalizeRunQueryOrderBy(
+    orderBy?: ReadonlyArray<RunQueryOrderBy>,
+): RunQueryOrderBy[] | undefined {
+    if (!orderBy || orderBy.length === 0) {
+        return undefined;
+    }
+    return orderBy.map(item => ({
+        Field: typeof item.Field === 'string' ? item.Field.trim() : String(item.Field ?? ''),
+        Direction: item.Direction,
+    }));
+}
+
+/**
  * Parameters for running a query, must provide either QueryID or QueryName. If both are provided QueryName is ignored.
  * QueryName and CategoryPath together uniquely identify a Query, just as QueryID does.
  * CategoryPath supports hierarchical paths (e.g., "/MJ/AI/Agents/") for navigation through nested categories.
@@ -67,6 +101,19 @@ export type RunQueryParams = {
      * Used for pagination in conjunction with MaxRows.
      */
     StartRow?: number
+    /**
+     * Optional structured SQL-level sort applied to the query's output columns.
+     *
+     * - Omitted or empty (`[]`): preserves the query's own `ORDER BY`.
+     * - Non-empty: wraps the query as a derived table (`SELECT * FROM (...) AS __mj_sorted ORDER BY ...`)
+     *   so joins sharing column names across tables never fail with ambiguous column errors. On uncapped
+     *   queries the requested `OrderBy` supersedes any inner `ORDER BY`; on queries with their own row cap
+     *   (`TOP`, `LIMIT`, `OFFSET … FETCH`), the inner cap and its `ORDER BY` remain intact and `OrderBy`
+     *   re-sorts the capped set. Queries ending in `FOR JSON` / `FOR XML` cannot be sorted.
+     * - Each `Field` is validated server-side against the query's described output columns and field-level
+     *   security rules before SQL wrapping.
+     */
+    OrderBy?: RunQueryOrderBy[]
     /**
      * optional - if set to true, the query run will ALWAYS be logged to the Audit Log, 
      * regardless of the query's property settings for logging query runs.

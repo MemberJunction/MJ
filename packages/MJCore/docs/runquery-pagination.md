@@ -133,10 +133,14 @@ When a query's SQL has its own cap (`TOP n`, `LIMIT n`, `OFFSET … FETCH`) and 
 
 A query that returns a document rather than rows (`FOR JSON` / `FOR XML` at the end) cannot be paged; asking for a page of one fails with an error that says so.
 
-### Consistent Ordering
+### Consistent Ordering & Structured `OrderBy`
 
-- Ensure your queries include an `ORDER BY` clause for consistent pagination
-- Without ordering, results may appear in different positions across page requests
+- Ensure your queries include an `ORDER BY` clause for consistent pagination when callers do not pass `OrderBy`.
+- Callers may pass structured SQL-level sorting via `OrderBy?: { Field: string; Direction: 'ASC' | 'DESC' }[]` (validated server-side against the query's described output columns and field-level security):
+  - **Omitted or `[]`**: preserves the query's own `ORDER BY`.
+  - **Uncapped queries**: wraps the query as a single derived table (`SELECT * FROM (...) AS __mj_sorted ORDER BY ...`) with the inner top-level `ORDER BY` stripped so JOINs sharing column names (`ID`, `Name`, etc.) never fail with ambiguous column errors.
+  - **Queries with their own row cap** (`TOP`, `LIMIT`, `OFFSET … FETCH`): keeps the inner cap and its `ORDER BY` intact inside the derived table so `OrderBy` and `StartRow`/`MaxRows` re-sort and page over the capped subset.
+  - **Document queries** (`FOR JSON` / `FOR XML`): cannot be sorted with `OrderBy` and fail with a clear error.
 
 ## UI Integration Example
 

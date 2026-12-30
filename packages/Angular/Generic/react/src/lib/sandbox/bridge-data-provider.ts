@@ -24,6 +24,7 @@ import {
   ProjectEntityValueRowsForUser,
   QueryInfo,
   RunQuery,
+  RunQueryOrderBy,
   RunQueryParams,
   RunQueryResult,
   RunView,
@@ -602,6 +603,33 @@ function serializeRunViewParams(params: RunViewParams): JsonObject {
   return out;
 }
 
+function serializeRunQueryOrderBy(orderBy: ReadonlyArray<RunQueryOrderBy> | undefined): JsonValue[] | undefined {
+  if (!Array.isArray(orderBy) || orderBy.length === 0) {
+    return undefined;
+  }
+  return orderBy
+    .filter((item): item is RunQueryOrderBy => Boolean(item && typeof item.Field === 'string' && (item.Direction === 'ASC' || item.Direction === 'DESC')))
+    .map((item) => ({ Field: item.Field, Direction: item.Direction }));
+}
+
+function parseRunQueryOrderBy(raw: JsonValue | undefined): RunQueryOrderBy[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return undefined;
+  }
+  const parsed: RunQueryOrderBy[] = [];
+  for (const item of raw) {
+    if (!IsJsonObject(item)) {
+      continue;
+    }
+    const field = item['Field'];
+    const direction = item['Direction'];
+    if (typeof field === 'string' && field.trim().length > 0 && (direction === 'ASC' || direction === 'DESC')) {
+      parsed.push({ Field: field.trim(), Direction: direction });
+    }
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 function serializeRunQueryParams(params: RunQueryParams): JsonObject {
   const out: JsonObject = {};
   if (params.QueryID !== undefined) out['QueryID'] = params.QueryID;
@@ -612,6 +640,8 @@ function serializeRunQueryParams(params: RunQueryParams): JsonObject {
   }
   if (params.MaxRows !== undefined) out['MaxRows'] = params.MaxRows;
   if (params.StartRow !== undefined) out['StartRow'] = params.StartRow;
+  const serializedOrderBy = serializeRunQueryOrderBy(params.OrderBy);
+  if (serializedOrderBy !== undefined) out['OrderBy'] = serializedOrderBy;
   if (params.CacheLocal !== undefined) out['CacheLocal'] = params.CacheLocal;
   return out;
 }
@@ -1108,6 +1138,7 @@ export class BridgeDataProvider {
           parameters: params.parameters,
           maxRows: params.maxRows,
           startRow: params.startRow,
+          orderBy: serializeRunQueryOrderBy(params.orderBy),
           cacheLocal: params.cacheLocal,
         }),
       );
@@ -2297,6 +2328,7 @@ export class BridgeHostDispatcher {
       Parameters: IsJsonObject(params['parameters']) ? params['parameters'] : undefined,
       MaxRows: typeof params['maxRows'] === 'number' ? params['maxRows'] : undefined,
       StartRow: typeof params['startRow'] === 'number' ? params['startRow'] : undefined,
+      OrderBy: parseRunQueryOrderBy(params['orderBy']),
       CacheLocal: typeof params['cacheLocal'] === 'boolean' ? params['cacheLocal'] : undefined,
     });
 
@@ -2586,6 +2618,8 @@ export class BridgeHostDispatcher {
     if (IsJsonObject(obj['Parameters'])) out.Parameters = obj['Parameters'];
     if (typeof obj['MaxRows'] === 'number') out.MaxRows = obj['MaxRows'];
     if (typeof obj['StartRow'] === 'number') out.StartRow = obj['StartRow'];
+    const parsedOrderBy = parseRunQueryOrderBy(obj['OrderBy']);
+    if (parsedOrderBy) out.OrderBy = parsedOrderBy;
     if (typeof obj['CacheLocal'] === 'boolean') out.CacheLocal = obj['CacheLocal'];
     return out;
   }

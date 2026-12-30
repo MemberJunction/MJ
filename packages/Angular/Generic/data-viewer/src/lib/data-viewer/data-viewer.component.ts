@@ -167,6 +167,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private readOnly = false;
   private loading = false;
   private totalRowCount = 0;
+  private serverSorted = false;
   private nestingDepth = 0;
   private ancestorKeys: readonly string[] = [];
   private parentQueryParameters: Record<string, unknown> | null = null;
@@ -352,6 +353,25 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get TotalRowCount(): number {
     return this.totalRowCount;
+  }
+
+  /**
+   * When `true`, rows in `Data` are already sorted server-side (e.g., via `RunQueryParams.OrderBy`),
+   * so client-side universal refinement skips JS re-sorting while preserving `universalSettings.sort`
+   * for column sort indicators and sort pills.
+   */
+  @Input()
+  public set ServerSorted(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.serverSorted) {
+      return;
+    }
+    this.serverSorted = next;
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+  }
+  public get ServerSorted(): boolean {
+    return this.serverSorted;
   }
 
   /** Zero-based nesting depth when mounted inside a master-detail row expansion. */
@@ -868,9 +888,13 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       this.extraDescriptors,
     );
     const flsSafe = ProjectRowsForFLS(this.rawData, this.schema);
+    const universalForRefinement =
+      this.serverSorted && this.displayConfig?.universalSettings
+        ? { ...this.displayConfig.universalSettings, sort: undefined }
+        : this.displayConfig?.universalSettings;
     this.RefinedData = ApplyUniversalRefinements(
       flsSafe,
-      this.displayConfig?.universalSettings,
+      universalForRefinement,
       this.schema,
     );
   }

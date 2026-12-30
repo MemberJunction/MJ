@@ -9,7 +9,7 @@ import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { GetImpersonationSession } from '../auth/impersonationGuard.js';
-import { RunQueryResultType } from './QueryResolver.js';
+import { RunQueryOrderByInput, RunQueryResultType } from './QueryResolver.js';
 import { ClampAdhocTimeoutSeconds } from './adhocTimeout.js';
 
 /**
@@ -29,6 +29,9 @@ class AdhocQueryInput {
 
     @Field(() => Int, { nullable: true, description: 'Zero-based offset for pagination. Whenever MaxRows > 0 the query is paged via OFFSET/FETCH — including the first page (StartRow 0).' })
     StartRow?: number;
+
+    @Field(() => [RunQueryOrderByInput], { nullable: true, description: 'Optional structured SQL-level sort applied to query output columns.' })
+    OrderBy?: RunQueryOrderByInput[];
 }
 
 /**
@@ -90,6 +93,7 @@ export class AdhocQueryResolver extends ResolverBase {
                 SQL: input.SQL,
                 MaxRows: input.MaxRows,
                 StartRow: startRow,
+                OrderBy: input.OrderBy,
                 TimeoutSeconds: timeoutSeconds,
             }, contextUser);
             return this.toResultType(result, startRow, input.MaxRows, timeoutSeconds, Date.now() - startTime);

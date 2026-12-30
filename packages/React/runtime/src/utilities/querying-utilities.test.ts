@@ -299,4 +299,27 @@ describe('querying-utilities & viewing SearchViews & in-realm ops', () => {
     expect(allowed.Success).toBe(true);
     expect(opExecutor).toHaveBeenCalledTimes(1);
   });
+
+  it('CreateInRealmQueryingTransport.ExecuteQuery forwards structured orderBy to RunQueryParams.OrderBy (MJ#8310)', async () => {
+    const { md, rq, approvedQuery } = createQueryTestFixture();
+    const transport = CreateInRealmQueryingTransport(md, rq);
+    const utils = CreateQueryingUtilities(transport);
+
+    await utils.ExecuteQuery({
+      queryId: approvedQuery.ID,
+      maxRows: 25,
+      startRow: 0,
+      orderBy: [{ Field: 'Amount', Direction: 'DESC' }],
+    });
+
+    expect(rq.RunQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        QueryID: approvedQuery.ID,
+        MaxRows: 25,
+        StartRow: 0,
+        OrderBy: [{ Field: 'Amount', Direction: 'DESC' }],
+      }),
+      md.CurrentUser,
+    );
+  });
 });

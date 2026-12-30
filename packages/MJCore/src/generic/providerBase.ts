@@ -11,7 +11,7 @@ import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderCo
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver } from "./limitsConfig";
-import { RunQueryParams } from "./runQuery";
+import { NormalizeRunQueryOrderBy, RunQueryParams } from "./runQuery";
 import { LocalCacheManager, CachedRunViewResult, CacheCategory } from "./localCacheManager";
 import type { CacheChangedEvent, QueryDefinitionSignature } from "./localCacheManager";
 import { ApplicationInfo } from "../generic/applicationInfo";
@@ -3958,12 +3958,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // Server-set values (ServerParameters, the Context.* values the query reads) shape the
             // result too, so one user's slot never answers another user or another day.
             const serverSegment = skipCacheForQuery ? null : this.queryCacheServerSegment(params, contextEvaluationUser, queryAuth);
+            const normalizedOrderBy = NormalizeRunQueryOrderBy(params.OrderBy);
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
                 ...(serverSideExecution && LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows !== CODE_FALLBACK_LIMITS.ResourceGuards.MaxQueryRows
                     ? { __queryCeiling: LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows } : {}),
                 __startRow: params.StartRow ?? 0,
+                ...(normalizedOrderBy ? { __orderBy: normalizedOrderBy } : {}),
                 ...serverSegment,
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
             };
@@ -5857,7 +5859,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 CategoryID: params.CategoryID,
                 MaxRows: params.MaxRows,
                 StartRow: params.StartRow,
-                HasParameters: params.Parameters ? Object.keys(params.Parameters).length > 0 : false
+                HasParameters: params.Parameters ? Object.keys(params.Parameters).length > 0 : false,
+                HasOrderBy: (params.OrderBy?.length ?? 0) > 0
             },
             contextUser?.ID
         );

@@ -1,0 +1,372 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
+
+vi.mock('sql-formatter', () => ({
+    format: (sql: string) => sql,
+}));
+
+import {
+    DatabasePlatform,
+    DeleteSQLResult,
+    EntityInfo,
+    FieldPermissionAccess,
+    RunQueryParams,
+    RunQueryResult,
+    SaveSQLResult,
+    UserInfo,
+} from '@memberjunction/core';
+import { MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
+import { DescribeStatementFailure, DescribeStatementSuccess, type DescribeStatementResult } from '../describeStatement';
+
+class QueryOrderByTestProvider extends GenericDatabaseProviderTestBase {
+    public Platform: DatabasePlatform = 'sqlserver';
+    override get PlatformKey(): DatabasePlatform { return this.Platform; }
+    protected get UUIDFunctionPattern(): RegExp { return /^$/; }
+    protected get DBDefaultFunctionPattern(): RegExp { return /^$/; }
+    public QuoteIdentifier(name: string): string { return this.Platform === 'postgresql' ? `"${name}"` : `[${name}]`; }
+    public QuoteSchemaAndView(schema: string, obj: string): string { return this.Platform === 'postgresql' ? `"${schema}"."${obj}"` : `[${schema}].[${obj}]`; }
+    protected BuildChildDiscoverySQL(): string { return ''; }
+    protected BuildHardLinkDependencySQL(): string { return ''; }
+    protected BuildSoftLinkDependencySQL(): string { return ''; }
+    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: '' }; }
+    protected GenerateDeleteSQL(): DeleteSQLResult { return { fullSQL: '' }; }
+    protected BuildRecordChangeSQL(): { sql: string; parameters?: unknown[] } | null { return null; }
+    protected BuildSiblingRecordChangeSQL(): string { return ''; }
+    protected BuildPaginationSQL(maxRows: number, startRow: number): string {
+        return this.Platform === 'postgresql'
+            ? `LIMIT ${maxRows} OFFSET ${startRow}`
+            : `OFFSET ${startRow} ROWS FETCH NEXT ${maxRows} ROWS ONLY`;
+    }
+    async BeginTransaction(): Promise<void> {}
+    async CommitTransaction(): Promise<void> {}
+    async RollbackTransaction(): Promise<void> {}
+
+    private entities: EntityInfo[] = [];
+    public SeedEntities(entities: EntityInfo[]): void { this.entities = entities; }
+    public override get Entities(): EntityInfo[] { return this.entities; }
+
+    private queries: MJQueryEntityExtended[] = [];
+    public SeedQueries(queries: MJQueryEntityExtended[]): void { this.queries = queries; }
+    protected override resolveQuery(params: RunQueryParams): MJQueryEntityExtended | undefined {
+        return this.queries.find(q => q.ID === params.QueryID || q.Name === params.QueryName);
+    }
+
+    public readonly Executed: string[] = [];
+    public Rows: Record<string, unknown>[] = [{ ID: '1', Name: 'Alpha' }];
+    override async ExecuteSQL<T>(sql: string): Promise<Array<T>> {
+        this.Executed.push(sql);
+        if (sql.includes('TotalRowCount')) {
+            return [{ TotalRowCount: this.Rows.length }] as unknown as Array<T>;
+        }
+        return this.Rows as unknown as Array<T>;
+    }
+
+    public Description: Array<[string, string | null]> | null = null;
+    public readonly Described: string[] = [];
+    public override async DescribeStatement(sql: string): Promise<DescribeStatementResult> {
+        this.Described.push(sql);
+        if (!this.Description) return DescribeStatementFailure('Unable to describe');
+        return DescribeStatementSuccess(this.Description.map(([Name, column], i) => ({
+            Name,
+            Ordinal: i + 1,
+            SQLBaseType: 'nvarchar',
+            SQLFullType: 'nvarchar(100)',
+            IsNullable: true,
+            IsComputed: column === null,
+            Source: column === null ? null : { Schema: '__mj', Object: column.split('.')[0], Column: column.split('.')[1] },
+        })));
+    }
+
+    public CacheEnabled = false;
+    protected override get isQueryResultCacheEnabled(): boolean { return this.CacheEnabled; }
+    public readonly CacheKeysChecked: string[] = [];
+    public readonly PagedCacheKeysChecked: string[] = [];
+    protected override async checkQueryCache(
+        _query: MJQueryEntityExtended,
+        _params: RunQueryParams,
+        _appliedParameters: Record<string, string>,
+        slotKey: string,
+    ): Promise<RunQueryResult | null> {
+        this.CacheKeysChecked.push(slotKey);
+        return null;
+    }
+    protected override async checkPagedQueryCache(
+        _query: MJQueryEntityExtended,
+        _params: RunQueryParams,
+        _appliedParameters: Record<string, string>,
+        slotKey: string,
+    ): Promise<RunQueryResult | null> {
+        this.PagedCacheKeysChecked.push(slotKey);
+        return null;
+    }
+
+    public Run(params: RunQueryParams, user: UserInfo): Promise<RunQueryResult> {
+        return this.InternalRunQuery(params, user);
+    }
+}
+
+function makeUser(roleID = 'role-user', email = 'user@example.com'): UserInfo {
+    return new UserInfo(null, {
+        ID: 'user-1',
+        Name: 'Test User',
+        Email: email,
+        Type: 'User',
+        UserRoles: [{ RoleID: roleID, Role: 'Standard' }],
+    });
+}
+
+function makeEntity(opts: {
+    id: string;
+    name: string;
+    baseView: string;
+    fields: Array<{ name: string; deniedToRole?: string }>;
+    roleID?: string;
+}): EntityInfo {
+    const roleID = opts.roleID ?? 'role-user';
+    const hasFls = opts.fields.some(f => Boolean(f.deniedToRole));
+    return new EntityInfo({
+        ID: opts.id,
+        Name: opts.name,
+        SchemaName: '__mj',
+        BaseTable: opts.baseView.replace(/^vw/, ''),
+        BaseView: opts.baseView,
+        EnableFieldLevelSecurity: hasFls,
+        Permissions: [{ EntityID: opts.id, RoleID: roleID, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        Fields: opts.fields.map((f, idx) => ({
+            ID: `${opts.id}-f-${idx}`,
+            EntityID: opts.id,
+            Name: f.name,
+            Sequence: idx + 1,
+            Type: 'nvarchar',
+            IsPrimaryKey: f.name === 'ID',
+            EntityFieldPermissions: hasFls && f.name !== 'ID'
+                ? (f.deniedToRole
+                    ? [{
+                        ID: `${opts.id}-fp-${idx}`,
+                        EntityFieldID: `${opts.id}-f-${idx}`,
+                        RoleID: 'role-admin-only',
+                        ReadAccess: FieldPermissionAccess.Allow,
+                        UpdateAccess: FieldPermissionAccess.Allow,
+                        CreateAccess: FieldPermissionAccess.Allow,
+                    }]
+                    : [{
+                        ID: `${opts.id}-fp-${idx}`,
+                        EntityFieldID: `${opts.id}-f-${idx}`,
+                        RoleID: roleID,
+                        ReadAccess: FieldPermissionAccess.Allow,
+                        UpdateAccess: FieldPermissionAccess.Allow,
+                        CreateAccess: FieldPermissionAccess.Allow,
+                    }])
+                : [],
+        })),
+    });
+}
+
+function makeQuery(id: string, name: string, sql: string, overrides: Record<string, unknown> = {}): MJQueryEntityExtended {
+    const q = {
+        ID: id,
+        Name: name,
+        SQL: sql,
+        Status: 'Approved',
+        UsesTemplate: false,
+        CategoryPath: '/Reports',
+        QueryEntities: [],
+        QueryFields: [],
+        QueryParameters: [],
+        QueryPermissions: [],
+        GetPlatformSQL: () => sql,
+        UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
+        UserCanRunRenderedSQL: () => ({ canRun: true, deniedEntities: [] }),
+        ...overrides,
+    };
+    return q as unknown as MJQueryEntityExtended;
+}
+
+describe('GenericDatabaseProvider — RunQuery OrderBy validation, FLS parity, caching, and materialization (MJ#8310)', () => {
+    let provider: QueryOrderByTestProvider;
+    let user: UserInfo;
+
+    beforeEach(() => {
+        provider = new QueryOrderByTestProvider();
+        user = makeUser();
+        // Clear static DescribeStatement memo between tests so assertions count calls cleanly
+        (GenericDatabaseProvider as unknown as { describedStatementMemo: { entries: Map<string, unknown> } }).describedStatementMemo.entries.clear();
+    });
+
+    it('validates output columns via DescribeStatement, resolves canonical PG casing, and wraps in derived table', async () => {
+        provider.Platform = 'postgresql';
+        provider.SeedEntities([
+            makeEntity({ id: 'e-1', name: 'People', baseView: 'vwPeople', fields: [{ name: 'ID' }, { name: 'DisplayName' }] }),
+        ]);
+        provider.SeedQueries([
+            makeQuery('q-1', 'People List', 'SELECT "ID", "DisplayName" FROM "__mj"."vwPeople" ORDER BY "ID"'),
+        ]);
+        provider.Description = [
+            ['ID', 'vwPeople.ID'],
+            ['DisplayName', 'vwPeople.DisplayName'],
+        ];
+
+        // Caller sends lowercase 'displayname' -> resolves to canonical 'DisplayName' from DescribeStatement
+        const res = await provider.Run(
+            {
+                QueryID: 'q-1',
+                OrderBy: [{ Field: 'displayname', Direction: 'DESC' }],
+                StartRow: 0,
+                MaxRows: 25,
+            },
+            user,
+        );
+
+        expect(res.Success).toBe(true);
+        expect(provider.Executed[0]).toContain(') AS "__mj_sorted"\nORDER BY "DisplayName" DESC\nLIMIT 25 OFFSET 0');
+        expect(provider.Described.length).toBe(1);
+    });
+
+    it('enforces uniform oracle-free refusal for missing vs FLS-withheld columns and describes statement once', async () => {
+        provider.SeedEntities([
+            makeEntity({
+                id: 'e-people',
+                name: 'People',
+                baseView: 'vwPeople',
+                fields: [
+                    { name: 'ID' },
+                    { name: 'Name' },
+                    { name: 'Salary', deniedToRole: 'role-user' },
+                ],
+            }),
+        ]);
+        provider.SeedQueries([
+            makeQuery('q-fls', 'People Star', 'SELECT * FROM __mj.vwPeople', {
+                UserCanRunRenderedSQL: () => ({ canRun: true, deniedEntities: [], needsColumnFiltering: true }),
+            }),
+        ]);
+        provider.Description = [
+            ['ID', 'vwPeople.ID'],
+            ['Name', 'vwPeople.Name'],
+            ['Salary', 'vwPeople.Salary'],
+        ];
+
+        const withheldRes = await provider.Run(
+            { QueryID: 'q-fls', OrderBy: [{ Field: 'Salary', Direction: 'DESC' }] },
+            user,
+        );
+        const missingRes = await provider.Run(
+            { QueryID: 'q-fls', OrderBy: [{ Field: 'NoSuchCol', Direction: 'DESC' }] },
+            user,
+        );
+
+        expect(withheldRes.Success).toBe(false);
+        expect(missingRes.Success).toBe(false);
+        // Same message template for withheld vs non-existent — zero oracle, never lists valid columns
+        expect(withheldRes.ErrorMessage).toBe("OrderBy field 'Salary' is not a valid output column for this query.");
+        expect(missingRes.ErrorMessage).toBe("OrderBy field 'NoSuchCol' is not a valid output column for this query.");
+        expect(withheldRes.ErrorMessage).not.toMatch(/denied|permission|security|\bID\b|\bName\b/i);
+        // Described once and reused from memo across both runs (and shared between FLS + OrderBy)
+        expect(provider.Described.length).toBe(1);
+
+        // Sorting by a visible column succeeds even when Salary is withheld, and drops Salary from rows
+        provider.Rows = [{ ID: '1', Name: 'Alice', Salary: 200000 }];
+        const okRes = await provider.Run(
+            { QueryID: 'q-fls', OrderBy: [{ Field: 'Name', Direction: 'ASC' }], StartRow: 0, MaxRows: 10 },
+            user,
+        );
+        expect(okRes.Success).toBe(true);
+        expect(okRes.Results[0]).toEqual({ ID: '1', Name: 'Alice' });
+    });
+
+    it('rejects unnamed or duplicate output columns cleanly without disclosing withheld column names', async () => {
+        provider.SeedEntities([
+            makeEntity({ id: 'e-1', name: 'People', baseView: 'vwPeople', fields: [{ name: 'ID' }, { name: 'Name' }] }),
+        ]);
+        provider.SeedQueries([
+            makeQuery('q-unnamed', 'Unnamed', 'SELECT ID, COUNT(*) FROM __mj.vwPeople GROUP BY ID'),
+            makeQuery('q-dup', 'Dup', 'SELECT a.ID, b.ID FROM __mj.vwPeople a JOIN __mj.vwPeople b ON a.ID = b.ID'),
+        ]);
+
+        provider.Description = [['ID', 'vwPeople.ID'], ['', null]];
+        const unnamedRes = await provider.Run({ QueryID: 'q-unnamed', OrderBy: [{ Field: 'ID', Direction: 'ASC' }] }, user);
+        expect(unnamedRes.Success).toBe(false);
+        expect(unnamedRes.ErrorMessage).toContain('unnamed output column');
+
+        provider.Description = [['ID', 'vwPeople.ID'], ['id', 'vwPeople.ID']];
+        const dupRes = await provider.Run({ QueryID: 'q-dup', OrderBy: [{ Field: 'ID', Direction: 'ASC' }] }, user);
+        expect(dupRes.Success).toBe(false);
+        expect(dupRes.ErrorMessage).toContain('duplicate output column names');
+    });
+
+    it('partitions server-side unpaged and paged query cache keys by OrderBy while keeping unsorted keys unchanged', async () => {
+        provider.CacheEnabled = true;
+        provider.SeedEntities([
+            makeEntity({ id: 'e-1', name: 'People', baseView: 'vwPeople', fields: [{ name: 'ID' }, { name: 'Name' }] }),
+        ]);
+        provider.SeedQueries([
+            makeQuery('q-cache', 'People', 'SELECT ID, Name FROM __mj.vwPeople'),
+        ]);
+        provider.Description = [['ID', 'vwPeople.ID'], ['Name', 'vwPeople.Name']];
+
+        await provider.Run({ QueryID: 'q-cache' }, user);
+        await provider.Run({ QueryID: 'q-cache', OrderBy: [{ Field: 'Name', Direction: 'ASC' }] }, user);
+        await provider.Run({ QueryID: 'q-cache', OrderBy: [{ Field: 'Name', Direction: 'DESC' }] }, user);
+
+        expect(provider.CacheKeysChecked.length).toBe(3);
+        expect(provider.CacheKeysChecked[0]).not.toContain('|ord:');
+        expect(provider.CacheKeysChecked[1]).toContain('|ord:Name:ASC');
+        expect(provider.CacheKeysChecked[2]).toContain('|ord:Name:DESC');
+        expect(new Set(provider.CacheKeysChecked).size).toBe(3);
+
+        await provider.Run({ QueryID: 'q-cache', StartRow: 0, MaxRows: 10 }, user);
+        await provider.Run({ QueryID: 'q-cache', StartRow: 0, MaxRows: 10, OrderBy: [{ Field: 'Name', Direction: 'ASC' }] }, user);
+        await provider.Run({ QueryID: 'q-cache', StartRow: 0, MaxRows: 10, OrderBy: [{ Field: 'Name', Direction: 'DESC' }] }, user);
+        expect(new Set(provider.PagedCacheKeysChecked).size).toBe(3);
+    });
+
+    it('emits OrderBy ahead of __mj_MaterializedRowID in buildMaterializedReadQuery on SQL Server and PostgreSQL', () => {
+        const baseOpts = {
+            outputColumns: ['ID', 'Status', 'Total'],
+            schemaName: '__mj_mat',
+            viewName: 'vwMat_Orders',
+            spec: [{ column: 'Status', operator: '=', paramName: 'status', kind: 'scalar' as const }],
+            paramValues: { status: 'Open' },
+            paramTypes: { status: 'string' },
+            orderBy: [{ Field: 'total', Direction: 'DESC' as const }],
+        };
+
+        const ss = GenericDatabaseProvider.buildMaterializedReadQuery({ ...baseOpts, dialect: new SQLServerDialect() });
+        expect(ss?.sql).toContain('ORDER BY [Total] DESC, [__mj_MaterializedRowID]');
+
+        const pg = GenericDatabaseProvider.buildMaterializedReadQuery({ ...baseOpts, dialect: new PostgreSQLDialect() });
+        expect(pg?.sql).toContain('ORDER BY "Total" DESC, "__mj_MaterializedRowID"');
+
+        // Unknown OrderBy field returns null so caller falls back to live
+        const fallback = GenericDatabaseProvider.buildMaterializedReadQuery({
+            ...baseOpts,
+            dialect: new SQLServerDialect(),
+            orderBy: [{ Field: 'Missing', Direction: 'ASC' }],
+        });
+        expect(fallback).toBeNull();
+    });
+
+    it('supports OrderBy on ad-hoc SQL queries (both unpaged and paged)', async () => {
+        provider.SeedEntities([
+            makeEntity({ id: 'e-1', name: 'People', baseView: 'vwPeople', fields: [{ name: 'ID' }, { name: 'Name' }] }),
+        ]);
+        provider.Description = [['ID', 'vwPeople.ID'], ['Name', 'vwPeople.Name']];
+
+        const unpaged = await provider.Run(
+            { SQL: 'SELECT ID, Name FROM __mj.vwPeople', OrderBy: [{ Field: 'Name', Direction: 'DESC' }] },
+            user,
+        );
+        expect(unpaged.Success).toBe(true);
+        expect(provider.Executed[0]).toContain(') AS [__mj_sorted]\nORDER BY [Name] DESC');
+
+        provider.Executed.length = 0;
+        const paged = await provider.Run(
+            { SQL: 'SELECT ID, Name FROM __mj.vwPeople', OrderBy: [{ Field: 'Name', Direction: 'ASC' }], StartRow: 5, MaxRows: 10 },
+            user,
+        );
+        expect(paged.Success).toBe(true);
+        expect(provider.Executed[0]).toContain(') AS [__mj_sorted]\nORDER BY [Name] ASC\nOFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY');
+    });
+});

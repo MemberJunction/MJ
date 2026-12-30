@@ -284,20 +284,29 @@ describe('IViewingDataSource implementations (L3 ./datasources)', () => {
     expect(failed.ErrorMessage).toContain('upstream failure');
   });
 
-  it('SavedQueryDataSource fetches all rows before client sort/filter/search, then paginates and flags server caps', async () => {
+  it('SavedQueryDataSource pushes Sort to SQL OrderBy with server pagination intact, fetches unpaged for SearchText/ClientFilter, and flags server caps', async () => {
     const allRows = Array.from({ length: 500 }, (_, i) => ({
       N: i,
       Label: i % 10 === 0 ? `Special-${i}` : `Item-${i}`,
     }));
     const query = new QueryInfo({ ID: 'q-paged', Name: 'Paged Items', Fields: [] });
-    const capturedParams: Array<{ StartRow?: number; MaxRows?: number }> = [];
+    const capturedParams: Array<{ StartRow?: number; MaxRows?: number; OrderBy?: Array<{ Field: string; Direction: 'ASC' | 'DESC' }> }> = [];
 
-    const fullRunner = vi.fn(async (params: { StartRow?: number; MaxRows?: number }): Promise<RunQueryResult> => {
+    const fullRunner = vi.fn(async (params: { StartRow?: number; MaxRows?: number; OrderBy?: Array<{ Field: string; Direction: 'ASC' | 'DESC' }> }): Promise<RunQueryResult> => {
       capturedParams.push(params);
+      const working = [...allRows];
+      if (params.OrderBy && params.OrderBy.length > 0) {
+        const [{ Field, Direction }] = params.OrderBy;
+        working.sort((a, b) => {
+          const av = (a as Record<string, unknown>)[Field] as number;
+          const bv = (b as Record<string, unknown>)[Field] as number;
+          return Direction === 'DESC' ? bv - av : av - bv;
+        });
+      }
       const start = params.StartRow ?? 0;
       const slice = typeof params.MaxRows === 'number'
-        ? allRows.slice(start, start + params.MaxRows)
-        : allRows.slice(start);
+        ? working.slice(start, start + params.MaxRows)
+        : working.slice(start);
       return {
         QueryID: 'q-paged',
         QueryName: 'Paged Items',
@@ -311,31 +320,37 @@ describe('IViewingDataSource implementations (L3 ./datasources)', () => {
     });
 
     const ds = new SavedQueryDataSource({ Query: query, RunQueryRunner: fullRunner });
+    expect(ds.Capabilities.SupportsServerSort).toBe(true);
 
-    // Reviewer probe: 500 rows, MaxRows 50, sort N desc -> TotalRowCount 500 and first row 499
+    // Sort-only load keeps server pagination intact and forwards OrderBy to SQL
     const sortedPage1 = await ds.Load({ MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
-    expect(capturedParams[0].StartRow).toBeUndefined();
-    expect(capturedParams[0].MaxRows).toBeUndefined();
+    expect(capturedParams[0].MaxRows).toBe(50);
+    expect(capturedParams[0].OrderBy).toEqual([{ Field: 'N', Direction: 'DESC' }]);
     expect(sortedPage1.TotalRowCount).toBe(500);
     expect(sortedPage1.RowCount).toBe(50);
     expect(sortedPage1.Rows[0]['N']).toBe(499);
     expect(sortedPage1.Rows[49]['N']).toBe(450);
     expect(sortedPage1.IsTruncated).toBeUndefined();
 
-    // Page 2 of sorted results
+    // Page 2 of server-sorted results preserves StartRow & MaxRows
     const sortedPage2 = await ds.Load({ StartRow: 50, MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
+    expect(capturedParams[1].StartRow).toBe(50);
+    expect(capturedParams[1].MaxRows).toBe(50);
+    expect(capturedParams[1].OrderBy).toEqual([{ Field: 'N', Direction: 'DESC' }]);
     expect(sortedPage2.TotalRowCount).toBe(500);
     expect(sortedPage2.RowCount).toBe(50);
     expect(sortedPage2.Rows[0]['N']).toBe(449);
 
-    // Search finds matches beyond page 1 (Special-40 plus Special-400..490 => 11 matches)
+    // SearchText still omits server pagination to find matches beyond page 1 (Special-40 + Special-400..490 => 11 matches)
     const searched = await ds.Load({ StartRow: 0, MaxRows: 10, SearchText: 'Special-4' });
+    expect(capturedParams[2].StartRow).toBeUndefined();
+    expect(capturedParams[2].MaxRows).toBeUndefined();
     expect(searched.TotalRowCount).toBe(11);
     expect(searched.RowCount).toBe(10);
     expect(searched.Rows[0]['N']).toBe(40);
     expect(searched.Rows[1]['N']).toBe(400);
 
-    // Empty refinement preserves server pagination and server TotalRowCount
+    // Empty refinement preserves server pagination and omits OrderBy
     const unrefined = await ds.Load({
       StartRow: 50,
       MaxRows: 50,
@@ -345,11 +360,12 @@ describe('IViewingDataSource implementations (L3 ./datasources)', () => {
     });
     expect(capturedParams[3].StartRow).toBe(50);
     expect(capturedParams[3].MaxRows).toBe(50);
+    expect(capturedParams[3].OrderBy).toBeUndefined();
     expect(unrefined.TotalRowCount).toBe(500);
     expect(unrefined.RowCount).toBe(50);
     expect(unrefined.Rows[0]['N']).toBe(50);
 
-    // Server cap during client refinement flags truncation instead of reporting subset count as exact total
+    // Server cap during client refinement (SearchText) flags truncation instead of reporting subset count as exact total
     const cappedRunner = vi.fn(async (): Promise<RunQueryResult> => ({
       QueryID: 'q-paged',
       QueryName: 'Paged Items',
@@ -361,13 +377,13 @@ describe('IViewingDataSource implementations (L3 ./datasources)', () => {
       ErrorMessage: '',
     }));
     const cappedDs = new SavedQueryDataSource({ Query: query, RunQueryRunner: cappedRunner });
-    const cappedRes = await cappedDs.Load({ MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
+    const cappedRes = await cappedDs.Load({ MaxRows: 50, SearchText: 'Item-' });
     expect(cappedRes.IsTruncated).toBe(true);
     expect(cappedRes.TotalRowCountIsLowerBound).toBe(true);
     expect(cappedRes.WarningMessage).toContain('100');
     expect(cappedRes.WarningMessage).toContain('500');
     expect(cappedRes.RowCount).toBe(50);
-    expect(cappedRes.TotalRowCount).toBe(100);
+    expect(cappedRes.TotalRowCount).toBe(90);
   });
 
   it('EntityViewDataSource fetches unpaged rows when ClientFilter has predicates, handles empty ClientFilter, and flags capped fetches', async () => {

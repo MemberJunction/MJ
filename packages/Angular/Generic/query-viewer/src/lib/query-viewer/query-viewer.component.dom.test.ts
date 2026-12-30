@@ -95,6 +95,7 @@ class DataViewerStub {
   @Input() ReadOnly = true;
   @Input() Loading = false;
   @Input() TotalRowCount = 0;
+  @Input() ServerSorted = false;
   @Input() ShowToolbar = true;
   @Input() ShowViewSwitcher = true;
   @Input() ShowSearchBar = true;
@@ -115,6 +116,7 @@ class DataViewerStub {
   @Output() DrilldownNavigateRequested = new EventEmitter<unknown>();
   @Output() ConfigureDrilldownRequested = new EventEmitter<unknown>();
   @Output() SelectionChange = new EventEmitter<string[]>();
+  @Output() AfterUniversalSortChange = new EventEmitter<unknown>();
   @Output() DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() RefreshRequested = new EventEmitter<void>();
 
@@ -1062,5 +1064,56 @@ describe('QueryViewerComponent (DOM)', () => {
     comp.CloseDisplayConfigDrawer();
     f.detectChanges();
     expect(query(f, '[data-testid="qv-display-config-drawer"]')).toBeNull();
+  });
+
+  it('reloads page 1 with SQL OrderBy on sort change and Clear Sort without duplicate queries (MJ#8310)', async () => {
+    const runQuerySpy = vi.fn().mockResolvedValue({
+      Success: true,
+      QueryID: 'q1',
+      QueryName: 'Q1',
+      Results: [{ ID: '1', Name: 'Zed' }],
+      RowCount: 1,
+      TotalRowCount: 50,
+      ExecutionTime: 5,
+      ErrorMessage: '',
+    });
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      RunQuery: runQuerySpy,
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: true,
+    });
+    const comp = f.componentInstance;
+    comp.CurrentPageNumber = 2;
+    expect(comp.IsServerSorted).toBe(true);
+
+    // Header click emits AfterUniversalSortChange followed by DataRequest with the same Sort -> single RunQuery
+    comp.OnDataViewerSortChange({ Sort: [{ field: 'Name', direction: 'desc' }] } as never);
+    comp.OnDataViewerDataRequest({ Sort: [{ field: 'Name', direction: 'desc' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(1);
+    expect(runQuerySpy.mock.calls[0][0]).toMatchObject({
+      QueryID: 'q1',
+      MaxRows: 100,
+      StartRow: 0,
+      OrderBy: [{ Field: 'Name', Direction: 'DESC' }],
+    });
+
+    // Clear Sort pill emits AfterUniversalSortChange([]) without DataRequest -> reloads page 1 with no OrderBy
+    comp.OnDataViewerSortChange({ Sort: [] } as never);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+    expect(runQuerySpy.mock.calls[1][0].StartRow).toBe(0);
   });
 });

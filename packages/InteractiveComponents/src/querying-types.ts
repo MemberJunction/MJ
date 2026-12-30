@@ -1,4 +1,4 @@
-import type { RunQueryResult } from '@memberjunction/core';
+import type { RunQueryOrderBy, RunQueryResult } from '@memberjunction/core';
 import type { JsonObject, JsonValue } from './json-types';
 
 /**
@@ -160,6 +160,7 @@ export interface SimpleExecuteQueryParams {
     parameters?: Record<string, JsonValue>;
     maxRows?: number;
     startRow?: number;
+    orderBy?: RunQueryOrderBy[];
     cacheLocal?: boolean;
 }
 

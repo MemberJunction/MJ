@@ -1,6 +1,6 @@
 import { AssertReadBatchSize } from '../generic/viewQueryFailure.js';
 import { Arg, Ctx, ObjectType, Query, Resolver, Field, Int, InputType, AuthorizationError } from 'type-graphql';
-import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, type RunQueryResult, RunQuery, IRunQueryProvider, IMetadataProvider, RunQueryParams, LogError, RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult, RunQueryEnrichment } from '@memberjunction/core';
+import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, type RunQueryResult, RunQuery, IRunQueryProvider, IMetadataProvider, RunQueryParams, RunQueryOrderByDirection, LogError, RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult, RunQueryEnrichment } from '@memberjunction/core';
 import { AppContext, UserPayload } from '../types.js';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GraphQLJSONObject } from 'graphql-type-json';
@@ -170,6 +170,18 @@ export function ExtractComposedQueryReferences(
 }
 
 /**
+ * Structured SQL-level sort column entry for query execution.
+ */
+@InputType()
+export class RunQueryOrderByInput {
+  @Field(() => String, { description: 'Output column name returned by the query' })
+  Field: string;
+
+  @Field(() => String, { description: "Sort direction: 'ASC' or 'DESC'" })
+  Direction: RunQueryOrderByDirection;
+}
+
+/**
  * Input type for batch query execution - allows running multiple queries in a single network call
  */
 @InputType()
@@ -194,6 +206,9 @@ export class RunQueryInput {
 
   @Field(() => Int, { nullable: true, description: 'Starting row offset for pagination' })
   StartRow?: number;
+
+  @Field(() => [RunQueryOrderByInput], { nullable: true, description: 'Optional structured SQL-level sort applied to query output columns' })
+  OrderBy?: RunQueryOrderByInput[];
 
   @Field(() => Boolean, { nullable: true, description: 'Force audit logging regardless of query settings' })
   ForceAuditLog?: boolean;
@@ -572,7 +587,8 @@ export class RunQueryResolver extends ResolverBase {
                      @Arg('ForceAuditLog', () => Boolean, {nullable: true}) ForceAuditLog?: boolean,
                      @Arg('AuditLogDescription', () => String, {nullable: true}) AuditLogDescription?: string,
                      @Arg('Enrichment', () => GraphQLJSONObject, {nullable: true}) Enrichment?: RunQueryEnrichment,
-                     @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResultType> {
+                     @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized',
+                     @Arg('OrderBy', () => [RunQueryOrderByInput], {nullable: true, description: 'Optional structured SQL-level sort applied to query output columns'}) OrderBy?: RunQueryOrderByInput[]): Promise<RunQueryResultType> {
     // Check API key scope authorization for query execution
     await this.CheckAPIKeyScopeAuthorization('query:run', QueryID, context.userPayload);
 
@@ -588,6 +604,7 @@ export class RunQueryResolver extends ResolverBase {
         Parameters: Parameters,
         MaxRows: MaxRows,
         StartRow: StartRow,
+        OrderBy: OrderBy,
         ForceAuditLog: ForceAuditLog,
         AuditLogDescription: AuditLogDescription,
         Enrichment: Enrichment,
@@ -638,7 +655,8 @@ export class RunQueryResolver extends ResolverBase {
                            @Arg('ForceAuditLog', () => Boolean, {nullable: true}) ForceAuditLog?: boolean,
                            @Arg('AuditLogDescription', () => String, {nullable: true}) AuditLogDescription?: string,
                            @Arg('Enrichment', () => GraphQLJSONObject, {nullable: true}) Enrichment?: RunQueryEnrichment,
-                           @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResultType> {
+                           @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized',
+                           @Arg('OrderBy', () => [RunQueryOrderByInput], {nullable: true, description: 'Optional structured SQL-level sort applied to query output columns'}) OrderBy?: RunQueryOrderByInput[]): Promise<RunQueryResultType> {
     // Check API key scope authorization for query execution
     await this.CheckAPIKeyScopeAuthorization('query:run', QueryName, context.userPayload);
 
@@ -657,6 +675,7 @@ export class RunQueryResolver extends ResolverBase {
         Parameters: Parameters,
         MaxRows: MaxRows,
         StartRow: StartRow,
+        OrderBy: OrderBy,
         ForceAuditLog: ForceAuditLog,
         AuditLogDescription: AuditLogDescription,
         Enrichment: Enrichment,
@@ -695,7 +714,8 @@ export class RunQueryResolver extends ResolverBase {
                                @Arg('ForceAuditLog', () => Boolean, {nullable: true}) ForceAuditLog?: boolean,
                                @Arg('AuditLogDescription', () => String, {nullable: true}) AuditLogDescription?: string,
                                @Arg('Enrichment', () => GraphQLJSONObject, {nullable: true}) Enrichment?: RunQueryEnrichment,
-                               @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResultType> {
+                               @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized',
+                               @Arg('OrderBy', () => [RunQueryOrderByInput], {nullable: true, description: 'Optional structured SQL-level sort applied to query output columns'}) OrderBy?: RunQueryOrderByInput[]): Promise<RunQueryResultType> {
     const provider = GetReadOnlyProvider(context.providers, {allowFallbackToReadWrite: true});
     const md = provider as unknown as IMetadataProvider;
     const rq = new RunQuery(provider as unknown as IRunQueryProvider);
@@ -708,6 +728,7 @@ export class RunQueryResolver extends ResolverBase {
         Parameters: Parameters,
         MaxRows: MaxRows,
         StartRow: StartRow,
+        OrderBy: OrderBy,
         ForceAuditLog: ForceAuditLog,
         AuditLogDescription: AuditLogDescription,
         Enrichment: Enrichment,
@@ -759,7 +780,8 @@ export class RunQueryResolver extends ResolverBase {
                                      @Arg('ForceAuditLog', () => Boolean, {nullable: true}) ForceAuditLog?: boolean,
                                      @Arg('AuditLogDescription', () => String, {nullable: true}) AuditLogDescription?: string,
                                      @Arg('Enrichment', () => GraphQLJSONObject, {nullable: true}) Enrichment?: RunQueryEnrichment,
-                                     @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResultType> {
+                                     @Arg('DataSource', () => String, {nullable: true, description: "Read source: 'Live' (default) or 'Materialized' (serve from a fresh RowFilterBroad materialization when available; falls back to live otherwise)"}) DataSource?: 'Live' | 'Materialized',
+                                     @Arg('OrderBy', () => [RunQueryOrderByInput], {nullable: true, description: 'Optional structured SQL-level sort applied to query output columns'}) OrderBy?: RunQueryOrderByInput[]): Promise<RunQueryResultType> {
     const provider = GetReadOnlyProvider(context.providers, {allowFallbackToReadWrite: true});
     const rq = new RunQuery(provider as unknown as IRunQueryProvider);
 
@@ -771,6 +793,7 @@ export class RunQueryResolver extends ResolverBase {
         Parameters: Parameters,
         MaxRows: MaxRows,
         StartRow: StartRow,
+        OrderBy: OrderBy,
         ForceAuditLog: ForceAuditLog,
         AuditLogDescription: AuditLogDescription,
         Enrichment: Enrichment,
@@ -826,6 +849,7 @@ export class RunQueryResolver extends ResolverBase {
       Parameters: i.Parameters,
       MaxRows: i.MaxRows,
       StartRow: i.StartRow,
+      OrderBy: i.OrderBy,
       ForceAuditLog: i.ForceAuditLog,
       AuditLogDescription: i.AuditLogDescription,
       Enrichment: i.Enrichment,
@@ -886,6 +910,7 @@ export class RunQueryResolver extends ResolverBase {
       Parameters: i.Parameters,
       MaxRows: i.MaxRows,
       StartRow: i.StartRow,
+      OrderBy: i.OrderBy,
       ForceAuditLog: i.ForceAuditLog,
       AuditLogDescription: i.AuditLogDescription,
       Enrichment: i.Enrichment,
@@ -963,6 +988,7 @@ export class RunQueryResolver extends ResolverBase {
           Parameters: item.params.Parameters,
           MaxRows: item.params.MaxRows,
           StartRow: item.params.StartRow,
+          OrderBy: item.params.OrderBy,
           ForceAuditLog: item.params.ForceAuditLog,
           AuditLogDescription: item.params.AuditLogDescription,
           Enrichment: item.params.Enrichment,

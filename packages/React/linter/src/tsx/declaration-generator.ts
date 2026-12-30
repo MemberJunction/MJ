@@ -1185,7 +1185,7 @@ function emitUtilitiesDeclarations(
   const rqOverloads: string[] = [];
   if (queries.length === 0) {
     rqOverloads.push(
-      `  RunQuery(params: { QueryName?: string; QueryID?: string; CategoryPath?: string; CategoryID?: string; Parameters?: Record<string, MJJsonValue>; MaxRows?: number; StartRow?: number }): Promise<MJRunQueryResult<Record<string, MJJsonValue>>>;`,
+      `  RunQuery(params: { QueryName?: string; QueryID?: string; CategoryPath?: string; CategoryID?: string; Parameters?: Record<string, MJJsonValue>; MaxRows?: number; StartRow?: number; OrderBy?: Array<{ Field: string; Direction: 'ASC' | 'DESC' }> }): Promise<MJRunQueryResult<Record<string, MJJsonValue>>>;`,
     );
   } else {
     for (const query of queries) {
@@ -1195,7 +1195,7 @@ function emitUtilitiesDeclarations(
           : `Parameters?: ${query.ParamsInterfaceName}`)
         : 'Parameters?: Record<string, never>';
       rqOverloads.push(
-        `  RunQuery(params: { QueryName: '${escapeStringLiteral(query.QueryName)}'; CategoryPath?: string; ${paramsProp}; MaxRows?: number; StartRow?: number }): Promise<MJRunQueryResult<${query.RowInterfaceName}>>;`,
+        `  RunQuery(params: { QueryName: '${escapeStringLiteral(query.QueryName)}'; CategoryPath?: string; ${paramsProp}; MaxRows?: number; StartRow?: number; OrderBy?: Array<{ Field: string; Direction: 'ASC' | 'DESC' }> }): Promise<MJRunQueryResult<${query.RowInterfaceName}>>;`,
       );
     }
   }
@@ -1324,6 +1324,7 @@ interface MJComponentQueryingUtilities {
     parameters?: Record<string, MJJsonValue>;
     maxRows?: number;
     startRow?: number;
+    orderBy?: Array<{ Field: string; Direction: 'ASC' | 'DESC' }>;
     cacheLocal?: boolean;
   }) => Promise<{
     Query: Record<string, MJJsonValue> | null;

@@ -339,6 +339,7 @@
         [ReadOnly]="true"
         [Loading]="IsLoading"
         [TotalRowCount]="QueryTotalRowCount"
+        [ServerSorted]="IsServerSorted"
         [ShowToolbar]="ShowToolbar"
         [ShowViewSwitcher]="false"
         [ShowSearchBar]="ShowSearchBar"
@@ -359,6 +360,7 @@
         (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
         (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
         (SelectionChange)="OnDataViewerSelectionChange($event)"
+        (AfterUniversalSortChange)="OnDataViewerSortChange($event)"
         (DataRequest)="OnDataViewerDataRequest($event)"
         (RefreshRequested)="OnRefreshRequest()">
       </mj-data-viewer>

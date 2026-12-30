@@ -27,7 +27,7 @@ const RULE_NAME = 'runquery-call-validation';
 /** Valid properties for RunQuery */
 const VALID_RUNQUERY_PROPS = new Set([
   'QueryID', 'QueryName', 'CategoryID', 'CategoryPath',
-  'Parameters', 'MaxRows', 'StartRow', 'ForceAuditLog', 'AuditLogDescription',
+  'Parameters', 'MaxRows', 'StartRow', 'OrderBy', 'ForceAuditLog', 'AuditLogDescription',
 ]);
 
 /** SQL keywords for injection detection */
@@ -179,8 +179,6 @@ function buildInvalidRunQueryPropertyMessage(propName: string): string {
       return `RunQuery does not support 'ExtraFilter'. WHERE clauses should be in the pre-defined query or passed as Parameters.`;
     case 'Fields':
       return `RunQuery does not support 'Fields'. The query definition determines returned fields.`;
-    case 'OrderBy':
-      return `RunQuery does not support 'OrderBy'. ORDER BY should be in the query definition.`;
     default:
       return `Invalid property '${propName}' on RunQuery. Valid properties: ${Array.from(VALID_RUNQUERY_PROPS).join(', ')}`;
   }
@@ -235,6 +233,43 @@ function validateRunQueryPropertyType(
         code: `${propName}: ${value.type === 'StringLiteral' ? '"..."' : value.type === 'ObjectExpression' ? '{...}' : '...'}`,
         suggestion: DEFAULT_SUGGESTION,
       });
+    }
+  } else if (propName === 'OrderBy') {
+    const isInvalidPrimitive =
+      t.isStringLiteral(value) ||
+      t.isTemplateLiteral(value) ||
+      t.isNumericLiteral(value) ||
+      t.isBooleanLiteral(value) ||
+      t.isObjectExpression(value);
+    if (isInvalidPrimitive) {
+      violations.push({
+        rule: RULE_NAME,
+        severity: 'critical',
+        line: prop.loc?.start.line || 0,
+        column: prop.loc?.start.column || 0,
+        message: `RunQuery property 'OrderBy' must be an array of { Field: string, Direction: 'ASC' | 'DESC' } objects (not a raw SQL string). Example: OrderBy: [{ Field: 'Name', Direction: 'ASC' }]`,
+        code: `OrderBy: ${t.isStringLiteral(value) ? `"${value.value}"` : value.type === 'ObjectExpression' ? '{...}' : '...'}`,
+        suggestion: DEFAULT_SUGGESTION,
+      });
+    } else if (t.isArrayExpression(value)) {
+      for (const el of value.elements) {
+        if (!el || t.isSpreadElement(el) || !t.isObjectExpression(el)) continue;
+        const dirProp = el.properties.find(
+          (p): p is t.ObjectProperty =>
+            t.isObjectProperty(p) && t.isIdentifier(p.key) && p.key.name === 'Direction',
+        );
+        if (dirProp && t.isStringLiteral(dirProp.value) && dirProp.value.value !== 'ASC' && dirProp.value.value !== 'DESC') {
+          violations.push({
+            rule: RULE_NAME,
+            severity: 'critical',
+            line: dirProp.loc?.start.line || prop.loc?.start.line || 0,
+            column: dirProp.loc?.start.column || prop.loc?.start.column || 0,
+            message: `RunQuery OrderBy Direction must be 'ASC' or 'DESC', got '${dirProp.value.value}'.`,
+            code: `Direction: '${dirProp.value.value}'`,
+            suggestion: DEFAULT_SUGGESTION,
+          });
+        }
+      }
     }
   }
 }
@@ -820,9 +855,10 @@ Use: RunQuery({
     endDate: '2024-12-31'
   },
   StartRow: 0,                        // Optional offset (0-based)
-  MaxRows: 100                        // Optional limit
+  MaxRows: 100,                       // Optional limit
+  OrderBy: [{ Field: 'Name', Direction: 'ASC' }] // Optional structured SQL sort
 })
-Valid properties: QueryID, QueryName, CategoryID, CategoryPath, Parameters, MaxRows, StartRow, ForceAuditLog, AuditLogDescription`,
+Valid properties: QueryID, QueryName, CategoryID, CategoryPath, Parameters, MaxRows, StartRow, OrderBy, ForceAuditLog, AuditLogDescription`,
             code: path.toString().substring(0, 100),
             suggestion: DEFAULT_SUGGESTION,
           });
