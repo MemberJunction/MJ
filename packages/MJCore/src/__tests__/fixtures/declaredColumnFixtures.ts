@@ -32,6 +32,8 @@ export interface FieldSpec {
     /** Raw `Configuration` text, overriding {@link Sources}. */
     Configuration?: string;
     DeniedToSales?: boolean;
+    /** An encrypted field, with the API settings given. */
+    Encrypted?: { AllowDecryptInAPI?: boolean; SendEncryptedValue?: boolean };
 }
 
 export interface EntitySpec {
@@ -152,6 +154,7 @@ function buildEntity(key: string, spec: EntitySpec, provider: IMetadataProvider)
             RelatedEntityID: f.To ? entityID(f.To) : null, RelatedEntityFieldName: f.To ? 'ID' : null,
             RelatedEntityNameFieldMap: f.NameMap ?? null, RelatedEntityJoinFields: f.JoinFields ?? null,
             Configuration: fieldConfiguration(f),
+            ...(f.Encrypted ? { Encrypt: true, EncryptionKeyID: 'key-1', ...f.Encrypted } : {}),
             EntityFieldPermissions: secured ? fieldRules(`${id}-f${i}`, !!f.DeniedToSales) : [],
         })),
     }, provider);

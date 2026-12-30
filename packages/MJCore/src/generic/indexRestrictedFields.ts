@@ -31,7 +31,7 @@ import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo
  * A declared column (or a copy of one) is restricted, field-level security or not, when it reads
  * across a join: its value is withheld from any reader who cannot see every record it reads, so no
  * single build can show it is readable by every reader. One that reads only its own record follows
- * the fields it reads.
+ * the fields it reads, and is restricted when one of them is encrypted and may not be decrypted in the API.
  *
  * Each restricted field is returned under both its `Name` and its `CodeName`, lowercased so
  * callers match case-insensitively. Rows can be keyed either way: a view row carries the column's
@@ -78,6 +78,7 @@ function addFieldsRestrictedByRules(entity: EntityInfo, restricted: Set<string>)
 function isColumnRestricted(entity: EntityInfo, node: DeclaredColumnNode, ownRestricted: ReadonlySet<string>): boolean {
     return node.Broken || node.Reads.some((r) => r.Joined
         || r.Entity !== entity
+        || DeclaredColumnGraph.ReadsHiddenEncryptedField(r)
         || ownRestricted.has(r.Field.Name.trim().toLowerCase())
         || (r.Through !== null && isColumnRestricted(entity, r.Through, ownRestricted)));
 }

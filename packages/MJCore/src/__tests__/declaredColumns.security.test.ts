@@ -220,6 +220,39 @@ describe('declared columns: each closed source, followed through three linked en
     });
 });
 
+describe('declared columns that read an encrypted field', () => {
+    const encrypted = (settings: { AllowDecryptInAPI?: boolean; SendEncryptedValue?: boolean }) =>
+        world((s) => { fieldOf(s, 'Accounts', 'City').Encrypted = settings; });
+
+    it.each([
+        ['nothing', {}],
+        // The expression can hold a value stored before the field was encrypted, which the field itself would not send.
+        ['its ciphertext', { SendEncryptedValue: true }],
+    ])('are hidden from everyone, through every link, when the API sends %s of the field', (_what, settings) => {
+        const w = encrypted(settings);
+
+        for (const user of [admin, sales]) {
+            expect(linked(w, user)).toEqual({ Accounts: ['label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+        }
+        expect(w.Entity('Accounts').IsFieldReadableByUser('City', sales)).toBe(true);
+    });
+
+    it('are shown when the API may decrypt the field', () => {
+        expect(linked(encrypted({ AllowDecryptInAPI: true }))).toEqual({ Accounts: [], Contacts: [], Deals: [] });
+    });
+
+    it('are hidden when the field is encrypted on an IS-A parent only', () => {
+        const w = world((s) => { fieldOf(s, 'Pets', 'OwnerPhone').Encrypted = {}; });
+
+        expect(denied(w, 'Cats', admin)).toEqual(['greeting', 'tag']);
+    });
+
+    it('stay out of shared indexes', () => {
+        expect([...GetIndexRestrictedFieldNames(encrypted({}).Entity('Accounts'))]).toEqual(['label']);
+        expect([...GetIndexRestrictedFieldNames(encrypted({ AllowDecryptInAPI: true }).Entity('Accounts'))]).toEqual([]);
+    });
+});
+
 describe('declared columns: hidden from everyone when what they read cannot be known', () => {
     const everyone = [admin, sales];
 
