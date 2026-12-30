@@ -12112,6 +12112,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return undefined;
         }
         const normalized = GenericDatabaseProvider.assertOrderByShape(orderBy);
+        QueryPagingEngine.AssertOrderBySupported(renderedSQL, this.PlatformKey as DatabasePlatform);
 
         let columns: readonly DescribedColumn[];
         if (columnFilter) {
@@ -12161,7 +12162,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             visibleByLower.set(col.Name.toLowerCase(), col.Name);
         }
 
-        return normalized.map(item => {
+        const resolved: RunQueryOrderBy[] = [];
+        const seenResolvedLower = new Set<string>();
+        for (const item of normalized) {
             const matched = visibleByExact.get(item.Field) ?? visibleByLower.get(item.Field.toLowerCase());
             if (!matched) {
                 if (withheldLower.has(item.Field.toLowerCase())) {
@@ -12173,8 +12176,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Intentionally identical error for missing and FLS-withheld columns (zero oracle).
                 throw new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`);
             }
-            return { Field: matched, Direction: item.Direction };
-        });
+            // SQL Server rejects duplicate columns in the same ORDER BY list ("specified more than once");
+            // keep the first resolved entry after validating every requested field.
+            const key = matched.toLowerCase();
+            if (!seenResolvedLower.has(key)) {
+                seenResolvedLower.add(key);
+                resolved.push({ Field: matched, Direction: item.Direction });
+            }
+        }
+        return resolved;
     }
 
     /**
@@ -12754,6 +12764,181 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    private static readonly CANONICAL_NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    private static readonly NUMERIC_SQL_TYPE_RE = /\b(?:int|bigint|smallint|tinyint|numeric|decimal|money|smallmoney|float|real|double|number)\b/i;
+    private static readonly TEXT_SQL_TYPE_RE = /\b(?:char|varchar|nchar|nvarchar|text|ntext|uniqueidentifier|uuid|xml)\b/i;
+    private static readonly DATE_SQL_TYPE_RE = /\b(?:date|datetime|datetime2|datetimeoffset|smalldatetime|timestamp)\b/i;
+
+    /**
+     * Validates and sorts external-data-source rows in memory because remote drivers cannot be
+     * described by the local database. Validates requested fields against declared `QueryFields`
+     * (when present) or returned row keys (case-insensitive), deduplicates repeated fields, sorts
+     * nulls last regardless of direction, and compares numeric strings (PostgreSQL `numeric`/`bigint`,
+     * Snowflake `NUMBER`) numerically without IEEE-754 precision loss.
+     */
+    private static sortExternalQueryRows(
+        rows: Record<string, unknown>[],
+        query: MJQueryEntityExtended,
+        orderBy: ReadonlyArray<RunQueryOrderBy>,
+    ): Record<string, unknown>[] {
+        const declaredFields = (query.QueryFields ?? []).filter(f => Boolean(f?.Name));
+        const sampleKeys = rows.length > 0 ? Object.keys(rows[0]) : [];
+        const knownLower = new Map<string, string>();
+        const sqlTypeByLower = new Map<string, string>();
+        for (const f of declaredFields) {
+            const lower = f.Name.toLowerCase();
+            knownLower.set(lower, f.Name);
+            if (f.SQLBaseType) {
+                sqlTypeByLower.set(lower, f.SQLBaseType);
+            }
+        }
+        for (const k of sampleKeys) {
+            knownLower.set(k.toLowerCase(), k);
+        }
+
+        const resolvedSort: Array<{ Field: string; Direction: 'ASC' | 'DESC'; SqlType?: string }> = [];
+        const seenLower = new Set<string>();
+        for (const item of orderBy) {
+            const lower = item.Field.toLowerCase();
+            let matched = item.Field;
+            if (knownLower.size > 0) {
+                const candidate = knownLower.get(lower);
+                if (!candidate) {
+                    throw new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`);
+                }
+                matched = candidate;
+            }
+            const resolvedLower = matched.toLowerCase();
+            if (!seenLower.has(resolvedLower)) {
+                seenLower.add(resolvedLower);
+                resolvedSort.push({
+                    Field: matched,
+                    Direction: item.Direction,
+                    SqlType: sqlTypeByLower.get(resolvedLower),
+                });
+            }
+        }
+
+        if (rows.length <= 1) {
+            return rows;
+        }
+        return [...rows].sort((a, b) => {
+            for (const spec of resolvedSort) {
+                const av = a[spec.Field];
+                const bv = b[spec.Field];
+                const aNull = av === null || av === undefined;
+                const bNull = bv === null || bv === undefined;
+                if (aNull && bNull) continue;
+                // Nulls always sort last regardless of ASC / DESC direction.
+                if (aNull) return 1;
+                if (bNull) return -1;
+                const cmp = GenericDatabaseProvider.compareNonNullSortValues(av, bv, spec.SqlType);
+                if (cmp !== 0) {
+                    return spec.Direction === 'DESC' ? -cmp : cmp;
+                }
+            }
+            return 0;
+        });
+    }
+
+    private static compareNonNullSortValues(a: unknown, b: unknown, declaredSqlType?: string): number {
+        if (typeof a === 'number' && typeof b === 'number') {
+            return a < b ? -1 : a > b ? 1 : 0;
+        }
+        if (typeof a === 'bigint' && typeof b === 'bigint') {
+            return a < b ? -1 : a > b ? 1 : 0;
+        }
+        if (a instanceof Date && b instanceof Date) {
+            return a.getTime() - b.getTime();
+        }
+        if (typeof a === 'boolean' && typeof b === 'boolean') {
+            return a === b ? 0 : a ? 1 : -1;
+        }
+
+        const as = typeof a === 'string' ? a.trim() : typeof a === 'number' || typeof a === 'bigint' ? String(a) : null;
+        const bs = typeof b === 'string' ? b.trim() : typeof b === 'number' || typeof b === 'bigint' ? String(b) : null;
+
+        if (as !== null && bs !== null) {
+            const declaredText = Boolean(declaredSqlType && GenericDatabaseProvider.TEXT_SQL_TYPE_RE.test(declaredSqlType));
+            const declaredNumeric = Boolean(declaredSqlType && GenericDatabaseProvider.NUMERIC_SQL_TYPE_RE.test(declaredSqlType));
+            const bothNumeric =
+                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(as) &&
+                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(bs);
+            if (bothNumeric && (declaredNumeric || !declaredText)) {
+                return GenericDatabaseProvider.compareExactDecimalStrings(as, bs);
+            }
+            if (declaredSqlType && GenericDatabaseProvider.DATE_SQL_TYPE_RE.test(declaredSqlType)) {
+                const at = Date.parse(as);
+                const bt = Date.parse(bs);
+                if (!Number.isNaN(at) && !Number.isNaN(bt)) {
+                    return at < bt ? -1 : at > bt ? 1 : 0;
+                }
+            }
+        }
+
+        return String(a).localeCompare(String(b));
+    }
+
+    /**
+     * Exact arbitrary-precision comparator for canonical numeric strings (e.g. PostgreSQL `numeric`
+     * / `bigint` or Snowflake `NUMBER`) so large integers and fixed-scale decimals sort numerically
+     * without IEEE-754 precision loss.
+     */
+    private static compareExactDecimalStrings(aRaw: string, bRaw: string): number {
+        if (/[eE]/.test(aRaw) || /[eE]/.test(bRaw)) {
+            const an = Number(aRaw);
+            const bn = Number(bRaw);
+            if (Number.isFinite(an) && Number.isFinite(bn)) {
+                return an < bn ? -1 : an > bn ? 1 : 0;
+            }
+        }
+
+        const parseParts = (raw: string): { neg: boolean; intPart: string; fracPart: string } => {
+            let neg = false;
+            let body = raw;
+            if (body.startsWith('-')) {
+                neg = true;
+                body = body.slice(1);
+            } else if (body.startsWith('+')) {
+                body = body.slice(1);
+            }
+            const dotIdx = body.indexOf('.');
+            const intRaw = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
+            const fracRaw = dotIdx >= 0 ? body.slice(dotIdx + 1) : '';
+            const intPart = intRaw.replace(/^0+/, '') || '0';
+            const fracPart = fracRaw.replace(/0+$/, '');
+            if (intPart === '0' && fracPart === '') {
+                neg = false;
+            }
+            return { neg, intPart, fracPart };
+        };
+
+        const a = parseParts(aRaw);
+        const b = parseParts(bRaw);
+        if (a.neg !== b.neg) {
+            return a.neg ? -1 : 1;
+        }
+
+        let magCmp = 0;
+        if (a.intPart.length !== b.intPart.length) {
+            magCmp = a.intPart.length < b.intPart.length ? -1 : 1;
+        } else if (a.intPart !== b.intPart) {
+            magCmp = a.intPart < b.intPart ? -1 : 1;
+        } else {
+            const maxFrac = Math.max(a.fracPart.length, b.fracPart.length);
+            for (let i = 0; i < maxFrac; i++) {
+                const ac = a.fracPart[i] ?? '0';
+                const bc = b.fracPart[i] ?? '0';
+                if (ac !== bc) {
+                    magCmp = ac < bc ? -1 : 1;
+                    break;
+                }
+            }
+        }
+
+        return a.neg ? -magCmp : magCmp;
+    }
+
     /**
      * Where a server-side result cache keeps this run's rows: one slot per rendered statement and
      * dialect, and, when the caller is denied a field the statement's projection star reads, per
@@ -12763,67 +12948,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * no separate part of the key. Computed lazily on first `Key` / `PageKey()` read so inactive
      * cache paths pay zero SQL-parsing or catalog work.
      */
-    /**
-     * Validates and sorts external-data-source rows in memory because remote drivers cannot be
-     * described by the local database. Validates requested fields against declared `QueryFields`
-     * (when present) or returned row keys (case-insensitive) and sorts nulls last.
-     */
-    private static sortExternalQueryRows(
-        rows: Record<string, unknown>[],
-        query: MJQueryEntityExtended,
-        orderBy: ReadonlyArray<RunQueryOrderBy>,
-    ): Record<string, unknown>[] {
-        const declaredFields = (query.QueryFields ?? []).map(f => f.Name).filter((n): n is string => !!n);
-        const sampleKeys = rows.length > 0 ? Object.keys(rows[0]) : [];
-        const knownLower = new Map<string, string>();
-        for (const f of declaredFields) knownLower.set(f.toLowerCase(), f);
-        for (const k of sampleKeys) knownLower.set(k.toLowerCase(), k);
-
-        const resolvedSort = orderBy.map(item => {
-            if (knownLower.size > 0) {
-                const matched = knownLower.get(item.Field.toLowerCase());
-                if (!matched) {
-                    throw new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`);
-                }
-                return { Field: matched, Direction: item.Direction };
-            }
-            return item;
-        });
-
-        if (rows.length <= 1) {
-            return rows;
-        }
-        return [...rows].sort((a, b) => {
-            for (const spec of resolvedSort) {
-                const av = a[spec.Field];
-                const bv = b[spec.Field];
-                const cmp = GenericDatabaseProvider.compareSortValues(av, bv);
-                if (cmp !== 0) {
-                    return spec.Direction === 'DESC' ? -cmp : cmp;
-                }
-            }
-            return 0;
-        });
-    }
-
-    private static compareSortValues(a: unknown, b: unknown): number {
-        const aNull = a === null || a === undefined;
-        const bNull = b === null || b === undefined;
-        if (aNull && bNull) return 0;
-        if (aNull) return 1;
-        if (bNull) return -1;
-        if (typeof a === 'number' && typeof b === 'number') {
-            return a < b ? -1 : a > b ? 1 : 0;
-        }
-        if (a instanceof Date && b instanceof Date) {
-            return a.getTime() - b.getTime();
-        }
-        if (typeof a === 'boolean' && typeof b === 'boolean') {
-            return a === b ? 0 : a ? 1 : -1;
-        }
-        return String(a).localeCompare(String(b));
-    }
-
     private queryResultCacheSlot(
         query: MJQueryEntityExtended,
         renderedSQL: string,

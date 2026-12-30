@@ -148,6 +148,30 @@ describe('QueryPagingEngine — OrderBy (uniform derived-table wrapping, MJ#8310
             expect(ss).toContain(') AS [__mj_sorted]\nORDER BY [ID] DESC');
         });
 
+        it('wraps UNION with own OFFSET…FETCH (without branch TOPs) via _mj_set in both DataSQL and CountSQL', () => {
+            const unionSQL =
+                'SELECT ID, Name FROM T UNION ALL SELECT ID, Name FROM T ' +
+                'ORDER BY Name OFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY';
+            const sorted = QueryPagingEngine.WrapWithOrderBy(unionSQL, [{ Field: 'ID', Direction: 'ASC' }], 'sqlserver');
+            expect(sorted).toContain('SELECT * FROM (\nSELECT ID, Name FROM T UNION ALL SELECT ID, Name FROM T\n) AS [_mj_set]\nORDER BY Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+            expect(sorted).toContain(') AS [__mj_sorted]\nORDER BY [ID] ASC');
+
+            const paged = QueryPagingEngine.WrapWithPaging(unionSQL, 0, 10, 'sqlserver', [{ Field: 'ID', Direction: 'ASC' }]);
+            expect(paged.DataSQL).toContain(') AS [_mj_set]\nORDER BY Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+            expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY Name\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+        });
+
+        it('preserves PostgreSQL DISTINCT ON inner ORDER BY so row selection is unchanged under outer OrderBy', () => {
+            const distinctOnSQL = 'SELECT DISTINCT ON (Cat) Cat, ID, Name FROM T ORDER BY Cat, ID DESC';
+            const pg = QueryPagingEngine.WrapWithOrderBy(distinctOnSQL, [{ Field: 'Cat', Direction: 'ASC' }], 'postgresql');
+            expect(pg).toContain('SELECT DISTINCT ON (Cat) Cat, ID, Name FROM T ORDER BY Cat, ID DESC');
+            expect(pg).toContain(') AS "__mj_sorted"\nORDER BY "Cat" ASC');
+
+            const pgPaged = QueryPagingEngine.WrapWithPaging(distinctOnSQL, 0, 5, 'postgresql', [{ Field: 'Name', Direction: 'DESC' }]);
+            expect(pgPaged.DataSQL).toContain('SELECT DISTINCT ON (Cat) Cat, ID, Name FROM T ORDER BY Cat, ID DESC');
+            expect(pgPaged.DataSQL).toContain(') AS "__mj_sorted"\nORDER BY "Name" DESC\nLIMIT 5 OFFSET 0');
+        });
+
         it('refuses FOR JSON and FOR XML queries', () => {
             expect(() =>
                 QueryPagingEngine.WrapWithOrderBy('SELECT ID FROM vwMembers FOR JSON PATH', [{ Field: 'ID', Direction: 'ASC' }], 'sqlserver'),

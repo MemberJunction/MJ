@@ -127,6 +127,22 @@ export class QueryPagingEngine {
     }
 
     /**
+     * Validates that `resolvedSQL` is eligible for `OrderBy` wrapping (e.g. rejects `FOR JSON` / `FOR XML`
+     * document-returning statements before output-column validation runs).
+     */
+    static AssertOrderBySupported(resolvedSQL: string, platform: DatabasePlatform): void {
+        const cleanedSQL = QueryPagingEngine.stripTrailingSemicolons(resolvedSQL);
+        const dialect = QueryPagingEngine.getDialect(platform);
+        const shape = ReadPagingLayout(cleanedSQL, dialect);
+        if (shape.ReturnsDocument) {
+            throw new Error(
+                `QueryPagingEngine: this query ends in FOR ${shape.ReturnsDocument.toUpperCase()}, so it returns a document ` +
+                'rather than rows and cannot be sorted with OrderBy. Run it without OrderBy.'
+            );
+        }
+    }
+
+    /**
      * Wraps resolved query SQL with an outer `ORDER BY` over a derived table.
      *
      * - Empty / omitted `orderBy` returns the statement (minus trailing semicolons) unchanged.
@@ -501,19 +517,22 @@ export class QueryPagingEngine {
         const tail = QueryPagingEngine.tail(shape);
 
         let inner: string;
-        if (shape.OwnCaps.length === 0) {
-            // Uncapped: strip top-level ORDER BY to avoid SQL Server Msg 1033 and redundant sort.
+        if (shape.OwnCaps.length === 0 && !shape.IsDistinctOn) {
+            // Uncapped (and not PostgreSQL DISTINCT ON, whose ORDER BY selects which row wins per key):
+            // strip top-level ORDER BY to avoid SQL Server Msg 1033 and redundant inner sort.
             const innerEnd = shape.OrderBy ? shape.OrderBy.Start : shape.TailStart;
             inner = statement.substring(shape.MainStart, innerEnd).trim();
-        } else if (QueryPagingEngine.hasBranchTopAndOwnClauseCap(shape)) {
-            // Set operation with BOTH branch TOPs and own OFFSET/LIMIT: keep both via derivedTableParts.
+        } else if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
+            // Set operation with its own ORDER BY + OFFSET/FETCH or LIMIT: wrap the set operation
+            // inside an inner derived table (`_mj_set`) so the cap applies to the combined set rather
+            // than the final branch alone.
             inner = QueryPagingEngine.derivedTableParts(shape, dialect).Inner;
         } else if (shape.IsSetOperation && shape.OwnCaps.every(c => c.Form === 'top')) {
             // Set operation with branch TOPs only: strip trailing set-op ORDER BY (Msg 1033).
             const innerEnd = shape.OrderBy ? shape.OrderBy.Start : shape.TailStart;
             inner = statement.substring(shape.MainStart, innerEnd).trim();
         } else {
-            // Capped (TOP, LIMIT, OFFSET…FETCH, etc.): preserve cap + its ORDER BY inside.
+            // Capped (TOP, LIMIT, OFFSET…FETCH, etc.) or DISTINCT ON: preserve cap / DISTINCT ON + its ORDER BY inside.
             inner = statement.substring(shape.MainStart, shape.TailStart).trim();
         }
 
@@ -574,7 +593,7 @@ export class QueryPagingEngine {
      */
     private static countBody(shape: PagingLayout, dialect: SQLDialect): string {
         const statement = shape.Statement;
-        if (QueryPagingEngine.hasBranchTopAndOwnClauseCap(shape)) {
+        if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
             return QueryPagingEngine.derivedTableParts(shape, dialect).Inner;
         }
         const capped = shape.OwnCaps.length > 0;
@@ -588,10 +607,9 @@ export class QueryPagingEngine {
         return body;
     }
 
-    /** Whether a set operation ordered by its own ORDER BY caps both its branches (`TOP`) and itself (`OFFSET` / `LIMIT`). */
-    private static hasBranchTopAndOwnClauseCap(shape: PagingLayout): boolean {
+    /** Whether a set operation ordered by its own ORDER BY has a trailing `OFFSET … FETCH` / `LIMIT` clause cap. */
+    private static hasSetOperationOwnClauseCap(shape: PagingLayout): boolean {
         return shape.IsSetOperation && shape.OrderBy !== null
-            && shape.OwnCaps.some(c => c.Form === 'top')
             && shape.OwnCaps.some(c => c.Form === 'clause');
     }
 

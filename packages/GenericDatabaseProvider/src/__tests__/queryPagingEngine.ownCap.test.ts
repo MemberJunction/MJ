@@ -272,9 +272,15 @@ describe('#3778 — a set operation’s ORDER BY moved outside a derived table s
         expect(paged.CountSQL).toBe(`WITH [__count] AS (\n${ownCapped}\n)\nSELECT COUNT(*) AS TotalRowCount FROM [__count]`);
     });
 
-    it('a set operation with only its own OFFSET … FETCH is still counted as written', () => {
+    it('a set operation with only its own OFFSET … FETCH wraps through _mj_set in CountSQL so SQL Server caps the combined set', () => {
         const own = 'SELECT a.Name FROM dbo.A a UNION ALL SELECT b.Name FROM dbo.B b ORDER BY Name OFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY';
-        expect(QueryPagingEngine.WrapWithPaging(own, 0, 10, 'sqlserver').CountSQL).toContain(`WITH [__count] AS (\n${own}\n)`);
+        const wrappedCountBody =
+            'SELECT * FROM (\n' +
+            'SELECT a.Name FROM dbo.A a UNION ALL SELECT b.Name FROM dbo.B b\n' +
+            ') AS [_mj_set]\n' +
+            'ORDER BY Name\n' +
+            'OFFSET 2 ROWS FETCH NEXT 4 ROWS ONLY';
+        expect(QueryPagingEngine.WrapWithPaging(own, 0, 10, 'sqlserver').CountSQL).toContain(`WITH [__count] AS (\n${wrappedCountBody}\n)`);
     });
 
     // Fixed (was pinned): #5592, a qualifier written with spaces or comments around the dot is dropped like `a.Name`;

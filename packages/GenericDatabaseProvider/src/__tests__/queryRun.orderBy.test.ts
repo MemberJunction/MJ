@@ -369,4 +369,115 @@ describe('GenericDatabaseProvider — RunQuery OrderBy validation, FLS parity, c
         expect(paged.Success).toBe(true);
         expect(provider.Executed[0]).toContain(') AS [__mj_sorted]\nORDER BY [Name] ASC\nOFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY');
     });
+
+    it('deduplicates repeated OrderBy fields (case-insensitively) so SQL Server never fails on duplicate columns', async () => {
+        provider.SeedEntities([
+            makeEntity({ id: 'e-1', name: 'Items', baseView: 'vwItems', fields: [{ name: 'Cat' }, { name: 'Name' }] }),
+        ]);
+        provider.SeedQueries([
+            makeQuery('q-dup-ord', 'Items', 'SELECT Cat, Name FROM __mj.vwItems'),
+        ]);
+        provider.Description = [['Cat', 'vwItems.Cat'], ['Name', 'vwItems.Name']];
+
+        const res = await provider.Run(
+            {
+                QueryID: 'q-dup-ord',
+                OrderBy: [
+                    { Field: 'Cat', Direction: 'ASC' },
+                    { Field: 'cat', Direction: 'DESC' },
+                    { Field: 'Name', Direction: 'DESC' },
+                ],
+            },
+            user,
+        );
+        expect(res.Success).toBe(true);
+        expect(provider.Executed[0]).toContain('ORDER BY [Cat] ASC, [Name] DESC');
+        expect(provider.Executed[0]).not.toContain('[Cat] DESC');
+
+        // An invalid second entry must still be refused even when the first entry is valid
+        const badRes = await provider.Run(
+            {
+                QueryID: 'q-dup-ord',
+                OrderBy: [
+                    { Field: 'Cat', Direction: 'ASC' },
+                    { Field: 'NoSuchCol', Direction: 'ASC' },
+                ],
+            },
+            user,
+        );
+        expect(badRes.Success).toBe(false);
+        expect(badRes.ErrorMessage).toContain("OrderBy field 'NoSuchCol'");
+    });
+
+    it('returns the clear FOR JSON refusal before output-column validation', async () => {
+        provider.SeedQueries([
+            makeQuery('q-json', 'JsonDocs', 'SELECT ID FROM __mj.vwItems FOR JSON PATH'),
+        ]);
+        provider.Description = [['JSON_F52E2B61-18A1-11d1-B105-00805F49916B', null]];
+
+        const res = await provider.Run(
+            { QueryID: 'q-json', OrderBy: [{ Field: 'ID', Direction: 'ASC' }] },
+            user,
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toMatch(/FOR JSON.*cannot be sorted with OrderBy/i);
+        expect(provider.Described.length).toBe(0);
+    });
+
+    it('sorts external-source numeric strings numerically (including 64-bit ints) with DESC honored and nulls always last', () => {
+        const sortExternal = (GenericDatabaseProvider as unknown as {
+            sortExternalQueryRows: (
+                rows: Record<string, unknown>[],
+                query: MJQueryEntityExtended,
+                orderBy: ReadonlyArray<{ Field: string; Direction: 'ASC' | 'DESC' }>,
+            ) => Record<string, unknown>[];
+        }).sortExternalQueryRows;
+
+        const query = makeQuery('q-ext', 'ExtAmounts', 'SELECT Amount, BigID, Code FROM ext_sales', {
+            QueryFields: [
+                { Name: 'Amount', SQLBaseType: 'numeric' },
+                { Name: 'BigID', SQLBaseType: 'bigint' },
+                { Name: 'Code', SQLBaseType: 'varchar' },
+            ],
+        });
+
+        const rows = [
+            { Amount: '9.50', BigID: '9007199254740992', Code: '9' },
+            { Amount: null, BigID: '9007199254740995', Code: '49' },
+            { Amount: '49.50', BigID: '9007199254740993', Code: '100' },
+            { Amount: '-2.50', BigID: '9007199254740991', Code: '2' },
+            { Amount: '8.50', BigID: '9007199254740994', Code: null },
+        ];
+
+        // DESC: largest numeric first, null LAST (not first!)
+        const desc = sortExternal(rows, query, [{ Field: 'Amount', Direction: 'DESC' }]);
+        expect(desc.map(r => r['Amount'])).toEqual(['49.50', '9.50', '8.50', '-2.50', null]);
+
+        // ASC: smallest numeric first, null LAST
+        const asc = sortExternal(rows, query, [{ Field: 'Amount', Direction: 'ASC' }]);
+        expect(asc.map(r => r['Amount'])).toEqual(['-2.50', '8.50', '9.50', '49.50', null]);
+
+        // 64-bit integer precision past Number.MAX_SAFE_INTEGER (9007199254740992 vs 9007199254740993)
+        const bigDesc = sortExternal(rows, query, [{ Field: 'BigID', Direction: 'DESC' }]);
+        expect(bigDesc.map(r => r['BigID'])).toEqual([
+            '9007199254740995',
+            '9007199254740994',
+            '9007199254740993',
+            '9007199254740992',
+            '9007199254740991',
+        ]);
+
+        // Explicit varchar column keeps text ordering (nulls still last)
+        const codeAsc = sortExternal(rows, query, [{ Field: 'Code', Direction: 'ASC' }]);
+        expect(codeAsc.map(r => r['Code'])).toEqual(['100', '2', '49', '9', null]);
+
+        // Undeclared QueryFields (Snowflake / PG raw native query) still sorts numeric strings numerically
+        const rawQuery = makeQuery('q-ext-raw', 'ExtRaw', 'SELECT Amount FROM ext_sales');
+        const rawDesc = sortExternal(
+            [{ Amount: '9.50' }, { Amount: '49.50' }, { Amount: '8.50' }],
+            rawQuery,
+            [{ Field: 'Amount', Direction: 'DESC' }],
+        );
+        expect(rawDesc.map(r => r['Amount'])).toEqual(['49.50', '9.50', '8.50']);
+    });
 });

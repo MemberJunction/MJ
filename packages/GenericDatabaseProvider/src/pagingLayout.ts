@@ -1,4 +1,4 @@
-import { AnalyzePagingShape, OutputOrderBy, SqlDocument } from '@memberjunction/sql-parser';
+import { AnalyzePagingShape, LexSQL, OutputOrderBy, SqlDocument } from '@memberjunction/sql-parser';
 import type { OwnRowCap, PagingShape, QueryExpression, SelectCore, StatementNode } from '@memberjunction/sql-parser';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 
@@ -38,6 +38,8 @@ export interface PagingLayout {
     readonly OrderBy: { readonly Start: number; readonly End: number } | null;
     readonly IsSetOperation: boolean;
     readonly IsDistinct: boolean;
+    /** Whether any top-level SELECT uses PostgreSQL `DISTINCT ON (...)`, whose ORDER BY selects which rows are kept. */
+    readonly IsDistinctOn: boolean;
     readonly ReturnsDocument: 'json' | 'xml' | null;
     /** Just after the main statement's first top-level `SELECT [ALL | DISTINCT]`; `null` when it has none. */
     readonly SelectListStart: number | null;
@@ -88,6 +90,7 @@ function layoutFromTokens(statement: string, dialect: SQLDialect): PagingLayout 
         OrderBy: shape.OrderBy,
         IsSetOperation: shape.IsSetOperation,
         IsDistinct: shape.IsDistinct,
+        IsDistinctOn: hasTopLevelDistinctOn(statement, dialect),
         ReturnsDocument: shape.ReturnsDocument,
         SelectListStart: shape.SelectListStart,
         Parsed: null,
@@ -111,6 +114,7 @@ function layoutFromDocument(statement: string, parsed: PagingDocument, dialect: 
         OrderBy: body.OrderBy === null ? null : { Start: body.OrderBy.Span.Start, End: trimmedEnd(statement, orderEnd) },
         IsSetOperation: body.Kind === 'SetOperation',
         IsDistinct: selectBlocks(body).some(s => s.Distinct !== null && s.Distinct.Form !== 'All'),
+        IsDistinctOn: selectBlocks(body).some(s => s.Distinct?.Form === 'DistinctOn'),
         ReturnsDocument: body.For?.Form === 'Json' ? 'json' : body.For?.Form === 'Xml' ? 'xml' : null,
         SelectListStart: body.Kind === 'Select' ? selectListStart(body) : null,
         Parsed: parsed,
@@ -175,6 +179,40 @@ function selectListStart(select: SelectCore): number {
 
 function integerOf(tokens: readonly { readonly Kind: string; readonly Text: string }[]): number | null {
     return tokens.length === 1 && tokens[0].Kind === 'Number' && /^\d+$/.test(tokens[0].Text) ? Number(tokens[0].Text) : null;
+}
+
+/** Token-level fallback detector for PostgreSQL top-level `SELECT DISTINCT ON (...)`. */
+function hasTopLevelDistinctOn(statement: string, dialect: SQLDialect): boolean {
+    const tokens = LexSQL(statement, dialect);
+    let depth = 0;
+    const nextSignificant = (from: number): number => {
+        let idx = from;
+        while (idx < tokens.length && (tokens[idx].Kind === 'whitespace' || tokens[idx].Kind === 'comment')) {
+            idx++;
+        }
+        return idx;
+    };
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.Kind === 'open') {
+            depth++;
+            continue;
+        }
+        if (tok.Kind === 'close') {
+            depth = Math.max(0, depth - 1);
+            continue;
+        }
+        if (depth === 0 && tok.Kind === 'word' && tok.Text.toUpperCase() === 'DISTINCT') {
+            const onIdx = nextSignificant(i + 1);
+            if (onIdx < tokens.length && tokens[onIdx].Kind === 'word' && tokens[onIdx].Text.toUpperCase() === 'ON') {
+                const parenIdx = nextSignificant(onIdx + 1);
+                if (parenIdx < tokens.length && tokens[parenIdx].Kind === 'open') {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 /** `end`, moved back over trailing whitespace. */

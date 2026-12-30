@@ -607,27 +607,29 @@ function serializeRunQueryOrderBy(orderBy: ReadonlyArray<RunQueryOrderBy> | unde
   if (!Array.isArray(orderBy) || orderBy.length === 0) {
     return undefined;
   }
-  return orderBy
-    .filter((item): item is RunQueryOrderBy => Boolean(item && typeof item.Field === 'string' && (item.Direction === 'ASC' || item.Direction === 'DESC')))
-    .map((item) => ({ Field: item.Field, Direction: item.Direction }));
+  // Forward every entry faithfully (including malformed Field / Direction values) so host-side
+  // RunQuery validation produces the same error as the non-sandboxed execution path.
+  return orderBy.map((item) => {
+    const raw = item as unknown as Record<string, unknown> | null | undefined;
+    const field = raw && typeof raw['Field'] === 'string' ? raw['Field'] : '';
+    const direction = raw && typeof raw['Direction'] === 'string' ? raw['Direction'] : '';
+    return { Field: field, Direction: direction };
+  });
 }
 
 function parseRunQueryOrderBy(raw: JsonValue | undefined): RunQueryOrderBy[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) {
     return undefined;
   }
-  const parsed: RunQueryOrderBy[] = [];
-  for (const item of raw) {
+  // Preserve malformed entries so provider-level validation rejects them identically to direct calls.
+  return raw.map((item) => {
     if (!IsJsonObject(item)) {
-      continue;
+      return { Field: '', Direction: '' as RunQueryOrderBy['Direction'] };
     }
-    const field = item['Field'];
-    const direction = item['Direction'];
-    if (typeof field === 'string' && field.trim().length > 0 && (direction === 'ASC' || direction === 'DESC')) {
-      parsed.push({ Field: field.trim(), Direction: direction });
-    }
-  }
-  return parsed.length > 0 ? parsed : undefined;
+    const field = typeof item['Field'] === 'string' ? item['Field'] : '';
+    const direction = typeof item['Direction'] === 'string' ? item['Direction'] : '';
+    return { Field: field, Direction: direction as RunQueryOrderBy['Direction'] };
+  });
 }
 
 function serializeRunQueryParams(params: RunQueryParams): JsonObject {

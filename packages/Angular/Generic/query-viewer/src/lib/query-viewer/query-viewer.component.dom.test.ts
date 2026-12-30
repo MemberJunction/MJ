@@ -1117,4 +1117,109 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
     expect(runQuerySpy.mock.calls[1][0].StartRow).toBe(0);
   });
+
+  it('recovers automatically when a saved sort is refused by the server, clearing the sort and retrying once unsorted', async () => {
+    const runQuerySpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'OrderBy cannot be applied because the query returns duplicate output column names.',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '1', Name: 'Alpha' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+    });
+    const comp = f.componentInstance;
+    comp.ActiveDisplayConfig = {
+      universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+      viewTypeConfigs: [],
+    };
+
+    await comp.RunQuery({}, 1);
+    f.detectChanges();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+    expect(runQuerySpy.mock.calls[0][0].OrderBy).toEqual([{ Field: 'Name', Direction: 'ASC' }]);
+    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+    expect(comp.HasRun).toBe(true);
+    expect(comp.QueryData).toEqual([{ ID: '1', Name: 'Alpha' }]);
+    expect(comp.ActiveDisplayConfig?.universalSettings?.sort).toEqual([]);
+    expect(comp.LastError).toBeNull();
+  });
+
+  it('shows the execution error banner on first-run failure and allows clearing sort to re-run', async () => {
+    const runQuerySpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'Temporary database timeout',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '2', Name: 'Recovered' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+    });
+    const comp = f.componentInstance;
+    comp.ActiveDisplayConfig = {
+      universalSettings: { sort: [{ field: 'Name', direction: 'desc' }] },
+      viewTypeConfigs: [],
+    };
+
+    await comp.RunQuery({}, 1);
+    f.detectChanges();
+
+    // Error banner must render even though HasRun is still false
+    expect(comp.HasRun).toBe(false);
+    expect(text(f, '.execution-error')).toContain('Temporary database timeout');
+
+    // Clearing the sort after a failed first run triggers a fresh RunQuery without OrderBy
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, []));
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+    expect(comp.HasRun).toBe(true);
+    expect(comp.LastError).toBeNull();
+  });
 });

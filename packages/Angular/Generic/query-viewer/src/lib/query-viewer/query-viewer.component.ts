@@ -1059,32 +1059,58 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
             this.lastExecutedSortKey = this.sortKeyOf(activeSort);
 
-            let result: RunQueryResult;
-            let loadedSchema: IMJDatasetSchema | null = null;
-            if (this.QueryDataSource) {
-                const dsResult = await this.QueryDataSource.Load({
+            const executeQueryOnce = async (
+                sortToApply: readonly SortState[],
+                orderByToApply: RunQueryOrderBy[] | undefined,
+            ): Promise<{ result: RunQueryResult; loadedSchema: IMJDatasetSchema | null }> => {
+                const attemptRunParams: RunQueryParams = {
+                    QueryID: queryId,
                     Parameters: runValues as Record<string, unknown>,
+                    ...(orderByToApply ? { OrderBy: orderByToApply } : {}),
                     ...(runParams.MaxRows !== undefined ? { MaxRows: runParams.MaxRows } : {}),
                     ...(runParams.StartRow !== undefined ? { StartRow: runParams.StartRow } : {}),
-                    ...(activeSort.length > 0 ? { Sort: activeSort } : {}),
-                });
-                if (!isCurrentRun()) return;
-                result = this.capturedResultByRows.get(dsResult.Rows) ?? ({
-                    Success: dsResult.Success,
-                    Results: dsResult.Rows,
-                    TotalRowCount: dsResult.TotalRowCount,
-                    RowCount: dsResult.RowCount,
-                    ErrorMessage: dsResult.ErrorMessage ?? '',
-                    ExecutionTime: dsResult.ExecutionTimeMs ?? 0,
-                    CacheHit: dsResult.CacheHit ?? false,
-                    PageNumber: pageNumber,
-                } as unknown as RunQueryResult);
-                if (dsResult.Success) {
-                    loadedSchema = dsResult.Schema;
+                };
+                if (this.QueryDataSource) {
+                    const dsResult = await this.QueryDataSource.Load({
+                        Parameters: runValues as Record<string, unknown>,
+                        ...(runParams.MaxRows !== undefined ? { MaxRows: runParams.MaxRows } : {}),
+                        ...(runParams.StartRow !== undefined ? { StartRow: runParams.StartRow } : {}),
+                        ...(sortToApply.length > 0 ? { Sort: sortToApply } : {}),
+                    });
+                    const mapped = this.capturedResultByRows.get(dsResult.Rows) ?? ({
+                        Success: dsResult.Success,
+                        Results: dsResult.Rows,
+                        TotalRowCount: dsResult.TotalRowCount,
+                        RowCount: dsResult.RowCount,
+                        ErrorMessage: dsResult.ErrorMessage ?? '',
+                        ExecutionTime: dsResult.ExecutionTimeMs ?? 0,
+                        CacheHit: dsResult.CacheHit ?? false,
+                        PageNumber: pageNumber,
+                    } as unknown as RunQueryResult);
+                    return { result: mapped, loadedSchema: dsResult.Success ? dsResult.Schema : null };
                 }
-            } else {
-                result = await this.RunQueryToUse.RunQuery(runParams);
+                const directResult = await this.RunQueryToUse.RunQuery(attemptRunParams);
+                return { result: directResult, loadedSchema: null };
+            };
+
+            let { result, loadedSchema } = await executeQueryOnce(activeSort, orderBy);
+            if (!isCurrentRun()) return;
+
+            // If a saved or clicked sort is refused by the server (e.g., query returns duplicate
+            // column names or a previously saved sort column was renamed), clear the refused sort
+            // and retry once unsorted so the query still opens cleanly instead of getting stuck.
+            if (!result.Success && orderBy && orderBy.length > 0 && this.isOrderByRefusalError(result.ErrorMessage)) {
+                this.clearActiveSortAndPersist();
+                this.lastExecutedSortKey = '';
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    'Saved sort could not be applied to this query and was cleared.',
+                    'warning',
+                    5000,
+                );
+                const retry = await executeQueryOnce([], undefined);
                 if (!isCurrentRun()) return;
+                result = retry.result;
+                loadedSchema = retry.loadedSchema;
             }
 
             if (!isCurrentRun()) return;
@@ -1119,7 +1145,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                     this.LastError = result.ErrorMessage || 'Query execution failed';
                     this.LiveAnnouncement = `Query error: ${this.LastError}`;
                     this.QueryError.emit(new Error(this.LastError));
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         this.LastError,
                         'error',
                         5000
@@ -1134,7 +1160,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 this.LastError = errorMessage;
                 this.LiveAnnouncement = `Query error: ${errorMessage}`;
                 this.QueryError.emit(error instanceof Error ? error : new Error(errorMessage));
-                MJNotificationService.Instance.CreateSimpleNotification(
+                MJNotificationService.Instance?.CreateSimpleNotification(
                     `Error running query: ${errorMessage}`,
                     'error',
                     5000
@@ -1545,8 +1571,27 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             .join(',');
     }
 
+    private isOrderByRefusalError(errorMessage: string | null | undefined): boolean {
+        return typeof errorMessage === 'string' && /\bOrderBy\b/i.test(errorMessage);
+    }
+
+    private clearActiveSortAndPersist(): void {
+        if (this.ActiveDisplayConfig) {
+            this.ActiveDisplayConfig = {
+                ...this.ActiveDisplayConfig,
+                universalSettings: {
+                    ...(this.ActiveDisplayConfig.universalSettings ?? {}),
+                    sort: [],
+                },
+            };
+            if (this.PersistState) {
+                void this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig, false);
+            }
+        }
+    }
+
     private triggerServerSortReloadIfNeeded(nextSort?: readonly SortState[]): void {
-        if (!this.IsServerSorted || !this.HasRun) {
+        if (!this.IsServerSorted || (!this.HasRun && this.LastError === null)) {
             return;
         }
         const effectiveSort = nextSort ?? this.getActiveSort();
@@ -1576,7 +1621,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public OnDataViewerDataRequest(req: DataViewerDataRequest): void {
         if (req.Sort !== undefined) {
             const nextKey = this.sortKeyOf(req.Sort);
-            if (this.IsServerSorted && this.HasRun && nextKey !== this.lastExecutedSortKey) {
+            if (this.IsServerSorted && (this.HasRun || this.LastError !== null) && nextKey !== this.lastExecutedSortKey) {
                 this.triggerServerSortReloadIfNeeded(req.Sort);
                 return;
             }

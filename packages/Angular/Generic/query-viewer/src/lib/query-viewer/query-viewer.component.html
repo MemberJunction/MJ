@@ -317,7 +317,7 @@
     }
 
     <!-- Query execution error -->
-    @if (LastError && HasRun) {
+    @if (LastError && QueryInfo) {
       <div class="execution-error" role="alert">
         <i class="fa-solid fa-exclamation-circle" aria-hidden="true"></i>
         <span>{{ LastError }}</span>
