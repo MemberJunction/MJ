@@ -174,11 +174,10 @@ export class StepRecord {
      */
     public ScreenshotHash: string = '';
     /**
-     * Perceptual (dHash) fingerprint captured before this step's actions executed.
-     * Retained when post-action observation overwrites {@link ScreenshotHash} so
-     * trace recording can tell whether a step produced any visible change.
+     * True when the post-action screenshot decoded to the exact same RGBA pixels
+     * as the pre-action screenshot. Undefined when either frame was not captured.
      */
-    public PreActionScreenshotHash?: string;
+    public PostActionScreenshotIdentical?: boolean;
     /** The controller's reasoning for this step */
     public ControllerReasoning: string = '';
     /** Browser actions the controller requested */

@@ -11,7 +11,6 @@ import { ComputerUseResult } from '../types/results.js';
 import { StepRecord } from '../types/judge.js';
 import type { ActionExecutionResult, BrowserAction, ClickAction, InteractiveElement, KeyModifier } from '../types/browser.js';
 import { BoundingBox, ToKeyModifier } from '../types/browser.js';
-import { HashesSimilar } from '../utils/hash-distance.js';
 import {
     ComputerUseTrace,
     TraceStep,
@@ -652,6 +651,8 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
     }
     // True while the element that has the keyboard focus is known from an earlier recorded action.
     let focusKnown = false;
+    // True after a skipped ungrounded click until a recorded action re-establishes focus or navigates.
+    let focusInvalidatedBySkippedClick = false;
     const held: KeyModifier[] = [];
     for (const step of result.Steps) {
         if (step.Error) {
@@ -662,6 +663,7 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
         }
         if (isNoOpUngroundedClickStep(step, held)) {
             focusKnown = false;
+            focusInvalidatedBySkippedClick = true;
             continue;
         }
         for (const actionResult of successfulResults(step)) {
@@ -694,6 +696,23 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
                     recordable: false,
                     reason: `step ${step.StepNumber} used a coordinate click that matches no extracted element (nothing to replay or heal from) [${describeElementsUnderClick(action, step.InteractiveElements)}]`,
                 };
+            }
+            if (action.Type === 'Keypress' && focusInvalidatedBySkippedClick) {
+                return {
+                    recordable: false,
+                    reason: `step ${step.StepNumber} used Keypress after a skipped ungrounded click before focus was re-established`,
+                };
+            }
+            if (
+                FOCUS_GIVING_TYPES.has(action.Type) ||
+                (action.Type === 'Type' && Boolean(action.Selector)) ||
+                action.Type === 'SelectOption' ||
+                action.Type === 'Navigate' ||
+                action.Type === 'GoBack' ||
+                action.Type === 'GoForward' ||
+                action.Type === 'Refresh'
+            ) {
+                focusInvalidatedBySkippedClick = false;
             }
             focusKnown = focusAfter(action, focusKnown);
             if (isUngroundedType(action) && !focusKnown) {
@@ -852,10 +871,14 @@ function interactiveElementsUnchanged(before: InteractiveElement[], after: Inter
 /**
  * True when every non-dropped successful action in `step` is an ungrounded
  * coordinate click AND post-action evidence proves the step changed nothing
- * (same URL, identical interactive elements, and similar screenshot hash when available).
+ * (same URL, identical interactive elements, and pixel-identical screenshots).
  */
 function isNoOpUngroundedClickStep(step: StepRecord, held: readonly KeyModifier[]): boolean {
-    if (held.length > 0 || step.PostActionInteractiveElements === undefined) {
+    if (
+        held.length > 0 ||
+        step.PostActionInteractiveElements === undefined ||
+        step.PostActionScreenshotIdentical !== true
+    ) {
         return false;
     }
     const urlBefore = NormalizeTraceUrl(step.UrlBefore || step.Url);
@@ -864,9 +887,6 @@ function isNoOpUngroundedClickStep(step: StepRecord, held: readonly KeyModifier[
         return false;
     }
     if (!interactiveElementsUnchanged(step.InteractiveElements, step.PostActionInteractiveElements)) {
-        return false;
-    }
-    if (step.PreActionScreenshotHash && step.ScreenshotHash && !HashesSimilar(step.PreActionScreenshotHash, step.ScreenshotHash)) {
         return false;
     }
     let hasUngroundedClick = false;

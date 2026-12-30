@@ -1,3 +1,4 @@
+import { PNG } from 'pngjs';
 import { describe, it, expect, vi } from 'vitest';
 import { PlaywrightBrowserAdapter } from '../browser/PlaywrightBrowserAdapter.js';
 import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
@@ -14,6 +15,7 @@ import {
     ClickAction,
     TypeAction,
     ClickElementAction,
+    KeypressAction,
     NavigateAction,
     WaitAction,
     InteractiveElement,
@@ -458,6 +460,23 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
     const notNow = element(12, 'button', 'Not now', 'xpath=/html/body[1]/dialog[1]/button[2]', box(570, 644, 660, 680));
     const openData = element(17, 'button', 'Open Data Explorer', 'xpath=/html/body[1]/main[1]/button[1]', box(32, 479, 266, 566));
 
+    function makePngBase64(width: number, height: number, drawBox?: { x: number; y: number; w: number; h: number }): string {
+        const png = new PNG({ width, height });
+        png.data.fill(255);
+        if (drawBox) {
+            for (let y = drawBox.y; y < drawBox.y + drawBox.h; y++) {
+                for (let x = drawBox.x; x < drawBox.x + drawBox.w; x++) {
+                    const idx = (y * width + x) * 4;
+                    png.data[idx] = 20;
+                    png.data[idx + 1] = 20;
+                    png.data[idx + 2] = 20;
+                    png.data[idx + 3] = 255;
+                }
+            }
+        }
+        return PNG.sync.write(png).toString('base64');
+    }
+
     function noOpCoordStep(stepNumber: number, extraActions: BrowserAction[] = []): StepRecord {
         const s = new StepRecord();
         s.StepNumber = stepNumber;
@@ -466,8 +485,7 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
         s.UrlAfter = s.UrlBefore;
         s.InteractiveElements = [notNow, openData];
         s.PostActionInteractiveElements = [notNow, openData];
-        s.PreActionScreenshotHash = '0123456789abcdef';
-        s.ScreenshotHash = '0123456789abcdef';
+        s.PostActionScreenshotIdentical = true;
         const miss = coordinateClick(box(1500, 150, 1560, 180));
         s.ActionResults = [ok(miss), ...extraActions.map(ok)];
         return s;
@@ -521,7 +539,7 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
         expect(trace.Steps[0].CheckpointsSeen).toEqual(['grid-loaded']);
     });
 
-    it('still refuses an ungrounded coordinate click when URL, DOM, or screenshot changed', () => {
+    it('still refuses an ungrounded coordinate click when URL, DOM, or screenshot changed, or screenshot evidence is missing', () => {
         const urlChanged = noOpCoordStep(8);
         urlChanged.UrlAfter = 'http://localhost:4200/app/data-explorer/Views';
         expect(IsRecordableRun(completedResult([urlChanged, recoveryClickStep(9)])).recordable).toBe(false);
@@ -531,8 +549,12 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
         expect(IsRecordableRun(completedResult([domChanged, recoveryClickStep(9)])).recordable).toBe(false);
 
         const visualChanged = noOpCoordStep(8);
-        visualChanged.ScreenshotHash = 'ffffffffffffffff';
+        visualChanged.PostActionScreenshotIdentical = false;
         expect(IsRecordableRun(completedResult([visualChanged, recoveryClickStep(9)])).recordable).toBe(false);
+
+        const missingScreenshotComparison = noOpCoordStep(8);
+        missingScreenshotComparison.PostActionScreenshotIdentical = undefined;
+        expect(IsRecordableRun(completedResult([missingScreenshotComparison, recoveryClickStep(9)])).recordable).toBe(false);
     });
 
     it('still refuses when a step mixes an ungrounded coordinate click with another recordable action', () => {
@@ -563,25 +585,84 @@ describe('no-op ungrounded coordinate clicks (skip when nothing changed)', () =>
         expect(IsRecordableRun(completedResult([focusStep, missStep, typeStep])).recordable).toBe(false);
     });
 
-    it('preserves PreActionScreenshotHash in capturePostActionObservation before overwriting ScreenshotHash', async () => {
-        const adapter = new PlaywrightBrowserAdapter();
-        vi.spyOn(adapter, 'ExtractInteractiveElements').mockResolvedValue([notNow]);
-        vi.spyOn(adapter, 'CaptureScreenshot').mockResolvedValue('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
-        const engine = new ComputerUseEngine();
-        engine.SetBrowserAdapter(adapter);
-        const params = new RunComputerUseParams();
-        params.ElementGrounding = true;
-        const context = new RunContext(params);
+    it('refuses Keypress after a skipped no-op click until a recorded action re-establishes focus', () => {
+        const input = element(1, 'textbox', 'Filter', '#filter', box(10, 10, 200, 40));
+        const focusStep = new StepRecord();
+        focusStep.StepNumber = 1;
+        focusStep.InteractiveElements = [input];
+        const focusClick = new ClickElementAction();
+        focusClick.Index = 1;
+        focusStep.ActionResults = [ok(focusClick)];
 
-        const step = new StepRecord();
-        step.StepNumber = 1;
-        step.ScreenshotHash = '1111222233334444';
-        step.InteractiveElements = [notNow];
+        const missStep = noOpCoordStep(2);
 
-        await engine['capturePostActionObservation'](context, step, 1);
+        const keypressStep = new StepRecord();
+        keypressStep.StepNumber = 3;
+        keypressStep.InteractiveElements = [input];
+        const enter = new KeypressAction();
+        enter.Key = 'Enter';
+        keypressStep.ActionResults = [ok(enter)];
 
-        expect(step.PreActionScreenshotHash).toBe('1111222233334444');
-        expect(step.ScreenshotHash).not.toBe('1111222233334444');
+        // Keypress right after a skipped click is refused (focus may have moved)
+        expect(IsRecordableRun(completedResult([focusStep, missStep, keypressStep])).recordable).toBe(false);
+
+        // Once a recorded action re-establishes focus, a subsequent Keypress is allowed again
+        const refocusStep = new StepRecord();
+        refocusStep.StepNumber = 3;
+        refocusStep.InteractiveElements = [input];
+        const refocusClick = new ClickElementAction();
+        refocusClick.Index = 1;
+        refocusStep.ActionResults = [ok(refocusClick)];
+
+        const keypressAfterRefocus = new StepRecord();
+        keypressAfterRefocus.StepNumber = 4;
+        keypressAfterRefocus.InteractiveElements = [input];
+        keypressAfterRefocus.ActionResults = [ok(enter)];
+
+        expect(IsRecordableRun(completedResult([focusStep, missStep, refocusStep, keypressAfterRefocus])).recordable).toBe(true);
+    });
+
+    it('detects small visible pixel changes (e.g. 140x80 box on 1280x720) and missing pre-action screenshots in capturePostActionObservation', async () => {
+        const basePng = makePngBase64(1280, 720);
+        const smallBoxPng = makePngBase64(1280, 720, { x: 200, y: 150, w: 140, h: 80 });
+
+        const runCapture = async (preScreenshot: string, postScreenshot: string): Promise<StepRecord> => {
+            const adapter = new PlaywrightBrowserAdapter();
+            vi.spyOn(adapter, 'ExtractInteractiveElements').mockResolvedValue([notNow]);
+            vi.spyOn(adapter, 'CaptureScreenshot').mockResolvedValue(postScreenshot);
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const params = new RunComputerUseParams();
+            params.ElementGrounding = true;
+            const context = new RunContext(params);
+
+            const step = new StepRecord();
+            step.StepNumber = 1;
+            step.UrlBefore = 'http://localhost:4200/app/data';
+            step.Url = step.UrlBefore;
+            step.UrlAfter = step.UrlBefore;
+            step.Screenshot = preScreenshot;
+            step.InteractiveElements = [notNow];
+            step.ActionResults = [ok(coordinateClick(box(1500, 150, 1560, 180)))];
+
+            await engine['capturePostActionObservation'](context, step, 1);
+            return step;
+        };
+
+        // 1. Small 140x80 visible change must mark PostActionScreenshotIdentical = false and refuse recording
+        const changedStep = await runCapture(basePng, smallBoxPng);
+        expect(changedStep.PostActionScreenshotIdentical).toBe(false);
+        expect(IsRecordableRun(completedResult([changedStep, recoveryClickStep(2)])).recordable).toBe(false);
+
+        // 2. Missing pre-action screenshot must fail closed (PostActionScreenshotIdentical = false)
+        const missingPreStep = await runCapture('', basePng);
+        expect(missingPreStep.PostActionScreenshotIdentical).toBe(false);
+        expect(IsRecordableRun(completedResult([missingPreStep, recoveryClickStep(2)])).recordable).toBe(false);
+
+        // 3. Pixel-identical pre and post frames mark PostActionScreenshotIdentical = true and allow skipping
+        const identicalStep = await runCapture(basePng, basePng);
+        expect(identicalStep.PostActionScreenshotIdentical).toBe(true);
+        expect(IsRecordableRun(completedResult([identicalStep, recoveryClickStep(2)])).recordable).toBe(true);
     });
 
     it('keeps trace.ts browser-safe with no transitive pngjs or Node-builtin imports', async () => {
