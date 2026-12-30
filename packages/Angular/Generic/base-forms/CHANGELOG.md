@@ -1,5 +1,180 @@
 # @memberjunction/ng-base-forms
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- c14f0dd: IS-A soft-delete groundwork and role-model delete semantics (#6805 PR 1, #3607):
+  - **Ancestor soft-delete filtering in CodeGen child base views**: IS-A child base views continue to `INNER JOIN` each ancestor's `BaseTable` directly (`__mj_isa_p1`, `__mj_isa_p2`, ...) and now emit explicit `<alias>.__mj_DeletedAt IS NULL` predicates for every soft-delete ancestor in the `WHERE` clause, hiding descendants of soft-deleted parents without the PostgreSQL planner penalty of composing recursive/lateral parent views.
+  - **Core Conversations family soft-delete alignment**: Switch `MJ: Comments`, `MJ: Field Suggestions`, and `MJ: Agent Channels` to `DeleteType = 'Soft'` with `AllowRecordMerge = true`, `__mj_DeletedAt`, `SubtypeSelector.RequireResolvedSubtype = true` on `MJ: Conversations` and `MJ: Comments`, and regenerated base views and soft-delete `spDelete` routines across SQL Server and PostgreSQL.
+  - **View-only IS-A child discovery & secured `ISAEntityResolver`**: Child discovery always queries child `BaseView`s directly (no `_IncludeDeleted` companion views). `ISAEntityResolver` now enforces caller authentication, parent and child `CanRead` permissions, row-level visibility when read filters apply, and sanitized error messages. `DeleteOptionsInput.SanitizeFromWire` strips both `IsChildCascadeDelete` and `IsParentEntityDelete` from wire requests.
+  - **Role-model IS-A delete semantics, `CascadeDeletes`, & `RequireResolvedSubtype`**:
+    - Deleting a role-model parent entity honors `Entity.CascadeDeletes`: when `CascadeDeletes = true`, it cascades downward through all live IS-A descendants bottom-up in a single transaction (discovering live children without caller RLS hiding them, then running each child's own permissions, RLS, validation, and actions so unreadable children fail and roll back rather than skipping); when `CascadeDeletes = false`, deleting a role-model parent while live child records exist is refused.
+    - Deleting a child entity removes only that child by default, leaving the parent intact unless the disjoint parent declares `SubtypeSelector.RequireResolvedSubtype: true` — meaning whenever the selector resolves to a subtype entity, that subtype is required on save (and in `MjFoldedSubtypeSectionComponent` when `BaseEntity` will not resolve it automatically), deleting a child directly cascades upward to delete its parent, and deleting the parent cascades downward to its child regardless of `CascadeDeletes` (so `MJ: Conversations` parent deletes such as `ConversationEngine.DeleteConversation` continue to work for Comment/Agent Channel conversations while `MJ: Conversations.CascadeDeletes` remains `false`).
+    - Mixed Hard-parent → Soft-child hierarchies emit bottom-up physical purge of already soft-deleted Soft descendants inside the Hard parent's generated `spDelete`.
+    - CodeGen validates IS-A hierarchy rules (`ValidateISAHierarchyRules`): warns on mixed Hard/Soft delete types and parent/child delete-permission mismatches, and fails CodeGen on invalid `RequireResolvedSubtype` declarations.
+
+### Patch Changes
+
+- d7b364c: Upgrade AI Agent Run skill observability and add a custom left-nav `MJ: AI Skills` form:
+  - Fix timeline skill pill spacing, make pills clickable to open `MJ: AI Skills` without selecting the step row, and attach a cached rich Skill Hovercard (`AISkillRecordPreviewPopoverComponent`) displaying Activation Mode, Category/Status, Description snippet, Linked Actions & Bound Agents counts, and a leftmost primary "Open Skill →" action.
+  - Upgrade the AI Agent Run step inspector Skills tab with the same Skill Hovercard + "Open Skill" navigation link, fix horizontal right-edge clipping in the Provenance of Authority card, and prevent raw JSON from rendering beneath the Skills/Workflow tabs.
+  - Introduce a modern left-nav `MJ: AI Skills` form (`MJAISkillFormComponentExtended`, `AISkillFormPolicy`, `AISkillOverviewPanel`, `AISkillInstructionsPanel`, `AISkillActionsPanel`, `AISkillAgentsPanel`) with inline edit support, KPI stat chips, quick-jump action/agent links, and full MJ Forms Architecture integration.
+- 49c01cc: Fix async state transition and concurrency races across Explorer shell, tab container, component cache, server connectivity, entity viewer and grid pagination/kanban/auto-save, document collaboration sessions, slide deck version checkpoints, workspace layout journaling, org-governed application loading, form coordinators and foreign-key fields, and whiteboard widget reload and scene delta tracking (along with DesktopApp and MobileApp Explorer hook state race fixes).
+- 37c534b: Fix Computer Use Tier-3-to-Tier-1 replay recording and playback parity, normalize numeric provider error codes, add Computer Use runtime model/effort overrides, fix `NoConsoleErrorsOracle` warning handling, and resolve MJ Explorer production bugs surfaced by full regression testing (Work Queue resource registration and root DI provider, `BaseFormComponent` minified lazy loading, CSV `Tags` parsing on `MJ: Tests`, chart legend drill-down on inferred categories, L2A Data Explorer grid Export button visibility, L2A Add-to-List bare primary key IDs, Data Explorer new-record owning-tab routing, and GraphQL syntax support in `<mj-code-editor>`).
+- f32ebe9: Expose the server's active database platform via `CurrentDatabasePlatform` (batched into `CurrentUserAndRoles`), store and report it from `GraphQLDataProvider.PlatformKey` (inherited by `AngularGraphQLDataProvider`), and resolve per-platform `PlatformSQL` `OrderBy` objects (`{ default, postgresql, sqlserver }`) in `EntityDataGridComponent` using `ResolvePlatformKey` instead of always returning `default`. Also update the stale `plainSQL` comment in `form-panel-host-props.builder.ts`. (#5813)
+- 133cb5f: Introduce the L0-L2 framework-agnostic MJ Forms architecture (`@memberjunction/forms-core`, `@memberjunction/entity-forms-core`, `@memberjunction/forms-react`, `@memberjunction/forms-svelte`), add Svelte UI layer support (`L1S`-`L5S`) to `@memberjunction/standards`, delegate shared pure helpers in `@memberjunction/ng-base-forms` without breaking changes, and wire a live `<EntityForm />` drawer into `@memberjunction/react-display-showcase`.
+- 09aa2ec: Record forms load again after a page refresh or from a direct link in a minified build. The on-demand forms bundle is found by its base class's name, which minifying shortens, so `BaseFormComponent`, `BaseFormSectionComponent`, `BaseFormPanel` and `BaseFormToolbarAction` now record their real names with `StampClassName`.
+- 51f2df9: Add `data-testid` hooks (and safe `aria-label` / `role` attributes where they do not alter existing replay targets or introduce non-keyboard `role="button"` / `tabindex="0"`) to form fields, ERD diagram nodes, the Query Browser drawer, and DevTools inspectors so browser replay can target those controls cleanly (zero visual changes).
+
+  **Pending live replay recording waiver (`F-7`):** No fabricated replay traces are included in this static PR. The following tests remain on the LLM tier pending live recording on the booted `:4095`/`:4295` regression stack:
+  - **7 missing replay scripts:** `T171`, `T175`, `T177`, `T178`, `T179`, `T180`, `T190`
+  - **8 `not-scriptable.json` entries:** `T013`, `T027`, `T037`, `T047`, `T078`, `T081`, `T181`, `T182`
+  - **31 new `REG-MJ` tests:** `REG-MJ-0194`–`0211` and `REG-MJ-0213`–`0225` (no `Configuration.ReplayScript` yet; run on the LLM tier until recorded live on the booted stack)
+
+- 7c557f6: `mj-entity-data-grid` now honors the host's column options: `formatter`, `cellClass`, `cellStyle`, `headerClass`, `align`, `headerAlign`, `cellTemplate`, `headerTemplate` and `type` + `format`, and keeps them when a saved grid state rebuilds the columns. A declared column type replaces the field-name currency guess. `mj-explorer-entity-data-grid` gains `Columns` and `GridState` inputs.
+- a7c4ce5: `mj-entity-data-grid` gains an opt-in Filter button (`ShowFilterButton`, off by default) with a filter builder over the entity's fields, a `UserFilter` input and `UserFilterChange` output, and removable chips for the active filter. The user's filter is combined with the host's `ExtraFilter` as `(host) AND (user)` for rows, totals and the Excel source, never replacing it. `mj-explorer-entity-data-grid` forwards the three. The view config panel and the grid share `BuildFilterFields`. `ng-ui-components` now exports `MJAppliedFiltersComponent`.
+- 9400d64: Record form display and error fixes: a cleared textbox on a UUID, date, number or boolean field stores null instead of an empty string; a refused delete (and save) shows the server's reason from `LatestResult.CompleteMessage`; a new record's edit banner and tab title read "New <singular display name>" (new `GenerateSingularName` in `@memberjunction/global`), and a saved record with no name shows its bare key; the IS-A breadcrumb shows entity display names; an IS-A child entity with no form of its own opens with its nearest parent's class form.
+- d1000a6: A section hidden by a Form Chrome Rule `None` no longer mounts or loads. The chrome coordinator gains `RulesResolved` and `IsSuppressed(sectionKey)`; the form container pushes that state to the form (`BaseFormComponent.SetChromeSuppression`), and `IsSectionExpanded` reports a suppressed section collapsed, and a lazily loaded section collapsed while the rules are still loading, so stock related grids and `BaseFormPanel` contributions do not run their RunView. A suppressed panel renders no body, and is hidden in accordion layout too.
+- 9592353: Form rail membership by record state and populated-first related sections. A `BaseFormPanel` registration can set `visibleWhen: 'always' | 'saved' | 'new'`; a contribution that does not apply to the record's state is dropped before the rail is worked out and is not mounted, and the form re-resolves on first save. A form can opt in to populated-first related sections (`PopulatedRelatedSectionsFirst`, off by default, left-nav only): once the counts load, related sections with no rows gather into one "No records" rail item after the others, decided once per record.
+- 8e603d2: Cached Explorer tabs can refresh on reattach: `BaseResourceComponent` gains `OnReattached()`, `WatchEntities()` and `OnStaleOnReattach()`, and the Knowledge Hub configuration reloads its credential list when a credential changed while the tab was cached. The form overlay and the test-harness window dock now ask for a render after async changes.
+- a9aeb09: Share record preview rendering, positioning, hover intent and Quick Edit between Angular and React. Add a disconnected interactive preview to the React display showcase.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- 617a495: Upgrade Grid Master-Detail row expansion to support 4-channel inbound FK discovery (1:N regardless of `DisplayInForm`, multi-FK OR groups, M:N `joinView` subqueries, and polymorphic `EntityIDFieldName` links), any accessible saved `MJ: User View` across all 13 built-in display modalities (plus `inherit`), and any registered Form Contribution (`BaseFormPanel` or metadata `MJ: Entity Form Contributions`) via a decoupled `BaseFormDetailContributionDriver` with frameless `EmbeddedInDetailRow` rendering and zero circular dependencies.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [c4d326f]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [9ba09c1]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [2d92085]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [61532b0]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [133cb5f]
+- Updated dependencies [06ac398]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [e2fffa6]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [247b8ba]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [0ceb39d]
+- Updated dependencies [0aa0fa3]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [7c557f6]
+- Updated dependencies [2f74bd6]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [6687772]
+- Updated dependencies [c0e888f]
+- Updated dependencies [02ec209]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [52f4165]
+- Updated dependencies [be9072d]
+- Updated dependencies [41dd067]
+- Updated dependencies [907d321]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [86708c2]
+- Updated dependencies [d3afc3d]
+- Updated dependencies [6677273]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/ng-code-editor@6.3.0-edge.8
+  - @memberjunction/ui-primitives-core@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/forms-core@6.3.0-edge.8
+  - @memberjunction/ng-react@6.3.0-edge.8
+  - @memberjunction/record-preview-core@6.3.0-edge.8
+  - @memberjunction/ng-html-editor@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-file-storage@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+  - @memberjunction/ng-list-management@6.3.0-edge.8
+  - @memberjunction/ng-markdown@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/ng-record-changes@6.3.0-edge.8
+  - @memberjunction/ng-record-clone@6.3.0-edge.8
+  - @memberjunction/ng-record-tags@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

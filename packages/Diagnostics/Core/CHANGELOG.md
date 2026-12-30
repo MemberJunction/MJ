@@ -1,5 +1,33 @@
 # @memberjunction/diagnostics
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- cd5a96a: Add the platform-wide `MJ: Redaction Modes` plugin architecture, `@memberjunction/pii-protection-mj` bridge package, four first-class PII Core Actions (`Detect PII`, `Redact Text`, `Rehydrate Redacted Text`, `Scrub Structured Data`) with declarative actions/skill/prompt metadata, automated Knowledge Hub Feature Pipeline PII scrubbing (spec, engine, and visual builder + config UI), `ContentPipeline` `ScrubPIIStage`, and `.mjdiag` Diagnostics Stage-2 PII scrubbing.
+
+### Patch Changes
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e778978]
+- Updated dependencies [077e75d]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cf585f9]
+- Updated dependencies [cab949c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/pii-protection@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

@@ -1,5 +1,54 @@
 # Change Log - @memberjunction/ai-openai
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 4af179c: The Grok Voice features the realtime driver had gated off, for Grok Voice 3.0 (xAI, released October 14, 2026; already in the catalog). The model runs on the existing driver; no new API was needed.
+
+  The xAI profile now sends `voice` and `turn_detection` at the session top level (Grok Voice's shape, confirmed against the LiveKit, Pipecat and Pydantic AI xAI integrations) and turns on: reasoning effort (`reasoning.effort` `high`/`none`, mapped by `MapEffortLevelToGrokRealtime`), output voices (26 built-in, listed in `XAI_REALTIME_VOICES`, plus custom voice IDs), voice speed (0.7–1.5), `grok-transcribe` user transcription with a `language_hint` and up to 100 `keyterms`, the server-VAD idle timeout, remote MCP tools, and xAI-hosted tools (`web_search`, `x_search`, `file_search`). A hosted tool whose function names an MJ tool already uses is dropped, because xAI fails the turn on that collision. The server and browser drivers handle xAI's streamed caption snapshots (`input_audio_transcription.updated`) as one in-place caption.
+
+  Shared OpenAI-protocol changes: profiles gain `audioControlsPlacement`, `supportsIdleTimeout`, `voiceSpeedRange`, `supportsTranscriptionLanguageHint`, `transcriptionKeyterms` and `providerToolReservedNames` (AssemblyAI Voice, Eleven Realtime and HuggingFace set them all off); OpenAI gets the idle timeout and `audio.output.speed` (0.25–1.5). `RegisterTools` now re-sends the session's MCP and hosted tools instead of dropping them when it replaces the function tools, and `Reconfigure` re-sends the whole transcription block. New neutral config keys `voiceSpeed`, `transcriptionKeyterms` and `providerTools` (in `realtime.session` and `REALTIME_SHARED_CONFIG_KEYS`, so other drivers scrub them), and `IdleTimeoutMs` on the normalized turn-detection settings (mirrored in `IAIConfiguration.ts` and regenerated in `MJCoreEntities`). The shared turn-detection normalizer (`NormalizeTurnDetectionSettings`) keeps `IdleTimeoutMs` (a positive whole number of ms). On xAI, a raw `audio` override in the Config bag merges into the built block first, so the meeting floor still applies, and `voice`/`turn_detection` move to the top level after the merge.
+
+- 5ff32e5: Introduce the unified **MJ Media** artifact pillar (`JSON → Media → { Image Production, Video Production, Audio Production }`) and generic `MJ: Artifact Renditions` schema across SQL Server, PostgreSQL, core/AI engines, agent tools, and Angular Explorer UI:
+  - **Schema, Migrations & Security**: Add `MJ: Artifact Renditions` (`__mj.ArtifactRendition`) with deterministic SQL Server and PostgreSQL migrations, direct `FileID` FK to `MJ: Files` (zero base64 in SQL), unique `(SourceArtifactVersionID, RecipeKey, InputDigest)`, `MJ: File Entity Record Links` sidecars, dual-platform RLS coverage (`UI: Accessible Artifact Renditions` & `UI: Accessible Files`), `Conversation.AnchorType` support for `ImageRegion` and `TimelineRange`, and fail-closed Restricted-Data Entitlement Guards across entity servers and `MediaStreamHandler` (16 MiB chunk cap + 60s entitlement re-check).
+  - **Unified Media Core, Yjs CRDT & Brand Kit Policy**: Add `MediaProjectSpec` (Image, Video, Audio), fractional lexicographic `OrderKey` ordering, unified `ComputeMediaMasterTimeline` (`ImportedTiming` resolution), strict 512 KiB / zero-base64 / zero-HTML Yjs CRDT codec and native `ArtifactCollaborationServer` rooms, `TimelineRange`/`ImageRegion` anchored `@Agent` comments & Suggesting View normalization, 0/1/N/pinned Brand Kit policy with WCAG AA fallback, and lossless bidirectional `VideoGenerationSpec` 1.0 compatibility adapters.
+  - **Engines, Frontier Agents & Tools**: Add per-beat slotted `MJVideo.OnFrame(t)` hydration + zero-LLM typed slot editing, deterministic fast-path `CompileScene` templates, SHA-256 narration stem caching, standalone FFmpeg `AudioBriefingRenderer` (zero Chromium, 900s cap), `ImageProductionEngine` wrapping `AIImageGenerationRunner` with direct `MJ: Files` & `MJ: Artifact Renditions` storage, `MediaToolLibrary` (`@RegisterClass`), `ArtifactSynthesisEngine` `image | video | audio` synthesis targets, realtime `ArtifactWorkspaceChannelServer` Media support, and declarative `Media Producer` AI skill metadata.
+  - **Media Studio UI, Docs Suite Interop & Tests**: Add L2 `<mj-media-studio>` & `MediaStudioViewerPlugin` (Image/Video/Audio studios, multi-variant gallery/compare, Brand Kit picker, region/timeline `@Agent` comments, Suggesting View banner, governed 1-click Publish modal), converge Video Studio Explorer dashboard onto `<mj-media-studio>`, add Library preview cards & creation starters, wire playable inline Media embeds in MJ Docs & MJ Slides, extend `ArtifactNavigationAnchor`, add `IT260` Media Artifact Suite integration test bundle, and refresh all server and Angular bootstrap class-registration manifests.
+
+- f860b76: Add OpenAI `/v1/responses` API fallback to `OpenAILLM` for non-streaming calls on reasoning-only models (such as `gpt-6.3-astra`) that reject combining function tools with reasoning on `/v1/chat/completions` and also reject `reasoning_effort: 'none'`, as well as Responses-only models.
+  - Automatically promotes models to `/v1/responses` (remembered per endpoint + model) while preserving the caller's requested `reasoning_effort`, setting `store: false` and `strict: false` on function tools, flattening `json_schema` `response_format` objects into `text.format`, omitting sampling parameters (`temperature`/`top_p`) when reasoning is active, handling `status: 'failed'` / `error` payloads, `content_filter` incomplete reasons, and `refusal` output blocks, and subtracting both `cached_tokens` and `cache_write_tokens` from `input_tokens` so `ModelUsage.promptTokens` stays strictly disjoint.
+  - Note: streaming calls without tools on Responses-only models are not yet routed to `/v1/responses` (tool-calling turns suppress streaming in `BaseLLM.ChatCompletion` and use the non-streaming `/v1/responses` fallback).
+  - Guards `/v1/responses` behind `SupportsResponsesAPI` (`this.constructor === OpenAILLM`), keeping OpenAI-compatible gateway subclasses (`OpenRouterLLM`, `FireworksLLM`, etc.) unaffected, and avoids mutating caller message objects when applying GPT-OSS system-prompt reasoning effort.
+  - Adds unit test coverage for `OpenAILLM` Responses API routing/normalization and `FireworksLLM` default base URL, native tool calling (gated by model metadata `SupportsNativeToolCalling` when invoked via `AIPromptRunner`), `reasoning_effort` forwarding, and cache-token normalization.
+
+### Patch Changes
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [e778978]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [f185101]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [4af179c]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/ai-openai-live-protocol@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

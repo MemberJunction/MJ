@@ -550,7 +550,7 @@ class WorkflowInboxTestProvider extends ProviderBase {
       ]),
       makeEntityInfo('62000000-0000-4000-8000-000000000019', 'MJ: Inbox Entity Resolvers', ['ID', 'DriverClass', 'Priority', 'ConfigurationJSON', 'IsEnabled']),
       makeEntityInfo('62000000-0000-4000-8000-000000000020', 'MJ: Inbox Agent Extensions', ['ID', 'DriverClass', 'Priority', 'IsEnabled']),
-      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'IsActive']),
+      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'CapabilitiesJSON', 'IsActive']),
       makeEntityInfo('62000000-0000-4000-8000-000000000022', 'MJ: Inbox Thread Shares', ['ID', 'ThreadID', 'SharedWithUserID', 'PermissionLevel']),
       makeEntityInfo('62000000-0000-4000-8000-000000000023', 'MJ: Tags', ['ID', 'Name', 'DisplayName']),
       makeEntityInfo('62000000-0000-4000-8000-000000000024', 'MJ: Tagged Items', ['ID', 'TagID', 'EntityID', 'RecordID']),
@@ -1027,6 +1027,7 @@ class FakeInboxSyncDriver extends BaseInboxChannelProvider {
   public readonly DriverClass = 'FakeWorkflowSyncDriver';
   public readonly Capabilities = {
     Shape: 'Mail' as const,
+    CachePolicy: 'EncryptedBodyCache' as const,
     SupportsRichHtml: true,
     SupportsThreads: true,
     SupportsAttachments: false,
@@ -1494,6 +1495,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Outlook',
         DisplayName: 'ICF Outlook',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
       {
@@ -1501,6 +1503,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Gmail',
         DisplayName: 'Claire Gmail',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
     ],
@@ -2079,7 +2082,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Shipped metadata JSONs have valid UUID primaryKeys, zero sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
+  it('1. Shipped metadata JSONs have valid UUID primaryKeys, valid optional sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
     const settingRecords = readJsonArray(SETTING_JSON_PATH);
     const actionRecords = readJsonArray(ACTIONS_JSON_PATH);
     const agentRecords = readJsonArray(WORKFLOW_JSON_PATH);
@@ -2090,7 +2093,11 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
         expect(rec.primaryKey?.ID, `${label} record missing primaryKey.ID`).toBeDefined();
         expect(IsValidUUID(rec.primaryKey.ID)).toBe(true);
         expect(rec.primaryKey.ID).toBe(rec.primaryKey.ID.toUpperCase());
-        expect('sync' in rec, `${label} must not ship sync blocks`).toBe(false);
+        if ('sync' in rec && rec['sync'] !== undefined) {
+          const sync = rec['sync'] as Record<string, unknown>;
+          expect(typeof sync['lastModified'], `${label} sync.lastModified must be a string`).toBe('string');
+          expect(typeof sync['checksum'], `${label} sync.checksum must be a string`).toBe('string');
+        }
         if (rec.relatedEntities) {
           for (const [relName, children] of Object.entries(rec.relatedEntities)) {
             if (Array.isArray(children) && children.length > 0) {

@@ -37,6 +37,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.182Z",
+      "checksum": "00db090e0427cfdf4d1d149d933cbd290cf8b5b6658ffeec2481fd9d0941292d"
     }
   },
   {
@@ -55,6 +59,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.195Z",
+      "checksum": "1afbd4563436388c294a0b40038dee8a0f4e302bbc13b194942de8c928ff2a6b"
     }
   },
   {
@@ -69,6 +77,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.217Z",
+      "checksum": "84f09461eb44b1aac1bcaf83f91573caa492c6432e6afd2ec44c36af4577f3b2"
     }
   },
   {
@@ -87,6 +99,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Categories&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.247Z",
+      "checksum": "a3550f3feaf50f351947e102c966f9c20c69b7ed4f2e8638e3049f8b0a96b19b"
     }
   },
   {
@@ -105,6 +121,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Categories&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.263Z",
+      "checksum": "7c23a0db5a9ec033e7564e71475325f39dca9379156e4618c446710e2cb10738"
     }
   },
   {
@@ -123,6 +143,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Categories&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.279Z",
+      "checksum": "de0a36aa9f5eb42a189e8d713977c8abf18f46fe770eefeb7737bdcf96d4cbf6"
     }
   },
   {
@@ -137,6 +161,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Categories&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.300Z",
+      "checksum": "be4ded494556ce66c92fe76ebcc15c718423c196a12f65f9187e07edfb42327d"
     }
   },
   {
@@ -155,6 +183,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.319Z",
+      "checksum": "ec9b8427496d2bdb9e06f048065dade65a2d289f3f3e9be2c62f067466a0b9cf"
     }
   },
   {
@@ -173,6 +205,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.332Z",
+      "checksum": "8e3fce801cc0046a5694ac18ce02624b96355386441ce6438dbd585f46bbe8a6"
     }
   },
   {
@@ -191,6 +227,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.345Z",
+      "checksum": "1bbb6fc95d62601f39400674c49e95760443bb4b9b1d32656c604d0be98c7589"
     }
   },
   {
@@ -205,6 +245,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.364Z",
+      "checksum": "c8c7cdd6fc88e110830fbbbc45170559a85d93bf72aef4b3693c56cbded309f0"
     }
   },
   {
@@ -223,6 +267,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.393Z",
+      "checksum": "c303a75dc17661916e9efebbce150ce863ea463dfdbe0ad4789ea480f0a9c518"
     }
   },
   {
@@ -241,6 +289,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.409Z",
+      "checksum": "4f26390cc4798859be059078b587795c77b9bde98aceb37af92eb46911f0e927"
     }
   },
   {
@@ -259,6 +311,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.428Z",
+      "checksum": "d4e3ad4d97a5b14ed8a2d407c69aab96afba9da6f20b0b66d9728fcb80c2944e"
     }
   },
   {
@@ -273,6 +329,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.446Z",
+      "checksum": "298ceacb2582612e14a4f6eecb879709b57964c1269776566d6053b344b52b0b"
     }
   },
   {
@@ -313,6 +373,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.479Z",
+      "checksum": "fd6e9af41c7f84fa379a80e5ceeb11a5fb8e2d5dec58d4862147697f8b55dfca"
     }
   },
   {
@@ -331,6 +395,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.490Z",
+      "checksum": "2c3773efbf698a028feee3e72c237ac82fb411ad6ebc50c8377353808c96730f"
     }
   },
   {
@@ -345,6 +413,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.509Z",
+      "checksum": "a85c04fcf2ae137b8808505ecad7effb6dec97de255fb8d05ebf046ebfd8a833"
     }
   },
   {
@@ -385,6 +457,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Rules&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.546Z",
+      "checksum": "9aa16bba221b1aaf746eb03961700a75b0345e97f032edfd6b949c32830a710b"
     }
   },
   {
@@ -403,6 +479,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Rules&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.561Z",
+      "checksum": "4423af41cb962e440f756158cf3ac861814ed77b9818916d4ce16495e409d56b"
     }
   },
   {
@@ -417,6 +497,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Rules&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.578Z",
+      "checksum": "70eebf42c03abe2864ad89cd0eced4ecb2754eb1ca218230af7a8051962a5f5d"
     }
   },
   {
@@ -455,6 +539,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Governance Policies&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.627Z",
+      "checksum": "ca5df2cf14c841ddbde9f3dc1e025763fa2722c8b622a14cd0e871903343027e"
     }
   },
   {
@@ -472,6 +560,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Governance Policies&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.639Z",
+      "checksum": "6e37fdd9c4cd72bb8ff9257f69455ddbc356ae16fe5dc1d8754c8b4775f17d21"
     }
   },
   {
@@ -486,6 +578,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Governance Policies&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.659Z",
+      "checksum": "58dcbd8e6e37a8c544df51b4721c8a5669c864329227d5606ddbc8eff9aa7a6e"
     }
   },
   {
@@ -542,6 +638,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Channel Types&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.696Z",
+      "checksum": "31ac2d036032484584be5c0b2ef3bf626e501fe9f65eb28707e02a61326b2bf3"
     }
   },
   {
@@ -598,6 +698,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Resolvers&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.729Z",
+      "checksum": "b23a9b4ffdba5f2ff110aa53455d4d858485dce926492cbb4f3b1b4ff5a78d79"
     }
   },
   {
@@ -654,6 +758,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Promotion Sinks&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.765Z",
+      "checksum": "9d30c29d6dd3090655a500049c1946480d7d7e8a6d76bd42e1aba913ada6f1c6"
     }
   },
   {
@@ -710,6 +818,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Agent Extensions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:42.800Z",
+      "checksum": "83e5f899759cdde1d332cc2e14b15e62b613cbbef42c57e3e54c48e396be0215"
     }
   }
 ]

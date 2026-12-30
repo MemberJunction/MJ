@@ -1,5 +1,22 @@
 # Change Log - @memberjunction/ng-tabstrip
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [9be51bb]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [02ec209]
+- Updated dependencies [7d98275]
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-container-directives@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

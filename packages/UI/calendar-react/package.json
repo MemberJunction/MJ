@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/calendar-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Pure L1R React 19 wrappers mounting the canonical Vanilla DOM controllers from @memberjunction/calendar-core/dom for both Data Viewing and Unified Inbox multi-account calendars. Zero MJ runtime dependencies and zero duplicated calendar logic.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -37,7 +37,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/calendar-core": "6.3.0-edge.7"
+    "@memberjunction/calendar-core": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.1.0",

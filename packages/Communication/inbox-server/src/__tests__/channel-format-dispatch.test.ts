@@ -388,6 +388,7 @@ describe('Channel-Native Rich Formatting Dispatch (Teams, Outlook, Gmail, Slack,
       Name: 'TeamsDelegatedChat',
       DisplayName: 'Teams',
       DriverClass: 'TeamsDelegatedChat',
+      CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
       IsActive: true,
     };
     const accountRow = {
@@ -507,6 +508,7 @@ describe('Channel-Native Rich Formatting Dispatch (Teams, Outlook, Gmail, Slack,
     }));
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
       DriverClass: 'TeamsDelegatedChat',
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' },
       DispatchMessage: dispatchSpy,
       ResolveReplyAudience: (recipients: Array<{ Address: string; Role?: 'To' | 'CC' | 'BCC'; IsExternal: boolean }>) => ({
         Recipients: recipients,
