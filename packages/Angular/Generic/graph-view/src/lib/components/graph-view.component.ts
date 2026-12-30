@@ -22,16 +22,21 @@ import type {
 } from '@memberjunction/display-core';
 import {
     MJGraphController,
+    type AfterGraphEdgeSelectEventArgs,
     type AfterGraphFocusChangeEventArgs,
     type AfterGraphLayoutChangeEventArgs,
     type AfterGraphNodeSelectEventArgs,
+    type AfterSelectionChangeEventArgs,
+    type BeforeGraphEdgeSelectEventArgs,
     type BeforeGraphFocusChangeEventArgs,
     type BeforeGraphLayoutChangeEventArgs,
     type BeforeGraphNodeSelectEventArgs,
     type DisplaySlotHooks,
 } from '@memberjunction/display-core/dom';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
     GraphCategoryConfig,
+    GraphDiagramScopePreview,
     GraphEdge,
     GraphGroundingItem,
     GraphLayoutMode,
@@ -48,15 +53,19 @@ import {
     BeforeNodeActionEventArgs,
     BeforeNodeNavigateEventArgs,
     BeforeNodeSelectEventArgs,
+    BeforeSendToDiagramEventArgs,
     EdgeSelectedEventArgs,
     GraphNodeActionKind,
+    GraphSelectionChangedEventArgs,
     HopExpandedEventArgs,
     LayoutChangedEventArgs,
     NodeActionEventArgs,
     NodeNavigatedEventArgs,
     NodeSelectedEventArgs,
+    SendToDiagramEventArgs,
     ViewportTransformEventArgs,
 } from '../events/graph-events';
+import { BuildGraphDiagramScopePreview } from '../utils/graph-diagram-projection.util';
 import { GraphIdsEqual, NormalizeGraphId } from '../utils/graph-id.util';
 
 const DEFAULT_PHYSICS_REPULSION = -400; // Default node repulsion force
@@ -88,9 +97,174 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
  */
 @Component({
     selector: 'mj-graph-view',
-  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-graph-view' },
+    host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-graph-view' },
     standalone: true,
-    template: `<div #l1Host class="mj-ng-l1-host"></div>`,
+    imports: [MJButtonDirective],
+    template: `
+        @if (ShowToolbar && (EnableSendToDiagram || SelectedNodes.length > 1 || SelectedEdge)) {
+            <div class="mj-graph-action-strip" role="toolbar" aria-label="Graph selection and diagram actions">
+                <div class="mj-graph-selection-status">
+                    @if (SelectedNodes.length > 1) {
+                        <span class="mj-graph-selection-pill" data-testid="graph-multiselect-badge">
+                            <i class="fa-solid fa-object-group" aria-hidden="true"></i>
+                            {{ SelectedNodes.length }} nodes selected
+                        </span>
+                        <button
+                            type="button"
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            data-testid="graph-clear-selection-btn"
+                            (click)="ClearSelection()">
+                            Clear
+                        </button>
+                    } @else if (SelectedEdge) {
+                        <span class="mj-graph-selection-pill" data-testid="graph-edge-selection-badge">
+                            <i class="fa-solid fa-arrow-right-long" aria-hidden="true"></i>
+                            Edge: {{ SelectedEdge.Label || SelectedEdge.ID }}
+                        </span>
+                        <button
+                            type="button"
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            data-testid="graph-clear-selection-btn"
+                            (click)="ClearSelection()">
+                            Clear
+                        </button>
+                    } @else if (EnableSendToDiagram) {
+                        <span class="mj-graph-selection-hint">
+                            Shift+Click or Shift+Space to multiselect nodes
+                        </span>
+                    }
+                </div>
+                @if (EnableSendToDiagram) {
+                    <div class="mj-graph-send-controls">
+                        <button
+                            #sendTriggerBtn
+                            type="button"
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            data-testid="graph-send-to-diagram-btn"
+                            [disabled]="FilteredNodes.length === 0 || SendToDiagramBusy"
+                            [attr.aria-expanded]="IsSendPreviewOpen"
+                            aria-haspopup="dialog"
+                            (click)="OpenSendToDiagramPreview()">
+                            <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+                            {{ SendToDiagramLabel }}
+                        </button>
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="mj-graph-canvas-shell">
+            <div #l1Host class="mj-ng-l1-host"></div>
+
+            @if (IsSendPreviewOpen && SendPreview) {
+                <div
+                    class="mj-graph-send-preview"
+                    role="dialog"
+                    aria-modal="false"
+                    [attr.aria-labelledby]="SendPreviewTitleId"
+                    data-testid="graph-send-preview-dialog"
+                    (keydown.escape)="CloseSendToDiagramPreview()">
+                    <div class="mj-graph-send-preview-header">
+                        <div class="mj-graph-send-preview-heading">
+                            <h3 [id]="SendPreviewTitleId" class="mj-graph-send-preview-title">
+                                <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+                                Send Subgraph to MJ Diagram
+                            </h3>
+                            <span class="mj-graph-send-scope-pill" data-testid="graph-send-scope">
+                                {{ SendPreview.ScopeLabel }}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            mjButton
+                            variant="icon"
+                            size="sm"
+                            aria-label="Close diagram preview"
+                            (click)="CloseSendToDiagramPreview()">
+                            <i class="fa-solid fa-times" aria-hidden="true"></i>
+                        </button>
+                    </div>
+
+                    <div class="mj-graph-send-preview-body">
+                        <label class="mj-graph-send-field" [attr.for]="SendTitleInputId">
+                            <span class="mj-graph-send-field-label">Diagram title</span>
+                            <input
+                                #sendTitleInput
+                                [id]="SendTitleInputId"
+                                type="text"
+                                class="mj-graph-send-input"
+                                data-testid="graph-send-title-input"
+                                [value]="SendDiagramTitle"
+                                (input)="OnSendTitleInput($event)"
+                                (keydown.enter)="ConfirmSendToDiagram()" />
+                        </label>
+
+                        <div class="mj-graph-send-metrics" data-testid="graph-send-counts">
+                            <div class="mj-graph-send-metric">
+                                <span class="mj-graph-send-metric-value" data-testid="graph-send-node-count">{{ SendPreview.NodeCount }}</span>
+                                <span class="mj-graph-send-metric-label">{{ SendPreview.NodeCount === 1 ? 'Node' : 'Nodes' }}</span>
+                            </div>
+                            <div class="mj-graph-send-metric">
+                                <span class="mj-graph-send-metric-value" data-testid="graph-send-edge-count">{{ SendPreview.EdgeCount }}</span>
+                                <span class="mj-graph-send-metric-label">{{ SendPreview.EdgeCount === 1 ? 'Edge' : 'Edges' }}</span>
+                            </div>
+                            <div class="mj-graph-send-metric">
+                                <span class="mj-graph-send-metric-value" data-testid="graph-send-cluster-count">{{ SendPreview.ClusterCount }}</span>
+                                <span class="mj-graph-send-metric-label">{{ SendPreview.ClusterCount === 1 ? 'Cluster' : 'Clusters' }}</span>
+                            </div>
+                        </div>
+
+                        @if (SendPreview.ClusterLabels.length > 0) {
+                            <div class="mj-graph-send-clusters" data-testid="graph-send-clusters">
+                                @for (clusterLabel of SendPreview.ClusterLabels; track clusterLabel) {
+                                    <span class="mj-graph-send-cluster-chip">{{ clusterLabel }}</span>
+                                }
+                            </div>
+                        }
+
+                        @if (SendPreview.OmittedEdgeCount > 0) {
+                            <p class="mj-graph-send-note" data-testid="graph-send-omitted-note">
+                                {{ SendPreview.OmittedEdgeCount }} hidden/filtered {{ SendPreview.OmittedEdgeCount === 1 ? 'edge' : 'edges' }} excluded.
+                            </p>
+                        }
+                    </div>
+
+                    <div class="mj-graph-send-preview-footer">
+                        <button
+                            type="button"
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            data-testid="graph-send-confirm-btn"
+                            [disabled]="SendToDiagramBusy || SendPreview.NodeCount === 0"
+                            (click)="ConfirmSendToDiagram()">
+                            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                            {{ SendToDiagramBusy ? 'Creating Diagram...' : 'Create & Open Diagram' }}
+                        </button>
+                        <button
+                            type="button"
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            data-testid="graph-send-cancel-btn"
+                            (click)="CloseSendToDiagramPreview()">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <span class="mj-graph-sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {{ LiveAnnouncement }}
+        </span>
+    `,
     styles: [
         `
             :host {
@@ -98,6 +272,50 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
                 flex-direction: column;
                 width: 100%;
                 height: 100%;
+                min-width: 0;
+                min-height: 0;
+                position: relative;
+            }
+            .mj-graph-action-strip {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 6px 10px;
+                background: var(--mj-bg-surface);
+                border: 1px solid var(--mj-border-default);
+                border-bottom: none;
+                border-radius: var(--mj-radius-md, 8px) var(--mj-radius-md, 8px) 0 0;
+                flex-shrink: 0;
+            }
+            .mj-graph-selection-status,
+            .mj-graph-send-controls {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                min-width: 0;
+            }
+            .mj-graph-selection-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                padding: 3px 9px;
+                border-radius: 999px;
+                font-size: 11.5px;
+                font-weight: 600;
+                background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+                border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+                color: var(--mj-brand-primary);
+            }
+            .mj-graph-selection-hint {
+                font-size: 11.5px;
+                color: var(--mj-text-muted);
+            }
+            .mj-graph-canvas-shell {
+                flex: 1 1 auto;
+                display: flex;
+                flex-direction: column;
+                position: relative;
                 min-width: 0;
                 min-height: 0;
             }
@@ -109,6 +327,145 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
                 height: 100%;
                 min-width: 0;
                 min-height: 0;
+            }
+            .mj-graph-send-preview {
+                position: absolute;
+                top: 12px;
+                right: 12px;
+                z-index: var(--mj-z-dialog, 1200);
+                width: min(360px, calc(100% - 24px));
+                background: var(--mj-bg-surface-elevated);
+                border: 1px solid var(--mj-border-strong);
+                border-radius: var(--mj-radius-lg, 10px);
+                box-shadow: var(--mj-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.22));
+                color: var(--mj-text-primary);
+                display: flex;
+                flex-direction: column;
+                gap: 12px;
+                padding: 14px;
+            }
+            .mj-graph-send-preview-header {
+                display: flex;
+                align-items: flex-start;
+                justify-content: space-between;
+                gap: 8px;
+            }
+            .mj-graph-send-preview-heading {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                min-width: 0;
+            }
+            .mj-graph-send-preview-title {
+                margin: 0;
+                font-size: 13.5px;
+                font-weight: 700;
+                color: var(--mj-text-primary);
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+            }
+            .mj-graph-send-scope-pill {
+                display: inline-flex;
+                align-self: flex-start;
+                padding: 2px 8px;
+                border-radius: 999px;
+                font-size: 11px;
+                font-weight: 600;
+                background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+                color: var(--mj-brand-primary);
+            }
+            .mj-graph-send-preview-body {
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+            }
+            .mj-graph-send-field {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+            }
+            .mj-graph-send-field-label {
+                font-size: 11.5px;
+                font-weight: 600;
+                color: var(--mj-text-secondary);
+            }
+            .mj-graph-send-input {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 6px 10px;
+                border-radius: var(--mj-radius-sm, 6px);
+                border: 1px solid var(--mj-border-default);
+                background: var(--mj-bg-surface-sunken);
+                color: var(--mj-text-primary);
+                font-size: 12.5px;
+            }
+            .mj-graph-send-input:focus {
+                outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+                outline-offset: 1px;
+                border-color: var(--mj-brand-primary);
+            }
+            .mj-graph-send-metrics {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 8px;
+            }
+            .mj-graph-send-metric {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                padding: 8px 6px;
+                border-radius: var(--mj-radius-sm, 6px);
+                background: var(--mj-bg-surface-sunken);
+                border: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+            }
+            .mj-graph-send-metric-value {
+                font-size: 16px;
+                font-weight: 700;
+                color: var(--mj-text-primary);
+                line-height: 1.2;
+            }
+            .mj-graph-send-metric-label {
+                font-size: 11px;
+                color: var(--mj-text-muted);
+            }
+            .mj-graph-send-clusters {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 5px;
+            }
+            .mj-graph-send-cluster-chip {
+                font-size: 11px;
+                font-weight: 500;
+                padding: 2px 7px;
+                border-radius: 999px;
+                background: var(--mj-bg-surface-card);
+                border: 1px solid var(--mj-border-default);
+                color: var(--mj-text-secondary);
+            }
+            .mj-graph-send-note {
+                margin: 0;
+                font-size: 11px;
+                color: var(--mj-text-muted);
+            }
+            .mj-graph-send-preview-footer {
+                display: flex;
+                align-items: center;
+                justify-content: flex-start;
+                gap: 8px;
+                padding-top: 4px;
+                border-top: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+            }
+            .mj-graph-sr-only {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
             }
         `,
     ],
@@ -122,6 +479,12 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     @ViewChild('l1Host', { static: true })
     private l1Host?: ElementRef<HTMLDivElement>;
+
+    @ViewChild('sendTriggerBtn')
+    private sendTriggerBtn?: ElementRef<HTMLButtonElement>;
+
+    @ViewChild('sendTitleInput')
+    private sendTitleInput?: ElementRef<HTMLInputElement>;
 
     // ---- Inputs (setter pattern, zero ngOnChanges) ----
     private _title: string = 'Network Graph';
@@ -211,15 +574,55 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         return this._selectedNodeId;
     }
     public set SelectedNodeId(value: string | undefined) {
+        if (
+            value !== undefined &&
+            this._selectedNodeId !== undefined &&
+            GraphIdsEqual(value, this._selectedNodeId) &&
+            this._selectedNodeIds.some((id) => GraphIdsEqual(id, value))
+        ) {
+            return;
+        }
+        if (value === undefined && this._selectedNodeId === undefined && this._selectedNodeIds.length === 0) {
+            return;
+        }
         this._selectedNodeId = value;
-        this.SelectedNode = value ? (this.findNodeById(value) ?? null) : null;
+        const resolved = value ? (this.findNodeById(value) ?? null) : null;
+        this.SelectedNode = resolved;
+        this._selectedNodeIds = resolved ? [resolved.ID] : [];
+        this.SelectedNodes = resolved ? [resolved] : [];
+        if (resolved) {
+            this.SelectedEdge = null;
+        }
         if (this.controller && !this.controller.IsDestroyed) {
-            if (value) {
-                this.controller.SelectItems([value]);
-            } else {
-                this.controller.ClearSelection();
+            this.suppressingSelectionEmit = true;
+            try {
+                if (value) {
+                    this.controller.SelectItems([value]);
+                } else {
+                    this.controller.ClearSelection();
+                }
+            } finally {
+                this.suppressingSelectionEmit = false;
             }
         }
+        this.refreshOpenSendPreview();
+    }
+
+    private _selectedNodeIds: string[] = [];
+    private suppressingSelectionEmit = false;
+    @Input()
+    public get SelectedNodeIds(): string[] {
+        return [...this._selectedNodeIds];
+    }
+    public set SelectedNodeIds(value: string[] | undefined) {
+        const next = value ?? [];
+        if (
+            next.length === this._selectedNodeIds.length &&
+            next.every((id, idx) => GraphIdsEqual(id, this._selectedNodeIds[idx]!))
+        ) {
+            return;
+        }
+        this.applyMultiSelection(next, true);
     }
 
     private _focalNodeId?: string;
@@ -250,6 +653,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     @Input() public AutoOpenInspector: boolean = false;
     @Input() public CanApproveNodes: boolean = false;
+    @Input() public EnableSendToDiagram: boolean = false;
+    @Input() public SendToDiagramLabel: string = 'Send Subgraph to MJ Diagram';
+    @Input() public SendToDiagramBusy: boolean = false;
     @Input() public ShowToolbar: boolean = true;
     @Input() public ShowLegend: boolean = true;
     @Input() public ShowInspector: boolean = true;
@@ -344,9 +750,14 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     @Output() public ViewportTransform = new EventEmitter<ViewportTransformEventArgs>();
 
+    @Output() public SelectionChanged = new EventEmitter<GraphSelectionChangedEventArgs<GraphViewComponent>>();
+    @Output() public BeforeSendToDiagram = new EventEmitter<BeforeSendToDiagramEventArgs<GraphViewComponent>>();
+    @Output() public SendToDiagramRequested = new EventEmitter<SendToDiagramEventArgs<GraphViewComponent>>();
+
     // ---- Public State ----
     public FilteredNodes: GraphNode[] = [];
     public SelectedNode: GraphNode | null = null;
+    public SelectedNodes: GraphNode[] = [];
     public SelectedEdge: GraphEdge | null = null;
     public HoveredNode: GraphNode | null = null;
     public SearchQuery: string = '';
@@ -355,10 +766,20 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     public ConnectedComponentCount: number = 0;
     public HasCycles: boolean = false;
     public LiveAnnouncement: string = '';
+    public IsSendPreviewOpen: boolean = false;
+    public SendPreview: GraphDiagramScopePreview | null = null;
+    public SendDiagramTitle: string = '';
     public readonly KeyboardHelpId = `mj-graph-help-${++GraphViewComponent.nextInstanceId}`;
+    public readonly SendPreviewTitleId = `mj-graph-send-title-${GraphViewComponent.nextInstanceId}`;
+    public readonly SendTitleInputId = `mj-graph-send-input-${GraphViewComponent.nextInstanceId}`;
     public Scale: number = 1.0;
     public PanX: number = 0;
     public PanY: number = 0;
+
+    private userEditedSendTitle: boolean = false;
+    private lastFocusedBeforeSendPreview: HTMLElement | null = null;
+    private hasPendingPreviousSelectedNode: boolean = false;
+    private pendingPreviousSelectedNode: GraphNode | null = null;
 
     private controller: MJGraphController | null = null;
     private slotViews = new Map<string, EmbeddedViewRef<unknown>>();
@@ -377,6 +798,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     public ngOnDestroy(): void {
         this.mounted = false;
+        this.lastFocusedBeforeSendPreview = null;
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.destroyAllSlotViews();
         if (this.controller) {
             this.controller.Destroy();
@@ -450,11 +874,174 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     }
 
     public ClearSelection(): void {
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.SelectedNode = null;
+        this.SelectedNodes = [];
+        this._selectedNodeIds = [];
         this._selectedNodeId = undefined;
         this.SelectedEdge = null;
         this.controller?.ClearSelection();
+        this.SelectionChanged.emit(new GraphSelectionChangedEventArgs([], [], null, this));
+        this.LiveAnnouncement = 'Selection cleared.';
+        this.refreshOpenSendPreview();
         this.cdr.markForCheck();
+    }
+
+    /** Toggles a node in or out of multi-selection (keyboard `Shift+Space` or `Shift/Ctrl/Cmd+Click`). */
+    public ToggleNodeSelection(id: string): void {
+        const node = this.findNodeById(id);
+        if (!node) return;
+        if (this.controller && !this.controller.IsDestroyed) {
+            this.controller.ToggleNodeSelection(node.ID);
+            return;
+        }
+        const exists = this._selectedNodeIds.some((k) => GraphIdsEqual(k, node.ID));
+        const prev = this.SelectedNode;
+        if (!exists) {
+            const before = new BeforeNodeSelectEventArgs(node, prev, this);
+            this.BeforeNodeSelect.emit(before);
+            if (before.Cancel) return;
+        }
+        const nextIds = exists
+            ? this._selectedNodeIds.filter((k) => !GraphIdsEqual(k, node.ID))
+            : [...this._selectedNodeIds, node.ID];
+        this.applyMultiSelection(nextIds, false);
+        if (!exists) {
+            this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev, this));
+        }
+        this.LiveAnnouncement = exists
+            ? `Removed ${node.Label} from selection (${this.SelectedNodes.length} selected).`
+            : `Added ${node.Label} to selection (${this.SelectedNodes.length} selected).`;
+        this.SelectionChanged.emit(
+            new GraphSelectionChangedEventArgs([...this.SelectedNodes], [...this._selectedNodeIds], null, this),
+        );
+        this.cdr.markForCheck();
+    }
+
+    /** Replaces the active multi-selection with `ids` (preserving existing single-select fields). */
+    public SelectNodes(ids: readonly string[]): void {
+        if (this.controller && !this.controller.IsDestroyed) {
+            const validIds = ids
+                .map((id) => this.findNodeById(id)?.ID)
+                .filter((id): id is string => Boolean(id));
+            this.controller.SelectNodes(validIds);
+            return;
+        }
+        this.applyMultiSelection(ids, false);
+        this.SelectionChanged.emit(
+            new GraphSelectionChangedEventArgs([...this.SelectedNodes], [...this._selectedNodeIds], null, this),
+        );
+        this.cdr.markForCheck();
+    }
+
+    /** Selects every currently visible (filtered) node in the graph. */
+    public SelectAllVisibleNodes(): void {
+        this.SelectNodes(this.FilteredNodes.map((n) => n.ID));
+    }
+
+    /** Computes the §5.8 scope preview from the active visible projection and selection. */
+    public BuildSendToDiagramPreview(titleOverride?: string): GraphDiagramScopePreview {
+        const activeNodeIds = this._selectedNodeIds.length > 0
+            ? this._selectedNodeIds
+            : (this.SelectedNode ? [this.SelectedNode.ID] : []);
+        return BuildGraphDiagramScopePreview(
+            this.FilteredNodes,
+            this.VisibleEdges,
+            {
+                SelectedNodeIds: activeNodeIds,
+                SelectedEdgeId: this.SelectedEdge?.ID ?? null,
+            },
+            this._title,
+            {
+                GetX: (id: string) => this.GetNodeX(id),
+                GetY: (id: string) => this.GetNodeY(id),
+            },
+            titleOverride,
+        );
+    }
+
+    /** Opens the accessible confirmation preview showing scope, node/edge/cluster counts, and editable title (§5.8). */
+    public OpenSendToDiagramPreview(): void {
+        if (this.SendToDiagramBusy || this.FilteredNodes.length === 0) {
+            return;
+        }
+        const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        this.lastFocusedBeforeSendPreview =
+            active && active !== document.body ? active : (this.sendTriggerBtn?.nativeElement ?? null);
+        const preview = this.BuildSendToDiagramPreview();
+        this.SendPreview = preview;
+        this.SendDiagramTitle = preview.Title;
+        this.userEditedSendTitle = false;
+        this.IsSendPreviewOpen = true;
+        this.LiveAnnouncement = `Previewing ${preview.ScopeLabel}: ${preview.NodeCount} nodes, ${preview.EdgeCount} edges, ${preview.ClusterCount} clusters.`;
+        this.cdr.detectChanges();
+        this.focusSendTitleInput();
+    }
+
+    /** Closes the scope preview dialog without emitting a send request and restores trigger focus. */
+    public CloseSendToDiagramPreview(): void {
+        if (!this.IsSendPreviewOpen) return;
+        this.IsSendPreviewOpen = false;
+        this.userEditedSendTitle = false;
+        this.cdr.detectChanges();
+        this.restoreFocusAfterSendPreview();
+    }
+
+    public OnSendTitleInput(event: Event): void {
+        const target = event.target as HTMLInputElement | null;
+        this.SendDiagramTitle = target?.value ?? '';
+        this.userEditedSendTitle = true;
+        if (this.SendPreview) {
+            this.SendPreview = {
+                ...this.SendPreview,
+                Title: this.SendDiagramTitle.trim() || this.SendPreview.Title,
+            };
+        }
+    }
+
+    /**
+     * Emits the cancelable `BeforeSendToDiagram` event and, unless canceled, dispatches
+     * `SendToDiagramRequested` with a freshly computed allowlisted subset projection (§5.8).
+     */
+    public ConfirmSendToDiagram(titleOverride?: string): boolean {
+        if (this.SendToDiagramBusy) {
+            return false;
+        }
+        const desiredTitle = (titleOverride ?? this.SendDiagramTitle).trim() || undefined;
+        const freshPreview = this.BuildSendToDiagramPreview(desiredTitle);
+        if (freshPreview.NodeCount === 0) {
+            this.LiveAnnouncement = 'No visible graph nodes are available to send.';
+            this.cdr.markForCheck();
+            return false;
+        }
+        const before = new BeforeSendToDiagramEventArgs(freshPreview, freshPreview.Title, this);
+        this.BeforeSendToDiagram.emit(before);
+        if (before.Cancel) {
+            this.LiveAnnouncement = before.CancelReason?.trim() || 'Send to MJ Diagram canceled.';
+            this.cdr.markForCheck();
+            return false;
+        }
+        const wasOpen = this.IsSendPreviewOpen;
+        const finalTitle = before.Title.trim() || freshPreview.Title;
+        const finalPreview: GraphDiagramScopePreview = { ...freshPreview, Title: finalTitle };
+        this.IsSendPreviewOpen = false;
+        this.userEditedSendTitle = false;
+        this.SendPreview = finalPreview;
+        this.SendToDiagramRequested.emit(new SendToDiagramEventArgs(finalPreview, finalTitle, this));
+        this.LiveAnnouncement = `Sending "${finalTitle}" (${finalPreview.NodeCount} nodes, ${finalPreview.EdgeCount} edges) to MJ Diagram.`;
+        if (wasOpen) {
+            this.cdr.detectChanges();
+            this.restoreFocusAfterSendPreview();
+        } else {
+            this.cdr.markForCheck();
+        }
+        return true;
+    }
+
+    /** Direct imperative send trigger (still enforces cancelable `BeforeSendToDiagram`). */
+    public RequestSendToDiagram(titleOverride?: string): boolean {
+        return this.ConfirmSendToDiagram(titleOverride);
     }
 
     public SearchNodes(query: string): void {
@@ -519,6 +1106,8 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             ActiveCategoryFilter: this._activeCategoryFilter,
             SearchQuery: this.SearchQuery,
             SelectedNodeId: this.SelectedNode?.ID ?? null,
+            SelectedNodeIds: [...this._selectedNodeIds],
+            SelectedEdgeId: this.SelectedEdge?.ID ?? null,
             NeighborhoodFocusNodeId: this.NeighborhoodFocusNodeId,
             NeighborhoodMaxHops: this.NeighborhoodMaxHops,
             Viewport: { Scale: this.Scale, PanX: this.PanX, PanY: this.PanY },
@@ -544,8 +1133,16 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         if (state.NeighborhoodMaxHops !== undefined) {
             this.NeighborhoodMaxHops = state.NeighborhoodMaxHops;
         }
-        if (state.SelectedNodeId !== undefined) {
+        if (state.SelectedNodeIds && state.SelectedNodeIds.length > 0) {
+            this.applyMultiSelection(state.SelectedNodeIds, true);
+        } else if (state.SelectedNodeId !== undefined) {
             this.SelectedNodeId = state.SelectedNodeId ?? undefined;
+        }
+        if (state.SelectedEdgeId !== undefined) {
+            const foundEdge = state.SelectedEdgeId
+                ? (this._edges.find((e) => GraphIdsEqual(e.ID, state.SelectedEdgeId!)) ?? null)
+                : null;
+            this.SelectedEdge = foundEdge;
         }
         if (state.Viewport) {
             this.Scale = state.Viewport.Scale;
@@ -571,18 +1168,36 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
 
     // ---- Interaction & Navigation Helpers ----
 
-    public OnNodeClick(node: GraphNode, _event?: MouseEvent): void {
+    public OnNodeClick(node: GraphNode, event?: MouseEvent): void {
+        if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) {
+            this.ToggleNodeSelection(node.ID);
+            return;
+        }
         this.SelectNode(node.ID);
     }
 
     public OnEdgeClick(edge: GraphEdge, _event?: MouseEvent): void {
+        if (
+            this.controller &&
+            !this.controller.IsDestroyed &&
+            this.controller.Layout?.Edges.some((e) => GraphIdsEqual(e.ID, edge.ID))
+        ) {
+            this.controller.SelectEdge(edge.ID);
+            return;
+        }
         const src = this.findNodeById(edge.SourceID) ?? null;
         const tgt = this.findNodeById(edge.TargetID) ?? null;
         const before = new BeforeEdgeSelectEventArgs(edge, src, tgt, this);
         this.BeforeEdgeSelect.emit(before);
         if (before.Cancel) return;
+        this.SelectedNode = null;
+        this.SelectedNodes = [];
+        this._selectedNodeIds = [];
+        this._selectedNodeId = undefined;
         this.SelectedEdge = edge;
         this.EdgeSelected.emit(new EdgeSelectedEventArgs(edge, src, tgt, this));
+        this.SelectionChanged.emit(new GraphSelectionChangedEventArgs([], [], edge, this));
+        this.refreshOpenSendPreview();
         this.cdr.markForCheck();
     }
 
@@ -684,7 +1299,10 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     }
 
     public IsNodeSelected(node: GraphNode): boolean {
-        return this.SelectedNode !== null && GraphIdsEqual(this.SelectedNode.ID, node.ID);
+        if (this.SelectedNode !== null && GraphIdsEqual(this.SelectedNode.ID, node.ID)) {
+            return true;
+        }
+        return this._selectedNodeIds.some((id) => GraphIdsEqual(id, node.ID));
     }
 
     public IsFocalNode(node: GraphNode): boolean {
@@ -723,17 +1341,77 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             if (before.Cancel) {
                 l1Args.Cancel = true;
                 l1Args.CancelReason = before.CancelReason;
+                this.hasPendingPreviousSelectedNode = false;
+                this.pendingPreviousSelectedNode = null;
+            } else {
+                this.hasPendingPreviousSelectedNode = true;
+                this.pendingPreviousSelectedNode = this.SelectedNode;
             }
         });
 
         ctrl.On('AfterGraphNodeSelect', (l1Args: AfterGraphNodeSelectEventArgs) => {
             const node = this.findNodeById(l1Args.NodeId);
             if (!node) return;
-            const prev = this.SelectedNode;
+            const prev = this.hasPendingPreviousSelectedNode
+                ? this.pendingPreviousSelectedNode
+                : this.SelectedNode;
+            this.hasPendingPreviousSelectedNode = false;
+            this.pendingPreviousSelectedNode = null;
             this.SelectedNode = node;
             this._selectedNodeId = node.ID;
+            this.SelectedEdge = null;
+            this.syncSelectedNodesFromController();
             this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev, this));
-            this.LiveAnnouncement = `Selected node ${node.Label}.`;
+            this.LiveAnnouncement = this.SelectedNodes.length > 1
+                ? `Selected ${this.SelectedNodes.length} nodes (latest: ${node.Label}).`
+                : `Selected node ${node.Label}.`;
+            this.refreshOpenSendPreview();
+            this.cdr.markForCheck();
+        });
+
+        ctrl.On('AfterSelectionChange', (l1Args: AfterSelectionChangeEventArgs) => {
+            this.syncSelectedNodesFromKeys(l1Args.SelectedKeys);
+            if (l1Args.SelectedKeys.length > 0 || !ctrl.SelectedEdgeId) {
+                this.SelectedEdge = null;
+            }
+            if (!this.suppressingSelectionEmit) {
+                this.SelectionChanged.emit(
+                    new GraphSelectionChangedEventArgs([...this.SelectedNodes], [...this._selectedNodeIds], this.SelectedEdge, this),
+                );
+            }
+            this.refreshOpenSendPreview();
+            this.cdr.markForCheck();
+        });
+
+        ctrl.On('BeforeGraphEdgeSelect', (l1Args: BeforeGraphEdgeSelectEventArgs) => {
+            const edge = this._edges.find((e) => GraphIdsEqual(e.ID, l1Args.EdgeId));
+            if (!edge) return;
+            const src = this.findNodeById(edge.SourceID) ?? null;
+            const tgt = this.findNodeById(edge.TargetID) ?? null;
+            const before = new BeforeEdgeSelectEventArgs(edge, src, tgt, this);
+            this.BeforeEdgeSelect.emit(before);
+            if (before.Cancel) {
+                l1Args.Cancel = true;
+                l1Args.CancelReason = before.CancelReason;
+            }
+        });
+
+        ctrl.On('AfterGraphEdgeSelect', (l1Args: AfterGraphEdgeSelectEventArgs) => {
+            const edge = this._edges.find((e) => GraphIdsEqual(e.ID, l1Args.EdgeId));
+            if (!edge) return;
+            const src = this.findNodeById(edge.SourceID) ?? null;
+            const tgt = this.findNodeById(edge.TargetID) ?? null;
+            this.hasPendingPreviousSelectedNode = false;
+            this.pendingPreviousSelectedNode = null;
+            this.SelectedNode = null;
+            this.SelectedNodes = [];
+            this._selectedNodeIds = [];
+            this._selectedNodeId = undefined;
+            this.SelectedEdge = edge;
+            this.EdgeSelected.emit(new EdgeSelectedEventArgs(edge, src, tgt, this));
+            this.SelectionChanged.emit(new GraphSelectionChangedEventArgs([], [], edge, this));
+            this.LiveAnnouncement = `Selected edge ${edge.Label || edge.ID}.`;
+            this.refreshOpenSendPreview();
             this.cdr.markForCheck();
         });
 
@@ -792,12 +1470,21 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         });
 
         this.syncFromControllerLayout();
-        if (this._selectedNodeId) {
-            ctrl.SelectItems([this._selectedNodeId]);
+        this.suppressingSelectionEmit = true;
+        try {
+            if (this._selectedNodeIds.length > 0) {
+                ctrl.SelectItems(this._selectedNodeIds);
+            } else if (this._selectedNodeId) {
+                ctrl.SelectItems([this._selectedNodeId]);
+            }
+        } finally {
+            this.suppressingSelectionEmit = false;
         }
     }
 
     private remountController(): void {
+        this.hasPendingPreviousSelectedNode = false;
+        this.pendingPreviousSelectedNode = null;
         this.destroyAllSlotViews();
         if (this.controller) {
             this.controller.Destroy();
@@ -924,6 +1611,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         this.HasCycles = layout.HasCycles;
         const layoutIds = new Set(layout.Nodes.map((n) => NormalizeGraphId(n.ID)));
         this.FilteredNodes = this._nodes.filter((n) => layoutIds.has(NormalizeGraphId(n.ID)));
+        this.refreshOpenSendPreview();
     }
 
     private applyLocalFilterState(): void {
@@ -956,9 +1644,98 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         if (before.Cancel) return;
         const prev = this.SelectedNode;
         this.SelectedNode = node;
+        this.SelectedNodes = [node];
+        this._selectedNodeIds = [node.ID];
         this._selectedNodeId = node.ID;
+        this.SelectedEdge = null;
         this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev, this));
+        this.SelectionChanged.emit(new GraphSelectionChangedEventArgs([node], [node.ID], null, this));
+        this.refreshOpenSendPreview();
         this.cdr.markForCheck();
+    }
+
+    private applyMultiSelection(ids: readonly string[], pushToController: boolean): void {
+        const resolvedNodes: GraphNode[] = [];
+        const seen = new Set<string>();
+        for (const rawId of ids) {
+            const node = this.findNodeById(rawId);
+            if (!node) continue;
+            const norm = NormalizeGraphId(node.ID);
+            if (seen.has(norm)) continue;
+            seen.add(norm);
+            resolvedNodes.push(node);
+        }
+        this.SelectedNodes = resolvedNodes;
+        this._selectedNodeIds = resolvedNodes.map((n) => n.ID);
+        this.SelectedNode = resolvedNodes.length > 0 ? resolvedNodes[resolvedNodes.length - 1] : null;
+        this._selectedNodeId = this.SelectedNode?.ID;
+        if (resolvedNodes.length > 0) {
+            this.SelectedEdge = null;
+        }
+        if (pushToController && this.controller && !this.controller.IsDestroyed) {
+            this.controller.SelectItems(this._selectedNodeIds);
+        }
+        this.refreshOpenSendPreview();
+    }
+
+    private syncSelectedNodesFromController(): void {
+        if (!this.controller || this.controller.IsDestroyed) return;
+        this.syncSelectedNodesFromKeys(this.controller.SelectedNodeIds);
+    }
+
+    private syncSelectedNodesFromKeys(keys: readonly string[]): void {
+        const resolved: GraphNode[] = [];
+        const seen = new Set<string>();
+        for (const key of keys) {
+            const node = this.findNodeById(key);
+            if (!node) continue;
+            const norm = NormalizeGraphId(node.ID);
+            if (seen.has(norm)) continue;
+            seen.add(norm);
+            resolved.push(node);
+        }
+        this.SelectedNodes = resolved;
+        this._selectedNodeIds = resolved.map((n) => n.ID);
+        if (resolved.length === 0) {
+            this.SelectedNode = null;
+            this._selectedNodeId = undefined;
+        } else {
+            this.SelectedNode = resolved[resolved.length - 1];
+            this._selectedNodeId = this.SelectedNode.ID;
+        }
+    }
+
+    private refreshOpenSendPreview(): void {
+        if (!this.IsSendPreviewOpen) return;
+        const overrideTitle = this.userEditedSendTitle ? this.SendDiagramTitle : undefined;
+        const updated = this.BuildSendToDiagramPreview(overrideTitle);
+        this.SendPreview = updated;
+        if (!this.userEditedSendTitle) {
+            this.SendDiagramTitle = updated.Title;
+        }
+    }
+
+    private focusSendTitleInput(): void {
+        const input = this.sendTitleInput?.nativeElement;
+        if (input && typeof input.focus === 'function') {
+            input.focus();
+            return;
+        }
+        queueMicrotask(() => {
+            if (this.IsSendPreviewOpen) {
+                this.sendTitleInput?.nativeElement?.focus();
+            }
+        });
+    }
+
+    private restoreFocusAfterSendPreview(): void {
+        const preferred = this.lastFocusedBeforeSendPreview;
+        this.lastFocusedBeforeSendPreview = null;
+        const trigger = this.sendTriggerBtn?.nativeElement ?? null;
+        const target = preferred && preferred.isConnected ? preferred : trigger;
+        if (target && typeof target.focus === 'function') {
+            target.focus();
+        }
     }
 
     private emitViewportTransform(): void {

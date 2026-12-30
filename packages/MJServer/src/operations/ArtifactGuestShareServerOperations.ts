@@ -504,6 +504,181 @@ export interface GuestShareFrozenInspectionResult {
     FrozenProvenance: GuestFrozenProvenanceItem[];
 }
 
+function asPlainJsonRecord(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+}
+
+function readWhiteboardStringField(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isWhiteboardArtifactKind(raw: Record<string, unknown>): boolean {
+    const kind = raw['Kind'] ?? raw['kind'];
+    return typeof kind === 'string' && kind.trim().toLowerCase() === 'artifact';
+}
+
+function normalizeWhiteboardFrozenSnapshotForGuestShare(raw: unknown): FrozenBlockSnapshot | null {
+    const obj = asPlainJsonRecord(raw);
+    if (!obj) {
+        return null;
+    }
+    return {
+        ...(obj as unknown as FrozenBlockSnapshot),
+        Columns: obj['Columns'] === undefined ? [] : (obj['Columns'] as FrozenBlockSnapshot['Columns']),
+        Rows: obj['Rows'] === undefined ? [] : (obj['Rows'] as FrozenBlockSnapshot['Rows']),
+        TotalRowCount: obj['TotalRowCount'] === undefined ? 0 : (obj['TotalRowCount'] as number),
+    };
+}
+
+function collectWhiteboardArtifactEntries(
+    parsedJson: Record<string, JsonValue>,
+): Array<{ LocationLabel: string; RawItem: Record<string, unknown> }> {
+    const entries: Array<{ LocationLabel: string; RawItem: Record<string, unknown> }> = [];
+    if (Array.isArray(parsedJson['pages'])) {
+        const rawPages = parsedJson['pages'] as unknown[];
+        for (let idx = 0; idx < rawPages.length; idx += 1) {
+            const page = asPlainJsonRecord(rawPages[idx]);
+            if (!page || !Array.isArray(page['items'])) {
+                continue;
+            }
+            const pageLabel =
+                readWhiteboardStringField(page['name']) ??
+                readWhiteboardStringField(page['id']) ??
+                `Page ${idx + 1}`;
+            for (const rawItem of page['items'] as unknown[]) {
+                const item = asPlainJsonRecord(rawItem);
+                if (item && isWhiteboardArtifactKind(item)) {
+                    entries.push({ LocationLabel: `Whiteboard page '${pageLabel}'`, RawItem: item });
+                }
+            }
+        }
+    }
+    if (Array.isArray(parsedJson['items'])) {
+        for (const rawItem of parsedJson['items'] as unknown[]) {
+            const item = asPlainJsonRecord(rawItem);
+            if (item && isWhiteboardArtifactKind(item)) {
+                entries.push({ LocationLabel: 'Whiteboard', RawItem: item });
+            }
+        }
+    }
+    return entries;
+}
+
+function validateSingleWhiteboardArtifactItemFrozen(
+    locationLabel: string,
+    rawItem: Record<string, unknown>,
+    provenanceOut: GuestFrozenProvenanceItem[],
+    hostArtifactId?: string,
+): string | null {
+    const blockRef = asPlainJsonRecord(rawItem['BlockRef'] ?? rawItem['blockRef']);
+    const itemId = readWhiteboardStringField(rawItem['ID'] ?? rawItem['id']);
+    const blockId = readWhiteboardStringField(blockRef?.['BlockID'] ?? blockRef?.['blockId']) ?? itemId ?? '';
+    const title = readWhiteboardStringField(rawItem['Title'] ?? rawItem['title']);
+    const label = title ?? (blockId || 'artifact');
+
+    const itemMode = readWhiteboardStringField(rawItem['Mode'] ?? rawItem['mode']);
+    const refMode = readWhiteboardStringField(blockRef?.['Mode'] ?? blockRef?.['mode']);
+    if (itemMode !== 'Frozen') {
+        return `${locationLabel} artifact card '${label}' must use Mode='Frozen' for guest sharing (found Mode='${String(itemMode ?? 'undefined')}').`;
+    }
+    if (refMode && refMode !== 'Frozen') {
+        return `${locationLabel} artifact card '${label}' BlockRef must use Mode='Frozen' for guest sharing (found Mode='${refMode}').`;
+    }
+
+    const itemArtifactId = readWhiteboardStringField(rawItem['ArtifactID'] ?? rawItem['artifactId']);
+    const refArtifactId = readWhiteboardStringField(blockRef?.['ArtifactID'] ?? blockRef?.['artifactId']);
+    const itemArtifactType = readWhiteboardStringField(rawItem['ArtifactType'] ?? rawItem['artifactType']);
+    const refArtifactType = readWhiteboardStringField(blockRef?.['ArtifactType'] ?? blockRef?.['artifactType']);
+    const itemVersionId = readWhiteboardStringField(rawItem['VersionID'] ?? rawItem['versionId']);
+    const refVersionId = readWhiteboardStringField(blockRef?.['VersionID'] ?? blockRef?.['versionId']);
+    const itemPageId = readWhiteboardStringField(rawItem['PageID'] ?? rawItem['pageId']);
+    const refPageId = readWhiteboardStringField(blockRef?.['PageID'] ?? blockRef?.['pageId']);
+
+    if (itemArtifactId && refArtifactId && !UUIDsEqual(itemArtifactId, refArtifactId)) {
+        return `${locationLabel} artifact card '${label}' has mismatched ArtifactID between item and BlockRef.`;
+    }
+    if (itemArtifactType && refArtifactType && itemArtifactType.toLowerCase() !== refArtifactType.toLowerCase()) {
+        return `${locationLabel} artifact card '${label}' has mismatched ArtifactType between item and BlockRef.`;
+    }
+    if (itemVersionId && refVersionId && !UUIDsEqual(itemVersionId, refVersionId)) {
+        return `${locationLabel} artifact card '${label}' has mismatched VersionID between item and BlockRef.`;
+    }
+    if (itemPageId && refPageId && itemPageId.toLowerCase() !== refPageId.toLowerCase()) {
+        return `${locationLabel} artifact card '${label}' has mismatched PageID between item and BlockRef.`;
+    }
+
+    const artifactId = itemArtifactId ?? refArtifactId;
+    const artifactType = itemArtifactType ?? refArtifactType;
+    const versionId = itemVersionId ?? refVersionId;
+    const pageId =
+        itemPageId ??
+        refPageId ??
+        (artifactType?.toLowerCase() === 'workflow' ? 'flow' : undefined);
+    const rawSnap =
+        blockRef?.['FrozenSnapshot'] ??
+        blockRef?.['frozenSnapshot'] ??
+        rawItem['FrozenSnapshot'] ??
+        rawItem['frozenSnapshot'];
+    const normalizedSnap = normalizeWhiteboardFrozenSnapshotForGuestShare(rawSnap);
+
+    if (artifactType && normalizedSnap) {
+        const loweredType = artifactType.toLowerCase();
+        const snapType = readWhiteboardStringField(normalizedSnap.ArtifactTypeSnapshot)?.toLowerCase();
+        if ((loweredType === 'diagram' || loweredType === 'workflow') && snapType !== loweredType) {
+            return `${locationLabel} artifact card '${label}' frozen snapshot ArtifactTypeSnapshot ('${normalizedSnap.ArtifactTypeSnapshot ?? 'missing'}') must match ArtifactType '${artifactType}'.`;
+        }
+    }
+
+    const spec: SelectorAwareDocumentBlockSpec = {
+        BlockID: blockId,
+        Kind: 'Artifact',
+        Mode: 'Frozen',
+        ...(title ? { Title: title } : {}),
+        ...(artifactId ? { ArtifactID: artifactId } : {}),
+        ...(artifactType ? { ArtifactType: artifactType } : {}),
+        ...(versionId ? { VersionID: versionId } : {}),
+        ...(pageId ? { PageID: pageId } : {}),
+        ...(normalizedSnap ? { FrozenSnapshot: normalizedSnap } : {}),
+    };
+
+    return validateFrozenBlockSpec(
+        spec,
+        `${locationLabel} artifact card`,
+        provenanceOut,
+        'DocumentBlock',
+        {
+            ArtifactID: artifactId,
+            BlockID: blockId || undefined,
+        },
+        hostArtifactId,
+    );
+}
+
+function inspectWhiteboardArtifactItemsFrozen(
+    parsedJson: Record<string, JsonValue>,
+    provenanceOut: GuestFrozenProvenanceItem[],
+    hostArtifactId?: string,
+): string | null {
+    for (const entry of collectWhiteboardArtifactEntries(parsedJson)) {
+        const err = validateSingleWhiteboardArtifactItemFrozen(
+            entry.LocationLabel,
+            entry.RawItem,
+            provenanceOut,
+            hostArtifactId,
+        );
+        if (err) {
+            return err;
+        }
+    }
+    return null;
+}
+
 function inspectFrozenGuestShareContentInternal(
     content: string | null | undefined,
     configuration: string | null | undefined,
@@ -693,6 +868,13 @@ function inspectFrozenGuestShareContentInternal(
                             }
                         }
                     }
+                }
+            }
+
+            if (Array.isArray(parsedJson['pages']) || Array.isArray(parsedJson['items'])) {
+                const wbErr = inspectWhiteboardArtifactItemsFrozen(parsedJson, provenanceOut, hostArtifactId);
+                if (wbErr) {
+                    return wbErr;
                 }
             }
         }
