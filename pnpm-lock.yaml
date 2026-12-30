@@ -254,8 +254,8 @@ importers:
         specifier: ^12.2.0
         version: 12.7.0
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@memberjunction/cli':
         specifier: 6.3.0-edge.8
@@ -1352,10 +1352,10 @@ importers:
         version: link:../../MJGlobal
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
-        version: 1.32.2(zod@3.25.76)
+        version: 1.32.2(zod@4.6.7)
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -1452,7 +1452,7 @@ importers:
         version: link:../../Templates/engine
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
-        version: 1.32.2(zod@3.25.76)
+        version: 1.32.2(zod@4.6.7)
       cosmiconfig:
         specifier: 9.0.0
         version: 9.0.0(typescript@5.9.3)
@@ -1478,8 +1478,8 @@ importers:
         specifier: ^18.0.0
         version: 18.0.0
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@memberjunction/cli':
         specifier: 6.3.0-edge.8
@@ -1564,8 +1564,8 @@ importers:
         specifier: 6.3.0-edge.8
         version: link:../../../MJGlobal
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -4100,8 +4100,8 @@ importers:
         specifier: 6.3.0-edge.8
         version: link:../../MJGlobal
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -4729,8 +4729,8 @@ importers:
         specifier: ^0.0.34
         version: 0.0.34
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
       zxcvbn:
         specifier: ^4.4.2
         version: 4.4.2
@@ -5380,8 +5380,8 @@ importers:
         specifier: ^2.8.1
         version: 2.8.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@angular/compiler':
         specifier: 21.2.22
@@ -9330,8 +9330,8 @@ importers:
         specifier: ^2.8.1
         version: 2.8.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@angular/compiler':
         specifier: 21.2.22
@@ -12451,8 +12451,8 @@ importers:
         specifier: ^2.8.1
         version: 2.8.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -12803,8 +12803,8 @@ importers:
         specifier: ^13.0.1
         version: 13.0.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@memberjunction/ai-engine-base':
         specifier: 6.3.0-edge.8
@@ -13324,8 +13324,8 @@ importers:
         specifier: ^12.2.0
         version: 12.7.0
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -13371,8 +13371,8 @@ importers:
         specifier: ^4.6.2
         version: 4.6.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/lodash.mergewith':
         specifier: ^4.6.9
@@ -13758,8 +13758,8 @@ importers:
         specifier: ^13.0.1
         version: 13.0.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/inquirer':
         specifier: ^9.0.7
@@ -14561,8 +14561,8 @@ importers:
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -14580,8 +14580,8 @@ importers:
         specifier: 6.3.0-edge.8
         version: link:../MJGlobal
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -15347,8 +15347,8 @@ importers:
         specifier: ^3.30.0
         version: 3.30.0
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@oclif/prettier-config':
         specifier: ^0.2.1
@@ -15457,8 +15457,8 @@ importers:
         specifier: ^7.8.2
         version: 7.8.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/debug':
         specifier: ^4.1.12
@@ -15503,8 +15503,8 @@ importers:
         specifier: ^7.8.2
         version: 7.8.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -15621,8 +15621,8 @@ importers:
         specifier: ~7.8.1
         version: 7.8.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -15775,7 +15775,7 @@ importers:
         version: 1.1.1
       '@google/genai':
         specifier: ^2.16.0
-        version: 2.16.0(@modelcontextprotocol/sdk@1.32.2(zod@3.25.76))
+        version: 2.16.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
       '@lezer/highlight':
         specifier: ^1.2.3
         version: 1.2.3
@@ -16086,8 +16086,8 @@ importers:
         specifier: ^13.6.24
         version: 13.6.33
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
       zone.js:
         specifier: ^0.16.0
         version: 0.16.0
@@ -16780,8 +16780,8 @@ importers:
         specifier: ^13.6.24
         version: 13.6.33
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@memberjunction/conversations-runtime':
         specifier: 6.3.0-edge.8
@@ -16871,8 +16871,8 @@ importers:
         specifier: ^3.0.2
         version: 3.0.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       ts-node-dev:
         specifier: ^2.0.0
@@ -17170,8 +17170,8 @@ importers:
         specifier: ^13.0.1
         version: 13.0.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/fs-extra':
         specifier: ^11.0.4
@@ -17391,8 +17391,8 @@ importers:
         specifier: ^2.8.1
         version: 2.8.1
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -17517,8 +17517,8 @@ importers:
         specifier: ^3.27.0
         version: 3.30.0
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -20149,8 +20149,8 @@ importers:
         specifier: ^7.8.2
         version: 7.8.2
       zod:
-        specifier: ^3.25.0
-        version: 3.25.76
+        specifier: ^4.6.6
+        version: 4.6.7
     devDependencies:
       '@memberjunction/ai-engine-base':
         specifier: 6.3.0-edge.8
@@ -43938,19 +43938,6 @@ snapshots:
       - encoding
       - supports-color
 
-  '@google/genai@2.16.0(@modelcontextprotocol/sdk@1.32.2(zod@3.25.76))':
-    dependencies:
-      google-auth-library: 10.9.1
-      p-retry: 4.6.2
-      protobufjs: 7.5.4
-      ws: 8.23.0
-    optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.32.2(zod@3.25.76)
-    transitivePeerDependencies:
-      - bufferutil
-      - supports-color
-      - utf-8-validate
-
   '@google/genai@2.16.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))':
     dependencies:
       google-auth-library: 10.9.1
@@ -44047,8 +44034,8 @@ snapshots:
       form-data: 4.0.5
       node-fetch: 2.7.0(encoding@0.1.13)
       ws: 8.23.0
-      zod: 4.3.6
-      zod-to-json-schema: 3.25.1(zod@4.3.6)
+      zod: 4.6.7
+      zod-to-json-schema: 3.25.1(zod@4.6.7)
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -45224,35 +45211,13 @@ snapshots:
   '@mistralai/mistralai@1.14.0':
     dependencies:
       ws: 8.23.0
-      zod: 4.3.6
-      zod-to-json-schema: 3.25.1(zod@4.3.6)
+      zod: 4.6.7
+      zod-to-json-schema: 3.25.1(zod@4.6.7)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
   '@mixmark-io/domino@2.2.0': {}
-
-  '@modelcontextprotocol/sdk@1.32.2(zod@3.25.76)':
-    dependencies:
-      '@hono/node-server': 2.1.5(hono@4.11.7)
-      ajv: 8.20.0
-      ajv-formats: 3.0.1(ajv@8.20.0)
-      content-type: 1.0.5
-      cors: 2.8.6
-      cross-spawn: 7.0.6
-      eventsource: 3.0.7
-      eventsource-parser: 3.0.6
-      express: 5.2.1
-      express-rate-limit: 8.2.2(express@5.2.1)
-      hono: 4.11.7
-      jose: 6.1.3
-      json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.1
-      raw-body: 3.0.2
-      zod: 3.25.76
-      zod-to-json-schema: 3.25.1(zod@3.25.76)
-    transitivePeerDependencies:
-      - supports-color
 
   '@modelcontextprotocol/sdk@1.32.2(zod@4.3.6)':
     dependencies:
@@ -45297,7 +45262,6 @@ snapshots:
       zod-to-json-schema: 3.25.1(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   '@mongodb-js/saslprep@1.4.12':
     dependencies:
@@ -59493,7 +59457,6 @@ snapshots:
   zod-to-json-schema@3.25.1(zod@4.6.7):
     dependencies:
       zod: 4.6.7
-    optional: true
 
   zod@3.25.76: {}
 

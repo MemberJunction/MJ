@@ -45,7 +45,7 @@
     "env-var": "^7.4.1",
     "googleapis": "^171.4.0",
     "mime-types": "^3.0.2",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "repository": {
     "type": "git",
