@@ -1939,6 +1939,14 @@
       "nullable": true,
       "action": "null",
       "reason": "Nullable reference to a RecordArtifact row this proc deletes; cleared."
+    },
+    {
+      "table": "SchedulingEventType",
+      "column": "PublicEndpointID",
+      "references": "PublicEndpoint",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a PublicEndpoint row this proc deletes; cleared so the scheduling event type survives."
     }
   ]
 }

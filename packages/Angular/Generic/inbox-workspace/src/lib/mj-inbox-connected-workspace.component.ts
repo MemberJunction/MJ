@@ -70,6 +70,10 @@ import {
   type SavePostConnectBindingsResult,
 } from '@memberjunction/ng-connected-accounts';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
+import {
+  MJInboxSchedulingPanelComponent,
+  type InboxSchedulingSubView,
+} from './mj-inbox-scheduling-panel.component';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -88,13 +92,91 @@ import {
 @Component({
   standalone: true,
   selector: 'mj-inbox-connected-workspace',
-  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent],
+  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent, MJInboxSchedulingPanelComponent],
   host: {
     'data-mj-ui-layer': 'L3A',
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
-    style: 'display:block;width:100%;height:100%;min-height:0;',
+    style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
+  styles: [
+    `
+      .mj-inbox-mode-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 6px 14px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        flex: 0 0 auto;
+      }
+      .mj-inbox-mode-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mj-inbox-mode-pill {
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--mj-text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-inbox-mode-pill.active {
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+        color: var(--mj-brand-primary);
+      }
+      .mj-inbox-workspace-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+    `,
+  ],
   template: `
+    <div class="mj-inbox-mode-strip" data-mj-inbox-mode-strip="true">
+      <div class="mj-inbox-mode-pills" role="tablist" aria-label="Unified Inbox mode">
+        <button
+          type="button"
+          role="tab"
+          class="mj-inbox-mode-pill"
+          [class.active]="!SchedulingOpen"
+          [attr.aria-selected]="!SchedulingOpen"
+          (click)="SetSchedulingOpen(false)"
+        >
+          <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+          Messages
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mj-inbox-mode-pill"
+          [class.active]="SchedulingOpen"
+          [attr.aria-selected]="SchedulingOpen"
+          (click)="SetSchedulingOpen(true)"
+        >
+          <i class="fa-solid fa-calendar-week" aria-hidden="true"></i>
+          Scheduling &amp; Booking
+        </button>
+      </div>
+    </div>
+    <div class="mj-inbox-workspace-body">
+    @if (SchedulingOpen) {
+      <mj-inbox-scheduling-panel
+        [Provider]="ProviderToUse"
+        [ActiveSubView]="SchedulingSubView"
+        (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+        (Notification)="Notification.emit($event)"
+      />
+    } @else {
     <mj-inbox-workspace
       #workspace
       [Data]="WorkspaceData"
@@ -110,6 +192,8 @@ import {
       (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
       (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
     />
+    }
+    </div>
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
       [Provider]="ProviderToUse"
@@ -255,6 +339,22 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
+  @Input() public SchedulingOpen = false;
+  @Input() public SchedulingSubView: InboxSchedulingSubView = 'team';
+  @Output() public readonly SchedulingModeChanged = new EventEmitter<{ Open: boolean; SubView: InboxSchedulingSubView }>();
+
+  public SetSchedulingOpen(open: boolean): void {
+    if (this.SchedulingOpen === open) return;
+    this.SchedulingOpen = open;
+    this.SchedulingModeChanged.emit({ Open: open, SubView: this.SchedulingSubView });
+    this.cdr.markForCheck();
+  }
+
+  public OnSchedulingSubViewChanged(subView: InboxSchedulingSubView): void {
+    this.SchedulingSubView = subView;
+    this.SchedulingModeChanged.emit({ Open: this.SchedulingOpen, SubView: subView });
+    this.cdr.markForCheck();
+  }
 
   public OpenConnectAccountDialog(): void {
     this.ConnectAccountDialogVisible = true;

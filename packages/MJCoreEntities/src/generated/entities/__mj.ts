@@ -131,10 +131,13 @@ import type {
   MJAuthenticationProviderEntityType,
   MJAuthorizationRoleEntityType,
   MJAuthorizationEntityType,
+  MJAvailabilityScheduleEntityType,
   MJBrandKitAssetEntityType,
   MJBrandKitVersionEntityType,
   MJBrandKitEntityType,
   MJBrandEntityType,
+  MJCalendarAvailabilityAccountEntityType,
+  MJCalendarAvailabilityProjectionEntityType,
   MJCalendarEventLinkEntityType,
   MJCalendarSyncStateEntityType,
   MJClusterAnalysisEntityType,
@@ -486,6 +489,10 @@ import type {
   MJScheduledJobRunEntityType,
   MJScheduledJobTypeEntityType,
   MJScheduledJobEntityType,
+  MJSchedulingBookingEntityType,
+  MJSchedulingEventTypeEntityType,
+  MJSchedulingHostPoolMemberEntityType,
+  MJSchedulingHostPoolEntityType,
   MJSchemaInfoEntityType,
   MJScopedNotificationConfigEntityType,
   MJScopedNotificationTargetEntityType,
@@ -45704,6 +45711,218 @@ export class MJAuthorizationEntity extends BaseEntity<MJAuthorizationEntityType>
 
 
 /**
+ * MJ: Availability Schedules - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AvailabilitySchedule
+ * * Base View: vwAvailabilitySchedules
+ * * @description Reusable per-user working-hours schedules with IANA timezone, weekly availability windows, date overrides, and daily/weekly booking caps.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Availability Schedules')
+export class MJAvailabilityScheduleEntity extends BaseEntity<MJAvailabilityScheduleEntityType> {
+    /**
+    * Loads the MJ: Availability Schedules record from the database
+    * @param ID: string - primary key value to load the MJ: Availability Schedules record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAvailabilityScheduleEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Display name of this availability schedule.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: TimeZone
+    * * Display Name: Time Zone
+    * * SQL Data Type: nvarchar(100)
+    * * Default Value: America/Chicago
+    * * Description: Authoritative IANA timezone identifier for evaluating working windows and date caps.
+    */
+    get TimeZone(): string {
+        return this.Get('TimeZone');
+    }
+    set TimeZone(value: string) {
+        this.Set('TimeZone', value);
+    }
+
+    /**
+    * * Field Name: WeekStartsOn
+    * * Display Name: Week Starts On
+    * * SQL Data Type: tinyint
+    * * Default Value: 0
+    * * Description: First day of week (0 = Sunday through 6 = Saturday).
+    */
+    get WeekStartsOn(): number {
+        return this.Get('WeekStartsOn');
+    }
+    set WeekStartsOn(value: number) {
+        this.Set('WeekStartsOn', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this schedule is the owner default.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: MaxBookingsPerDay
+    * * Display Name: Max Bookings Per Day
+    * * SQL Data Type: int
+    * * Description: Optional maximum confirmed bookings allowed per host local day.
+    */
+    get MaxBookingsPerDay(): number | null {
+        return this.Get('MaxBookingsPerDay');
+    }
+    set MaxBookingsPerDay(value: number | null) {
+        this.Set('MaxBookingsPerDay', value);
+    }
+
+    /**
+    * * Field Name: MaxBookingsPerWeek
+    * * Display Name: Max Bookings Per Week
+    * * SQL Data Type: int
+    * * Description: Optional maximum confirmed bookings allowed per host local week.
+    */
+    get MaxBookingsPerWeek(): number | null {
+        return this.Get('MaxBookingsPerWeek');
+    }
+    set MaxBookingsPerWeek(value: number | null) {
+        this.Set('MaxBookingsPerWeek', value);
+    }
+
+    /**
+    * * Field Name: WeeklyWindowsJSON
+    * * Display Name: Weekly Windows JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Typed JSON array of weekly working-hour intervals in local wall-clock time.
+    */
+    get WeeklyWindowsJSON(): string {
+        return this.Get('WeeklyWindowsJSON');
+    }
+    set WeeklyWindowsJSON(value: string) {
+        this.Set('WeeklyWindowsJSON', value);
+    }
+
+    /**
+    * * Field Name: DateOverridesJSON
+    * * Display Name: Date Overrides JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional typed JSON array of date-specific closed or replacement working windows.
+    */
+    get DateOverridesJSON(): string | null {
+        return this.Get('DateOverridesJSON');
+    }
+    set DateOverridesJSON(value: string | null) {
+        this.Set('DateOverridesJSON', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    * * Description: Lifecycle status: Active or Archived.
+    */
+    get Status(): 'Active' | 'Archived' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+}
+
+
+/**
  * JSON shapes for Brand Core entities (`MJ: Brands`, `MJ: Brand Kits`,
  * `MJ: Brand Kit Assets`, and `MJ: Brand Kit Versions`).
  *
@@ -47756,6 +47975,525 @@ export class MJBrandEntity extends BaseEntity<MJBrandEntityType> {
     */
     get Entity(): string | null {
         return this.Get('Entity');
+    }
+}
+
+
+/**
+ * MJ: Calendar Availability Accounts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: CalendarAvailabilityAccount
+ * * Base View: vwCalendarAvailabilityAccounts
+ * * @description Per-user connected calendar availability rules controlling unified multi-account free/busy inclusion, colleague vs. public scope, booking write eligibility, and optional shadow sync configuration.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Calendar Availability Accounts')
+export class MJCalendarAvailabilityAccountEntity extends BaseEntity<MJCalendarAvailabilityAccountEntityType> {
+    /**
+    * Loads the MJ: Calendar Availability Accounts record from the database
+    * @param ID: string - primary key value to load the MJ: Calendar Availability Accounts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJCalendarAvailabilityAccountEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    */
+    get UserConnectedAccountID(): string | null {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string | null) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: InboxAccountID
+    * * Display Name: Inbox Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)
+    */
+    get InboxAccountID(): string | null {
+        return this.Get('InboxAccountID');
+    }
+    set InboxAccountID(value: string | null) {
+        this.Set('InboxAccountID', value);
+    }
+
+    /**
+    * * Field Name: ProviderKey
+    * * Display Name: Provider Key
+    * * SQL Data Type: nvarchar(64)
+    * * Default Value: LocalJson
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CalDAV
+    *   * Google
+    *   * LocalJson
+    *   * MSGraph
+    * * Description: Calendar provider key: MSGraph, Google, CalDAV, or LocalJson.
+    */
+    get ProviderKey(): 'CalDAV' | 'Google' | 'LocalJson' | 'MSGraph' {
+        return this.Get('ProviderKey');
+    }
+    set ProviderKey(value: 'CalDAV' | 'Google' | 'LocalJson' | 'MSGraph') {
+        this.Set('ProviderKey', value);
+    }
+
+    /**
+    * * Field Name: AccountIdentifier
+    * * Display Name: Account Identifier
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Provider mailbox or account identifier used for calendar operations.
+    */
+    get AccountIdentifier(): string {
+        return this.Get('AccountIdentifier');
+    }
+    set AccountIdentifier(value: string) {
+        this.Set('AccountIdentifier', value);
+    }
+
+    /**
+    * * Field Name: CalendarID
+    * * Display Name: Calendar ID
+    * * SQL Data Type: nvarchar(255)
+    * * Default Value: primary
+    * * Description: Calendar identifier within the provider account (default primary).
+    */
+    get CalendarID(): string {
+        return this.Get('CalendarID');
+    }
+    set CalendarID(value: string) {
+        this.Set('CalendarID', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-friendly label for this calendar account (visible only to the owner).
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: IncludeInFreeBusy
+    * * Display Name: Include In Free Busy
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this calendar contributes privacy-stripped busy blocks to unified free/busy calculations.
+    */
+    get IncludeInFreeBusy(): boolean {
+        return this.Get('IncludeInFreeBusy');
+    }
+    set IncludeInFreeBusy(value: boolean) {
+        this.Set('IncludeInFreeBusy', value);
+    }
+
+    /**
+    * * Field Name: AvailabilityScope
+    * * Display Name: Availability Scope
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Both
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Both
+    *   * OwnerOnly
+    *   * PublicOnly
+    * * Description: Controls who may include this account in free/busy checks: Both (colleagues and public links), PublicOnly (hides cadence from internal colleagues), or OwnerOnly.
+    */
+    get AvailabilityScope(): 'Both' | 'OwnerOnly' | 'PublicOnly' {
+        return this.Get('AvailabilityScope');
+    }
+    set AvailabilityScope(value: 'Both' | 'OwnerOnly' | 'PublicOnly') {
+        this.Set('AvailabilityScope', value);
+    }
+
+    /**
+    * * Field Name: ConflictCheckOnly
+    * * Display Name: Conflict Check Only
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, calendar is used strictly for busy conflict checks and never accepts booking writes.
+    */
+    get ConflictCheckOnly(): boolean {
+        return this.Get('ConflictCheckOnly');
+    }
+    set ConflictCheckOnly(value: boolean) {
+        this.Set('ConflictCheckOnly', value);
+    }
+
+    /**
+    * * Field Name: IsDefaultWriteTarget
+    * * Display Name: Is Default Write Target
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Marks this calendar as the owner default write target for newly scheduled events.
+    */
+    get IsDefaultWriteTarget(): boolean {
+        return this.Get('IsDefaultWriteTarget');
+    }
+    set IsDefaultWriteTarget(value: boolean) {
+        this.Set('IsDefaultWriteTarget', value);
+    }
+
+    /**
+    * * Field Name: BlockTentative
+    * * Display Name: Block Tentative
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: When true, Tentative events are projected as busy blocks.
+    */
+    get BlockTentative(): boolean {
+        return this.Get('BlockTentative');
+    }
+    set BlockTentative(value: boolean) {
+        this.Set('BlockTentative', value);
+    }
+
+    /**
+    * * Field Name: BlockWorkingElsewhere
+    * * Display Name: Block Working Elsewhere
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, Working Elsewhere events are projected as busy blocks.
+    */
+    get BlockWorkingElsewhere(): boolean {
+        return this.Get('BlockWorkingElsewhere');
+    }
+    set BlockWorkingElsewhere(value: boolean) {
+        this.Set('BlockWorkingElsewhere', value);
+    }
+
+    /**
+    * * Field Name: ShadowSyncConfigJSON
+    * * Display Name: Shadow Sync Config JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON configuration for opt-in Phase 5 busy-block shadow sync targeting another calendar account.
+    */
+    get ShadowSyncConfigJSON(): string | null {
+        return this.Get('ShadowSyncConfigJSON');
+    }
+    set ShadowSyncConfigJSON(value: string | null) {
+        this.Set('ShadowSyncConfigJSON', value);
+    }
+
+    /**
+    * * Field Name: HealthStatus
+    * * Display Name: Health Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Healthy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Error
+    *   * Healthy
+    *   * Stale
+    *   * TokenExpired
+    * * Description: Current synchronization health of the calendar source: Healthy, Stale, TokenExpired, or Error.
+    */
+    get HealthStatus(): 'Error' | 'Healthy' | 'Stale' | 'TokenExpired' {
+        return this.Get('HealthStatus');
+    }
+    set HealthStatus(value: 'Error' | 'Healthy' | 'Stale' | 'TokenExpired') {
+        this.Set('HealthStatus', value);
+    }
+
+    /**
+    * * Field Name: LastSyncedAt
+    * * Display Name: Last Synced At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this account last refreshed its stored busy projection.
+    */
+    get LastSyncedAt(): Date | null {
+        return this.Get('LastSyncedAt');
+    }
+    set LastSyncedAt(value: Date | null) {
+        this.Set('LastSyncedAt', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disconnected
+    *   * Paused
+    * * Description: Lifecycle status of this availability account: Active, Paused, or Disconnected.
+    */
+    get Status(): 'Active' | 'Disconnected' | 'Paused' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disconnected' | 'Paused') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+}
+
+
+/**
+ * MJ: Calendar Availability Projections - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: CalendarAvailabilityProjection
+ * * Base View: vwCalendarAvailabilityProjections
+ * * @description Privacy-stripped stored busy projection windows (StartAt, EndAt, BusyStatus) refreshed on sync so public booking endpoints never call external calendar APIs live and never expose event titles or attendees.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Calendar Availability Projections')
+export class MJCalendarAvailabilityProjectionEntity extends BaseEntity<MJCalendarAvailabilityProjectionEntityType> {
+    /**
+    * Loads the MJ: Calendar Availability Projections record from the database
+    * @param ID: string - primary key value to load the MJ: Calendar Availability Projections record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJCalendarAvailabilityProjectionEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: AvailabilityAccountID
+    * * Display Name: Availability Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)
+    */
+    get AvailabilityAccountID(): string {
+        return this.Get('AvailabilityAccountID');
+    }
+    set AvailabilityAccountID(value: string) {
+        this.Set('AvailabilityAccountID', value);
+    }
+
+    /**
+    * * Field Name: StartAt
+    * * Display Name: Start At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC start instant of the projected busy window.
+    */
+    get StartAt(): Date {
+        return this.Get('StartAt');
+    }
+    set StartAt(value: Date) {
+        this.Set('StartAt', value);
+    }
+
+    /**
+    * * Field Name: EndAt
+    * * Display Name: End At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC end instant of the projected busy window.
+    */
+    get EndAt(): Date {
+        return this.Get('EndAt');
+    }
+    set EndAt(value: Date) {
+        this.Set('EndAt', value);
+    }
+
+    /**
+    * * Field Name: BusyStatus
+    * * Display Name: Busy Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Busy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Busy
+    *   * OOO
+    *   * Tentative
+    *   * Unverified
+    * * Description: Normalized free/busy status: Busy, Tentative, OOO, or Unverified.
+    */
+    get BusyStatus(): 'Busy' | 'OOO' | 'Tentative' | 'Unverified' {
+        return this.Get('BusyStatus');
+    }
+    set BusyStatus(value: 'Busy' | 'OOO' | 'Tentative' | 'Unverified') {
+        this.Set('BusyStatus', value);
+    }
+
+    /**
+    * * Field Name: AvailabilityScope
+    * * Display Name: Availability Scope
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Both
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Both
+    *   * OwnerOnly
+    *   * PublicOnly
+    * * Description: Inherited scope from the source CalendarAvailabilityAccount (Both, PublicOnly, or OwnerOnly).
+    */
+    get AvailabilityScope(): 'Both' | 'OwnerOnly' | 'PublicOnly' {
+        return this.Get('AvailabilityScope');
+    }
+    set AvailabilityScope(value: 'Both' | 'OwnerOnly' | 'PublicOnly') {
+        this.Set('AvailabilityScope', value);
+    }
+
+    /**
+    * * Field Name: SourceHash
+    * * Display Name: Source Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: Opaque SHA-256 hash identifying the source occurrence for idempotent upsert without storing external event IDs or titles.
+    */
+    get SourceHash(): string {
+        return this.Get('SourceHash');
+    }
+    set SourceHash(value: string) {
+        this.Set('SourceHash', value);
+    }
+
+    /**
+    * * Field Name: ProjectedAt
+    * * Display Name: Projected At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this projection row was last written.
+    */
+    get ProjectedAt(): Date {
+        return this.Get('ProjectedAt');
+    }
+    set ProjectedAt(value: Date) {
+        this.Set('ProjectedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
     }
 }
 
@@ -125584,6 +126322,7 @@ export class MJPublicEndpointEntity extends BaseEntity<MJPublicEndpointEntityTyp
     * * SQL Data Type: nvarchar(40)
     * * Value List Type: List
     * * Possible Values 
+    *   * Booking
     *   * Checkout
     *   * Form
     *   * Interview
@@ -125592,10 +126331,10 @@ export class MJPublicEndpointEntity extends BaseEntity<MJPublicEndpointEntityTyp
     *   * Widget
     * * Description: Kind of public surface: Form, Checkout, Page, Widget, Interview, or Other.
     */
-    get ResourceType(): 'Checkout' | 'Form' | 'Interview' | 'Other' | 'Page' | 'Widget' {
+    get ResourceType(): 'Booking' | 'Checkout' | 'Form' | 'Interview' | 'Other' | 'Page' | 'Widget' {
         return this.Get('ResourceType');
     }
-    set ResourceType(value: 'Checkout' | 'Form' | 'Interview' | 'Other' | 'Page' | 'Widget') {
+    set ResourceType(value: 'Booking' | 'Checkout' | 'Form' | 'Interview' | 'Other' | 'Page' | 'Widget') {
         this.Set('ResourceType', value);
     }
 
@@ -142379,6 +143118,1571 @@ export class MJScheduledJobEntity extends BaseEntity<MJScheduledJobEntityType> {
     */
     get NotifyUser(): string | null {
         return this.Get('NotifyUser');
+    }
+}
+
+
+/**
+ * MJ: Scheduling Bookings - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SchedulingBooking
+ * * Base View: vwSchedulingBookings
+ * * @description Authoritative scheduling booking and reservation hold ledger with DST-safe anchor timestamps, protected buffer windows, risk-based verification state, provider correlation IDs, and revision-bound capability tracking.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scheduling Bookings')
+export class MJSchedulingBookingEntity extends BaseEntity<MJSchedulingBookingEntityType> {
+    /**
+    * Loads the MJ: Scheduling Bookings record from the database
+    * @param ID: string - primary key value to load the MJ: Scheduling Bookings record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSchedulingBookingEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EventTypeID
+    * * Display Name: Event Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduling Event Types (vwSchedulingEventTypes.ID)
+    */
+    get EventTypeID(): string | null {
+        return this.Get('EventTypeID');
+    }
+    set EventTypeID(value: string | null) {
+        this.Set('EventTypeID', value);
+    }
+
+    /**
+    * * Field Name: HostPoolID
+    * * Display Name: Host Pool ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)
+    */
+    get HostPoolID(): string | null {
+        return this.Get('HostPoolID');
+    }
+    set HostPoolID(value: string | null) {
+        this.Set('HostPoolID', value);
+    }
+
+    /**
+    * * Field Name: OrganizerUserID
+    * * Display Name: Organizer User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OrganizerUserID(): string {
+        return this.Get('OrganizerUserID');
+    }
+    set OrganizerUserID(value: string) {
+        this.Set('OrganizerUserID', value);
+    }
+
+    /**
+    * * Field Name: AssignedHostUserIDsJSON
+    * * Display Name: Assigned Host User I Ds JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of assigned internal host UserIDs locked for this booking.
+    */
+    get AssignedHostUserIDsJSON(): string {
+        return this.Get('AssignedHostUserIDsJSON');
+    }
+    set AssignedHostUserIDsJSON(value: string) {
+        this.Set('AssignedHostUserIDsJSON', value);
+    }
+
+    /**
+    * * Field Name: WriteAvailabilityAccountID
+    * * Display Name: Write Availability Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)
+    */
+    get WriteAvailabilityAccountID(): string | null {
+        return this.Get('WriteAvailabilityAccountID');
+    }
+    set WriteAvailabilityAccountID(value: string | null) {
+        this.Set('WriteAvailabilityAccountID', value);
+    }
+
+    /**
+    * * Field Name: Title
+    * * Display Name: Title
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Meeting title recorded on the booking and host calendar event.
+    */
+    get Title(): string {
+        return this.Get('Title');
+    }
+    set Title(value: string) {
+        this.Set('Title', value);
+    }
+
+    /**
+    * * Field Name: StartAt
+    * * Display Name: Start At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC start instant of the booked meeting.
+    */
+    get StartAt(): Date {
+        return this.Get('StartAt');
+    }
+    set StartAt(value: Date) {
+        this.Set('StartAt', value);
+    }
+
+    /**
+    * * Field Name: EndAt
+    * * Display Name: End At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC end instant of the booked meeting.
+    */
+    get EndAt(): Date {
+        return this.Get('EndAt');
+    }
+    set EndAt(value: Date) {
+        this.Set('EndAt', value);
+    }
+
+    /**
+    * * Field Name: ProtectedStartAt
+    * * Display Name: Protected Start At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC start instant including pre-buffer protection.
+    */
+    get ProtectedStartAt(): Date {
+        return this.Get('ProtectedStartAt');
+    }
+    set ProtectedStartAt(value: Date) {
+        this.Set('ProtectedStartAt', value);
+    }
+
+    /**
+    * * Field Name: ProtectedEndAt
+    * * Display Name: Protected End At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC end instant including post-buffer protection.
+    */
+    get ProtectedEndAt(): Date {
+        return this.Get('ProtectedEndAt');
+    }
+    set ProtectedEndAt(value: Date) {
+        this.Set('ProtectedEndAt', value);
+    }
+
+    /**
+    * * Field Name: AnchorTimeZone
+    * * Display Name: Anchor Time Zone
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Authoritative IANA timezone anchored at booking creation for DST drift detection.
+    */
+    get AnchorTimeZone(): string {
+        return this.Get('AnchorTimeZone');
+    }
+    set AnchorTimeZone(value: string) {
+        this.Set('AnchorTimeZone', value);
+    }
+
+    /**
+    * * Field Name: LocalStart
+    * * Display Name: Local Start
+    * * SQL Data Type: nvarchar(32)
+    * * Description: Local wall-clock start timestamp (YYYY-MM-DDTHH:mm:ss) in AnchorTimeZone.
+    */
+    get LocalStart(): string {
+        return this.Get('LocalStart');
+    }
+    set LocalStart(value: string) {
+        this.Set('LocalStart', value);
+    }
+
+    /**
+    * * Field Name: BookingOffsetMinutes
+    * * Display Name: Booking Offset Minutes
+    * * SQL Data Type: int
+    * * Description: UTC offset in minutes observed for AnchorTimeZone at booking time to detect tzdata DST law changes.
+    */
+    get BookingOffsetMinutes(): number {
+        return this.Get('BookingOffsetMinutes');
+    }
+    set BookingOffsetMinutes(value: number) {
+        this.Set('BookingOffsetMinutes', value);
+    }
+
+    /**
+    * * Field Name: HostLocalDate
+    * * Display Name: Host Local Date
+    * * SQL Data Type: nvarchar(10)
+    * * Description: Host local calendar date (YYYY-MM-DD) for fast daily booking cap queries.
+    */
+    get HostLocalDate(): string {
+        return this.Get('HostLocalDate');
+    }
+    set HostLocalDate(value: string) {
+        this.Set('HostLocalDate', value);
+    }
+
+    /**
+    * * Field Name: InviteeName
+    * * Display Name: Invitee Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Primary invitee display name.
+    */
+    get InviteeName(): string {
+        return this.Get('InviteeName');
+    }
+    set InviteeName(value: string) {
+        this.Set('InviteeName', value);
+    }
+
+    /**
+    * * Field Name: InviteeEmail
+    * * Display Name: Invitee Email
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Primary invitee email address.
+    */
+    get InviteeEmail(): string {
+        return this.Get('InviteeEmail');
+    }
+    set InviteeEmail(value: string) {
+        this.Set('InviteeEmail', value);
+    }
+
+    /**
+    * * Field Name: InviteeTimeZone
+    * * Display Name: Invitee Time Zone
+    * * SQL Data Type: nvarchar(100)
+    * * Default Value: UTC
+    * * Description: IANA timezone chosen by the invitee.
+    */
+    get InviteeTimeZone(): string {
+        return this.Get('InviteeTimeZone');
+    }
+    set InviteeTimeZone(value: string) {
+        this.Set('InviteeTimeZone', value);
+    }
+
+    /**
+    * * Field Name: AdditionalGuestsJSON
+    * * Display Name: Additional Guests JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON array of additional verified guest emails.
+    */
+    get AdditionalGuestsJSON(): string | null {
+        return this.Get('AdditionalGuestsJSON');
+    }
+    set AdditionalGuestsJSON(value: string | null) {
+        this.Set('AdditionalGuestsJSON', value);
+    }
+
+    /**
+    * * Field Name: IntakeAnswersJSON
+    * * Display Name: Intake Answers JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object of submitted inline or linked intake form answers.
+    */
+    get IntakeAnswersJSON(): string | null {
+        return this.Get('IntakeAnswersJSON');
+    }
+    set IntakeAnswersJSON(value: string | null) {
+        this.Set('IntakeAnswersJSON', value);
+    }
+
+    /**
+    * * Field Name: DurationMinutes
+    * * Display Name: Duration Minutes
+    * * SQL Data Type: int
+    * * Description: Booked meeting duration in minutes.
+    */
+    get DurationMinutes(): number {
+        return this.Get('DurationMinutes');
+    }
+    set DurationMinutes(value: number) {
+        this.Set('DurationMinutes', value);
+    }
+
+    /**
+    * * Field Name: Origin
+    * * Display Name: Origin
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: PublicBooking
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AgentAction
+    *   * InboxScheduler
+    *   * PublicBooking
+    *   * TimePoll
+    * * Description: Originating surface: PublicBooking, InboxScheduler, AgentAction, or TimePoll.
+    */
+    get Origin(): 'AgentAction' | 'InboxScheduler' | 'PublicBooking' | 'TimePoll' {
+        return this.Get('Origin');
+    }
+    set Origin(value: 'AgentAction' | 'InboxScheduler' | 'PublicBooking' | 'TimePoll') {
+        this.Set('Origin', value);
+    }
+
+    /**
+    * * Field Name: OperationKey
+    * * Display Name: Operation Key
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Deterministic idempotency key preventing duplicate bookings and duplicate external calendar events.
+    */
+    get OperationKey(): string {
+        return this.Get('OperationKey');
+    }
+    set OperationKey(value: string) {
+        this.Set('OperationKey', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Held
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Confirmed
+    *   * Confirming
+    *   * Expired
+    *   * Failed
+    *   * Held
+    *   * PendingVerification
+    *   * Rescheduled
+    * * Description: Booking lifecycle status: Held, PendingVerification, Confirming, Confirmed, Rescheduled, Cancelled, Expired, or Failed.
+    */
+    get Status(): 'Cancelled' | 'Confirmed' | 'Confirming' | 'Expired' | 'Failed' | 'Held' | 'PendingVerification' | 'Rescheduled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Confirmed' | 'Confirming' | 'Expired' | 'Failed' | 'Held' | 'PendingVerification' | 'Rescheduled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: RiskLevel
+    * * Display Name: Risk Level
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Low
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Elevated
+    *   * High
+    *   * Low
+    * * Description: Evaluated abuse-risk tier: Low, Elevated, or High.
+    */
+    get RiskLevel(): 'Elevated' | 'High' | 'Low' {
+        return this.Get('RiskLevel');
+    }
+    set RiskLevel(value: 'Elevated' | 'High' | 'Low') {
+        this.Set('RiskLevel', value);
+    }
+
+    /**
+    * * Field Name: VerificationStatus
+    * * Display Name: Verification Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: NotRequired
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * NotRequired
+    *   * Pending
+    *   * Verified
+    * * Description: Email verification state: NotRequired, Pending, Verified, or Failed.
+    */
+    get VerificationStatus(): 'Failed' | 'NotRequired' | 'Pending' | 'Verified' {
+        return this.Get('VerificationStatus');
+    }
+    set VerificationStatus(value: 'Failed' | 'NotRequired' | 'Pending' | 'Verified') {
+        this.Set('VerificationStatus', value);
+    }
+
+    /**
+    * * Field Name: VerificationCodeHash
+    * * Display Name: Verification Code Hash
+    * * SQL Data Type: nvarchar(128)
+    * * Description: HMAC-SHA256 digest of the active 6-digit OTP verification code (never stored in plaintext).
+    */
+    get VerificationCodeHash(): string | null {
+        return this.Get('VerificationCodeHash');
+    }
+    set VerificationCodeHash(value: string | null) {
+        this.Set('VerificationCodeHash', value);
+    }
+
+    /**
+    * * Field Name: HoldExpiresAt
+    * * Display Name: Hold Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC expiry timestamp for temporary reservation holds.
+    */
+    get HoldExpiresAt(): Date | null {
+        return this.Get('HoldExpiresAt');
+    }
+    set HoldExpiresAt(value: Date | null) {
+        this.Set('HoldExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: ExternalEventID
+    * * Display Name: External Event ID
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Provider-assigned external calendar event ID used for idempotent updates and reschedule self-conflict exclusion.
+    */
+    get ExternalEventID(): string | null {
+        return this.Get('ExternalEventID');
+    }
+    set ExternalEventID(value: string | null) {
+        this.Set('ExternalEventID', value);
+    }
+
+    /**
+    * * Field Name: ICalUID
+    * * Display Name: I Cal UID
+    * * SQL Data Type: nvarchar(500)
+    * * Description: iCalendar UID shared across attendees for cross-calendar correlation and self-conflict exclusion.
+    */
+    get ICalUID(): string | null {
+        return this.Get('ICalUID');
+    }
+    set ICalUID(value: string | null) {
+        this.Set('ICalUID', value);
+    }
+
+    /**
+    * * Field Name: ConferenceURL
+    * * Display Name: Conference URL
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Provisioned video conference join URL (Teams, Google Meet, or MJ Meet).
+    */
+    get ConferenceURL(): string | null {
+        return this.Get('ConferenceURL');
+    }
+    set ConferenceURL(value: string | null) {
+        this.Set('ConferenceURL', value);
+    }
+
+    /**
+    * * Field Name: ConferenceStatus
+    * * Display Name: Conference Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: NotApplicable
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * NotApplicable
+    *   * PendingRetry
+    *   * Provisioned
+    * * Description: Asynchronous conferencing provisioning state: NotApplicable, Provisioned, PendingRetry, or Failed.
+    */
+    get ConferenceStatus(): 'Failed' | 'NotApplicable' | 'PendingRetry' | 'Provisioned' {
+        return this.Get('ConferenceStatus');
+    }
+    set ConferenceStatus(value: 'Failed' | 'NotApplicable' | 'PendingRetry' | 'Provisioned') {
+        this.Set('ConferenceStatus', value);
+    }
+
+    /**
+    * * Field Name: CancellationReason
+    * * Display Name: Cancellation Reason
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional reason recorded when a booking is cancelled.
+    */
+    get CancellationReason(): string | null {
+        return this.Get('CancellationReason');
+    }
+    set CancellationReason(value: string | null) {
+        this.Set('CancellationReason', value);
+    }
+
+    /**
+    * * Field Name: Revision
+    * * Display Name: Revision
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Monotonic booking revision incremented on every reschedule or cancel, automatically invalidating prior signed capability links.
+    */
+    get Revision(): number {
+        return this.Get('Revision');
+    }
+    set Revision(value: number) {
+        this.Set('Revision', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: EventType
+    * * Display Name: Event Type
+    * * SQL Data Type: nvarchar(200)
+    */
+    get EventType(): string | null {
+        return this.Get('EventType');
+    }
+
+    /**
+    * * Field Name: HostPool
+    * * Display Name: Host Pool
+    * * SQL Data Type: nvarchar(150)
+    */
+    get HostPool(): string | null {
+        return this.Get('HostPool');
+    }
+
+    /**
+    * * Field Name: OrganizerUser
+    * * Display Name: Organizer User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OrganizerUser(): string | null {
+        return this.Get('OrganizerUser');
+    }
+}
+
+
+/**
+ * MJ: Scheduling Event Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SchedulingEventType
+ * * Base View: vwSchedulingEventTypes
+ * * @description Publishable booking event type served at /book/{profile}/{event} and embeddable via MJ Pages islands with durations, buffers, caps, risk-based verification, and optional MJ Forms intake.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scheduling Event Types')
+export class MJSchedulingEventTypeEntity extends BaseEntity<MJSchedulingEventTypeEntityType> {
+    /**
+    * Loads the MJ: Scheduling Event Types record from the database
+    * @param ID: string - primary key value to load the MJ: Scheduling Event Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSchedulingEventTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: HostPoolID
+    * * Display Name: Host Pool ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)
+    */
+    get HostPoolID(): string {
+        return this.Get('HostPoolID');
+    }
+    set HostPoolID(value: string) {
+        this.Set('HostPoolID', value);
+    }
+
+    /**
+    * * Field Name: DefaultScheduleID
+    * * Display Name: Default Schedule ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Availability Schedules (vwAvailabilitySchedules.ID)
+    */
+    get DefaultScheduleID(): string | null {
+        return this.Get('DefaultScheduleID');
+    }
+    set DefaultScheduleID(value: string | null) {
+        this.Set('DefaultScheduleID', value);
+    }
+
+    /**
+    * * Field Name: PublicEndpointID
+    * * Display Name: Public Endpoint ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Public Endpoints (vwPublicEndpoints.ID)
+    */
+    get PublicEndpointID(): string | null {
+        return this.Get('PublicEndpointID');
+    }
+    set PublicEndpointID(value: string | null) {
+        this.Set('PublicEndpointID', value);
+    }
+
+    /**
+    * * Field Name: ProfileSlug
+    * * Display Name: Profile Slug
+    * * SQL Data Type: nvarchar(100)
+    * * Description: URL profile segment in /book/{profile}/{event}.
+    */
+    get ProfileSlug(): string {
+        return this.Get('ProfileSlug');
+    }
+    set ProfileSlug(value: string) {
+        this.Set('ProfileSlug', value);
+    }
+
+    /**
+    * * Field Name: EventSlug
+    * * Display Name: Event Slug
+    * * SQL Data Type: nvarchar(100)
+    * * Description: URL event segment in /book/{profile}/{event}.
+    */
+    get EventSlug(): string {
+        return this.Get('EventSlug');
+    }
+    set EventSlug(value: string) {
+        this.Set('EventSlug', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Public display title of the booking event type.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Public description shown to booking visitors.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: HostMode
+    * * Display Name: Host Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: OneOnOne
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collective
+    *   * OneOnOne
+    *   * RoundRobin
+    * * Description: Booking host mode: OneOnOne, Collective, or RoundRobin.
+    */
+    get HostMode(): 'Collective' | 'OneOnOne' | 'RoundRobin' {
+        return this.Get('HostMode');
+    }
+    set HostMode(value: 'Collective' | 'OneOnOne' | 'RoundRobin') {
+        this.Set('HostMode', value);
+    }
+
+    /**
+    * * Field Name: DefaultDurationMinutes
+    * * Display Name: Default Duration Minutes
+    * * SQL Data Type: int
+    * * Default Value: 30
+    * * Description: Default meeting duration in minutes.
+    */
+    get DefaultDurationMinutes(): number {
+        return this.Get('DefaultDurationMinutes');
+    }
+    set DefaultDurationMinutes(value: number) {
+        this.Set('DefaultDurationMinutes', value);
+    }
+
+    /**
+    * * Field Name: AllowedDurationsJSON
+    * * Display Name: Allowed Durations JSON
+    * * SQL Data Type: nvarchar(200)
+    * * Default Value: [30]
+    * * Description: JSON array of allowed selectable durations in minutes (for example [15, 30, 45]).
+    */
+    get AllowedDurationsJSON(): string {
+        return this.Get('AllowedDurationsJSON');
+    }
+    set AllowedDurationsJSON(value: string) {
+        this.Set('AllowedDurationsJSON', value);
+    }
+
+    /**
+    * * Field Name: StartIncrementMinutes
+    * * Display Name: Start Increment Minutes
+    * * SQL Data Type: int
+    * * Default Value: 15
+    * * Description: Start-time slot grid increment in minutes.
+    */
+    get StartIncrementMinutes(): number {
+        return this.Get('StartIncrementMinutes');
+    }
+    set StartIncrementMinutes(value: number) {
+        this.Set('StartIncrementMinutes', value);
+    }
+
+    /**
+    * * Field Name: BufferBeforeMinutes
+    * * Display Name: Buffer Before Minutes
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Conflict-only buffer minutes required before an adjacent busy event or booking (never clips working-hours start).
+    */
+    get BufferBeforeMinutes(): number {
+        return this.Get('BufferBeforeMinutes');
+    }
+    set BufferBeforeMinutes(value: number) {
+        this.Set('BufferBeforeMinutes', value);
+    }
+
+    /**
+    * * Field Name: BufferAfterMinutes
+    * * Display Name: Buffer After Minutes
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Conflict-only buffer minutes required after an adjacent busy event or booking.
+    */
+    get BufferAfterMinutes(): number {
+        return this.Get('BufferAfterMinutes');
+    }
+    set BufferAfterMinutes(value: number) {
+        this.Set('BufferAfterMinutes', value);
+    }
+
+    /**
+    * * Field Name: MinimumNoticeMinutes
+    * * Display Name: Minimum Notice Minutes
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Minimum lead time in minutes required before a slot can be booked.
+    */
+    get MinimumNoticeMinutes(): number {
+        return this.Get('MinimumNoticeMinutes');
+    }
+    set MinimumNoticeMinutes(value: number) {
+        this.Set('MinimumNoticeMinutes', value);
+    }
+
+    /**
+    * * Field Name: RollingHorizonDays
+    * * Display Name: Rolling Horizon Days
+    * * SQL Data Type: int
+    * * Default Value: 30
+    * * Description: Rolling forward booking horizon in calendar days.
+    */
+    get RollingHorizonDays(): number {
+        return this.Get('RollingHorizonDays');
+    }
+    set RollingHorizonDays(value: number) {
+        this.Set('RollingHorizonDays', value);
+    }
+
+    /**
+    * * Field Name: MaxBookingsPerDay
+    * * Display Name: Max Bookings Per Day
+    * * SQL Data Type: int
+    * * Description: Optional daily cap on confirmed bookings for this event type.
+    */
+    get MaxBookingsPerDay(): number | null {
+        return this.Get('MaxBookingsPerDay');
+    }
+    set MaxBookingsPerDay(value: number | null) {
+        this.Set('MaxBookingsPerDay', value);
+    }
+
+    /**
+    * * Field Name: MaxBookingsPerWeek
+    * * Display Name: Max Bookings Per Week
+    * * SQL Data Type: int
+    * * Description: Optional weekly cap on confirmed bookings for this event type.
+    */
+    get MaxBookingsPerWeek(): number | null {
+        return this.Get('MaxBookingsPerWeek');
+    }
+    set MaxBookingsPerWeek(value: number | null) {
+        this.Set('MaxBookingsPerWeek', value);
+    }
+
+    /**
+    * * Field Name: LocationMode
+    * * Display Name: Location Mode
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: AutoConference
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AutoConference
+    *   * Custom
+    *   * GoogleMeet
+    *   * InPerson
+    *   * MJMeet
+    *   * Phone
+    *   * Teams
+    * * Description: Meeting location/conferencing strategy: AutoConference, Teams, GoogleMeet, MJMeet, InPerson, Phone, or Custom.
+    */
+    get LocationMode(): 'AutoConference' | 'Custom' | 'GoogleMeet' | 'InPerson' | 'MJMeet' | 'Phone' | 'Teams' {
+        return this.Get('LocationMode');
+    }
+    set LocationMode(value: 'AutoConference' | 'Custom' | 'GoogleMeet' | 'InPerson' | 'MJMeet' | 'Phone' | 'Teams') {
+        this.Set('LocationMode', value);
+    }
+
+    /**
+    * * Field Name: LocationDetails
+    * * Display Name: Location Details
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional physical address, phone number, or custom meeting location instructions.
+    */
+    get LocationDetails(): string | null {
+        return this.Get('LocationDetails');
+    }
+    set LocationDetails(value: string | null) {
+        this.Set('LocationDetails', value);
+    }
+
+    /**
+    * * Field Name: VerificationPolicy
+    * * Display Name: Verification Policy
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: RiskBased
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AlwaysVerify
+    *   * RequestOnly
+    *   * RiskBased
+    * * Description: Public visitor verification policy: RiskBased, AlwaysVerify, or RequestOnly.
+    */
+    get VerificationPolicy(): 'AlwaysVerify' | 'RequestOnly' | 'RiskBased' {
+        return this.Get('VerificationPolicy');
+    }
+    set VerificationPolicy(value: 'AlwaysVerify' | 'RequestOnly' | 'RiskBased') {
+        this.Set('VerificationPolicy', value);
+    }
+
+    /**
+    * * Field Name: AllowGuests
+    * * Display Name: Allow Guests
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether public invitees may add additional guest email addresses.
+    */
+    get AllowGuests(): boolean {
+        return this.Get('AllowGuests');
+    }
+    set AllowGuests(value: boolean) {
+        this.Set('AllowGuests', value);
+    }
+
+    /**
+    * * Field Name: MaxAdditionalGuests
+    * * Display Name: Max Additional Guests
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Maximum number of additional guest emails allowed when AllowGuests is enabled.
+    */
+    get MaxAdditionalGuests(): number {
+        return this.Get('MaxAdditionalGuests');
+    }
+    set MaxAdditionalGuests(value: number) {
+        this.Set('MaxAdditionalGuests', value);
+    }
+
+    /**
+    * * Field Name: AllowReschedule
+    * * Display Name: Allow Reschedule
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether invitees can reschedule confirmed bookings using signed revision-bound links.
+    */
+    get AllowReschedule(): boolean {
+        return this.Get('AllowReschedule');
+    }
+    set AllowReschedule(value: boolean) {
+        this.Set('AllowReschedule', value);
+    }
+
+    /**
+    * * Field Name: AllowCancel
+    * * Display Name: Allow Cancel
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether invitees can cancel confirmed bookings using signed revision-bound links.
+    */
+    get AllowCancel(): boolean {
+        return this.Get('AllowCancel');
+    }
+    set AllowCancel(value: boolean) {
+        this.Set('AllowCancel', value);
+    }
+
+    /**
+    * * Field Name: ChangeNoticeMinutes
+    * * Display Name: Change Notice Minutes
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Minimum notice in minutes required before start time for self-service reschedule or cancellation.
+    */
+    get ChangeNoticeMinutes(): number {
+        return this.Get('ChangeNoticeMinutes');
+    }
+    set ChangeNoticeMinutes(value: number) {
+        this.Set('ChangeNoticeMinutes', value);
+    }
+
+    /**
+    * * Field Name: InlineQuestionsJSON
+    * * Display Name: Inline Questions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional typed JSON definition of lightweight inline intake questions.
+    */
+    get InlineQuestionsJSON(): string | null {
+        return this.Get('InlineQuestionsJSON');
+    }
+    set InlineQuestionsJSON(value: string | null) {
+        this.Set('InlineQuestionsJSON', value);
+    }
+
+    /**
+    * * Field Name: LinkedFormID
+    * * Display Name: Linked Form ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Optional soft reference ID to an MJ Forms definition (bizapps-forms) for rich intake and routing.
+    */
+    get LinkedFormID(): string | null {
+        return this.Get('LinkedFormID');
+    }
+    set LinkedFormID(value: string | null) {
+        this.Set('LinkedFormID', value);
+    }
+
+    /**
+    * * Field Name: PolicyRevision
+    * * Display Name: Policy Revision
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Monotonic policy revision incremented on material booking policy edits.
+    */
+    get PolicyRevision(): number {
+        return this.Get('PolicyRevision');
+    }
+    set PolicyRevision(value: number) {
+        this.Set('PolicyRevision', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Published
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Paused
+    *   * Published
+    * * Description: Publication lifecycle status: Draft, Published, Paused, or Archived.
+    */
+    get Status(): 'Archived' | 'Draft' | 'Paused' | 'Published' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Archived' | 'Draft' | 'Paused' | 'Published') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: HostPool
+    * * Display Name: Host Pool
+    * * SQL Data Type: nvarchar(150)
+    */
+    get HostPool(): string | null {
+        return this.Get('HostPool');
+    }
+
+    /**
+    * * Field Name: DefaultSchedule
+    * * Display Name: Default Schedule
+    * * SQL Data Type: nvarchar(150)
+    */
+    get DefaultSchedule(): string | null {
+        return this.Get('DefaultSchedule');
+    }
+}
+
+
+/**
+ * MJ: Scheduling Host Pool Members - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SchedulingHostPoolMember
+ * * Base View: vwSchedulingHostPoolMembers
+ * * @description Membership row linking an MJ user to a SchedulingHostPool with explicit per-host consent status and consented policy revision.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scheduling Host Pool Members')
+export class MJSchedulingHostPoolMemberEntity extends BaseEntity<MJSchedulingHostPoolMemberEntityType> {
+    /**
+    * Loads the MJ: Scheduling Host Pool Members record from the database
+    * @param ID: string - primary key value to load the MJ: Scheduling Host Pool Members record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSchedulingHostPoolMemberEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: HostPoolID
+    * * Display Name: Host Pool ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduling Host Pools (vwSchedulingHostPools.ID)
+    */
+    get HostPoolID(): string {
+        return this.Get('HostPoolID');
+    }
+    set HostPoolID(value: string) {
+        this.Set('HostPoolID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: HostRole
+    * * Display Name: Host Role
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: PoolMember
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Organizer
+    *   * PoolMember
+    *   * RequiredHost
+    * * Description: Role in the pool: Organizer, RequiredHost, or PoolMember.
+    */
+    get HostRole(): 'Organizer' | 'PoolMember' | 'RequiredHost' {
+        return this.Get('HostRole');
+    }
+    set HostRole(value: 'Organizer' | 'PoolMember' | 'RequiredHost') {
+        this.Set('HostRole', value);
+    }
+
+    /**
+    * * Field Name: WriteAvailabilityAccountID
+    * * Display Name: Write Availability Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Calendar Availability Accounts (vwCalendarAvailabilityAccounts.ID)
+    */
+    get WriteAvailabilityAccountID(): string | null {
+        return this.Get('WriteAvailabilityAccountID');
+    }
+    set WriteAvailabilityAccountID(value: string | null) {
+        this.Set('WriteAvailabilityAccountID', value);
+    }
+
+    /**
+    * * Field Name: AvailabilityScheduleID
+    * * Display Name: Availability Schedule ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Availability Schedules (vwAvailabilitySchedules.ID)
+    */
+    get AvailabilityScheduleID(): string | null {
+        return this.Get('AvailabilityScheduleID');
+    }
+    set AvailabilityScheduleID(value: string | null) {
+        this.Set('AvailabilityScheduleID', value);
+    }
+
+    /**
+    * * Field Name: Weight
+    * * Display Name: Weight
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Relative assignment weight for Weighted RoundRobin distribution.
+    */
+    get Weight(): number {
+        return this.Get('Weight');
+    }
+    set Weight(value: number) {
+        this.Set('Weight', value);
+    }
+
+    /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Priority rank for Priority distribution and deterministic tie-breaking (lower value = higher priority).
+    */
+    get Priority(): number {
+        return this.Get('Priority');
+    }
+    set Priority(value: number) {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: ConsentStatus
+    * * Display Name: Consent Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Accepted
+    *   * Pending
+    *   * Revoked
+    * * Description: Explicit per-host consent status: Pending, Accepted, or Revoked. Unconsented hosts are never exposed in availability or booking.
+    */
+    get ConsentStatus(): 'Accepted' | 'Pending' | 'Revoked' {
+        return this.Get('ConsentStatus');
+    }
+    set ConsentStatus(value: 'Accepted' | 'Pending' | 'Revoked') {
+        this.Set('ConsentStatus', value);
+    }
+
+    /**
+    * * Field Name: ConsentedPolicyRevision
+    * * Display Name: Consented Policy Revision
+    * * SQL Data Type: int
+    * * Description: Host pool policy revision that this member explicitly consented to; must match HostPool.PolicyRevision to be eligible.
+    */
+    get ConsentedPolicyRevision(): number | null {
+        return this.Get('ConsentedPolicyRevision');
+    }
+    set ConsentedPolicyRevision(value: number | null) {
+        this.Set('ConsentedPolicyRevision', value);
+    }
+
+    /**
+    * * Field Name: ConsentedAt
+    * * Display Name: Consented At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the member accepted consent for the current policy revision.
+    */
+    get ConsentedAt(): Date | null {
+        return this.Get('ConsentedAt');
+    }
+    set ConsentedAt(value: Date | null) {
+        this.Set('ConsentedAt', value);
+    }
+
+    /**
+    * * Field Name: LastAssignedAt
+    * * Display Name: Last Assigned At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent confirmed RoundRobin assignment for this host.
+    */
+    get LastAssignedAt(): Date | null {
+        return this.Get('LastAssignedAt');
+    }
+    set LastAssignedAt(value: Date | null) {
+        this.Set('LastAssignedAt', value);
+    }
+
+    /**
+    * * Field Name: ColdStartBaselineCount
+    * * Display Name: Cold Start Baseline Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Cold-start baseline load seeded at pool average when a host joins or returns from OOO to avoid Day-1 lead flooding.
+    */
+    get ColdStartBaselineCount(): number {
+        return this.Get('ColdStartBaselineCount');
+    }
+    set ColdStartBaselineCount(value: number) {
+        this.Set('ColdStartBaselineCount', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Paused
+    *   * Removed
+    * * Description: Membership status: Active, Paused, or Removed.
+    */
+    get Status(): 'Active' | 'Paused' | 'Removed' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Paused' | 'Removed') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: HostPool
+    * * Display Name: Host Pool
+    * * SQL Data Type: nvarchar(150)
+    */
+    get HostPool(): string | null {
+        return this.Get('HostPool');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: AvailabilitySchedule
+    * * Display Name: Availability Schedule
+    * * SQL Data Type: nvarchar(150)
+    */
+    get AvailabilitySchedule(): string | null {
+        return this.Get('AvailabilitySchedule');
+    }
+}
+
+
+/**
+ * MJ: Scheduling Host Pools - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SchedulingHostPool
+ * * Base View: vwSchedulingHostPools
+ * * @description Host pool grouping one or more consenting MJ users for OneOnOne, Collective, or RoundRobin scheduling.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scheduling Host Pools')
+export class MJSchedulingHostPoolEntity extends BaseEntity<MJSchedulingHostPoolEntityType> {
+    /**
+    * Loads the MJ: Scheduling Host Pools record from the database
+    * @param ID: string - primary key value to load the MJ: Scheduling Host Pools record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSchedulingHostPoolEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get OwnerUserID(): string {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Human-friendly name of the scheduling host pool.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional description of this host pool purpose.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: HostMode
+    * * Display Name: Host Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: OneOnOne
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collective
+    *   * OneOnOne
+    *   * RoundRobin
+    * * Description: Allocation mode: OneOnOne, Collective (all hosts free), or RoundRobin (union of available hosts).
+    */
+    get HostMode(): 'Collective' | 'OneOnOne' | 'RoundRobin' {
+        return this.Get('HostMode');
+    }
+    set HostMode(value: 'Collective' | 'OneOnOne' | 'RoundRobin') {
+        this.Set('HostMode', value);
+    }
+
+    /**
+    * * Field Name: DistributionPolicy
+    * * Display Name: Distribution Policy
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Balanced
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Balanced
+    *   * Priority
+    *   * Weighted
+    * * Description: RoundRobin assignment strategy: Balanced, Weighted, or Priority.
+    */
+    get DistributionPolicy(): 'Balanced' | 'Priority' | 'Weighted' {
+        return this.Get('DistributionPolicy');
+    }
+    set DistributionPolicy(value: 'Balanced' | 'Priority' | 'Weighted') {
+        this.Set('DistributionPolicy', value);
+    }
+
+    /**
+    * * Field Name: FairnessWindowDays
+    * * Display Name: Fairness Window Days
+    * * SQL Data Type: int
+    * * Default Value: 30
+    * * Description: Rolling lookback window in days used to compute RoundRobin fairness load.
+    */
+    get FairnessWindowDays(): number {
+        return this.Get('FairnessWindowDays');
+    }
+    set FairnessWindowDays(value: number) {
+        this.Set('FairnessWindowDays', value);
+    }
+
+    /**
+    * * Field Name: PolicyRevision
+    * * Display Name: Policy Revision
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Monotonic policy revision; incrementing this invalidates member consents until hosts re-accept.
+    */
+    get PolicyRevision(): number {
+        return this.Get('PolicyRevision');
+    }
+    set PolicyRevision(value: number) {
+        this.Set('PolicyRevision', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Paused
+    * * Description: Lifecycle status: Active, Paused, or Archived.
+    */
+    get Status(): 'Active' | 'Archived' | 'Paused' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived' | 'Paused') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
     }
 }
 
