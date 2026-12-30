@@ -163,6 +163,7 @@ export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
 export * from './custom/MJRubricCriterionEntityServer.server';
 export * from './custom/MJRubricCriterionLevelEntityServer.server';
+export * from './custom/MJRubricCriterionExampleEntityServer.server';
 export * from './custom/MJRubricBandEntityServer.server';
 export * from './custom/MJRubricEvaluationEntityServer.server';
 export * from './custom/MJRubricEvaluationScoreEntityServer.server';
