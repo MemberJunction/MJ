@@ -170,6 +170,7 @@ function makeGmailContext(options?: {
     Name: 'GmailOAuth',
     DisplayName: 'Gmail',
     DriverClass: 'GmailOAuth',
+    CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
     IsActive: options?.ChannelActive ?? true,
   } as unknown as MJInboxChannelTypeEntity;
 
@@ -238,7 +239,7 @@ describe('GmailOAuthInboxProvider — Registration, Capabilities & Metadata', ()
     const driver = registry.ResolveDriver('GmailOAuth');
     expect(driver).toBeInstanceOf(GmailOAuthInboxProvider);
     expect(driver.DriverClass).toBe('GmailOAuth');
-    expect(DeriveSourceChannelKind({ DriverClass: 'GmailOAuth', Name: 'GmailOAuth' })).toBe('Email');
+    expect(DeriveSourceChannelKind({ DriverClass: 'GmailOAuth', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Name: 'GmailOAuth' })).toBe('Email');
 
     expect(driver.Capabilities).toMatchObject({
       Shape: 'Mail',

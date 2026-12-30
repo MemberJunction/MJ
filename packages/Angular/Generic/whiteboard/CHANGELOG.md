@@ -1,5 +1,43 @@
 # @memberjunction/ng-whiteboard
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 49c01cc: Fix async state transition and concurrency races across Explorer shell, tab container, component cache, server connectivity, entity viewer and grid pagination/kanban/auto-save, document collaboration sessions, slide deck version checkpoints, workspace layout journaling, org-governed application loading, form coordinators and foreign-key fields, and whiteboard widget reload and scene delta tracking (along with DesktopApp and MobileApp Explorer hook state race fixes).
+- 7f52fcb: Wave 0 true lift-and-shift salvage (superseding closed #8277): extract framework-agnostic `@memberjunction/html-editor-core` (L0 + `./dom` engine), `@memberjunction/whiteboard-core` (L0 state/tools/export/widget core), and `@memberjunction/artifacts-core` (`line-diff` L0 + `html-sandbox` `./dom` L1) with full Angular consumer delegation and deletion of duplicated Angular code/tests, declare `"mjUILayer": "L0"` on `@memberjunction/markdown-core`, and codify + enforce the True Lift-and-Shift / Zero Parallel Clone consumer-adoption rule in `ui-layers` (`@memberjunction/standards`) and UI layering documentation.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- 0341f03: Move the whiteboard Pen, Text, and Shape toolbar flyouts out of their trigger `<button>` elements into sibling containers, replace clickable swatch `<span>` elements with accessible `<button type="button">` controls (`aria-label` and `aria-pressed`) inside labelled `role="toolbar"` groups, and add keyboard arrow-key navigation, `Enter`/`Space` selection, and `Escape` dismissal with focus restoration to the tool trigger button.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e778978]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [37c534b]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [9be51bb]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [b801051]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [02ec209]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [7d98275]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/whiteboard-core@6.3.0-edge.8
+  - @memberjunction/ng-code-editor@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-markdown@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

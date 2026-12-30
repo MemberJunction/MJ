@@ -12,6 +12,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Renditions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:41.607Z",
+      "checksum": "e5aaa315114d63e2b17cda007d54183ee950f69bbd66dc40cb90cbd3b22710de"
     }
   },
   {
@@ -54,6 +58,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Renditions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:41.712Z",
+      "checksum": "f0c3c8ffeffc6ac7c322928b8d0ab2d2311f623a4eb7c0a6a0f89f02463542aa"
     }
   }
 ]

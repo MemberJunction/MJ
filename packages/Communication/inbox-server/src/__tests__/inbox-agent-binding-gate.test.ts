@@ -391,9 +391,9 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
       },
     ],
     'MJ: Inbox Channel Types': [
-      { ID: CH_OUTLOOK_ID, Name: 'Outlook', DisplayName: 'Outlook Mail', DriverClass: 'OutlookGraph', IsActive: true },
-      { ID: CH_TEAMS_ID, Name: 'Teams', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
-      { ID: CH_GMAIL_ID, Name: 'Gmail', DisplayName: 'Google Gmail', DriverClass: 'GmailOAuth', IsActive: true },
+      { ID: CH_OUTLOOK_ID, Name: 'Outlook', DisplayName: 'Outlook Mail', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
+      { ID: CH_TEAMS_ID, Name: 'Teams', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
+      { ID: CH_GMAIL_ID, Name: 'Gmail', DisplayName: 'Google Gmail', DriverClass: 'GmailOAuth', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       { ID: CH_COLLAB_ID, Name: 'MJCollaboration', DisplayName: 'MJ Collaboration', DriverClass: 'MJCollaboration', IsActive: true },
     ],
     'MJ: User Connected Account Types': [
@@ -533,6 +533,48 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
     return true;
   };
 
+  const splitTopLevel = (expr: string, keyword: 'AND' | 'OR'): string[] => {
+    const parts: string[] = [];
+    let depth = 0;
+    let inQuote = false;
+    let start = 0;
+    const upper = expr.toUpperCase();
+    for (let i = 0; i < expr.length; i++) {
+      const ch = expr[i];
+      if (ch === "'") {
+        inQuote = !inQuote;
+        continue;
+      }
+      if (inQuote) continue;
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (depth === 0) {
+        const needle = ` ${keyword} `;
+        if (upper.slice(i, i + needle.length) === needle) {
+          parts.push(expr.slice(start, i).trim());
+          start = i + needle.length;
+          i += needle.length - 1;
+        }
+      }
+    }
+    parts.push(expr.slice(start).trim());
+    return parts.filter(Boolean);
+  };
+
+  const evalBooleanExpr = (row: FakeRow, rawExpr: string): boolean => {
+    const expr = stripMatchedOuterParens(rawExpr);
+    if (!expr) return true;
+    const orParts = splitTopLevel(expr, 'OR');
+    if (orParts.length > 1) {
+      return orParts.some((p) => evalBooleanExpr(row, p));
+    }
+    const andParts = splitTopLevel(expr, 'AND');
+    if (andParts.length > 1) {
+      return andParts.every((p) => evalBooleanExpr(row, p));
+    }
+    return evalSingleClause(row, expr);
+  };
+
   const matchesFilter = (row: FakeRow, filter: string | undefined, user: UserInfo | undefined, entityName: string): boolean => {
     const isOwner = Boolean(user && (user as unknown as { IsOwner?: boolean }).IsOwner);
     if (!isOwner && user?.ID) {
@@ -557,20 +599,7 @@ function createBindingTestHarness(options: HarnessOptions = {}): BindingTestHarn
     }
 
     if (!filter || !filter.trim()) return true;
-    const andParts = filter.trim().split(/\s+AND\s+/i);
-    for (const part of andParts) {
-      const trimmed = stripMatchedOuterParens(part);
-      if (!trimmed) continue;
-      if (/\s+OR\s+/i.test(trimmed)) {
-        const orParts = trimmed.split(/\s+OR\s+/i);
-        if (!orParts.some((op) => evalSingleClause(row, op))) {
-          return false;
-        }
-      } else if (!evalSingleClause(row, trimmed)) {
-        return false;
-      }
-    }
-    return true;
+    return evalBooleanExpr(row, filter);
   };
 
   const runViewImpl = async (

@@ -1,5 +1,15 @@
 # @memberjunction/sql-parser
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 161144b: Time `Substitute` at 32,000 to 128,000 tags in the linear-time test. The smaller sizes straddled a one-time garbage collection step, so the test failed at random on CI.
+- 3cbc00a: Two timing tests no longer fail when the CI runner is busy: the inbox `cid:` scan is limited by CPU time instead of wall time, and the SQL parser's known-slow template methods are measured again before the test fails.
+- Updated dependencies [f6f497a]
+- Updated dependencies [8315c81]
+  - @memberjunction/sql-dialect@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

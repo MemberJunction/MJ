@@ -214,8 +214,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
 function makeBaseTables(overrides?: { AllowAgentDrafting?: boolean }): Record<string, FakeRow[]> {
   return {
     'MJ: Inbox Channel Types': [
-      { ID: CH_EMAIL_ID, Name: 'OutlookGraph', DisplayName: 'Outlook Email', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true },
-      { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', Category: 'First Party', IsActive: true },
+      { ID: CH_EMAIL_ID, Name: 'OutlookGraph', DisplayName: 'Outlook Email', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Category: 'First Party', IsActive: true },
+      { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DisplayName: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', Category: 'First Party', IsActive: true },
     ],
     'MJ: Inbox Accounts': [
       {

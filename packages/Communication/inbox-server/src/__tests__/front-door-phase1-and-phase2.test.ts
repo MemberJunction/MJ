@@ -1109,6 +1109,17 @@ describe('Phase 2 — Pre-Filtered Semantic Search, Zero-Prose Metadata, Non-Off
           { ID: '11111111-1111-4111-8111-111111111111', Name: 'Off', Status: 'Active' },
         ],
       ],
+      [
+        'MJ: Inbox Channel Types',
+        [{ ID: '40000000-0000-4000-8000-000000000101', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
+      ],
+      [
+        'MJ: Inbox Accounts',
+        [
+          { ID: ACCOUNT_ALICE_ID, ChannelTypeID: '40000000-0000-4000-8000-000000000101', OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', IsActive: true },
+          { ID: ACCOUNT_BOB_ID, ChannelTypeID: '40000000-0000-4000-8000-000000000101', OwnerUserID: USER_BOB_ID, AccountScope: 'Personal', IsActive: true },
+        ],
+      ],
     ]);
     const provider = buildMockProvider({ Entities: entities, Tables: tables });
     const alice = makeUser(USER_ALICE_ID);
@@ -1178,6 +1189,7 @@ describe('Phase 2 — Pre-Filtered Semantic Search, Zero-Prose Metadata, Non-Off
           ReceivedAt: new Date(),
           SentAt: null,
         },
+        { CachePolicy: 'EncryptedBodyCache' },
       );
     }
     // Insert 1 vector owned by Alice
@@ -1194,6 +1206,7 @@ describe('Phase 2 — Pre-Filtered Semantic Search, Zero-Prose Metadata, Non-Off
         ReceivedAt: new Date(),
         SentAt: null,
       },
+      { CachePolicy: 'EncryptedBodyCache' },
     );
 
     // Verify ZERO subject/body/sender prose leaked into ANY stored vector metadata
@@ -1398,7 +1411,7 @@ describe('Phase 2 — Page 8 Permission-Revocation Killer Integration Test', () 
       ['MJ: AI Prompts', [{ ID: '97000000-0000-4000-8000-000000000001', Name: 'Inbox: Draft Reply' }]],
       ['MJ: Redaction Modes', [{ ID: DEFAULT_INBOX_PII_REDACTION_MODE_ID, Name: 'Redact', Status: 'Active' }]],
       ['MJ: Tagged Items', []],
-      ['MJ: Inbox Channel Types', [{ ID: CHANNEL_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph' }]],
+      ['MJ: Inbox Channel Types', [{ ID: CHANNEL_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}' }]],
     ]);
 
     const provider = buildMockProvider({
@@ -1428,6 +1441,7 @@ describe('Phase 2 — Page 8 Permission-Revocation Killer Integration Test', () 
         ReceivedAt: new Date(),
         SentAt: null,
       },
+      { CachePolicy: 'EncryptedBodyCache' },
     );
 
     const capturedPromptData: Array<Record<string, unknown>> = [];
@@ -1859,6 +1873,14 @@ describe('Round 2 Adversarial Regressions — Sender, Views, Semantic, Revocatio
           { ID: DEFAULT_INBOX_PII_REDACTION_MODE_ID, Name: 'Redact', Status: 'Active' },
         ],
       ],
+      [
+        'MJ: Inbox Channel Types',
+        [{ ID: '40000000-0000-4000-8000-000000000102', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
+      ],
+      [
+        'MJ: Inbox Accounts',
+        [{ ID: ACCOUNT_ALICE_ID, ChannelTypeID: '40000000-0000-4000-8000-000000000102', OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', IsActive: true }],
+      ],
     ]);
     const provider = buildMockProvider({ Entities: createBaseEntities(), Tables: tables, CurrentUser: alice });
     const semanticSvc = GetInboxSemanticVectorService();
@@ -1889,6 +1911,7 @@ describe('Round 2 Adversarial Regressions — Sender, Views, Semantic, Revocatio
         OwnerUserID: USER_ALICE_ID,
         FileName: 'contract.pdf',
         ExtractedText: longAttachmentText,
+        CachePolicy: 'EncryptedBodyCache',
       }),
     ).rejects.toThrow(/ContentSource/i);
 
@@ -1916,6 +1939,7 @@ describe('Round 2 Adversarial Regressions — Sender, Views, Semantic, Revocatio
       OwnerUserID: USER_ALICE_ID,
       FileName: 'contract.pdf',
       ExtractedText: longAttachmentText,
+      CachePolicy: 'EncryptedBodyCache',
     });
     expect(attIdx.Indexed).toBe(true);
     expect(attIdx.ContentItemID).toBe('ci-att-long-1');
@@ -1945,6 +1969,10 @@ describe('Round 2 Adversarial Regressions — Sender, Views, Semantic, Revocatio
   it('R2-H9 & R2-M12: structured provenance retraction preserves unrelated edges with matching substrings, and DraftReply excludes Queued/Failed outbox messages', async () => {
     const alice = makeUser(USER_ALICE_ID, 'Alice Chen', 'alice@acme.org');
     const tables = new Map<string, TestRow[]>([
+      [
+        'MJ: Inbox Channel Types',
+        [{ ID: CHANNEL_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
+      ],
       [
         'MJ: Inbox Accounts',
         [
@@ -2409,11 +2437,15 @@ describe('Round 3 Adversarial Regressions — R3-C1, R3-H1, R2-H1, R2-H6, R2-H9,
         ],
       ],
       [
+        'MJ: Inbox Channel Types',
+        [{ ID: CHANNEL_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
+      ],
+      [
         'MJ: Inbox Accounts',
         [
           {
             ID: sharedAcctId,
-            ChannelTypeID: '30000000-0000-4000-8000-000000000001',
+            ChannelTypeID: CHANNEL_OUTLOOK_ID,
             OwnerUserID: USER_BOB_ID,
             AccountScope: 'Org Shared',
             IsActive: true,
@@ -2483,6 +2515,17 @@ describe('Round 4 Adversarial Regressions — R3-C1 outbox isolation, R2-H6/H9/H
       ['MJ: User Settings', []],
       ['MJ: Inbox Messages', []],
       ['MJ: Users', [{ ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', Name: 'System', Email: 'system@mj.local', Type: 'Owner', IsActive: true }]],
+      [
+        'MJ: Inbox Channel Types',
+        [{ ID: '40000000-0000-4000-8000-000000000103', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
+      ],
+      [
+        'MJ: Inbox Accounts',
+        [
+          { ID: ACCOUNT_ALICE_ID, ChannelTypeID: '40000000-0000-4000-8000-000000000103', OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', IsActive: true },
+          { ID: ACCOUNT_BOB_ID, ChannelTypeID: '40000000-0000-4000-8000-000000000103', OwnerUserID: USER_BOB_ID, AccountScope: 'Personal', IsActive: true },
+        ],
+      ],
     ]);
     const providerA = buildMockProvider({ Entities: [settingsEnt, msgEnt, usersEnt], Tables: tables, CurrentUser: alice });
     const providerB = buildMockProvider({ Entities: [settingsEnt, msgEnt, usersEnt], Tables: tables, CurrentUser: bob });
@@ -2494,9 +2537,9 @@ describe('Round 4 Adversarial Regressions — R3-C1 outbox isolation, R2-H6/H9/H
     const msgAId = 'aaaa1111-1111-4111-8111-111111111111';
     const msgBId = 'bbbb2222-2222-4222-8222-222222222222';
     const msgB2Id = 'bbbb3333-3333-4333-8333-333333333333';
-    const idxA1 = await svc.IndexMessage(providerA, alice, { ID: msgAId, ThreadID: THREAD_ONE_ID, AccountID: ACCOUNT_ALICE_ID, OwnerUserID: USER_ALICE_ID, Subject: 'A', BodyPlainText: 'Alice text' });
-    const idxB1 = await svc.IndexMessage(providerB, bob, { ID: msgBId, ThreadID: '81000000-0000-4000-8000-000000000002', AccountID: ACCOUNT_BOB_ID, OwnerUserID: USER_BOB_ID, Subject: 'B', BodyPlainText: 'Bob text' });
-    await svc.IndexMessage(providerB, bob, { ID: msgB2Id, ThreadID: '81000000-0000-4000-8000-000000000002', AccountID: ACCOUNT_BOB_ID, OwnerUserID: USER_BOB_ID, Subject: 'B2', BodyPlainText: 'Bob text 2' });
+    const idxA1 = await svc.IndexMessage(providerA, alice, { ID: msgAId, ThreadID: THREAD_ONE_ID, AccountID: ACCOUNT_ALICE_ID, OwnerUserID: USER_ALICE_ID, Subject: 'A', BodyPlainText: 'Alice text' }, { CachePolicy: 'EncryptedBodyCache' });
+    const idxB1 = await svc.IndexMessage(providerB, bob, { ID: msgBId, ThreadID: '81000000-0000-4000-8000-000000000002', AccountID: ACCOUNT_BOB_ID, OwnerUserID: USER_BOB_ID, Subject: 'B', BodyPlainText: 'Bob text' }, { CachePolicy: 'EncryptedBodyCache' });
+    await svc.IndexMessage(providerB, bob, { ID: msgB2Id, ThreadID: '81000000-0000-4000-8000-000000000002', AccountID: ACCOUNT_BOB_ID, OwnerUserID: USER_BOB_ID, Subject: 'B2', BodyPlainText: 'Bob text 2' }, { CachePolicy: 'EncryptedBodyCache' });
 
     const vidA = idxA1.VectorID!;
     const vidB = idxB1.VectorID!;
@@ -2519,7 +2562,7 @@ describe('Round 4 Adversarial Regressions — R3-C1 outbox isolation, R2-H6/H9/H
     expect(vectorDb.Records.has(vidB)).toBe(true);
 
     // 3. Alice restores/reindexes her message -> restored vector gets brand-new versioned physical ID (R3-C1)!
-    const idxA2 = await svc.IndexMessage(providerA, alice, { ID: msgAId, ThreadID: THREAD_ONE_ID, AccountID: ACCOUNT_ALICE_ID, OwnerUserID: USER_ALICE_ID, Subject: 'A restored', BodyPlainText: 'Alice restored' });
+    const idxA2 = await svc.IndexMessage(providerA, alice, { ID: msgAId, ThreadID: THREAD_ONE_ID, AccountID: ACCOUNT_ALICE_ID, OwnerUserID: USER_ALICE_ID, Subject: 'A restored', BodyPlainText: 'Alice restored' }, { CachePolicy: 'EncryptedBodyCache' });
     const vidA2 = idxA2.VectorID!;
     expect(vidA2).not.toBe(vidA);
     expect(vectorDb.Records.has(vidA2)).toBe(true);
@@ -2944,10 +2987,16 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
       RunView: vi.fn(async () => ({ Success: false, ErrorMessage: 'query timeout', Results: [] })),
     } as unknown as IMetadataProvider;
     const tWithSummary = { ID: 'thr-list-fail', AccountID: 'acct-1', TriageSummary: 'CONFIDENTIAL_SUMMARY' } as unknown as import('@memberjunction/core-entities').MJInboxThreadEntity;
-    await (svc as unknown as {
-      scrubRevokedThreadTriageSummaries: (p: IMetadataProvider, u: UserInfo, t: unknown[], s: Set<string>) => Promise<void>;
+    const suppressed = await (svc as unknown as {
+      scrubRevokedThreadTriageSummaries: (
+        p: IMetadataProvider,
+        u: UserInfo,
+        t: unknown[],
+        s: Set<string>,
+      ) => Promise<{ Has: (id: string) => boolean }>;
     }).scrubRevokedThreadTriageSummaries(failListProv, alice, [tWithSummary], { Has: () => false } as unknown as Set<string>);
-    expect(tWithSummary.TriageSummary).toBeNull();
+    expect(suppressed.Has('thr-list-fail')).toBe(true);
+    expect(tWithSummary.TriageSummary).toBe('CONFIDENTIAL_SUMMARY');
 
     // 4) R2-H9: Sibling independent provenance tuples inside ONE object -> revoking A updates edge keeping B intact!
     const savedAttrs: string[] = [];
@@ -3087,6 +3136,12 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
             ],
           };
         }
+        if (p.EntityName === 'MJ: Inbox Accounts') {
+          return { Success: true, Results: [{ ID: acctId, ChannelTypeID: '40000000-0000-4000-8000-000000000106', OwnerUserID: alice.ID, AccountScope: 'Personal', IsActive: true }] };
+        }
+        if (p.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '40000000-0000-4000-8000-000000000106', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
+        }
         if (p.EntityName === 'MJ: Inbox Threads') {
           if (emptyThreads) return { Success: true, Results: [] };
           return { Success: true, Results: [{ ID: thrId, DeletionState: 'Active', AccountID: acctId, OwnerUserID: alice.ID }] };
@@ -3138,6 +3193,7 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
         ExtractedText: 'Restored attachment content for R3-C1 verification',
         ContentSourceID: 'cs-r6-1',
         RedactionModeID: '66666666-6666-4666-8666-666666666699',
+        CachePolicy: 'EncryptedBodyCache',
       });
     } finally {
       r6IngestSpy.mockRestore();
@@ -3516,6 +3572,12 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
             ],
           };
         }
+        if (p.EntityName === 'MJ: Inbox Accounts') {
+          return { Success: true, Results: [{ ID: r7Acct, ChannelTypeID: '40000000-0000-4000-8000-000000000107', OwnerUserID: alice.ID, AccountScope: 'Personal', IsActive: true }] };
+        }
+        if (p.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '40000000-0000-4000-8000-000000000107', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
+        }
         if (p.EntityName === 'MJ: Inbox Threads') {
           return { Success: true, Results: [{ ID: r7Thr, DeletionState: 'Active', AccountID: r7Acct, OwnerUserID: alice.ID }] };
         }
@@ -3566,7 +3628,7 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
     expect(r7Settings.size).toBe(3);
     failOutboxRead = false;
 
-    const reindexed1 = await w2.IndexMessage(r7Prov, alice, { ID: r7Msg1, ThreadID: r7Thr, AccountID: r7Acct, OwnerUserID: alice.ID, Subject: 'Restored', BodyPlainText: 'Restored body' });
+    const reindexed1 = await w2.IndexMessage(r7Prov, alice, { ID: r7Msg1, ThreadID: r7Thr, AccountID: r7Acct, OwnerUserID: alice.ID, Subject: 'Restored', BodyPlainText: 'Restored body' }, { CachePolicy: 'EncryptedBodyCache' });
     expect(reindexed1.Indexed).toBe(true);
     expect(reindexed1.VectorID).toContain(':v:');
     expect(Array.from(r7Settings.values()).some((r) => r.Setting.startsWith('Inbox/PCID/'))).toBe(true);
@@ -3908,7 +3970,10 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
           return { Success: true, Results: Array.from(msgDb.values()).map((r) => ({ ...r })) };
         }
         if (params.EntityName === 'MJ: Inbox Accounts') {
-          return { Success: true, Results: [{ ID: r3c1Acct, AccountScope: 'Personal' }] };
+          return { Success: true, Results: [{ ID: r3c1Acct, ChannelTypeID: 'r3c1-ct-outlook', AccountScope: 'Personal' }] };
+        }
+        if (params.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: 'r3c1-ct-outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }) }] };
         }
         return { Success: true, Results: [] };
       }),
@@ -3947,14 +4012,19 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
       }),
     } as unknown as IMetadataProvider;
 
-    const initialIdx = await sem.IndexMessage(r3c1Prov, alice, {
-      ID: r3c1Msg1,
-      ThreadID: r3c1ThrId,
-      AccountID: r3c1Acct,
-      OwnerUserID: alice.ID,
-      Subject: 'S1',
-      BodyPlainText: 'Initial body 1',
-    });
+    const initialIdx = await sem.IndexMessage(
+      r3c1Prov,
+      alice,
+      {
+        ID: r3c1Msg1,
+        ThreadID: r3c1ThrId,
+        AccountID: r3c1Acct,
+        OwnerUserID: alice.ID,
+        Subject: 'S1',
+        BodyPlainText: 'Initial body 1',
+      },
+      { CachePolicy: 'EncryptedBodyCache' },
+    );
     expect(initialIdx.VectorID).toBeTruthy();
     msgDb.get(r3c1Msg1)!.MetadataJSON = JSON.stringify({
       indexedVectorIds: [initialIdx.VectorID!],
@@ -4130,6 +4200,12 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
         if (params.EntityName === 'MJ: AI Model Vendors') {
           return { Success: true, Results: [{ ID: 'mv-1', ModelID: 'm-emb', DriverClass: 'LocalTestR8EmbedDriver', Status: 'Active', Priority: 1 }] };
         }
+        if (params.EntityName === 'MJ: Inbox Accounts') {
+          return { Success: true, Results: [{ ID: '88000000-0000-4000-8000-000000000203', ChannelTypeID: '40000000-0000-4000-8000-000000000108', OwnerUserID: alice.ID, AccountScope: 'Personal', IsActive: true }] };
+        }
+        if (params.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '40000000-0000-4000-8000-000000000108', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
+        }
         if (params.EntityName === 'MJ: User Settings') {
           return { Success: true, Results: Array.from(r7h2Settings.values()) };
         }
@@ -4164,14 +4240,19 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
     const r7h2MsgId = '88000000-0000-4000-8000-000000000201';
     const r7h2IdxWorker = new InboxSemanticVectorService();
     await r7h2IdxWorker.EnsureAutoConfigured(r7h2Prov, alice);
-    const alphaIndexed = await r7h2IdxWorker.IndexMessage(r7h2Prov, alice, {
-      ID: r7h2MsgId,
-      ThreadID: '88000000-0000-4000-8000-000000000202',
-      AccountID: '88000000-0000-4000-8000-000000000203',
-      OwnerUserID: alice.ID,
-      Subject: 'Alpha indexed',
-      BodyPlainText: 'Body in Alpha store',
-    });
+    const alphaIndexed = await r7h2IdxWorker.IndexMessage(
+      r7h2Prov,
+      alice,
+      {
+        ID: r7h2MsgId,
+        ThreadID: '88000000-0000-4000-8000-000000000202',
+        AccountID: '88000000-0000-4000-8000-000000000203',
+        OwnerUserID: alice.ID,
+        Subject: 'Alpha indexed',
+        BodyPlainText: 'Body in Alpha store',
+      },
+      { CachePolicy: 'EncryptedBodyCache' },
+    );
     expect(alphaIndexed.Indexed).toBe(true);
     expect(alphaStore.has(alphaIndexed.VectorID!.toLowerCase())).toBe(true);
 
@@ -4335,7 +4416,10 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
           return { Success: true, Results: [{ ID: r8h3ThrId, AccountID: r8h3AcctId, OwnerUserID: alice.ID, DeletionState: 'Active' }] };
         }
         if (params.EntityName === 'MJ: Inbox Accounts') {
-          return { Success: true, Results: [{ ID: r8h3AcctId, AccountScope: 'Personal', OwnerUserID: alice.ID }] };
+          return { Success: true, Results: [{ ID: r8h3AcctId, ChannelTypeID: '40000000-0000-4000-8000-000000000110', AccountScope: 'Personal', OwnerUserID: alice.ID }] };
+        }
+        if (params.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '40000000-0000-4000-8000-000000000110', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
         }
         return { Success: true, Results: [] };
       }),
@@ -4378,14 +4462,19 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
 
     sem.Reset();
     sem.Configure({ VectorDB: r8h3VecDb, Embedder: async () => [1, 0, 0] });
-    const r8h3Idx = await sem.IndexMessage(r8h3Prov, alice, {
-      ID: r8h3MsgId,
-      ThreadID: r8h3ThrId,
-      AccountID: r8h3AcctId,
-      OwnerUserID: alice.ID,
-      Subject: 'Personal secret',
-      BodyPlainText: 'Private body to revoke explicitly',
-    });
+    const r8h3Idx = await sem.IndexMessage(
+      r8h3Prov,
+      alice,
+      {
+        ID: r8h3MsgId,
+        ThreadID: r8h3ThrId,
+        AccountID: r8h3AcctId,
+        OwnerUserID: alice.ID,
+        Subject: 'Personal secret',
+        BodyPlainText: 'Private body to revoke explicitly',
+      },
+      { CachePolicy: 'EncryptedBodyCache' },
+    );
     r8h3MetaJson = JSON.stringify({
       indexedVectorIds: [r8h3Idx.VectorID!],
       indexGenerationByVectorId: { [r8h3Idx.VectorID!.toLowerCase()]: r8h3Idx.Generation },
@@ -4839,8 +4928,8 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
       RunView: vi.fn(async (params: { EntityName: string }) => {
         if (params.EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [makeThreadRowObj()] };
         if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [makeMsgRowObj()] };
-        if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [{ ID: r2h2AcctId, ChannelTypeID: '30000000-0000-4000-8000-000000000001', AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
-        if (params.EntityName === 'MJ: Inbox Channel Types') return { Success: true, Results: [{ ID: '30000000-0000-4000-8000-000000000001', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }] };
+        if (params.EntityName === 'MJ: Inbox Channel Types') return { Success: true, Results: [{ ID: CHANNEL_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
+        if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [{ ID: r2h2AcctId, ChannelTypeID: CHANNEL_OUTLOOK_ID, AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
         if (params.EntityName === 'MJ: Inbox Entity Links') return { Success: true, Results: [] };
         return { Success: true, Results: [] };
       }),
@@ -4983,14 +5072,31 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
     sem.Reset();
     sem.Configure({ VectorDB: idxSwitchVecDb, Embedder: async () => [1, 0, 0], IndexName: 'prior' });
     const idxMsgId = '99000000-0000-4000-8000-000000000701';
-    const priorRes = await sem.IndexMessage(null, alice, {
-      ID: idxMsgId,
-      ThreadID: '99000000-0000-4000-8000-000000000700',
-      AccountID: '99000000-0000-4000-8000-000000000702',
-      OwnerUserID: alice.ID,
-      Subject: 'Prior index test',
-      BodyPlainText: 'Indexed under prior index',
-    });
+    const r9IdxProv = {
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (p: { EntityName: string }) => {
+        if (p.EntityName === 'MJ: Inbox Accounts') {
+          return { Success: true, Results: [{ ID: '99000000-0000-4000-8000-000000000702', ChannelTypeID: '40000000-0000-4000-8000-000000000109', OwnerUserID: alice.ID, AccountScope: 'Personal', IsActive: true }] };
+        }
+        if (p.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '40000000-0000-4000-8000-000000000109', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as IMetadataProvider;
+    const priorRes = await sem.IndexMessage(
+      r9IdxProv,
+      alice,
+      {
+        ID: idxMsgId,
+        ThreadID: '99000000-0000-4000-8000-000000000700',
+        AccountID: '99000000-0000-4000-8000-000000000702',
+        OwnerUserID: alice.ID,
+        Subject: 'Prior index test',
+        BodyPlainText: 'Indexed under prior index',
+      },
+    );
     expect(priorRes.IndexName).toBe('prior');
     expect(priorRes.VectorID).toBeTruthy();
 
