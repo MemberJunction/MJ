@@ -1131,6 +1131,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await cm.Initialize(configData.ConnectionConfig);
                 this._pgServerVersionNum = null;
             }
+            this.BindVerificationPool(cm.Pool);
             if (this._pgServerVersionNum === null) {
                 await this.detectServerVersion();
             }
@@ -1145,10 +1146,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
                 } else if (providerToUse instanceof GenericDatabaseProvider) {
                     this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                    this.ReusePoolVerificationFrom(providerToUse);
                 } else {
                     const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
                     if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
                         this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                        this.ReusePoolVerificationFrom(globalProvider);
                     }
                 }
             }
@@ -1196,6 +1199,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         this._configData = configData;
         this._schemaName = configData.MJCoreSchemaName || '__mj';
         this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+        this.BindVerificationPool(existingPool);
         const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones from global provider metadata without extra I/O
         if (globalProvider instanceof PostgreSQLDataProvider) {
             this._pgServerVersionNum = globalProvider._pgServerVersionNum;
@@ -1209,6 +1213,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // per-request GraphQL providers never silently run unstamped on the same shared pool.
         if (globalProvider instanceof GenericDatabaseProvider) {
             this.CopyRLSSessionStampingConfigFrom(globalProvider);
+            this.ReusePoolVerificationFrom(globalProvider);
         }
         RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
         return true;
@@ -1255,6 +1260,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
             this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+            this.BindVerificationPool(existingPool);
             if (this._pgServerVersionNum === null) {
                 await this.detectServerVersion();
             }
@@ -1265,10 +1271,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
                 } else if (providerToUse instanceof GenericDatabaseProvider) {
                     this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                    this.ReusePoolVerificationFrom(providerToUse);
                 } else {
                     const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
                     if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
                         this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                        this.ReusePoolVerificationFrom(globalProvider);
                     }
                 }
             }

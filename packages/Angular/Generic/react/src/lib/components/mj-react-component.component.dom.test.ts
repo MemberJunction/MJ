@@ -59,7 +59,10 @@ describe('MJReactComponent (DOM)', () => {
   });
 
   function createFixture(): ComponentFixture<MJReactComponent> {
-    return TestBed.createComponent(MJReactComponent);
+    const fixture = TestBed.createComponent(MJReactComponent);
+    fixture.componentInstance.ExecutionApproval = { Approved: true, AllowInRealm: true };
+    fixture.componentInstance.SandboxMode = 'in-realm';
+    return fixture;
   }
 
   it('renders the loading overlay and marks the container loading in the initial state', () => {
@@ -153,13 +156,17 @@ describe('MJReactComponent (DOM)', () => {
   });
 
   describe('SandboxMode opt-in (S1S-AC-4)', () => {
-    it('defaults to in-realm mode with zero <mj-component-frame-host> elements for 100% backward compatibility', () => {
-      const fixture = createFixture();
-      fixture.detectChanges();
-
-      expect(fixture.componentInstance.SandboxMode).toBe('in-realm');
-      expect(fixture.nativeElement.querySelector('mj-component-frame-host')).toBeNull();
-      expect(fixture.nativeElement.querySelector('.react-component-wrapper')?.hasAttribute('hidden')).toBe(false);
+    it('isolates by default and expires approval after a code change', () => {
+      const fixture = TestBed.createComponent(MJReactComponent);
+      const host = fixture.componentInstance;
+      expect(host.SandboxMode).toBe('iframe-opaque');
+      host.Component = { name: 'Reviewed', code: '() => null' } as ComponentSpec;
+      host.SandboxMode = 'in-realm';
+      expect(host.SandboxMode).toBe('iframe-opaque');
+      host.ExecutionApproval = { Approved: true, AllowInRealm: true };
+      expect(host.SandboxMode).toBe('in-realm');
+      host.Component = { ...host.Component, code: '() => 1' };
+      expect(host.SandboxMode).toBe('iframe-opaque');
     });
 
     it('mounts <mj-component-frame-host> and skips in-realm ReactBridge bootstrap when SandboxMode="iframe-opaque"', () => {

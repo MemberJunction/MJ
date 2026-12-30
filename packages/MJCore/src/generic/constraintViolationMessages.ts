@@ -111,10 +111,8 @@ export const TRANSACTION_ROLLED_BACK_MESSAGE = 'This change was rolled back beca
  * The message (and field errors) a caller sees when a save or delete fails.
  *
  * A unique-key or foreign-key violation becomes a plain sentence built from metadata (entity and
- * field display names), with none of the database's wording, object names or values. Anything else
- * is the database's message without the executed SQL, redacted for field-level security as
- * {@link SaveErrorMessageForUser} describes. The original message belongs in the server log; this
- * function does not log it.
+ * field display names), with none of the database's wording, object names or values. Other database errors
+ * receive a generic message. The original message belongs in the server log.
  */
 export function WriteErrorForCaller(message: string, context: WriteErrorContext): CallerSafeWriteError {
     // Parsed without the executed SQL, so values in the statement (or in the audit-trail JSON it

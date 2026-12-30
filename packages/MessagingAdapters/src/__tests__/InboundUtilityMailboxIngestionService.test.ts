@@ -1,3 +1,4 @@
+import { duplexPair } from 'node:stream';
 import http from 'node:http';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
@@ -40,30 +41,29 @@ async function postJson(
     body: unknown,
     headers: Record<string, string> = {}
 ): Promise<{ status: number; text: string; json: unknown }> {
-    const server = await new Promise<http.Server>((resolve) => {
-        const s = app.listen(0, '127.0.0.1', () => resolve(s));
-    });
+    // Exercise the HTTP parser, middleware and handlers without opening a listening port.
+    const [client, peer] = duplexPair();
+    Object.defineProperty(peer, 'remoteAddress', { value: '127.0.0.1' });
+    const server = http.createServer(app);
+    server.emit('connection', peer);
     try {
-        const address = server.address();
-        const port = typeof address === 'object' && address ? address.port : 0;
-        const resp = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-                ...headers,
-            },
-            body: body === undefined ? undefined : JSON.stringify(body),
+        const payload = JSON.stringify(body);
+        const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+            const request = http.request({
+                path: urlPath, method: 'POST', createConnection: () => client,
+                headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload), ...headers }
+            }, resolve);
+            request.on('error', reject);
+            request.end(payload);
         });
-        const text = await resp.text();
-        let json: unknown = null;
-        try {
-            json = JSON.parse(text);
-        } catch {
-            json = null;
-        }
-        return { status: resp.status, text, json };
+        response.setEncoding('utf8');
+        let text = '';
+        for await (const chunk of response) text += chunk;
+        const json = response.headers['content-type']?.includes('application/json') ? JSON.parse(text) : null;
+        return { status: response.statusCode ?? 0, text, json };
     } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        client.destroy();
+        peer.destroy();
     }
 }
 
@@ -257,6 +257,7 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
                 Messages: [
                     {
                         ExternalSystemRecordID: 'graph-msg-1',
+                        Headers: { 'Authentication-Results': 'mx; dmarc=pass header.from=example.com' },
                         From: 'alice@example.com',
                         To: 'cos@example.com',
                         Direction: 'Inbound',
@@ -316,6 +317,7 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
 
         const graphMessages = await fetcher.FetchMessages(graphIdentity, '2026-11-21T08:00:00Z', systemUser);
         expect(graphMessages).toHaveLength(1);
+        expect(graphMessages[0].senderAuthentication?.Verified).toBe(true);
         expect(graphMessages[0]).toMatchObject({
             messageID: 'graph-msg-1',
             toAddress: 'cos@example.com',
@@ -329,6 +331,7 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
             systemUser,
             'Microsoft Graph'
         );
+        expect(singleGraph?.senderAuthentication?.Verified).toBe(false);
         expect(singleGraph).toMatchObject({
             messageID: 'graph-msg-99',
             fromAddress: 'alice@example.com',
@@ -447,6 +450,7 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
             memFetcher.SetMessages('cos@example.com', [
                 {
                     messageID: 'AAMk-graph-1',
+                    senderAuthentication: { Verified: true },
                     toAddress: 'cos@example.com',
                     fromAddress: 'alice@example.com',
                     subject: 'MS Graph Hint Hydration',
@@ -524,6 +528,8 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
                 duplicates: 1,
             });
             expect(routeSpy).toHaveBeenCalledTimes(2);
+
+            expect(routeSpy.mock.calls.map(([input]) => input.senderAuthVerified)).toEqual([true, false]);
 
             // 4. Unauthorized Gmail webhook rejected with 401
             const unauthResp = await postJson(

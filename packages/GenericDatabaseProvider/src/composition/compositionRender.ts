@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import type { DatabasePlatform, QueryDependencySpec, QueryTemplateContext, UserInfo } from '@memberjunction/core';
 import type { QueryParameterDefinition } from '@memberjunction/query-processor';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
@@ -168,7 +169,18 @@ export class CompositionRender {
             { DialectKey: this.options.DialectKey, Scope: { [COMPOSITION_RECORDER_NAME]: recorder.Call } },
         );
         if (recorder.Failure) throw recorder.Failure;
-        if (!result.success) throw new Error(result.error);
+        if (!result.success) {
+            // The processor also returns template runtime errors. Only expose the server ownership refusal.
+            const prefix = 'Parameter validation failed: ';
+            if (result.error?.startsWith(prefix)) {
+                const validation = result.error.slice(prefix.length);
+                const refusal = /^Parameter '[^']+' is set by the server; a caller value for it is refused/.exec(validation)
+                    ?? /^Required parameter '[^']+' is set by the server, and no server value was given/.exec(validation)
+                    ?? /^Parameter 'Context' is reserved: the server sets the Context object, and a caller value for it is refused/.exec(validation);
+                if (refusal) throw MarkClientSafeRefusal(new Error(refusal[0]));
+            }
+            throw new Error(result.error);
+        }
         return { SQL: result.processedSQL, Applied: (result.appliedParameters ?? {}) as Record<string, string> };
     }
 
@@ -353,5 +365,5 @@ export function ShortHash(input: string): string {
 }
 
 function cycleError(path: readonly string[], name: string): Error {
-    return new Error(`Circular query dependency detected: ${path.join(' → ')}. Query "${name}" is already being resolved.`);
+    return MarkClientSafeRefusal(new Error(`Circular query dependency detected: ${path.join(' → ')}. Query "${name}" is already being resolved.`));
 }

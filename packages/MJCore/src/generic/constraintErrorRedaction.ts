@@ -156,27 +156,16 @@ function closeIsFollowedBySuffix(line: string, closeAt: number, suffixes: readon
     return suffixes.some((suffix) => line.startsWith(suffix, at));
 }
 
-/**
- * The save- or delete-failure message a caller may see (direct or through a transaction group).
- *
- * The executed SQL never reaches the caller, whoever they are: a save's SQL names every column it
- * writes and can carry literal values, including the full-record JSON written to the audit trail.
- * It is removed (see {@link StripExecutedSQL}) along with the provider's "Error executing SQL"
- * wrapper (see {@link UnwrapSQLExecutionError}), leaving the database's own message. When
- * field-level security withholds any column of this entity from the caller, the constraint values
- * that message echoes are removed too (see {@link RedactConstraintValues}).
- *
- * The full message still belongs in the server log; callers of this function log it themselves.
- */
-export function SaveErrorMessageForUser(message: string, entityInfo: EntityInfo, user: UserInfo | undefined): string {
-    const withoutSQL = UnwrapSQLExecutionError(StripExecutedSQL(message));
-    if (!entityInfo?.FieldLevelSecurityApplies) {
-        return withoutSQL;
+/** Fallback after key violations have been handled. Driver text can contain arbitrary trigger output. */
+export function SaveErrorMessageForUser(message: string, entityInfo: EntityInfo, _user: UserInfo | undefined): string {
+    // Preserve only complete framework refusals constructed from trusted metadata.
+    if (message === 'The transaction group was rolled back because another item in the group failed its pre-submit check.' ||
+        message === `Access denied for new ${entityInfo?.Name} record: a before-save hook produced field values that no longer pass row-level security` ||
+        message === `Access denied: the requested changes would move this ${entityInfo?.Name} record outside your permitted row scope` ||
+        message === `UPDATE not allowed for entity ${entityInfo?.Name}`) {
+        return message;
     }
-    if (user && entityInfo.GetDeniedReadFields(user).size === 0) {
-        return withoutSQL;
-    }
-    return RedactConstraintValues(withoutSQL);
+    return 'The record could not be saved due to a database constraint or write error.';
 }
 
 /** The lead-in a provider puts before the database's own message when a statement fails. */

@@ -276,14 +276,17 @@ describe('AgentScheduledJobDriver', () => {
     });
 
     describe('Execute', () => {
+        const contextUser = { ID: 'a1111111-1111-4111-8111-111111111111', IsActive: true };
+
         it('should execute an agent and return success result', async () => {
             const context = {
                 Schedule: {
                     ID: 'schedule-exec',
+                    OwnerUserID: contextUser.ID,
                     Configuration: JSON.stringify({ AgentID: 'agent-exec' })
                 },
                 Run: { ID: 'run-exec' },
-                ContextUser: { ID: 'user-1' }
+                ContextUser: contextUser
             };
             const result = await driver.Execute(
                 context as Parameters<typeof driver.Execute>[0]
@@ -295,10 +298,10 @@ describe('AgentScheduledJobDriver', () => {
         });
 
         it('should leave RunAgent params with the baseline shape when optional IDs are omitted', async () => {
-            const contextUser = { ID: 'user-1' };
             const context = {
                 Schedule: {
                     ID: 'schedule-minimal',
+                    OwnerUserID: contextUser.ID,
                     Configuration: JSON.stringify({
                         AgentID: 'agent-exec',
                         InitialMessage: 'Generate briefing',
@@ -330,10 +333,10 @@ describe('AgentScheduledJobDriver', () => {
         });
 
         it('should pass ConfigurationID, CompanyID, ConversationID, and OverrideModelID to RunAgent with the expected property names and shapes', async () => {
-            const contextUser = { ID: 'user-1' };
             const context = {
                 Schedule: {
                     ID: 'schedule-full',
+                    OwnerUserID: contextUser.ID,
                     Configuration: JSON.stringify({
                         AgentID: 'agent-exec',
                         ConfigurationID: VALID_CONFIGURATION_UUID,

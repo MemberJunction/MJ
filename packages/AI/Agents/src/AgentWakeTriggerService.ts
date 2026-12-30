@@ -118,7 +118,8 @@ export interface UtilityMailboxIdentityConfiguration {
 export interface InboundUtilityMailboxEmailInput {
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
-    /** Verified sender email address (must match an active internal MJ User's `Email`). */
+    /** Provider verification is independent of the claimed From address. */
+    senderAuthVerified?: boolean;
     fromAddress: string;
     /** Email subject line. */
     subject: string;
@@ -556,6 +557,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             baseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
             toAddress: input.toAddress,
             fromAddress: input.fromAddress,
+            requireSenderAuth: true,
+            senderAuthVerified: input.senderAuthVerified === true,
             subject: input.subject,
             bodyPreview: input.bodyPreview,
             messageID: input.messageID,

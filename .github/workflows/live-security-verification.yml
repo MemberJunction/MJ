@@ -1,0 +1,92 @@
+name: Live Instance Security Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Target MJAPI base URL (e.g. https://staging-api.example.com)'
+        required: true
+        type: string
+      explorer_url:
+        description: 'Optional target MJExplorer base URL'
+        required: false
+        default: ''
+        type: string
+      extra_entities:
+        description: 'Optional comma-separated entity names to verify'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-live-instance:
+    name: Multi-Principal Security Verification
+    environment: security-verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Validate approved destinations
+        env:
+          API_URL: ${{ inputs.api_url }}
+          EXPLORER_URL: ${{ inputs.explorer_url }}
+          API_HOST: ${{ vars.MJ_VERIFY_API_HOST }}
+          EXPLORER_HOST: ${{ vars.MJ_VERIFY_EXPLORER_HOST }}
+        run: |
+          python3 - <<'PY'
+          import ipaddress
+          import os
+          import re
+          import socket
+
+          def validate(url, host):
+              # Require a DNS name and optional simple base path on the default HTTPS port.
+              label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+              if not re.fullmatch(rf'(?:{label}\.)+[a-z]{{2,63}}', host):
+                  raise SystemExit('Missing or invalid approved hostname')
+              if not re.fullmatch(r'https://' + re.escape(host) + r'(?:/[A-Za-z0-9_-]+)*/?', url):
+                  raise SystemExit('Unapproved destination')
+              addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+              for entry in addresses:
+                  address = ipaddress.ip_address(entry[4][0])
+                  if not address.is_global or address.is_multicast:
+                      raise SystemExit('Destination must resolve to public addresses')
+
+          validate(os.environ['API_URL'], os.environ['API_HOST'])
+          if os.environ['EXPLORER_URL']:
+              validate(os.environ['EXPLORER_URL'], os.environ['EXPLORER_HOST'])
+          PY
+
+      - name: Run live multi-principal verification harness
+        env:
+          MJ_API_URL: ${{ inputs.api_url }}
+          MJ_EXPLORER_URL: ${{ inputs.explorer_url }}
+          MJ_SECURITY_EXTRA_ENTITIES: ${{ inputs.extra_entities }}
+          MJ_OWNER_API_KEY: ${{ secrets.MJ_VERIFY_OWNER_API_KEY }}
+          MJ_STANDARD_API_KEY: ${{ secrets.MJ_VERIFY_STANDARD_API_KEY }}
+          MJ_RESTRICTED_API_KEY: ${{ secrets.MJ_VERIFY_RESTRICTED_API_KEY }}
+          MJ_DEVELOPER_API_KEY: ${{ secrets.MJ_VERIFY_DEVELOPER_API_KEY }}
+          MJ_SECURITY_SUMMARY_ONLY: 'true'
+        run: |
+          node scripts/security/live-security-verification.mjs \
+            --report-json "$RUNNER_TEMP/verification-summary.json" >/dev/null 2>&1
+
+      - name: Upload verification counts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-security-verification-report
+          path: ${{ runner.temp }}/verification-summary.json
+          retention-days: 14

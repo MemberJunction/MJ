@@ -244,15 +244,15 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
   });
 
   describe('configuration schema & normalization invariants', () => {
-    it('keeps non-invite-only defaults unchanged for backwards compatibility', () => {
+    it('requires verified email by default without requiring invitations', () => {
       const loaded = LoadConfig();
       expect(loaded.userHandling.inviteOnly).toBe(false);
-      expect(loaded.userHandling.requireVerifiedEmail).toBe(false);
+      expect(loaded.userHandling.requireVerifiedEmail).toBe(true);
       expect(loaded.userHandling.verifiedEmailOptionalProviders).toEqual([]);
       expect(loaded.userHandling.autoCreateNewUsers).toBe(true);
       expect(loaded.userHandling.newUserRoles).toEqual(['UI']);
       expect(IsInviteOnlyMode(loaded.userHandling)).toBe(false);
-      expect(IsVerifiedEmailRequired(loaded.userHandling)).toBe(false);
+      expect(IsVerifiedEmailRequired(loaded.userHandling)).toBe(true);
       expect(ResolveEffectiveNewUserRoles(loaded.userHandling)).toEqual(['UI']);
     });
 
@@ -295,6 +295,14 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
   });
 
   describe('email verification policy', () => {
+    it('accepts omitted verification only with a server-confirmed internal identity or explicit policy', () => {
+      const input = { Payload: { mj_magic_link: true }, UserHandling: {} };
+      expect(EvaluateExternalEmailVerification(input).Allowed).toBe(false);
+      expect(EvaluateExternalEmailVerification({ ...input, VerifiedInternalIdentity: true }).Allowed).toBe(true);
+      expect(EvaluateExternalEmailVerification({
+        ...input, VerifiedInternalIdentity: true, Payload: { email_verified: false },
+      }).Allowed).toBe(false);
+    });
     it('normalizes email_verified and xms_edov claims through the shared normalizer', () => {
       expect(NormalizeEmailVerifiedClaim(undefined)).toBeUndefined();
       expect(NormalizeEmailVerifiedClaim(null)).toBeUndefined();

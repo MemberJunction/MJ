@@ -26,7 +26,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/storage": "6.3.0-edge.7",
     "@memberjunction/tag-engine-base": "6.3.0-edge.7",
-    "nunjucks": "^3.2.4"
+    "nunjucks": "3.2.4"
   },
   "optionalDependencies": {
     "@elastic/elasticsearch": "^8.19.2",

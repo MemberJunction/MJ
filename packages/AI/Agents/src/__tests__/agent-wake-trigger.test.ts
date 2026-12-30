@@ -557,6 +557,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'CoS@Company.com',
+                senderAuthVerified: true,
                 fromAddress: 'ALICE@company.com',
                 subject: 'Prep briefing notes for tomorrow board call',
                 bodyPreview: 'Please pull the latest Q4 metrics and draft a 3-bullet summary.',
@@ -602,6 +603,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'ALICE@company.com',
                 subject: 'Weekly check-in',
                 systemContextUser: serviceUser,
@@ -671,6 +673,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Draft follow-up',
                 systemContextUser: serviceUser,
@@ -694,6 +697,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice-cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Morning priorities',
                 bodyPreview: 'Summarize today commitments.',
@@ -728,6 +732,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice-cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'bob@company.com',
                 subject: 'Trying to wake Alice mailbox',
                 systemContextUser: serviceUser,
@@ -749,6 +754,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Un-onboarded sender wake attempt',
                 systemContextUser: serviceUser,
@@ -781,6 +787,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
                 const result = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                     toAddress: 'cos@company.com',
+                    senderAuthVerified: true,
                     fromAddress: 'alice@company.com',
                     subject: `Policy status ${status} attempt`,
                     systemContextUser: serviceUser,
@@ -1048,6 +1055,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
             // 1. Bob sending to Alice's user-owned bridge identity MUST be rejected (identity.UserID check)
             const crossUser = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice.cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'bob@company.com',
                 subject: 'Unauthorized probe',
                 systemContextUser: systemUser,
@@ -1077,6 +1085,7 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
 
             const routed = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
                 toAddress: 'alice.cos@company.com',
+                senderAuthVerified: true,
                 fromAddress: 'alice@company.com',
                 subject: 'Morning prep',
                 bodyPreview: 'Brief me on Q4',

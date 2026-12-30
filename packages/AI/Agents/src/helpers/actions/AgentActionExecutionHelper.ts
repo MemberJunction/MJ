@@ -21,7 +21,7 @@ import {
     type ExecuteAgentParams,
     type MJAIAgentRunStepEntityExtended,
 } from '@memberjunction/ai-core-plus';
-import type { ActionOutputTrustLevel, ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
+import type { ActionOutputTrustLevel, ActionResult, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { IsVerboseLoggingEnabled, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
 import {
@@ -163,18 +163,17 @@ export class AgentActionExecutionHelper {
                 Execute: (mergedActionContext) =>
                     AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
                         params.agent?.ID ?? '',
-                        () =>
-                            ActionEngineServer.Instance.RunAction({
-                                Action: actionEntity,
-                                Params: policy.ToActionParams(ctx, binding, actionEntity),
-                                ContextUser: contextUser,
-                                Provider: ctx.ProviderToUse,
-                                Filters: options?.Filters ?? [],
-                                SkipActionLog: false,
-                                Context: mergedActionContext,
-                                AbortSignal: params.cancellationToken,
-                                ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
-                            }),
+                        () => this.dispatchAgentAction({
+                            Action: actionEntity,
+                            Params: policy.ToActionParams(ctx, binding, actionEntity),
+                            ContextUser: contextUser ?? params.contextUser,
+                            Provider: ctx.ProviderToUse,
+                            Filters: options?.Filters ?? [],
+                            SkipActionLog: false,
+                            Context: mergedActionContext,
+                            AbortSignal: params.cancellationToken,
+                            ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
+                        }, params.agent?.ID ?? ''),
                         params.policyCeilingAgentIDs,
                         effectiveToolPolicy
                     ),
@@ -990,10 +989,11 @@ export class AgentActionExecutionHelper {
             return;
         }
         const lines = pending.results.map((r) => `### ${r.toolName}${r.isError ? ' (failed)' : ''}\n${r.content}`);
-        params.conversationMessages.push({
-            role: 'user',
-            content: `Tool results:\n\n${lines.join('\n\n')}`,
-            metadata,
-        } as AgentChatMessage);
+        params.conversationMessages.push({ role: 'user', content: `Tool results:\n\n${lines.join('\n\n')}`, metadata } as AgentChatMessage);
+    }
+
+    private dispatchAgentAction(runParams: RunActionParams, agentID: string): Promise<ActionResult> {
+        const engine = ActionEngineServer.Instance;
+        return typeof engine.RunAgentAction === 'function' ? engine.RunAgentAction(runParams, agentID) : engine.RunAction(runParams);
     }
 }

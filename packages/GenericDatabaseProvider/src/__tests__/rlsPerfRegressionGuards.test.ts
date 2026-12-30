@@ -1,7 +1,6 @@
 /**
  * Permanent Tier 1 regression guards for GenericDatabaseProvider RLS performance invariants:
- * 1. No double-RLS on per-request child providers (`CopyRLSSessionStampingConfigFrom` propagates
- *    verified native RLS read state so `RunViewCore` skips redundant app-layer SQL `WHERE` injection),
+ * 1. Child providers retain application filters until their own pool verifies native RLS,
  *    while still failing closed (injecting app-layer RLS SQL) when `mode === 'off'`, when an entity
  *    is drifted, or when native enforcement is unverified.
  * 2. Plan-cache stability (`AutoParameterizeLiteralUUIDs` produces BYTE-IDENTICAL normalized SQL
@@ -296,7 +295,7 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
     });
 
     describe('No double-RLS regression guard (RunViewCore + CopyRLSSessionStampingConfigFrom)', () => {
-        it('skips redundant app-layer RLS WHERE injection on per-request child providers once native DB RLS is verified active', async () => {
+        it('skips redundant app-layer RLS WHERE injection on per-request child providers only after the child pool verifies native RLS', async () => {
             const fx = makeConversationFixture();
             const convOnly = [fx.ConversationEntity];
             const parent = new RLSRunViewGuardProvider(sysUser);
@@ -323,6 +322,11 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
                 ExtraFilter: `ID = '${UUID_A}'`,
                 ResultType: 'simple',
             };
+            await child.RunView(params, uiUser);
+            expect(child.CapturedSQL.map(c => c.SQL).join('\n')).toContain(APP_LAYER_RLS_SENTINEL);
+            child.LiveState = structuredClone(parent.LiveState);
+            await child.VerifyRLSEnforcementRuntimeHealth();
+            child.CapturedSQL = [];
             await child.RunView(params, uiUser);
 
             expect(child.CapturedSQL.length).toBeGreaterThanOrEqual(1);
@@ -373,6 +377,8 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
             const child = new RLSRunViewGuardProvider(sysUser);
             child.SetTestMetadata(convOnly, [fx.Filter]);
             child.CopyRLSSessionStampingConfigFrom(parent);
+            child.LiveState = structuredClone(parent.LiveState);
+            await child.VerifyRLSEnforcementRuntimeHealth();
             child.MarkDriftForTest('MJ: Conversations', 'simulated policy drift');
 
             await child.RunView(
@@ -440,6 +446,8 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
             const mismatchedChild = new RLSRunViewGuardProvider(sysUser);
             mismatchedChild.SetTestMetadata(fx.Entities, [fx.Filter]);
             mismatchedChild.CopyRLSSessionStampingConfigFrom(mismatchedParent);
+            mismatchedChild.LiveState = structuredClone(mismatchedParent.LiveState);
+            expect((await mismatchedChild.VerifyRLSEnforcementRuntimeHealth()).Status).not.toBe('healthy');
 
             await mismatchedChild.RunView(
                 {
@@ -700,6 +708,11 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
             const checkPostImage = (child as unknown as {
                 CheckUpdateRLSPostImage(entity: unknown, user: UserInfo): Promise<boolean>;
             }).CheckUpdateRLSPostImage.bind(child);
+
+            await checkPostImage(fakeEntity, uiUser);
+            expect(child.CapturedSQL[0].SQL).toContain(APP_LAYER_RLS_SENTINEL);
+            child.LiveState = structuredClone(parent.LiveState);
+            await child.VerifyRLSEnforcementRuntimeHealth();
 
             // Verified native Update RLS -> skips redundant app-layer Role RLS query cleanly
             child.CapturedSQL = [];

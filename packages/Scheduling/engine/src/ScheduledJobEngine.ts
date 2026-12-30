@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Subscription } from 'rxjs';
 import {
     UserInfo,
+    WellKnownUserSource,
     IMetadataProvider,
     LogError,
     LogStatusEx,
@@ -19,7 +20,7 @@ import {
     type DatabaseProviderBase
 } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, MJGlobal, ToEpochMs, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BaseSingleton, IsValidUUID, MJGlobal, ToEpochMs, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { ScheduledJobResult, NotificationChannel, NotificationContent } from '@memberjunction/scheduling-base-types';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from './BaseScheduledJob';
@@ -479,6 +480,32 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         this.startPollingPromise = null;
     }
 
+    private async backfillJobOwners(contextUser: UserInfo, generation: number): Promise<void> {
+        const candidates = this.ScheduledJobs.filter(job => job.Status === 'Active' && job.OwnerUserID === null);
+        if (!candidates.length || !contextUser.IsActive || !WellKnownUserSource.Instance.IsSystemUser(contextUser)) return;
+
+        let saved = 0;
+        for (const cached of candidates) {
+            if (generation !== this.startPollingGeneration) break;
+            try {
+                // Reload as the system user. Never mutate the cached row before persistence succeeds.
+                const job = await this.Base.ProviderToUse.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
+                if (!await job.Load(cached.ID) || job.Status !== 'Active' || job.OwnerUserID !== null ||
+                    generation !== this.startPollingGeneration) continue;
+                job.OwnerUserID = contextUser.ID;
+                if (await job.Save({ ConcurrencyCheck: 'enforce', ConcurrencyBaseline: { OwnerUserID: null } })) {
+                    saved++;
+                } else {
+                    this.logError('Cannot assign scheduled job owner: ' + cached.ID, job.LatestResult);
+                }
+            } catch (error) {
+                this.logError('Cannot assign scheduled job owner: ' + cached.ID, error);
+            }
+        }
+        console.log('Scheduled jobs backfilled with system ownership: ' + saved);
+        if (generation === this.startPollingGeneration) await this.Config(true, contextUser);
+    }
+
     private async startPollingInScope(contextUser: UserInfo, generation: number): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
@@ -503,6 +530,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             return; // Stopped while subscribing: write nothing after shutdown.
         }
 
+        await this.backfillJobOwners(contextUser, generation);
+        if (generation !== this.startPollingGeneration) return;
         await this.initializeNextRunTimes(contextUser);
         await this.cleanupStaleLocks(contextUser);
         await this.probeLockSprocPermissions();
@@ -1672,8 +1701,11 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         try {
             run = await this.createJobRun(job, contextUser);
 
-            // Callers have checked that the driver is registered, so this throws only when its
-            // constructor does. Inside the try, after the run row, so that fault is recorded.
+            // Record owner resolution failures in the run history before releasing the lease.
+            if (!IsValidUUID(job.OwnerUserID)) {
+                throw new Error('A valid scheduled job owner is required.');
+            }
+            const owner = await BaseScheduledJob.ResolveScheduleOwnerUser(job, contextUser);
             const plugin = this.createDriver(job);
 
             // Console log job start
@@ -1690,13 +1722,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             const context: ScheduledJobExecutionContext = {
                 Schedule: job,
                 Run: run,
-                ContextUser: contextUser,
+                ContextUser: owner,
                 Provider: this.Base.ProviderToUse,
                 heartbeat
             };
 
             // Execute the job via plugin
-            const result = await plugin.Execute(context);
+            const result = await RLSSessionContext.Instance.RunWithUser(owner, () => plugin.Execute(context));
 
             // Update run record with result
             run.CompletedAt = new Date();
@@ -1721,7 +1753,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             this.rearmPollingTimer();
 
             // Send notifications if configured
-            await this.sendNotificationsIfNeeded(job, context.Run, contextUser, result, () => plugin.FormatNotification(context, result));
+            await this.sendNotificationsIfNeeded(job, context.Run, contextUser, result, () =>
+                RLSSessionContext.Instance.RunWithUser(owner, () => plugin.FormatNotification(context, result))
+            );
 
             // Console log job completion
             const duration = run.CompletedAt.getTime() - run.StartedAt.getTime();

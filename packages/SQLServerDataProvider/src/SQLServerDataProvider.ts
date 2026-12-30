@@ -1135,6 +1135,7 @@ export class SQLServerDataProvider
       return false;
     }
     this._pool = pool;
+    this.BindVerificationPool(pool);
     if (!this.ConfigureFromGlobalMetadataSync(configData)) {
       return false;
     }
@@ -1148,6 +1149,7 @@ export class SQLServerDataProvider
     const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
     if (globalProvider instanceof GenericDatabaseProvider) {
       this.CopyRLSSessionStampingConfigFrom(globalProvider);
+      this.ReusePoolVerificationFrom(globalProvider);
     }
     this._mstvfCapability = resolvedMstvf ?? (globalProvider instanceof SQLServerDataProvider ? globalProvider._mstvfCapability : NO_MSTVF_CAPABILITY);
     return true;
@@ -1536,6 +1538,7 @@ export class SQLServerDataProvider
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
+      this.BindVerificationPool(configData.ConnectionPool);
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       // Also runs at module load (end of file); kept here so a host that cleared the store
@@ -1548,10 +1551,12 @@ export class SQLServerDataProvider
           this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
         } else if (providerToUse instanceof GenericDatabaseProvider) {
           this.CopyRLSSessionStampingConfigFrom(providerToUse);
+          this.ReusePoolVerificationFrom(providerToUse);
         } else {
           const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
           if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
             this.CopyRLSSessionStampingConfigFrom(globalProvider);
+            this.ReusePoolVerificationFrom(globalProvider);
           }
         }
       }

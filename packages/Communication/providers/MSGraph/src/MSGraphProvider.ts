@@ -1,6 +1,7 @@
 import {
     AppliedMessageFilters,
     BaseCommunicationProvider,
+    CollectInboundHeaders,
     CombineFilterClauses,
     MessageRetrievalCapabilities,
     CreateDraftParams,
@@ -1301,9 +1302,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 headerRequest = headerRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
             }
             const messageHeaderResponse = await headerRequest.get();
-            return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
-                [header.name]: header.value
-            })) || {};
+            return CollectInboundHeaders(messageHeaderResponse.internetMessageHeaders ?? []);
         }
         return {};
     }
@@ -1407,9 +1406,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         if (params.IncludeHeaders && messageID) {
             const messageHeaderPath = `${this.getApiUri()}/${encodeURIComponent(userId)}/messages/${messageID}?$select=internetMessageHeaders`;
             const messageHeaderResponse = await client.api(messageHeaderPath).get();
-            return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
-                [header.name]: header.value
-            })) || {};
+            return CollectInboundHeaders(messageHeaderResponse.internetMessageHeaders ?? []);
         }
         return {};
     }
@@ -2800,6 +2797,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return {
                 Success: true,
                 Message: {
+                    ...(params.IncludeHeaders ? {
+                        Headers: await this.GetHeadersWithEmail(client, emailToUse,
+                            { IncludeHeaders: true, NumMessages: 1 }, params.MessageID, this.getUserBaseUri(creds, emailToUse))
+                    } : {}),
                     From: msgTyped.from?.emailAddress?.address || '',
                     To: replyTo.length > 0 ? replyTo[0] : '',
                     ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),

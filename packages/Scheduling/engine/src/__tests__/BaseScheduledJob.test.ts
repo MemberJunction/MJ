@@ -34,7 +34,7 @@ vi.mock('@memberjunction/scheduling-base-types', () => ({
 }));
 
 import { BaseScheduledJob, ScheduledJobExecutionContext } from '../BaseScheduledJob';
-import { LogError, LogStatusEx } from '@memberjunction/core';
+import { LogError, LogStatusEx, UserInfo } from '@memberjunction/core';
 
 const mockedLogStatusEx = vi.mocked(LogStatusEx);
 const mockedLogError = vi.mocked(LogError);
@@ -52,6 +52,10 @@ class TestScheduledJob extends BaseScheduledJob {
 
     FormatNotification(context: ScheduledJobExecutionContext, result: { Success: boolean }) {
         return { Subject: 'Test', Body: 'Test body', Priority: 'Normal' as const, Metadata: {} };
+    }
+
+    public ResolveOwner(ownerID: string | null, user: UserInfo): Promise<UserInfo> {
+        return this.resolveScheduleOwnerUser({ OwnerUserID: ownerID }, user);
     }
 
     // Expose protected methods for testing
@@ -74,6 +78,14 @@ describe('BaseScheduledJob', () => {
     beforeEach(() => {
         job = new TestScheduledJob();
         vi.clearAllMocks();
+    });
+
+    it('requires an active, explicitly assigned owner even on direct driver calls', async () => {
+        const user = Object.assign(new UserInfo(), { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true });
+        await expect(job.ResolveOwner(null, user)).rejects.toThrow(/owner is required/);
+        await expect(job.ResolveOwner(user.ID.toUpperCase(), user)).resolves.toBe(user);
+        user.IsActive = false;
+        await expect(job.ResolveOwner(user.ID, user)).rejects.toThrow(/inactive/);
     });
 
     describe('parseConfiguration', () => {

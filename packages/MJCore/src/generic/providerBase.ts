@@ -5,11 +5,12 @@ import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNorm
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
 import { PickPreferredEntityDocument, type EntityDocumentCandidate } from "./entityDocumentSelection";
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, MarkClientSafeRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, IsClientSafeRefusal, MarkClientSafeRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver } from "./limitsConfig";
 import { RunQueryParams } from "./runQuery";
 import { LocalCacheManager, CachedRunViewResult, CacheCategory } from "./localCacheManager";
 import type { CacheChangedEvent, QueryDefinitionSignature } from "./localCacheManager";
@@ -3810,6 +3811,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
+                ...(serverSideExecution && LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows !== CODE_FALLBACK_LIMITS.ResourceGuards.MaxQueryRows
+                    ? { __queryCeiling: LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows } : {}),
                 __startRow: params.StartRow ?? 0,
                 ...serverSegment,
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
@@ -3955,7 +3958,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             };
                         }
                         if (check.status === 'error') {
-                            return {
+                            const failure: RunQueryResult = {
                                 QueryID: check.queryId ?? params.QueryID ?? '',
                                 QueryName: params.QueryName ?? '',
                                 Success: false,
@@ -3965,6 +3968,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 ExecutionTime: 0,
                                 ErrorMessage: check.errorMessage ?? response.errorMessage ?? 'Query execution failed'
                             };
+                            return IsClientSafeRefusal(check) ? MarkClientSafeRefusal(failure) : failure;
                         }
                     }
                     // validation transport failed — fall through to a normal execution
@@ -4367,13 +4371,18 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param contextUser - The request's user; defaults to {@link CurrentUser}
      */
     public ComputeRunViewCacheFingerprint(params: RunViewParams, contextUser?: UserInfo): string {
-        return LocalCacheManager.Instance.GenerateRunViewFingerprint(
+        const fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(
             params,
             this.InstanceConnectionString,
             this.ComputeRunViewRLSWhereClause(params, contextUser),
             undefined,
             this.ComputeRunViewFLSFingerprintKey(params, contextUser),
         );
+        if (!this.TrustLocalCacheCompletely) return fingerprint;
+        // Include non-default deployment row ceilings in the cache slot while retaining canonical default keys.
+        const deploymentLimit = LimitsConfigResolver.Instance.ReadPolicy.MaxViewRows;
+        if (deploymentLimit === CODE_FALLBACK_LIMITS.ResourceGuards.MaxViewRows) return fingerprint;
+        return `${fingerprint}|viewLimit:${deploymentLimit}`;
     }
 
     /**
@@ -5628,17 +5637,17 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             return { result: freshResult, cacheHit: false, cacheMiss: true };
         } else {
-            // Error status
+            const failure: RunViewResult<T> = {
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: checkResult.errorMessage || 'Unknown error',
+                UserViewRunID: ''
+            };
             return {
-                result: {
-                    Success: false,
-                    Results: [],
-                    RowCount: 0,
-                    TotalRowCount: 0,
-                    ExecutionTime: 0,
-                    ErrorMessage: checkResult.errorMessage || 'Unknown error',
-                    UserViewRunID: ''
-                },
+                result: IsClientSafeRefusal(checkResult) ? MarkClientSafeRefusal(failure) : failure,
                 cacheHit: false,
                 cacheMiss: false
             };

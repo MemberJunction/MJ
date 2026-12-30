@@ -17,6 +17,8 @@ export interface ExternalEmailVerificationInput {
   ProviderName?: string;
   /** Token issuer (`iss` claim). */
   Issuer?: string;
+  /** Established by the server after validating the issuing provider. */
+  VerifiedInternalIdentity?: boolean;
 }
 
 /** Result of {@link EvaluateExternalEmailVerification}. */
@@ -31,7 +33,7 @@ export function IsInviteOnlyMode(userHandling: Partial<UserHandlingInfo> | undef
 
 /** Returns true when external sign-ins must present a verified email assertion (always true in invite-only mode). */
 export function IsVerifiedEmailRequired(userHandling: Partial<UserHandlingInfo> | undefined): boolean {
-  return userHandling?.inviteOnly === true || userHandling?.requireVerifiedEmail === true;
+  return userHandling?.inviteOnly === true || userHandling?.requireVerifiedEmail !== false;
 }
 
 /**
@@ -99,6 +101,10 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
 export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
   const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
   const entraVerified = NormalizeEmailVerifiedClaim(payload['xms_edov']);
+  if (('email_verified' in payload && emailVerified === undefined) ||
+      ('xms_edov' in payload && entraVerified === undefined)) {
+    return false;
+  }
   if (emailVerified === false || entraVerified === false) {
     return false;
   }
@@ -141,11 +147,11 @@ export function EvaluateExternalEmailVerification(input: ExternalEmailVerificati
     return { Allowed: true };
   }
 
-  if (input.Payload['mj_magic_link'] === true) {
+  if (input.VerifiedInternalIdentity === true) {
     return { Allowed: true };
   }
 
-  if (isOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
+  if (IsOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
     return { Allowed: true };
   }
 
@@ -169,7 +175,7 @@ export function EvaluateRequiredExternalEmailVerification(
   return EvaluateExternalEmailVerification(input);
 }
 
-function isOptionalVerifiedProvider(
+export function IsOptionalVerifiedProvider(
   userHandling: Partial<UserHandlingInfo> | undefined,
   providerName: string | undefined,
   issuer: string | undefined,

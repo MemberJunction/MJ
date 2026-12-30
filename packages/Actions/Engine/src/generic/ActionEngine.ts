@@ -1,6 +1,9 @@
+export { RunAsActionRoot } from './ActionExecutionContext';
+import { LifecycleDispatches, SameActionProvider, CurrentActionPrincipal, RefuseAction, WithActionExecution, type ActionExecutionPolicy, type ActionExecutionPrincipal } from './ActionExecutionContext';
+import { CheckActionRunAuthorization, IsOwner, type ActionRunRefusal } from '@memberjunction/actions-base';
 import { ActionProgressPolicy, StartProgressDeadline } from './ObjectiveProgressPolicy';
 import { BindProgressWindowParams, OpenProgressWindow, CloseProgressWindow, RunWithProgress } from './ActionProgress';
-import { BaseEntitySaveQueue, LogError, LogErrorEx, LogStatus, Metadata, RunView, type RunViewParams, UserInfo, IMetadataProvider, DatabaseProviderBase } from "@memberjunction/core";
+import { BaseEntitySaveQueue, LogError, LogErrorEx, LogStatus, Metadata, RunView, type RunViewParams, UserInfo, IMetadataProvider, DatabaseProviderBase, WellKnownUserSource } from "@memberjunction/core";
 import { MJActionEntity, MJActionExecutionLogEntity, MJActionEntity_IRuntimeActionConfiguration, MJActionCategoryEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
 import { BaseSingleton, EscapeSQLString, MJGlobal, MJLruCache, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { BaseAction, BindActionLaunchBoundary, ClearActionLaunchBoundary } from "./BaseAction";
@@ -317,29 +320,114 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    }
 
    public async RunAction(params: RunActionParams): Promise<ActionResult> {
+      const agentID = this.agentDispatches.get(params);
+      this.agentDispatches.delete(params);
+      return this.dispatch(params, agentID, LifecycleDispatches.delete(params));
+   }
+
+   /** Only server agent runners supply the binding. The host policy verifies it independently. */
+   public async RunAgentAction(params: RunActionParams, agentID: string): Promise<ActionResult> {
+      this.agentDispatches.set(params, agentID);
       try {
-         // Astra R11-H7 / R13-M14 / Opus R12-M7: Require strict Status === 'Active' (refusing
-         // missing, null, empty, Pending, or Disabled status values) before validation, filters,
-         // or executors, and log every refusal.
-         if (!params.Action || params.Action.Status !== 'Active') {
-            const actionName = params.Action?.Name ?? 'unknown';
-            const statusLabel = params.Action?.Status ?? 'missing';
-            const msg = `Action '${actionName}' is not Active (Status: '${statusLabel}').`;
-            LogErrorEx({
-               message: `ActionEngineServer.RunAction refused execution: ${msg}`,
-               severity: 'warning',
-               category: 'ActionEngine',
-            });
-            return {
-               Success: false,
-               Message: msg,
-               ResultCode: 'ACTION_NOT_ACTIVE',
-               PreDispatchAborted: true,
-               LogEntry: null,
-               Params: params.Params,
-               RunParams: params
-            };
+         return await this.RunAction(params);
+      } finally {
+         this.agentDispatches.delete(params);
+      }
+   }
+
+   private async metadataReadUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
+      try {
+         const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+         if (systemUser) return systemUser;
+      } catch {
+         // Unit tests without a live user cache fall back to the engine or caller user.
+      }
+      return this.ContextUser ?? fallback;
+   }
+
+   private readonly agentDispatches = new WeakMap<RunActionParams, string>();
+   private executionPolicy: ActionExecutionPolicy = {
+      Check: async ({ ActionID, Principal }) =>
+         CheckActionRunAuthorization([ActionID], Principal.User, Principal.Provider, await this.metadataReadUser(Principal.Provider, Principal.User))
+   };
+
+   public SetExecutionPolicy(policy: ActionExecutionPolicy): void {
+      this.executionPolicy = policy;
+   }
+
+   public async CheckRunAuthorization(action: MJActionEntity, principal: ActionExecutionPrincipal): Promise<ActionRunRefusal | null> {
+      if (action?.Status !== 'Active') return RefuseAction(action?.ID);
+      return WithActionExecution(principal, this.executionPolicy, context => context.Authorize(action.ID));
+   }
+
+   private async dispatch(params: RunActionParams, agentID?: string, lifecycle = false): Promise<ActionResult> {
+      if (!params.Action || params.Action.Status !== 'Active') {
+         const actionName = params.Action?.Name ?? 'unknown';
+         const statusLabel = params.Action?.Status ?? 'missing';
+         const msg = `Action '${actionName}' is not Active (Status: '${statusLabel}').`;
+         LogErrorEx({
+            message: `ActionEngineServer.RunAction refused execution: ${msg}`,
+            severity: 'warning',
+            category: 'ActionEngine',
+         });
+         return {
+            Success: false,
+            Message: msg,
+            ResultCode: 'ACTION_NOT_ACTIVE',
+            PreDispatchAborted: true,
+            LogEntry: null,
+            Params: params.Params,
+            RunParams: params
+         };
+      }
+      const user = params.ContextUser;
+      const signal = params.AbortSignal;
+      const parent = CurrentActionPrincipal();
+      const provider = params.Provider ?? parent?.Provider ?? Metadata.Provider; // global-provider-ok: default for standalone server calls
+      const id = params.Action.ID;
+      const refused = (): ActionResult => ({
+         Success: false, ResultCode: 'ACTION_NOT_AUTHORIZED', PreDispatchAborted: true,
+         Message: RefuseAction(id).Reason, LogEntry: null, Params: [],
+         RunParams: { Action: params.Action, ContextUser: user, Params: [], Filters: [] }
+      });
+      if (!user?.ID || !provider || !id) return refused();
+      const principal = { User: user, Provider: provider };
+      if (parent && (!SameActionProvider(parent.Provider, provider) || !UUIDsEqual(parent.User.ID, user.ID))) return refused();
+      const action = await this.resolveExecutionAction(params.Action, principal);
+      if (!action || action.Status !== 'Active') return refused();
+      // Automatic bindings are authorized at write time. Nested calls still use the host policy.
+      const policy = lifecycle ? { Check: async () => null } : this.executionPolicy;
+      return WithActionExecution(principal, policy, async context => {
+         const refusal = await context.Authorize(id);
+         if (signal?.aborted) {
+            return { ...refused(), ResultCode: ENGINE_RESULT_CODES.Aborted,
+               Message: typeof signal.reason === 'string' ? signal.reason : 'Action was aborted before dispatch.' };
          }
+         if (refusal || !UUIDsEqual(action.ID, id) || action.Status !== 'Active') return refused();
+         return this.runAuthorized({ ...params, Action: action, ContextUser: user, Provider: provider, AbortSignal: signal });
+      }, agentID, signal);
+   }
+
+   private async resolveExecutionAction(candidate: MJActionEntity, principal: ActionExecutionPrincipal): Promise<MJActionEntity | null> {
+      const id = candidate.ID;
+      try {
+         if (this.isBaseEngineBoundToProvider(principal.Provider)) {
+            const cached = this.Actions.find(a => UUIDsEqual(a.ID, id));
+            if (cached) return cached;
+         }
+         const readUser = await this.metadataReadUser(principal.Provider, principal.User);
+         const action = await principal.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', readUser);
+         if (await action.Load(id) && UUIDsEqual(action.ID, id)) {
+            return action;
+         }
+         return IsOwner(principal.User) && candidate.Status === 'Active' ? candidate : null;
+      } catch {
+         return null;
+      }
+   }
+
+   private async runAuthorized(params: RunActionParams): Promise<ActionResult> {
+      try {
          const buildPreDispatchAbortResult = (): ActionResult => ({
             Success: false,
             Message:
@@ -1244,10 +1332,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       if (!bound) {
          return !provider.InstanceConnectionString?.trim();
       }
-      if (bound === provider) return true;
-      const boundConn = bound.InstanceConnectionString?.trim();
-      const reqConn = provider.InstanceConnectionString?.trim();
-      return Boolean(boundConn && reqConn && boundConn === reqConn);
+      return SameActionProvider(bound, provider);
    }
 
    /**

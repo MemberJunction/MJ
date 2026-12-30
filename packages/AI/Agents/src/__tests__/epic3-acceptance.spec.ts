@@ -739,6 +739,7 @@ describe('Epic 3 Acceptance Suite (Rhythms Model Tiers, Policy Gating, Burst Coa
         } as MJAIBridgeAgentIdentityEntity;
 
         const daveEmail = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
+            senderAuthVerified: true,
             toAddress: 'cos@company.com',
             fromAddress: 'dave@example.com',
             subject: 'Wake up please',

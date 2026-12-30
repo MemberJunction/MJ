@@ -168,6 +168,7 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
     }
 
     return {
+        CheckActionRunAuthorization: async () => null,
         ActionEngineBase: MockActionEngineBase,
         // The real schema and builder token: RunRuntimeAction validates the configuration before building handlers.
         RuntimeActionConfigurationSchema: actual.RuntimeActionConfigurationSchema,
@@ -264,8 +265,11 @@ describe('ActionEngineServer', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        Object.defineProperty(Metadata, 'Provider', { configurable: true, get: () => new Metadata() });
         // Create a fresh instance by calling the constructor directly
         engine = new ActionEngineServer();
+        // These tests supply the trusted action fixture directly and exercise the subsequent gates.
+        Object.defineProperty(engine, 'resolveExecutionAction', { configurable: true, value: async (action: object) => action });
         // Set up internal state
         (engine as Record<string, unknown>)['ContextUser'] = { ID: 'test-user-id', Name: 'Test User' };
     });
@@ -288,7 +292,7 @@ describe('ActionEngineServer', () => {
             expect(result.Message).toContain('Input validation failed');
             // #4690: the log row carries why the action did not run, not NULL.
             expect(result.ResultCode).toBe(ENGINE_RESULT_CODES.InputValidationFailed);
-            expect(validateSpy).toHaveBeenCalledWith(params);
+            expect(validateSpy).toHaveBeenCalledWith(expect.objectContaining(params));
         });
 
         it('should log when SkipActionLog is false and validation fails', async () => {
@@ -348,7 +352,7 @@ describe('ActionEngineServer', () => {
 
             // The second argument is the input-parameter snapshot RunAction takes before the action can
             // mutate its params — here an empty param set, so the redacted JSON is "[]".
-            expect(internalSpy).toHaveBeenCalledWith(params, '[]');
+            expect(internalSpy).toHaveBeenCalledWith(expect.objectContaining(params), '[]');
             expect(result.Success).toBe(true);
         });
 
@@ -505,7 +509,7 @@ describe('ActionEngineServer', () => {
             expect(result.Success).toBe(true);
             expect(result.ResultCode).toBe('SUCCESS');
             expect(action.ranWith).toHaveLength(1);
-            expect(params.Audience).toEqual({ Readers: [reader] });
+            expect(result.RunParams.Audience).toEqual({ Readers: [reader] });
         });
 
         it('has no effect when the only reader is the caller: the audience is cleared and any action runs', async () => {
@@ -520,7 +524,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(true);
             expect(runSpy).toHaveBeenCalledOnce();
-            expect(params.Audience).toBeUndefined();
+            expect(result.RunParams.Audience).toBeUndefined();
         });
 
         it('has no effect without an audience (the action is not even instantiated for the gate)', async () => {

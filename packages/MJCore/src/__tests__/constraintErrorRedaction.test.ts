@@ -186,47 +186,14 @@ describe('UnwrapSQLExecutionError', () => {
 });
 
 describe('SaveErrorMessageForUser', () => {
-    const msg = "Violation of UNIQUE KEY constraint 'UQ_x'. The duplicate key value is (a@example.com, 90000).";
-
-    it('redacts for a caller denied a column of the entity', () => {
-        expect(SaveErrorMessageForUser(msg, employees(), user(STAFF_ROLE))).not.toContain('90000');
-    });
-
-    it('keeps the full message for a caller with no denials', () => {
-        expect(SaveErrorMessageForUser(msg, employees(), user(HR_ROLE))).toBe(msg);
-    });
-
-    it('keeps the full message when field-level security is off for the entity', () => {
-        expect(SaveErrorMessageForUser(msg, employees(false), user(STAFF_ROLE))).toBe(msg);
-    });
-
-    it('drops the executed SQL, which can carry stored values, for a caller denied a column', () => {
-        const withSQL = `Error executing SQL\n    Error: ${msg}\n    Query: EXEC spUpdate @FullRecordJSON=N'{"Salary":90000}'\n    Parameters: None`;
-        const out = SaveErrorMessageForUser(withSQL, employees(), user(STAFF_ROLE));
-        expect(out).toContain('UQ_x');
-        expect(out).not.toContain('Query:');
-        expect(out).not.toContain('90000');
-    });
-
-    it('drops the executed SQL and its wrapper for a caller with no denials too', () => {
-        const withSQL = `Error executing SQL\n    Error: ${msg}\n    Query: EXEC spUpdate @FullRecordJSON=N'{"Salary":90000}'\n    Parameters: None`;
-        const out = SaveErrorMessageForUser(withSQL, employees(), user(HR_ROLE));
-        expect(out).toBe(msg);
-    });
-
-    it('drops the executed SQL when field-level security is off for the entity', () => {
-        const withSQL = `Error executing SQL\n    Error: ${msg}\n    Query: DECLARE @Email_1 NVARCHAR(MAX) = N'a@example.com'\n    Parameters: None`;
-        const out = SaveErrorMessageForUser(withSQL, employees(false), user(STAFF_ROLE));
-        expect(out).toBe(msg);
-        expect(out).not.toContain('DECLARE');
-    });
-
-    it('keeps a transaction group lead-in but not the SQL behind it', () => {
-        const withSQL = `Transaction rolled back due to operation failure: Error executing SQL\n    Error: boom\n    Query: EXEC spDelete\n    Parameters: None`;
-        expect(SaveErrorMessageForUser(withSQL, employees(false), undefined)).toBe('Transaction rolled back due to operation failure: boom');
-    });
-
-    it('redacts when there is no user to check against', () => {
-        expect(SaveErrorMessageForUser(msg, employees(), undefined)).not.toContain('90000');
+    it.each([
+        'Error executing SQL\n    Error: trigger failed on dbo.Employee\n    Query: EXEC spUpdateEmployee',
+        'Transaction rolled back due to operation failure: private.Employee',
+        'String or binary data would be truncated in column Salary',
+    ])('uses the same fallback regardless of field permissions: %s', message => {
+        const expected = 'The record could not be saved due to a database constraint or write error.';
+        expect(SaveErrorMessageForUser(message, employees(), user(STAFF_ROLE))).toBe(expected);
+        expect(SaveErrorMessageForUser(message, employees(), user(HR_ROLE))).toBe(expected);
+        expect(SaveErrorMessageForUser(message, employees(false), undefined)).toBe(expected);
     });
 });

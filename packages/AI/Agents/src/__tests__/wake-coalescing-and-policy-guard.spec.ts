@@ -553,6 +553,7 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
                 })
             );
             const mailboxPaused = await AgentWakeTriggerService.Instance.RouteInboundUtilityMailboxWake({
+                senderAuthVerified: true,
                 toAddress: 'cos@company.com',
                 fromAddress: 'alice@example.com',
                 subject: 'Morning',

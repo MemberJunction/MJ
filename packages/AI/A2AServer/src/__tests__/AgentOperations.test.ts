@@ -36,11 +36,12 @@ const { mockAgents, mockAgentRun, mockRunAgent } = vi.hoisted(() => {
   return { mockAgents, mockAgentRun, mockRunAgent };
 });
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
   class MockMetadata {
     async GetEntityObject() { return mockAgentRun; }
   }
   return {
+    ...await importOriginal<typeof import('@memberjunction/core')>(),
     Metadata: MockMetadata,
     UserInfo: class {},
     IMetadataProvider: class {},

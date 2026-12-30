@@ -587,7 +587,7 @@ describe('a saved query that writes a value tag inside a SQL string literal is r
         seed('SELECT ID, Name FROM vwProjects WHERE OwnerID = {{ Owner | sqlString }}');
         const result = await provider.Run({ QueryID: 'q-1', Parameters: { Owner: "O'Brien" } }, staff);
         expect(result.Success).toBe(true);
-        expect(provider.Executed).toEqual(["SELECT ID, Name FROM vwProjects WHERE OwnerID = 'O''Brien'"]);
+        expect(provider.Executed).toEqual(["SELECT TOP 10001 ID, Name FROM vwProjects WHERE OwnerID = 'O''Brien'"]);
     });
 });
 
@@ -640,7 +640,7 @@ describe('a saved query that writes a value tag inside a quoted identifier is re
         seed('SELECT ID, {{ Col | sqlIdentifier }} FROM vwProjects');
         const result = await provider.Run({ QueryID: 'q-1', Parameters: { Col: 'Name' } }, staff);
         expect(result.Success).toBe(true);
-        expect(provider.Executed).toEqual(['SELECT ID, [Name] FROM vwProjects']);
+        expect(provider.Executed).toEqual(['SELECT TOP 10001 ID, [Name] FROM vwProjects']);
     });
 
     it('lists a string-literal tag and an identifier tag in one refusal', async () => {
@@ -899,7 +899,7 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         );
         expect(tplRes.Success).toBe(true);
         expect(provider.Executed.at(-1)).toBe(
-            `SELECT ID FROM vwProjects WHERE OwnerID = '${staff.ID}' AND Email = '${staff.Email}'`
+            `SELECT TOP 10001 ID FROM vwProjects WHERE OwnerID = '${staff.ID}' AND Email = '${staff.Email}'`
         );
     });
 
@@ -926,6 +926,16 @@ describe('ad-hoc SQL run in-process reads only what the caller may read unscoped
         vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({ Queries: [], QueryDependencies: [] } as unknown as typeof Metadata.Provider);
     });
     afterEach(() => vi.restoreAllMocks());
+
+    it('rejects an ordinary caller’s unpaged result above the default row ceiling', async () => {
+        const defaultMaxRows = 10_000;
+        provider.Rows = Array.from({ length: defaultMaxRows + 1 }, (_, ID) => ({ ID }));
+        const result = await provider.Run({ SQL: 'SELECT ID FROM vwProjects' }, staff);
+        expect(result.Success).toBe(false);
+        expect(provider.Executed).toEqual([`SELECT TOP ${defaultMaxRows + 1} ID FROM vwProjects`]);
+        expect(result.ErrorMessage).toBe('Resource limit exceeded.');
+        expect(result.Results).toEqual([]);
+    });
 
     it('refuses a caller denied a field on an entity the SQL reads, even for columns they may read', async () => {
         const result = await provider.Run({ SQL: 'SELECT ID, Name FROM vwPeople' }, staff);

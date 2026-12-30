@@ -6,6 +6,16 @@ import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjuncti
 import * as contentPipeline from '@memberjunction/content-pipeline';
 import { SweepCanonContradictionsAction, type SweepCanonContradictionsActionResult } from '../generic/sweep-canon-contradictions.action.js';
 
+const { reserve, complete, release } = vi.hoisted(() => {
+    const complete = vi.fn();
+    const release = vi.fn();
+    return { complete, release, reserve: vi.fn(async () => ({ Complete: complete, Release: release })) };
+});
+vi.mock('@memberjunction/ai-agents', async importOriginal => ({
+    ...await importOriginal<typeof import('@memberjunction/ai-agents')>(),
+    GetPromptUsagePolicy: () => ({ Reserve: reserve }),
+}));
+
 const GRAPH_A_ID = 'AA000000-0000-4000-8000-000000000101';
 const GRAPH_B_ID = 'AA000000-0000-4000-8000-000000000102';
 const STRONG_CONFIG_ID = 'AA000000-0000-4000-8000-000000000201';
@@ -13,6 +23,7 @@ const STRONG_CONFIG_ID = 'AA000000-0000-4000-8000-000000000201';
 const mockUser = {
     ID: 'AA000000-0000-4000-8000-0000000000AA',
     Name: 'Steward',
+    IsOwner: true,
     Email: 'steward@example.org',
     UserRoles: [],
 } as UserInfo;
@@ -251,4 +262,27 @@ describe('SweepCanonContradictionsAction (Finding 586)', () => {
         expect(capRes.StoppedByRunCostCap).toBe(true);
         expect(capRes.StoppedByCostCapCount).toBe(1);
     });
+});
+
+it('ignores non-owner configuration and budget overrides and reserves before sweeping', async () => {
+    vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+    vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(makeGraph(GRAPH_A_ID, 'Example', 'Canon', 'Active'));
+    vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+    const budget = vi.spyOn(contentPipeline, 'ResolveCanonContradictionSweepRunMaxTotalCostUSD')
+        .mockResolvedValue({ MaxTotalCostUSD: 20, Source: 'default' });
+    const sweep = vi.spyOn(contentPipeline, 'RunCanonContradictionSweep').mockResolvedValue(makeSweepResult(GRAPH_A_ID, 1, 0, 0.01));
+    reserve.mockClear();
+    const result = await new SweepCanonContradictionsAction().Run({
+        Action: {} as RunActionParams['Action'], ContextUser: { ...mockUser, IsOwner: false } as UserInfo,
+        Provider: mockProvider, Filters: [],
+        Params: [
+            { Name: 'GraphName', Type: 'Input', Value: 'Example' },
+            { Name: 'AIConfigurationName', Type: 'Input', Value: 'override' },
+            { Name: 'MaxTotalCostUSD', Type: 'Input', Value: 100 },
+        ],
+    }) as SweepCanonContradictionsActionResult;
+    expect(budget.mock.calls[0][0]).toBeUndefined();
+    expect(result.RunMaxTotalCostUSD).toBe(5);
+    expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(sweep.mock.invocationCallOrder[0]);
 });

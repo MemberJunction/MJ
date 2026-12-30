@@ -1,3 +1,4 @@
+import type { InboundSenderAuthentication } from '@memberjunction/communication-types';
 import crypto from 'node:crypto';
 import { IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
@@ -15,6 +16,7 @@ import {
  * (Microsoft Graph change notifications, Gmail push, or 1-minute scheduled poll fallback).
  */
 export interface RawInboundMailboxMessage {
+    senderAuthentication?: InboundSenderAuthentication;
     messageID: string;
     toAddress: string;
     fromAddress: string;
@@ -200,6 +202,7 @@ export class InboundUtilityMailboxIngestionService extends BaseSingleton<Inbound
         const input: InboundUtilityMailboxEmailInput = {
             toAddress: message.toAddress,
             fromAddress: message.fromAddress,
+            senderAuthVerified: message.senderAuthentication?.Verified === true,
             subject: message.subject,
             bodyPreview: message.bodyPreview,
             messageID: message.messageID,

@@ -2,6 +2,7 @@ import { TrimTrailingChars } from '@memberjunction/global';
 import {
   AppliedMessageFilters,
   BaseCommunicationProvider,
+    CollectInboundHeaders,
   CombineFilterClauses,
   MessageRetrievalCapabilities,
   CreateDraftParams,
@@ -756,6 +757,7 @@ export class GmailProvider extends BaseCommunicationProvider {
         );
 
         return {
+          ...(params.IncludeHeaders ? { Headers: CollectInboundHeaders(headers) } : {}),
           From: from || '',
           To: to || '',
           ToRecipients: ParseEmailAddressList(to),
@@ -2052,6 +2054,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       }
 
       const message = this.parseGmailMessage(response.data);
+      if (params.IncludeHeaders) message.Headers = CollectInboundHeaders(response.data.payload?.headers ?? []);
 
       return {
         Success: true,

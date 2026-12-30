@@ -340,6 +340,6 @@ describe('DatabaseProviderBase durable after-save transactional enlistment', () 
             'rollback:1',
         ]);
         expect(entity.LatestResult?.Success).toBe(false);
-        expect(entity.LatestResult?.Message).toBe('durable outbox write failed');
+        expect(entity.LatestResult?.Message).toBe('The record could not be saved due to a database constraint or write error.');
     });
 });

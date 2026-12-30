@@ -29,6 +29,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
+const callerID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const otherID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const NEXT_TICK = new Date('2030-01-01T09:00:00Z');
 const getNextRunTime = vi.fn((cron: string, _tz: string, _from?: Date): Date => {
     if (cron === 'BAD CRON') throw new Error('Invalid cron expression');
@@ -51,6 +53,10 @@ vi.mock('@memberjunction/core-entities', () => {
         public Timezone = 'UTC';
         public NextRunAt: Date | null = null;
         public IsSaved = true;
+        public OwnerUserID: string | null = callerID;
+        public StoredOwner: string | null = callerID;
+        public ContextCurrentUser = { ID: callerID, IsActive: true, IsOwner: false };
+        public RegisterResultHistoryEntry = vi.fn();
         public SuperSaveCalled = false;
         public SuperDeleteCalled = false;
         public SuperSaveResult = true;
@@ -62,8 +68,8 @@ vi.mock('@memberjunction/core-entities', () => {
         public MarkDirty(...names: string[]): void {
             names.forEach(n => this.dirty.add(n));
         }
-        public GetFieldByName(name: string): { Dirty: boolean } {
-            return { Dirty: this.dirty.has(name) };
+        public GetFieldByName(name: string): { Dirty: boolean; OldValue?: string | null } {
+            return { Dirty: this.dirty.has(name), OldValue: name === 'OwnerUserID' ? this.StoredOwner : undefined };
         }
         public async Save(): Promise<boolean> {
             this.SuperSaveCalled = true;
@@ -87,6 +93,7 @@ import { MJScheduledJobEntityServer } from '../custom/MJScheduledJobEntityServer
 interface MockHooks {
     ID: string;
     IsSaved: boolean;
+    StoredOwner: string | null;
     SuperSaveCalled: boolean;
     SuperDeleteCalled: boolean;
     SuperSaveResult: boolean;
@@ -119,6 +126,96 @@ function makeJob(): MJScheduledJobEntityServer & MockHooks {
     job.NextRunAt = OLD_NEXT_RUN;
     return job;
 }
+
+describe('scheduled job ownership', () => {
+    it.each([true, false])('defaults creation to the caller (Owner=%s)', async isOwner => {
+        const job = makeJob();
+        job.IsSaved = false;
+        job.OwnerUserID = null;
+        Object.assign(job.ContextCurrentUser, { IsOwner: isOwner });
+        expect(await job.Save()).toBe(true);
+        expect(job.OwnerUserID).toBe(callerID);
+    });
+
+    it.each([
+        { saved: false, old: null, proposed: otherID },
+        { saved: true, old: callerID, proposed: otherID },
+        { saved: true, old: otherID, proposed: callerID },
+        { saved: true, old: callerID, proposed: null },
+        { saved: true, old: null, proposed: callerID },
+    ])('rejects unauthorized assignment before save for %o', async ({ saved, old, proposed }) => {
+        const job = makeJob();
+        job.IsSaved = saved;
+        job.StoredOwner = old;
+        job.OwnerUserID = proposed;
+        expect(await job.Save({ ReplayOnly: true })).toBe(false);
+        expect(job.SuperSaveCalled).toBe(false);
+        expect(job.RegisterResultHistoryEntry).toHaveBeenCalledWith(expect.objectContaining({ Success: false }));
+    });
+
+    it('does not assign an owner when an existing ownerless schedule is updated', async () => {
+        const job = makeJob();
+        job.StoredOwner = null;
+        job.OwnerUserID = null;
+        expect(await job.Save()).toBe(false);
+        expect(job.OwnerUserID).toBeNull();
+    });
+
+    it.each(['Developer', 'Integration'])('blocks %s edits and deletion of system jobs', async Type => {
+        const job = makeJob();
+        Object.assign(job.ContextCurrentUser, { Type });
+        job.StoredOwner = job.OwnerUserID = otherID;
+        Object.assign(job, { JobTypeID: callerID, Configuration: '{}' });
+        job.MarkDirty('JobTypeID', 'Configuration');
+        expect(await job.Save()).toBe(false);
+        job.OwnerUserID = callerID;
+        expect(await job.Delete()).toBe(false);
+        expect(job.SuperSaveCalled || job.SuperDeleteCalled).toBe(false);
+    });
+
+    it('requires a caller before assigning ownership or computing the next run', async () => {
+        const job = makeJob();
+        Object.assign(job, { ContextCurrentUser: null });
+        job.MarkDirty('Timezone');
+        expect(await job.Save()).toBe(false);
+        expect(job.NextRunAt).toBe(OLD_NEXT_RUN);
+        expect(job.SuperSaveCalled).toBe(false);
+    });
+
+    it('permits an unchanged owner regardless of UUID case', async () => {
+        const job = makeJob();
+        job.StoredOwner = callerID;
+        job.OwnerUserID = callerID.toUpperCase();
+        expect(await job.Save()).toBe(true);
+    });
+
+    it('permits an Owner to explicitly clear ownership', async () => {
+        const job = makeJob();
+        Object.assign(job.ContextCurrentUser, { IsOwner: true });
+        job.OwnerUserID = null;
+        expect(await job.Save()).toBe(true);
+        expect(job.OwnerUserID).toBeNull();
+    });
+
+    it.each([
+        { saved: true, loaded: true, active: true, permitted: true },
+        { saved: false, loaded: true, active: true, permitted: true },
+        { saved: true, loaded: false, active: true, permitted: false },
+        { saved: false, loaded: true, active: false, permitted: false },
+    ])('validates delegated ownership for %o', async ({ saved, loaded, active, permitted }) => {
+        const job = makeJob();
+        job.IsSaved = saved;
+        Object.assign(job.ContextCurrentUser, { IsOwner: true });
+        job.OwnerUserID = otherID;
+        const Load = vi.fn().mockResolvedValue(loaded);
+        const GetEntityObject = vi.fn().mockResolvedValue({ ID: otherID, IsActive: active, Load });
+        Object.assign(job, { ProviderToUse: { GetEntityObject } });
+        expect(await job.Save()).toBe(permitted);
+        expect(GetEntityObject).toHaveBeenCalledWith('MJ: Users', job.ContextCurrentUser);
+        expect(Load).toHaveBeenCalledWith(otherID);
+        expect(job.SuperSaveCalled).toBe(permitted);
+    });
+});
 
 describe('MJScheduledJobEntityServer.Save', () => {
     beforeEach(() => {

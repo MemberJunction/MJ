@@ -13,7 +13,7 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { IsClientSafeRefusal, ResolvePublicOperationError, type IMetadataProvider, EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient } from "@memberjunction/sqlserver-dataprovider";
@@ -43,7 +43,7 @@ import { CredentialEngine } from "@memberjunction/credentials";
 import { FileStorageEngine } from "@memberjunction/storage";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import * as http from 'http';
-import { MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
+import { type ActionParam, MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
 import { ActionEngineServer } from "@memberjunction/actions";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
@@ -137,6 +137,8 @@ export interface MCPServerOptions {
  * Extended to support both API key and OAuth authentication.
  */
 export interface MCPSessionContext {
+    /** Connection captured for this session when the host uses multiple providers. */
+    provider?: IMetadataProvider;
     /** The raw API key used for authentication (present when authMethod='apiKey') */
     apiKey?: string;
     /** The database ID of the API key record (present when authMethod='apiKey') */
@@ -173,6 +175,45 @@ const registeredToolNames: string[] = [];
 
 /** Currently active filter options for tool registration */
 let activeFilterOptions: ToolFilterOptions = {};
+
+function failedOperation(result: { ErrorMessage?: string }, operation: 'View' | 'Query'): string {
+    return ResolvePublicOperationError({
+        Operation: operation,
+        Refusal: IsClientSafeRefusal(result) ? { Code: 'FORBIDDEN', Message: result.ErrorMessage } : undefined,
+    }).Message;
+}
+
+function publicFailure(error?: Error): string {
+    return JSON.stringify({ success: false, error: ResolvePublicOperationError({ Error: error, Operation: 'Other' }).Message });
+}
+
+/** Both registration modes use the current session and resolve defaults only after authorization. */
+export async function DispatchActionTool(
+    action: MJActionEntityExtended, session: MCPSessionContext, values: Record<string, ActionParam['Value']>
+): Promise<string> {
+    try {
+        const engine = ActionEngineServer.Instance;
+        const provider = session.provider ?? Metadata.Provider; // global-provider-ok: single-provider MCP host
+        const denied = () => JSON.stringify({ success: false, error: ResolvePublicOperationError({
+            Operation: 'Other', Refusal: { Code: 'FORBIDDEN', Message: 'Action execution is not permitted.' }
+        }).Message });
+        if (!action.ID || !action.Name || await firstDeniedScope(session, [
+            { scopePath: 'action:execute', resource: [action.ID, action.Name] },
+        ])) return denied();
+        if (!session.user?.ID || await engine.CheckRunAuthorization(action, { User: session.user, Provider: provider })) return denied();
+        const request: RunActionParams = {
+            Action: action, ContextUser: session.user, Provider: provider, Filters: [],
+            Params: engine.ActionParams.filter(p => UUIDsEqual(p.ActionID, action.ID)).map(p => ({
+                Name: p.Name, Value: values[p.Name] ?? p.DefaultValue, Type: p.Type || 'Input',
+            })),
+        };
+        const result = await engine.RunAction(request);
+        if (!result.Success) return result.ResultCode === 'ACTION_NOT_AUTHORIZED' ? denied() : publicFailure();
+        return JSON.stringify({ success: true, resultCode: result.Result?.ResultCode, message: result.Message, runId: result.LogEntry?.ID });
+    } catch (error) {
+        return publicFailure(error instanceof Error ? error : undefined);
+    }
+}
 
 /** Custom tool providers registered via MCPServerOptions */
 let activeCustomToolProviders: CustomToolProvider[] = [];
@@ -406,7 +447,7 @@ async function validateApiKey(
     } catch (error) {
         return {
             valid: false,
-            error: error instanceof Error ? error.message : 'API key validation failed',
+            error: 'API key validation failed',
         };
     }
 }
@@ -461,7 +502,7 @@ export interface ToolScopeInfo {
     /** The scope path (e.g., 'action:execute', 'entity:read') */
     scopePath: string;
     /** The specific resource being accessed (e.g., action name, entity name) */
-    resource: string;
+    resource: string | readonly string[];
 }
 
 /**
@@ -567,7 +608,7 @@ async function authorizeApiKeyToolCall(
         return { allowed: true };
     } catch (error) {
         console.error('[Auth] Authorization error:', error);
-        return { allowed: false, error: error instanceof Error ? error.message : 'Authorization failed' };
+        return { allowed: false, error: 'Authorization failed' };
     }
 }
 
@@ -1003,7 +1044,8 @@ export function CreateSessionToolRegistrar(
                         }
                     }
 
-                    const result = await config.execute(params, activeSessionContext);
+                    const result = await Promise.resolve().then(() => config.execute(params, activeSessionContext))
+                        .catch(error => publicFailure(error instanceof Error ? error : undefined));
                     return {
                         content: [{ type: "text" as const, text: result }]
                     };
@@ -1492,7 +1534,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 if (!res.headersSent) {
                     res.status(500).json({
                         error: 'internal_error',
-                        message: error instanceof Error ? error.message : 'Connection failed'
+                        message: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -1671,15 +1713,11 @@ async function loadActionTools(
                     actionId: z.string().optional().describe("ID of the action to execute"),
                     params: z.record(z.unknown()).optional().describe("Parameters for the action as key-value pairs")
                 }),
-                scopeInfo: (props) => ({
-                    scopePath: 'action:execute',
-                    resource: (props.actionName as string) || (props.actionId as string) || '*'
-                }),
                 async execute(props, activeSessionContext) {
                     const sessionUser = (activeSessionContext ?? sessionContext).user;
                     try {
                         const actionEngine = ActionEngineServer.Instance;
-                        await actionEngine.Config(false, sessionUser);
+                        await actionEngine.Config(false, sessionUser, (activeSessionContext ?? sessionContext).provider);
 
                         let action: MJActionEntityExtended | null = null;
 
@@ -1706,33 +1744,12 @@ async function loadActionTools(
                             });
                         }
 
-                        // Build action params
-                        const actionParams = actionEngine.ActionParams.filter((p: MJActionParamEntity) => UUIDsEqual(p.ActionID, action!.ID));
-                        const paramsRecord = props.params as Record<string, unknown> | undefined;
-                        const runParams: RunActionParams = {
-                            Action: action,
-                            ContextUser: sessionUser,
-                            Filters: [],
-                            Params: actionParams.map((p: MJActionParamEntity) => ({
-                                Name: p.Name,
-                                Value: paramsRecord?.[p.Name] ?? p.DefaultValue,
-                                Type: (p.Type as 'Input' | 'Output' | 'Both') || 'Input'
-                            }))
-                        };
-
-                        // Execute the action
-                        const result = await actionEngine.RunAction(runParams);
-
-                        return JSON.stringify({
-                            success: result.Success,
-                            resultCode: result.Result?.ResultCode,
-                            message: result.Message,
-                            runId: result.LogEntry?.ID
-                        });
+                        return await DispatchActionTool(action, activeSessionContext ?? sessionContext,
+                            (props.params as Record<string, ActionParam['Value']>) ?? {});
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -1746,11 +1763,11 @@ async function loadActionTools(
                     actionName: z.string().optional().describe("Name of the action"),
                     actionId: z.string().optional().describe("ID of the action")
                 }),
-                scopeInfo: (props) => ({ scopePath: 'action:read', resource: (props.actionName as string) || (props.actionId as string) || '*' }),
+                scopeInfo: (props) => ({ scopePath: 'action:read', resource: (props.actionId as string) || (props.actionName as string) || '*' }),
                 async execute(props, activeSessionContext) {
                     const sessionUser = (activeSessionContext ?? sessionContext).user;
                     const actionEngine = ActionEngineServer.Instance;
-                    await actionEngine.Config(false, sessionUser);
+                    await actionEngine.Config(false, sessionUser, (activeSessionContext ?? sessionContext).provider);
 
                     let action: MJActionEntityExtended | null = null;
                     if (props.actionId) {
@@ -1900,35 +1917,12 @@ function addActionExecuteTool(
         name: `Execute_${safeName}_Action`,
         description: `Execute the ${action.Name || 'Unknown'} action. ${action.Description || ''}`,
         parameters: z.object(paramSchema),
-        scopeInfo: { scopePath: 'action:execute', resource: action.Name || '*' },
         async execute(props, activeSessionContext) {
-            const sessionUser = (activeSessionContext ?? sessionContext).user;
-            try {
-                const runParams: RunActionParams = {
-                    Action: action,
-                    ContextUser: sessionUser,
-                    Filters: [],
-                    Params: actionParams.map((p: MJActionParamEntity) => ({
-                        Name: p.Name,
-                        Value: props[p.Name] ?? p.DefaultValue,
-                        Type: (p.Type as 'Input' | 'Output' | 'Both') || 'Input'
-                    }))
-                };
-
-                const result = await ActionEngineServer.Instance.RunAction(runParams);
-
-                return JSON.stringify({
-                    success: result.Success,
-                    resultCode: result.Result?.ResultCode,
-                    message: result.Message,
-                    runId: result.LogEntry?.ID
-                });
-            } catch (error) {
-                return JSON.stringify({
-                    success: false,
-                    error: error instanceof Error ? error.message : String(error)
-                });
-            }
+            const active = activeSessionContext ?? sessionContext;
+            const engine = ActionEngineServer.Instance;
+            await engine.Config(false, active.user, active.provider);
+            const target = engine.Actions.find(candidate => UUIDsEqual(candidate.ID, action.ID));
+            return target ? DispatchActionTool(target, active, props) : publicFailure();
         }
     });
 }
@@ -2051,6 +2045,7 @@ async function loadAgentTools(
                             data: props.data as Record<string, unknown>
                         });
 
+                        if (!result.success) return publicFailure();
                         if (props.waitForCompletion) {
                             // Return the full result
                             return JSON.stringify({
@@ -2073,7 +2068,7 @@ async function loadAgentTools(
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -2221,7 +2216,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
-                return JSON.stringify({ error: result.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(result, 'View') });
             }
 
             // fls-guard: RunView as the session user; the provider drops the columns it is denied
@@ -2258,7 +2253,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2322,7 +2317,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2383,7 +2378,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
-                return JSON.stringify({ error: stepsResult.ErrorMessage });
+                return JSON.stringify({ error: failedOperation(stepsResult, 'View') });
             }
 
             const steps = stepsResult.Results || [];
@@ -2477,7 +2472,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2521,7 +2516,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                     if (!result.Success) {
                         return JSON.stringify({
                             success: false,
-                            error: result.ErrorMessage
+                            error: failedOperation(result, 'Query')
                         });
                     }
 
@@ -2533,7 +2528,7 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Query', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2738,6 +2733,7 @@ async function loadPromptTools(
                         promptParams.contextUser = sessionUser;
 
                         const result = await runner.ExecutePrompt(promptParams);
+                        if (!result.success) return publicFailure();
 
                         return JSON.stringify({
                             success: result.success,
@@ -2748,7 +2744,7 @@ async function loadPromptTools(
                     } catch (error) {
                         return JSON.stringify({
                             success: false,
-                            error: error instanceof Error ? error.message : String(error)
+                            error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                         });
                     }
                 }
@@ -2798,7 +2794,7 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
                 } catch (error) {
                     return JSON.stringify({
                         success: false,
-                        error: error instanceof Error ? error.message : String(error)
+                        error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                     });
                 }
             }
@@ -2820,7 +2816,7 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
                 }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
-                    return JSON.stringify({ error: result.ErrorMessage });
+                    return JSON.stringify({ error: failedOperation(result, 'View') });
                 }
 
                 return JSON.stringify(result.Results || []);
@@ -2921,6 +2917,7 @@ function addAgentExecuteTool(
                     data: props.data as Record<string, unknown>
                 });
 
+                if (!result.success) return publicFailure();
                 if (props.waitForCompletion) {
                     // Return the full result
                     return JSON.stringify({
@@ -2943,7 +2940,7 @@ function addAgentExecuteTool(
             } catch (error) {
                 return JSON.stringify({
                     success: false,
-                    error: error instanceof Error ? error.message : String(error)
+                    error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
                 });
             }
         }
