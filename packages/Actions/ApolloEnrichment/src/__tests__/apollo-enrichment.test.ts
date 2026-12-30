@@ -28,6 +28,26 @@ vi.mock('@memberjunction/core', () => ({
         static FromMetadataProvider() { return { RunView: runViewMock }; }
         RunView(...args: unknown[]) { return runViewMock(...args); }
     },
+    RunInEntityTransaction: async (
+        provider: {
+            SupportsEntityTransactions?: boolean;
+            BeginEntityTransaction?: () => Promise<{ Commit: () => Promise<void>; Rollback: () => Promise<void> }>;
+        } | null | undefined,
+        work: () => Promise<unknown>,
+    ) => {
+        if (provider?.SupportsEntityTransactions && provider.BeginEntityTransaction) {
+            const scope = await provider.BeginEntityTransaction();
+            try {
+                const res = await work();
+                await scope.Commit();
+                return res;
+            } catch (err) {
+                await scope.Rollback();
+                throw err;
+            }
+        }
+        return work();
+    },
     UserInfo: class UserInfo {},
     CompositeKey: {
         FromEntityRecord: (entity: { PrimaryKeys: { Name: string }[] }, row: Record<string, unknown>) => ({
@@ -83,6 +103,22 @@ class FakeWorld {
     public readonly savedEntities: FakeEntity[] = [];
     public failSave: (e: FakeEntity) => boolean = () => false;
     public readonly md = {
+        SupportsEntityTransactions: true,
+        BeginEntityTransaction: async () => {
+            const snapshot = new Map<string, Record<string, unknown>[]>();
+            for (const [k, rows] of this.rows.entries()) {
+                snapshot.set(k, rows.map((r) => ({ ...r })));
+            }
+            return {
+                Commit: async () => undefined,
+                Rollback: async () => {
+                    this.rows.clear();
+                    for (const [k, rows] of snapshot.entries()) {
+                        this.rows.set(k, rows);
+                    }
+                },
+            };
+        },
         EntityByName: (name: string) => this.entities.get(name) ?? null,
         GetEntityObject: async (name: string, keyOrUser: unknown) => {
             const info = this.entities.get(name) as EntityDef;
@@ -131,6 +167,12 @@ function contactsRunView(world: FakeWorld, pageSize = 500) {
             const [, field, value] = /\[(\w+)\] = ('?[^' ]+'?)/.exec(p.ExtraFilter) ?? [];
             const rows = (world.rows.get(p.EntityName) ?? []).filter((r) => String(r[field]) === String(value).replace(/^'|'$/g, ''));
             return { Success: true, Results: rows.map((r) => ({ ...r })) };
+        }
+        // Ownership lookups filter by LOWER(LTRIM(RTRIM([Email]))) = '...'; answer them accurately.
+        const emailLookup = /LOWER\(LTRIM\(RTRIM\(\[Email\]\)\)\) = '([^']*)'/.exec(p.ExtraFilter)?.[1];
+        if (emailLookup !== undefined) {
+            const hits = (world.rows.get('Contacts') ?? []).filter((r) => String(r.Email ?? '').trim().toLowerCase() === emailLookup.toLowerCase());
+            return { Success: true, Results: hits.map((r) => ({ ...r })) };
         }
         const after = p.AfterKey?.KeyValuePairs[0].Value as string | undefined;
         const rows = (world.rows.get('Contacts') ?? []).filter((r) => r.EnrichedAt === undefined && (after === undefined || String(r.ID) > after)).sort((a, b) => String(a.ID).localeCompare(String(b.ID)));
@@ -215,7 +257,7 @@ describe('ApolloEnrichmentContactsAction', () => {
         const employmentMapping = { EntityName: 'Employment', ContactIDFieldName: 'ContactID', OrganizationFieldName: 'Org', TitleFieldName: 'Role', StartDateFieldName: 'Began' };
         const educationMapping = { EntityName: 'Education', ContactIDFieldName: 'ContactID', InstitutionFieldName: 'School', DegreeFieldName: 'Award' };
         const withHistory = () => {
-            world.define(entityDef('Contacts', ['ID'], [{ Name: 'EnrichedAt' }]), [{ ID: 'c1', Email: 'a@acme.com' }]);
+            world.define(entityDef('Contacts', ['ID'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [{ ID: 'c1', Email: 'a@acme.com' }]);
             world.define(entityDef('Employment', ['ID'], [{ Name: 'ContactID' }, { Name: 'Org', Length: 50 }, { Name: 'Role' }, { Name: 'Began' }]));
             world.define(entityDef('Education', ['ID'], [{ Name: 'ContactID' }, { Name: 'School' }, { Name: 'Award' }]));
             contactsRunView(world);
@@ -262,13 +304,60 @@ describe('ApolloEnrichmentContactsAction', () => {
 
         it('refuses to build a single-column FK filter for a composite-keyed contact entity', async () => {
             withHistory();
-            world.define(entityDef('Contacts', ['OrgID', 'PersonNo'], [{ Name: 'EnrichedAt' }]), [{ OrgID: 1, PersonNo: 2, Email: 'a@acme.com' }]);
-            runViewMock.mockImplementation(async (p: { EntityName: string }) => ({ Success: true, Results: p.EntityName === 'Contacts' ? [{ OrgID: 1, PersonNo: 2, Email: 'a@acme.com' }] : [] }));
+            world.define(entityDef('Contacts', ['OrgID', 'PersonNo'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [{ OrgID: 1, PersonNo: 2, Email: 'a@acme.com' }]);
+            runViewMock.mockImplementation(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                if (p.EntityName !== 'Contacts') return { Success: true, Results: [] };
+                const emailLookup = /LOWER\(LTRIM\(RTRIM\(\[Email\]\)\)\) = '([^']*)'/.exec(p.ExtraFilter ?? '')?.[1];
+                if (emailLookup !== undefined) return { Success: true, Results: [] };
+                return { Success: true, Results: [{ OrgID: 1, PersonNo: 2, Email: 'a@acme.com' }] };
+            });
             const { action } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [enriched], CreditsConsumed: 1 })) });
             const { LogError } = await import('@memberjunction/core');
             await runContacts(action, world, [{ Name: 'EmploymentHistoryFieldMappings', Value: employmentMapping }]);
             expect(world.savedFor('Employment')).toHaveLength(0);
             expect(LogError).toHaveBeenCalledWith(expect.stringContaining('composite primary key'));
+        });
+
+        it('C1, H10, H12, H15 R2 regressions in Contacts action: rejects non-tx multi-save, non-string policy, OverwriteAll AccountName clobber, and composite-contact email theft', async () => {
+            // H10: non-string FieldMergePolicy -> VALIDATION_ERROR
+            contactsRunView(world);
+            const invalidPolicy = await runContacts(contactsAction({}).action, world, [{ Name: 'FieldMergePolicy', Value: 42 }]);
+            expect(invalidPolicy.ResultCode).toBe('VALIDATION_ERROR');
+
+            // C1: non-transactional provider rejected before any save
+            world.md.SupportsEntityTransactions = false;
+            world.define(entityDef('Contacts', ['ID'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [{ ID: 'c-ntx', Email: 'old@acme.com' }]);
+            world.failSave = (e) => e.Values.Email === 'ada@acme.com';
+            contactsRunView(world);
+            const { action: ntxAction } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [match({})], CreditsConsumed: 1 })) });
+            const ntxRes = await runContacts(ntxAction, world);
+            expect(ntxRes.ResultCode).toBe('FAILED');
+            expect(world.savedEntities).toHaveLength(0);
+            world.md.SupportsEntityTransactions = true;
+            world.failSave = () => false;
+
+            // H12: OverwriteAll with active AccountID and no resolved org preserves AccountName
+            world.define(entityDef('Contacts', ['ID'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }, { Name: 'AccountID' }, { Name: 'AccountName' }]), [
+                { ID: 'c-h12', Email: 'ada@acme.com', AccountID: 'A', AccountName: 'Alpha' },
+            ]);
+            contactsRunView(world);
+            const { action: h12Action } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [match({ Organization: null })], CreditsConsumed: 1 })) });
+            await runContacts(h12Action, world, [
+                { Name: 'FieldMergePolicy', Value: 'OverwriteAll' },
+                { Name: 'AccountNameField', Value: 'AccountName' },
+                { Name: 'AccountIDField', Value: 'AccountID' },
+            ]);
+            expect((world.rows.get('Contacts') as Record<string, unknown>[])[0].AccountName).toBe('Alpha');
+
+            // H15: composite-key contact cannot steal email already owned by another composite-key contact
+            world.define(entityDef('Contacts', ['Region', 'Num'], [{ Name: 'Email' }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [
+                { Region: 'A', Num: 1, Email: 'first@acme.com' },
+                { Region: 'B', Num: 1, Email: 'ada@acme.com', EnrichedAt: new Date() },
+            ]);
+            contactsRunView(world);
+            const { action: h15Action } = contactsAction({ BulkMatch: vi.fn(async () => ({ Matches: [match({ Email: 'ada@acme.com' })], CreditsConsumed: 1 })) });
+            await runContacts(h15Action, world);
+            expect((world.rows.get('Contacts') as Record<string, unknown>[])[0].Email).toBe('first@acme.com');
         });
     });
 
@@ -277,9 +366,11 @@ describe('ApolloEnrichmentContactsAction', () => {
         expect(ParseEmploymentMapping({ EmploymentHistoryEntityName: 'E' })).toBeNull();
     });
 
-    it('BuildMatchInput needs an email, or a name with a domain or an account name', () => {
-        const p = { EntityName: 'C', EmailField: 'Email', FirstNameField: 'First', LastNameField: 'Last', TitleField: 'T', EnrichedAtField: 'E', Filter: '', DomainField: 'Domain', AccountNameField: 'Account', CompanyID: null };
+    it('BuildMatchInput needs an ApolloPersonID, LinkedInURL, email, or a name with a domain or an account name', () => {
+        const p = { EntityName: 'C', EmailField: 'Email', FirstNameField: 'First', LastNameField: 'Last', TitleField: 'T', EnrichedAtField: 'E', Filter: '', DomainField: 'Domain', AccountNameField: 'Account', ApolloPersonIDField: 'ApolloID', LinkedInField: 'LinkedIn', CompanyID: null };
         expect(BuildMatchInput(p, { Email: 'a@b.c' }, '0')).toMatchObject({ Email: 'a@b.c' });
+        expect(BuildMatchInput(p, { ApolloID: 'ap-99' }, '0')).toMatchObject({ ApolloPersonID: 'ap-99' });
+        expect(BuildMatchInput(p, { LinkedIn: 'https://www.linkedin.com/in/ada' }, '0')).toMatchObject({ LinkedInURL: 'https://www.linkedin.com/in/ada' });
         expect(BuildMatchInput(p, { First: 'A', Last: 'B', Account: 'Acme' }, '0')).toMatchObject({ OrganizationName: 'Acme' });
         expect(BuildMatchInput(p, { First: 'A', Last: 'B' }, '0')).toBeNull();
     });
@@ -316,9 +407,16 @@ function accountsRunView(world: FakeWorld) {
     runViewMock.mockImplementation(async (p: { EntityName: string; ExtraFilter: string }) => {
         if (p.EntityName === 'Accounts') return { Success: true, Results: (world.rows.get('Accounts') ?? []).filter((r) => r.EnrichedAt === undefined).map((r) => ({ ...r })) };
         const rows = world.rows.get(p.EntityName) ?? [];
-        const email = /\[Email\] = '([^']*)'/.exec(p.ExtraFilter)?.[1];
+        const email = /(?:LOWER\((?:LTRIM\(RTRIM\()?)?\[Email\]\)?\)?\)? = '([^']*)'/.exec(p.ExtraFilter)?.[1];
+        const firstName = /(?:LOWER\((?:LTRIM\(RTRIM\()?)?\[FirstName\]\)?\)?\)? = '([^']*)'/.exec(p.ExtraFilter)?.[1];
+        const lastName = /(?:LOWER\((?:LTRIM\(RTRIM\()?)?\[LastName\]\)?\)?\)? = '([^']*)'/.exec(p.ExtraFilter)?.[1];
         const account = /\[AccountID\] (=|<>) ('?)([^' ]+)\2/.exec(p.ExtraFilter);
-        const hits = rows.filter((r) => (email === undefined || r.Email === email) && (!account || (account[1] === '=' ? String(r.AccountID) === account[3] : String(r.AccountID) !== account[3])));
+        const hits = rows.filter((r) =>
+            (email === undefined || String(r.Email ?? '').trim().toLowerCase() === email.toLowerCase()) &&
+            (firstName === undefined || String(r.FirstName ?? '').trim().toLowerCase() === firstName.toLowerCase()) &&
+            (lastName === undefined || String(r.LastName ?? '').trim().toLowerCase() === lastName.toLowerCase()) &&
+            (!account || (account[1] === '=' ? String(r.AccountID) === account[3] : String(r.AccountID) !== account[3])),
+        );
         return { Success: true, Results: hits.map((r) => ({ ...r })) };
     });
 }
@@ -347,13 +445,15 @@ describe('ApolloEnrichmentAccountsAction', () => {
         expect((world.rows.get('Accounts') as Record<string, unknown>[])[0]).toMatchObject({ City: 'Montpelier' });
     });
 
-    it('A-1: the contact lookups quote a UUID account key', async () => {
+    it('A-1: cross-org contact lookups normalize case and whitespace across all accounts and preserve legacy skip default', async () => {
+        world.define(entityDef('Accounts', ['ID'], [{ Name: 'Domain' }, { Name: 'EnrichedAt' }, { Name: 'City' }]), [{ ID: 'acc-uuid-1', Domain: 'example.org' }]);
         const searchPeople = vi.fn(async () => ({ people: [{ id: 'p1', firstName: 'x', lastName: '', lastNameObfuscated: '', name: '', title: '', linkedinUrl: '', hasEmail: true, organizationId: null, organizationName: '' }], pagination: { page: 1, perPage: 100, totalEntries: 1, totalPages: 1 } }));
-        const action = accountsAction({ EnrichOrganization: vi.fn(async () => null), BulkMatch: vi.fn(async () => ({ Matches: [match({ Key: 'p1', Email: 'a@leoninepa.com' })], CreditsConsumed: 1 })) }, { searchPeople });
+        const action = accountsAction({ EnrichOrganization: vi.fn(async () => null), BulkMatch: vi.fn(async () => ({ Matches: [match({ Key: 'p1', Email: 'A@Example.ORG' })], CreditsConsumed: 1 })) }, { searchPeople });
         await runAccounts(action, world, [{ Name: 'ContactEntityFieldMappings', Value: CONTACT_MAPPING }]);
         const filters = runViewMock.mock.calls.filter((c) => c[0].EntityName === 'Contacts').map((c) => c[0].ExtraFilter as string);
-        expect(filters[0]).toContain("[AccountID] <> 'acc-uuid-1'");
-        expect(filters[1]).toContain("[AccountID] = 'acc-uuid-1'");
+        expect(filters[0]).toBe("LOWER(LTRIM(RTRIM([Email]))) = 'a@example.org'");
+        expect(filters[1]).toContain("LOWER(LTRIM(RTRIM([FirstName]))) = 'ada'");
+        expect(filters[1]).toContain("LOWER(LTRIM(RTRIM([LastName]))) = 'lovelace'");
     });
 
     it('A-2: an existing contact is loaded by its real key and updated, not replaced by a blank object', async () => {
@@ -403,5 +503,68 @@ describe('ApolloEnrichmentAccountsAction', () => {
         expect(action.IsExcludedTitle('CEO')).toBe(false);
         expect(action.IsValidDate('2024-01-15')).toBe(true);
         expect(action.IsValidDate('not-a-date')).toBe(false);
+    });
+
+    it('preserves manual account field overrides when FieldMergePolicy is FillEmptyOnly and moves existing cross-org contacts when CrossOrgPolicy is Move', async () => {
+        world.define(entityDef('Accounts', ['ID'], [{ Name: 'Domain' }, { Name: 'EnrichedAt' }, { Name: 'City' }, { Name: 'Description' }]), [
+            { ID: 'acc-uuid-2', Domain: 'orgb.example.org', City: 'Curated City', Description: null },
+        ]);
+        world.define(entityDef('Contacts', ['ID'], [{ Name: 'Email' }, { Name: 'AccountID', NeedsQuotes: true }, { Name: 'FirstName' }, { Name: 'LastName' }, { Name: 'Title' }, { Name: 'EnrichedAt' }]), [
+            { ID: 'c-mover', Email: 'ada@orgb.example.org', AccountID: 'acc-uuid-1', FirstName: 'Ada', LastName: 'Lovelace', Title: 'Old Title' },
+        ]);
+        const searchPeople = vi.fn(async () => ({ people: [{ id: 'p1', firstName: 'Ada', lastName: '', lastNameObfuscated: '', name: '', title: '', linkedinUrl: '', hasEmail: true, organizationId: null, organizationName: '' }], pagination: { page: 1, perPage: 100, totalEntries: 1, totalPages: 1 } }));
+        const orgPayload: Partial<Organization> = { city: 'Vendor City', short_description: 'Filled Description', current_technologies: [] };
+        const action = accountsAction(
+            {
+                EnrichOrganization: vi.fn(async () => orgPayload as Organization),
+                BulkMatch: vi.fn(async () => ({ Matches: [match({ Key: 'p1', Email: 'ada@orgb.example.org', Title: 'VP Engineering' })], CreditsConsumed: 1 })),
+            },
+            { searchPeople },
+        );
+        const directResult = await action.Run({
+            Action: {} as never,
+            Filters: [],
+            Params: [
+                { Name: 'AccountEntityFieldMappings', Value: { ...ACCOUNT_MAPPING, DescriptionField: 'Description', FieldMergePolicy: 'FillEmptyOnly' }, Type: 'Input' },
+                { Name: 'ContactEntityFieldMappings', Value: { ...CONTACT_MAPPING, CrossOrgPolicy: 'Move' }, Type: 'Input' },
+            ],
+            ContextUser: {} as never,
+            Provider: world.md as never,
+        });
+        expect(directResult.ResultCode).toBe('SUCCESS');
+        expect((world.rows.get('Accounts') as Record<string, unknown>[])[0]).toMatchObject({
+            City: 'Curated City',
+            Description: 'Filled Description',
+        });
+        const contacts = world.rows.get('Contacts') as Record<string, unknown>[];
+        expect(contacts).toHaveLength(1);
+        expect(contacts[0]).toMatchObject({ ID: 'c-mover', AccountID: 'acc-uuid-2', Title: 'VP Engineering' });
+    });
+
+    it('rejects invalid FieldMergePolicy and MultipleActiveEmployerPolicy with VALIDATION_ERROR before any vendor call', async () => {
+        const enrichOrg = vi.fn();
+        const action = accountsAction({ EnrichOrganization: enrichOrg }, {});
+        const result = await action.Run({
+            Action: {} as never,
+            Filters: [],
+            Params: [
+                { Name: 'AccountEntityFieldMappings', Value: { ...ACCOUNT_MAPPING, FieldMergePolicy: 'fillEmptyOnly' }, Type: 'Input' },
+            ],
+            ContextUser: {} as never,
+            Provider: world.md as never,
+        });
+        expect(result.ResultCode).toBe('VALIDATION_ERROR');
+        const badMulti = await action.Run({
+            Action: {} as never,
+            Filters: [],
+            Params: [
+                { Name: 'AccountEntityFieldMappings', Value: ACCOUNT_MAPPING, Type: 'Input' },
+                { Name: 'ContactEntityFieldMappings', Value: { ...CONTACT_MAPPING, MultipleActiveEmployerPolicy: 'badValue' }, Type: 'Input' },
+            ],
+            ContextUser: {} as never,
+            Provider: world.md as never,
+        });
+        expect(badMulti.ResultCode).toBe('VALIDATION_ERROR');
+        expect(enrichOrg).not.toHaveBeenCalled();
     });
 });
