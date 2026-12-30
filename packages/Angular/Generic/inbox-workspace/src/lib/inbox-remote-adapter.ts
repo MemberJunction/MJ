@@ -3210,7 +3210,7 @@ export class InboxRemoteDataAdapter {
   /** Cancel a queued Server Undo Outbox message. */
   public async CancelUndoOutbox(messageID: string): Promise<boolean> {
     const res = await new InboxCancelUndoOutboxOperation().Execute(
-      { MessageID: messageID, TimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' },
+      { MessageID: messageID },
       { provider: this.provider },
     );
     return Boolean(res.Success && res.Output?.Success);
