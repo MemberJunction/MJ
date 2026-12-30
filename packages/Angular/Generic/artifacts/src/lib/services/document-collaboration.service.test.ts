@@ -2645,7 +2645,14 @@ describe('Workflow collaboration', () => {
       const rightUpdate = Y.encodeStateAsUpdate(second.YDoc, shared);
       Y.applyUpdate(first.YDoc, rightUpdate, 'remote');
       Y.applyUpdate(second.YDoc, leftUpdate, 'remote');
-      const expected = structuredClone(right);
+      const seededVisuals = {
+        VisualNodesByID: {},
+        VisualEdgesByID: {},
+        VisualGroupsByID: {},
+        VisualAnnotationsByID: {},
+        VisualSettings: { SchemaVersion: 1 },
+      };
+      const expected = { ...structuredClone(right), ...seededVisuals };
       expected.StepsByID.first.Name = left.StepsByID.first.Name;
       for (const session of [first, second]) {
         expect(session.ContentText.length).toBe(0);
@@ -2654,7 +2661,7 @@ describe('Workflow collaboration', () => {
       expect(() => first.SetContent('{"Revision":6,"Agent":6,"Agent":')).toThrow('Invalid Workflow');
       expect(JSON.parse(first.GetContent())).toEqual(expected);
       expect(first.Undo()).toBe(true);
-      expect(JSON.parse(first.GetContent())).toEqual(right);
+      expect(JSON.parse(first.GetContent())).toEqual({ ...right, ...seededVisuals });
       expect(first.Redo()).toBe(true);
       expect(JSON.parse(first.GetContent())).toEqual(expected);
       const beforeReset = second.YDoc;
