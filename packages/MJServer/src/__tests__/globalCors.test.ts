@@ -223,7 +223,7 @@ describe('X-MJ-Diagnostic-Trigger', () => {
         expect(res.headers.get('access-control-expose-headers')).toContain('X-MJ-Diagnostic-Trigger');
 
         const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-        const graphqlCors = src.match(/app\.use\(\s*graphqlRootPath,\s*cors<cors\.CorsRequest>\(\{\s*exposedHeaders: \[([^\]]*)\]/);
+        const graphqlCors = src.match(/app\.use\(\s*graphqlRootPath,\s*(?:CreateGraphQLRoute\(\s*)?cors<cors\.CorsRequest>\(\{\s*exposedHeaders: \[([^\]]*)\]/);
         expect(graphqlCors?.[1]).toContain('X-MJ-Diagnostic-Trigger');
     });
 });

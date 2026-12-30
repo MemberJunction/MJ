@@ -355,6 +355,24 @@ describe('an owner released with a batch still open', () => {
         await manager.SetRunViewResult(UNFILTERED, PARAMS, [{ ID: '1', Name: 'one' }], '');
         expect(await manager.GetRunViewResult(UNFILTERED)).not.toBeNull();
     });
+
+    it('closes the batch and still reports the error when the rollback and the reset both fail', async () => {
+        class DeadConnectionProvider extends ReleasableProvider {
+            public override async ResetTransactionState(): Promise<void> { throw new Error('reset failed too'); }
+        }
+        const provider = new DeadConnectionProvider();
+        manager.BeginEntityEventBatch(provider);
+        raise(provider, 'save', { ID: '2', Name: 'unknown outcome' });
+        await settle();
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(true);
+
+        await expect(provider.ReleaseIndependentInstance()).rejects.toThrow('reset failed too');
+        await settle();
+
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(false);
+        await manager.SetRunViewResult(UNFILTERED, PARAMS, [{ ID: '1', Name: 'one' }], '');
+        expect(await manager.GetRunViewResult(UNFILTERED)).not.toBeNull();
+    });
 });
 
 describe('EntityEventBatch', () => {

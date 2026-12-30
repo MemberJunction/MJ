@@ -1,5 +1,174 @@
 # Change Log - @memberjunction/content-autotagging
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/tag-engine@6.2.8
+  - @memberjunction/templates@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/entity-documents@6.2.8
+  - @memberjunction/tag-engine-base@6.2.8
+  - @memberjunction/ai-segmentation@6.2.8
+  - @memberjunction/ai-vectors@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/ai-vector-sync@6.2.8
+  - @memberjunction/content-pipeline-base@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/storage@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-provider-bundle@6.2.8
+  - @memberjunction/network-utils@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/entity-documents@6.2.7
+  - @memberjunction/tag-engine@6.2.7
+  - @memberjunction/tag-engine-base@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-segmentation@6.2.7
+  - @memberjunction/ai-vectors@6.2.7
+  - @memberjunction/ai-vector-sync@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/ai-vectordb@6.2.7
+  - @memberjunction/content-pipeline-base@6.2.7
+  - @memberjunction/ai-provider-bundle@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/network-utils@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/entity-documents@6.2.6
+  - @memberjunction/tag-engine@6.2.6
+  - @memberjunction/tag-engine-base@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-segmentation@6.2.6
+  - @memberjunction/ai-vectors@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-sync@6.2.6
+  - @memberjunction/content-pipeline-base@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/ai-provider-bundle@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/network-utils@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/entity-documents@6.2.5
+  - @memberjunction/tag-engine@6.2.5
+  - @memberjunction/tag-engine-base@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-segmentation@6.2.5
+  - @memberjunction/ai-vectors@6.2.5
+  - @memberjunction/ai-vectordb@6.2.5
+  - @memberjunction/ai-vector-sync@6.2.5
+  - @memberjunction/content-pipeline-base@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/ai-provider-bundle@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/network-utils@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [e0c4a28]
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/tag-engine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-segmentation@6.2.4
+  - @memberjunction/ai-vectors@6.2.4
+  - @memberjunction/ai-vector-sync@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/entity-documents@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/content-pipeline-base@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/network-utils@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/entity-documents@6.2.3
+  - @memberjunction/tag-engine@6.2.3
+  - @memberjunction/tag-engine-base@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/ai-segmentation@6.2.3
+  - @memberjunction/ai-vectors@6.2.3
+  - @memberjunction/ai-vectordb@6.2.3
+  - @memberjunction/ai-vector-sync@6.2.3
+  - @memberjunction/content-pipeline-base@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/storage@6.2.3
+  - @memberjunction/templates@6.2.3
+  - @memberjunction/ai-provider-bundle@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/network-utils@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

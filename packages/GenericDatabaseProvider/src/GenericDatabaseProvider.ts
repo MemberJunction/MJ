@@ -22,10 +22,12 @@ import {
     DatabaseProviderBase,
     EntityInfo,
     EntityFieldInfo,
+    EntityRelationshipInfo,
     EntityFieldTSType,
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
     FieldSecurityError,
+    MarkFieldSecurityRefusal,
     FieldSecuritySQLGate,
     ProviderBase,
     EntitySaveOptions,
@@ -98,9 +100,11 @@ import {
     ValidateUserViewProperties,
     ResolveViewPropertyValues,
     BuildViewPropertyFilter,
+    IsPostRunViewProtectedEntity,
+    RecordChangeFieldSecurityProjector,
 } from '@memberjunction/core';
 
-import { BytesToBase64, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { createHash } from 'node:crypto';
@@ -1211,7 +1215,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const rv = new RunView();
         const result = await rv.RunView({
             EntityName: 'MJ: Record Geo Codes',
-            ExtraFilter: `EntityID='${entity.EntityInfo.ID}' AND RecordID='${recordId}'`,
+            ExtraFilter: `EntityID='${entity.EntityInfo.ID}' AND RecordID='${EscapeSQLString(recordId)}'`,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -1464,19 +1468,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * For each field marked with `Encrypt=true`:
      * - If `EncryptionKeyID` is null → throws an error (misconfiguration)
      * - If value is null/undefined → skips (nothing to encrypt)
+     * - If value is the masked placeholder (`ENCRYPTED_SENTINEL`) → an update leaves the
+     *   stored value in place (the field is removed from the map) and a create stores null
      * - If value is already encrypted → skips (prevents double-encryption)
      * - Otherwise → encrypts the value using the configured key
      *
      * @param entity The entity being saved
      * @param fieldValues Map of field info to current values — values are mutated in-place
      * @param contextUser User context for encryption operations
+     * @param isNew True for a create; defaults to whether the entity is not yet saved
      * @throws Error if a field is marked for encryption but has no EncryptionKeyID configured
      * @throws Error if encryption fails (to prevent storing unencrypted sensitive data)
      */
     protected async EncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew: boolean = !entity.IsSaved
     ): Promise<void> {
         // Lazy-load encryption engine only when needed
         let encryptionEngine: EncryptionEngine | null = null;
@@ -1496,6 +1504,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             if (value === null || value === undefined) continue;
+
+            if (typeof value === 'string' && IsEncryptedSentinel(value)) {
+                this.dropMaskedPlaceholder(fieldValues, field, isNew);
+                continue;
+            }
 
             // Lazy-load encryption engine on first encrypted field
             if (!encryptionEngine) {
@@ -1527,6 +1540,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     );
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps the masked placeholder out of the database: an update omits the field so the stored
+     * value stays, and a create stores null.
+     */
+    private dropMaskedPlaceholder(fieldValues: Map<EntityFieldInfo, unknown>, field: EntityFieldInfo, isNew: boolean): void {
+        if (isNew) {
+            fieldValues.set(field, null);
+        } else {
+            fieldValues.delete(field);
         }
     }
 
@@ -2025,7 +2050,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         // 2. Encrypt — between coercion and rendering, mutates the map in place.
-        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user);
+        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user, isNew);
 
         // 3. Render the provider-specific binding.
         const binding = this.RenderSaveCallBinding(entity, fieldValueMap, isUpdate, spName);
@@ -2197,7 +2222,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
-    /** Reads and stores the full-width delete snapshot when one is needed; true when it stored one. */
+    /**
+     * Stores the delete snapshot when it differs from the object's own values: widened to full
+     * width for a restricted user, and with encrypted fields in their encrypted form. True when it
+     * stored one.
+     */
     private async captureDeleteSnapshot(entity: BaseEntity, options: EntityDeleteOptions | undefined, user: UserInfo): Promise<boolean> {
         if (!this.ShouldTrackRecordChanges(entity.EntityInfo) || options?.SkipRecordChanges === true || options?.ReplayOnly === true) {
             return false;
@@ -2205,16 +2234,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!entity.IsSaved || entity.EntityInfo.ExternalDataSourceID) {
             return false; // the orchestration refuses these; nothing to snapshot
         }
+        const widened = await this.widenedDeleteSnapshot(entity, user);
+        if (!widened && entity.EntityInfo.EncryptedFields.length === 0) {
+            return false;
+        }
+        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(widened ?? entity.GetAll(true), entity, user));
+        return true;
+    }
+
+    /** The full-width delete snapshot for a user whose object lacks stored values, else null. */
+    private async widenedDeleteSnapshot(entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown> | null> {
         const lacking = FieldsLackingStoredValue(entity, user);
         if (lacking.size === 0) {
-            return false;
+            return null;
         }
         const storedRow = await this.ReadStoredRowForRecordChange(entity, user, lacking);
-        if (!storedRow) {
-            return false;
+        return storedRow ? WidenDeleteSnapshot(entity, entity.GetAll(true), storedRow, lacking) : null;
+    }
+
+    /**
+     * A copy of `snapshot` with each encrypted field's clear value encrypted as a save stores it,
+     * so a restore from the snapshot gives the value back. When encryption fails the clear values
+     * stay in the copy, and the Record Change masks them.
+     */
+    private async encryptSnapshotFields(snapshot: Record<string, unknown>, entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown>> {
+        const fieldValues = new Map<EntityFieldInfo, unknown>();
+        for (const f of entity.EntityInfo.EncryptedFields) {
+            if (f.Name in snapshot) fieldValues.set(f, snapshot[f.Name]);
         }
-        this._deleteSnapshots.set(entity, WidenDeleteSnapshot(entity, entity.GetAll(true), storedRow, lacking));
-        return true;
+        if (fieldValues.size === 0) {
+            return snapshot;
+        }
+        try {
+            await this.EncryptFieldValuesForSave(entity, fieldValues, user, false);
+        } catch (e) {
+            LogError(`Record Change snapshot of ${entity.EntityInfo.Name}: encrypted fields are masked because encryption failed: ${e instanceof Error ? e.message : String(e)}`);
+            return snapshot;
+        }
+        const encrypted = { ...snapshot };
+        for (const [f, v] of fieldValues) {
+            encrypted[f.Name] = v;
+        }
+        return encrypted;
     }
 
     /**
@@ -2983,10 +3044,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             } else {
                 entityInfo = this.EntityByID(viewEntity!.EntityID) ?? null;
                 if (!entityInfo) throw new Error(`Entity ID: ${viewEntity.EntityID} not found in metadata`);
+                if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
+                    const requestedEntity = this.EntityByName(params.EntityName.trim());
+                    if (!requestedEntity || !UUIDsEqual(requestedEntity.ID, entityInfo.ID)) {
+                        throw new Error(
+                            `EntityName '${params.EntityName}' does not match view '${viewEntity.Name ?? viewEntity.ID}' target entity '${entityInfo.Name}'.`
+                        );
+                    }
+                }
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
             resolvedEntity = entityInfo;
+
+            const aggregateRefusal = this.protectedAggregateRefusal(params, entityInfo, user);
+            if (aggregateRefusal) throw new Error(aggregateRefusal);
 
             // A stored view's properties: refused here (Success:false, naming the property) before any SQL runs.
             const propertyFilter = this.BuildViewPropertyFilter(viewEntity, entityInfo, params, user);
@@ -3114,7 +3186,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // screens block. Auto-generated clauses (FilterState / SmartFilter / nested
                 // {%UserView%} templates) are written against entity base views, which the screens
                 // permit when the running user reads each of those entities unscoped.
-                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
+                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user, entityInfo);
                 // Field-level security covers CustomWhereClause views too: their clause is
                 // admin-written, but it still runs as the acting user and could read a column
                 // that user is denied.
@@ -3278,7 +3350,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
                 this.AssertSortRespectsFieldSecurityForEntity(entityInfo, [orderBy], user);
                 // No caller OrderBy means the sort came from the saved view's stored sort state.
-                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user);
+                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user, entityInfo);
             }
 
             // View run logging (SQL Server-specific, others return null)
@@ -3489,6 +3561,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /**
+     * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
+     * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
+     * never sees. Aggregates on `MJ: Record Changes` are refused the same way; read change history
+     * with RunView.
+     */
+    protected protectedAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): string | null {
+        if (!params.Aggregates?.length || IsSystemUser(user)) {
+            return null;
+        }
+        if (RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
+            return `Access denied: aggregates are not available on entity '${entityInfo.Name}'; read it with RunView.`;
+        }
+        if (!IsPostRunViewProtectedEntity(entityInfo.Name)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}', whose row-level access is enforced by a server RunView hook.`;
     }
 
     /** The stored view a run names (ViewEntity, else ViewID, else ViewName), or null for an entity run. */
@@ -3731,7 +3822,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /**
      * Returns the SELECT list for a single-record load: `*` normally, or an explicit list of
-     * the columns this user is allowed to read when field security denies them any.
+     * the columns this user is allowed to read when field security denies them any. With
+     * `tableAlias`, every column (or the `*`) is qualified with it.
      *
      * Deliberately NOT routed through RunView, which is the other way to get this behavior.
      * That reroute is the tidier long-term shape and is planned separately (it must pass
@@ -3739,19 +3831,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * — and it changes relationship loading, which stays on its current path). Filtering the
      * column list here buys the same protection without touching either.
      */
-    protected buildFieldSecuritySelectList(entityInfo: EntityInfo, user: UserInfo | undefined): string {
+    protected buildFieldSecuritySelectList(entityInfo: EntityInfo, user: UserInfo | undefined, tableAlias?: string): string {
+        const prefix = tableAlias ? `${tableAlias}.` : '';
         if (!user || !entityInfo.FieldLevelSecurityApplies) {
-            return '*'; // the overwhelmingly common case — one boolean, unchanged SQL
+            return `${prefix}*`; // the overwhelmingly common case — one boolean, unchanged SQL
         }
         const denied = entityInfo.GetDeniedReadFields(user);
         if (denied.size === 0) {
-            return '*';
+            return `${prefix}*`;
         }
         const allowed = entityInfo.Fields.filter(f => !denied.has(f.Name.trim().toLowerCase()));
         if (allowed.length === 0) {
-            return '*'; // degenerate; PKs are unrestrictable so this should be unreachable
+            return `${prefix}*`; // degenerate; PKs are unrestrictable so this should be unreachable
         }
-        return allowed.map(f => this.QuoteIdentifier(f.Name)).join(', ');
+        return allowed.map(f => `${prefix}${this.QuoteIdentifier(f.Name)}`).join(', ');
     }
 
     /**
@@ -3950,6 +4043,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     `tokens, such as an unbalanced quote or bracket.`,
                 );
             }
+            // The denylist alone cannot close the unquoted-format hole its own comment above
+            // describes. Outside a string literal the only safe value is a plain number, so when a
+            // format splices the term unquoted, the term must be one. Anything else there would be
+            // read as SQL, not data (a word becomes a column reference). A format that quotes its
+            // slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
+                throw new Error(
+                    `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
+                );
+            }
             const escapedTerm = this.escapeLikeTerm(safeUserSearchString);
             for (const field of entityInfo.Fields) {
                 if (!field.IncludeInUserSearchAPI) continue;
@@ -4020,6 +4125,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                  !!f.UserSearchParamFormatAPI && f.UserSearchParamFormatAPI.length > 0 &&
                  !deniedFields?.has(f.Name.trim().toLowerCase()),
         );
+    }
+
+    /**
+     * True when a searchable field's custom format puts the term outside a string literal, as
+     * ` = {0}` does. Fields denied by field security are left out, as in
+     * {@link userSearchFieldsUseCustomFormat}.
+     */
+    protected userSearchFieldsSpliceTermUnquoted(entityInfo: EntityInfo, deniedFields?: Set<string>): boolean {
+        return entityInfo.Fields.some(
+            f => f.IncludeInUserSearchAPI &&
+                 !!f.UserSearchParamFormatAPI &&
+                 !deniedFields?.has(f.Name.trim().toLowerCase()) &&
+                 !this.customSearchFormatQuotesTerm(f.UserSearchParamFormatAPI),
+        );
+    }
+
+    /**
+     * True when the `{0}` slot of a custom search format sits inside a single-quoted SQL string
+     * literal, or the format has no slot. Only the first `{0}` is substituted, so only it is read.
+     */
+    protected customSearchFormatQuotesTerm(format: string): boolean {
+        const slot = format.indexOf('{0}');
+        if (slot < 0) return true;
+        const closers: Record<string, string> = { "'": "'", '[': ']', '"': '"' };
+        let openedBy: string | null = null;
+        for (const ch of format.slice(0, slot)) {
+            if (openedBy === null) {
+                if (ch in closers) openedBy = ch;
+            } else if (ch === closers[openedBy]) {
+                // A doubled quote inside a literal closes and reopens it, which leaves the state right.
+                openedBy = null;
+            }
+        }
+        return openedBy === "'";
     }
 
     /**
@@ -4101,13 +4240,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SECURITY — the full client-clause screen ({@link ClientClauseScreen.AssertClauseUsesEntityBaseViews})
      * against this provider's entities and dialect, with `contextUser` as the acting user. With
      * `entityInfo`, the clause is screened in the form this provider runs a client clause for that
-     * entity ({@link TransformExternalSQLClause}). Server code that hands client SQL text to RunView
-     * outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
-     * saved-view save gate (`MJUserViewEntityServer`).
+     * entity ({@link TransformExternalSQLClause}) and checked against that entity's restricted
+     * columns ({@link ClientClauseScreen.AssertNoRestrictedColumns}). Server code that hands client
+     * SQL text to RunView outside the API entry points calls this: ad-hoc list sources
+     * (`ListOperations`) and the saved-view save gate (`MJUserViewEntityServer`).
      */
     public ScreenClientClause(clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: EntityInfo): void {
         const text = clause && entityInfo ? this.TransformExternalSQLClause(clause, entityInfo) : clause;
-        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser, { TargetEntity: entityInfo });
     }
 
     /**
@@ -4151,18 +4291,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * request body, is not trusted. The exemption tests `instanceof BaseEntity`, so a second copy of
      * `@memberjunction/core` in the process makes loaded custom views fail closed, not open.
      */
-    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo): void {
+    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo, entityInfo: EntityInfo): void {
         if (viewEntity instanceof BaseEntity && !!viewEntity.CustomWhereClause) return; // truthy — the DB may hand back true or 1
         this.AssertClauseFragmentIsSingleStatement(renderedWhere, 'view WhereClause');
-        this.ScreenClientClause(renderedWhere, 'view WhereClause', user);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(renderedWhere, 'view WhereClause', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**
      * SECURITY — screens the ORDER BY a saved view builds from its stored SortState / GridState with
      * the full client-clause screen. Any user who can save a view can write those.
      */
-    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo): void {
-        this.ScreenClientClause(orderBy, 'OrderBy', user);
+    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo, entityInfo: EntityInfo): void {
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(orderBy, 'OrderBy', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**************************************************************************/
@@ -4399,7 +4539,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Aggregates over denied fields as a live reconstruction channel on this path.
             // Rejection is per-item (the response shape has per-item error status), with
             // the same deliberately ambiguous message as every other rejection path.
-            const gateRejectedByIndex = new Map<number, string>();
+            const gateRejectedByIndex = new Map<number, unknown>();
             for (let i = 0; i < params.length; i++) {
                 // Shallow-clone: widening must never leak into the caller's objects
                 params[i] = { ...params[i], params: { ...params[i].params } };
@@ -4422,7 +4562,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 try {
                     this.AssertPredicatesRespectFieldSecurity(p, user);
                 } catch (gateError: unknown) {
-                    gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
+                    gateRejectedByIndex.set(i, gateError);
                     continue;
                 }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
@@ -4464,18 +4604,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const item = params[i];
                 // Field-security gate rejections short-circuit every leg for this item —
                 // no cache consult, no currency check, no execution.
-                const gateRejection = gateRejectedByIndex.get(i);
-                if (gateRejection !== undefined) {
-                    errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
+                if (gateRejectedByIndex.has(i)) {
+                    const gateError = gateRejectedByIndex.get(i);
+                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateError instanceof Error ? gateError.message : String(gateError) };
+                    errorResults.push(gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName ? MarkFieldSecurityRefusal(rejected) : rejected);
                     continue;
                 }
-                const entityInfo = item.params.EntityName ? this.EntityByName(item.params.EntityName) : undefined;
+                const entityInfo = item.params.EntityName
+                    ? this.EntityByName(item.params.EntityName)
+                    : (item.params.ViewEntity && (item.params.ViewEntity as MJUserViewEntityExtended).EntityID
+                        ? this.EntityByID((item.params.ViewEntity as MJUserViewEntityExtended).EntityID)
+                        : undefined);
                 // Read-permission gate for EVERY item whose entity is known, before any leg can answer:
                 // an item with no cache status, and an external entity, are served from the server cache
                 // on a hit WITHOUT re-entering InternalRunView, so a CanRead check that lived only on the
                 // cache-miss path would let a user lacking permission receive rows another user warmed.
                 if (entityInfo) {
-                    const permissionError = this.readPermissionError(entityInfo, user);
+                    const permissionError = this.readPermissionError(entityInfo, user) ?? this.protectedAggregateRefusal(item.params, entityInfo, user);
                     if (permissionError !== null) {
                         errorResults.push({ viewIndex: i, status: 'error', errorMessage: permissionError });
                         continue;
@@ -4500,6 +4645,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // standard execution path, which dispatches to the external driver and TTL-caches
                 // correctly via runFullQueryAndCacheResult. Mirrors the AfterKey bypass above.
                 if (entityInfo.ExternalDataSourceID) {
+                    itemsWithoutCacheCheck.push({ index: i, item });
+                    continue;
+                }
+
+                // A PostRunView-protected entity filters rows per caller from other tables, whose
+                // changes the COUNT/MAX status check cannot see: never answer 'current' or with a
+                // differential, always run the full query and its PostRunView hooks.
+                if (IsPostRunViewProtectedEntity(entityInfo.Name)) {
                     itemsWithoutCacheCheck.push({ index: i, item });
                     continue;
                 }
@@ -4584,7 +4737,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         const whereSQL = await this.buildWhereClauseForCacheCheck(item.params, entityInfo, user);
                         itemsForDBCheck.push({ index, item, entityInfo, whereSQL, serverCached, fingerprint });
                     } catch (e) {
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
+                        const failed: RunViewWithCacheCheckResult<T> = { viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+                        errorResults.push(e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkFieldSecurityRefusal(failed) : failed);
                     }
                 }
 
@@ -4595,7 +4749,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!serverStatus || !serverStatus.success) {
                         const statusError = serverStatus?.errorMessage || 'Failed to get cache status';
                         const fieldSecurityError = FieldSecuritySQLGate.ErrorForInvalidColumn(statusError, entityInfo, user);
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError?.message ?? statusError });
+                        errorResults.push(fieldSecurityError
+                            ? MarkFieldSecurityRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError.message })
+                            : { viewIndex: index, status: 'error', errorMessage: statusError });
                         continue;
                     }
 
@@ -4778,6 +4934,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
                 if (hooked && Array.isArray(hooked.Results)) {
                     rowBearing.results = hooked.Results as T[];
+                    rowBearing.rowCount = typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : hooked.Results.length;
                 }
             }
 
@@ -4917,7 +5074,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e: unknown) {
             // A field-security refusal fails this item only, as the up-front gate does on this path.
             if (e instanceof Error && e.name === FieldSecurityError.ErrorName) {
-                return { viewIndex, status: 'error', errorMessage: e.message };
+                return MarkFieldSecurityRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex, status: 'error', errorMessage: e.message });
             }
             throw e;
         }
@@ -5374,7 +5531,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            return { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            const failed: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            return e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkFieldSecurityRefusal(failed) : failed;
         }
     }
 
@@ -5592,6 +5750,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         definition: QueryDefinitionSignature | undefined,
         user: UserInfo,
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string } {
+        // Refused up front, before any validation SQL or routing runs for the item.
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            const refusal = { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
+            this.logQueryRunRefusal(query, user, refusal);
+            return refusal;
+        }
         const mayAnswerWithoutRunning = !!item.cacheStatus
             && !this.clientSlotDefinitionDiffers(item.cacheStatus, definition)
             && !!query.CacheValidationSQL;
@@ -5722,6 +5886,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return undefined;
     }
 
+    private static readonly RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS = new Set<string>([
+        '34d2d4d2-c727-4366-996f-3aaf87fc103e', // GetArtifactVersionsByID
+        '8f84dfb4-c38e-4b8d-80e7-9ccf30039e77', // GetConversationComplete
+        'ee272535-9d1d-4e4b-8613-1332cb564501', // GetConversationArtifactsMap
+        'a1b2c3d4-e5f6-4789-abcd-123456789abc', // GetConversationArtifactsForAgent
+    ]);
+
+    private static isMagicLinkRestrictedArtifactQuery(query: MJQueryEntityExtended, user: UserInfo | undefined): boolean {
+        if (!user || (!user.IsMagicLinkAnonymous && !user.MagicLinkScope)) {
+            return false;
+        }
+        if (query.ID && GenericDatabaseProvider.RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS.has(NormalizeUUID(query.ID))) {
+            return true;
+        }
+        const normalized = (query.Name ?? '').trim().toLowerCase();
+        return (
+            normalized === 'getartifactversionsbyid' ||
+            normalized === 'getconversationcomplete' ||
+            normalized === 'getconversationartifactsmap' ||
+            normalized === 'getconversationartifactsforagent'
+        );
+    }
+
     /**
      * Validates that a query can be executed by the given user. Checks both permissions
      * and approval status. Permission failures throw an error. Non-approved status
@@ -5737,6 +5924,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
         const user = contextUser || this.CurrentUser;
         if (user) {
+            if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
             const result = query.UserCanRun(user);
             if (!result.canRun) {
                 // This gate, not the rendered-SQL one, is where a role-list denial lands: it
@@ -5957,6 +6148,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         user: UserInfo,
         logRefusal = true,
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string; needsColumnFiltering?: boolean } {
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            const refusal = { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
+            if (logRefusal) {
+                this.logQueryRunRefusal(query, user, refusal);
+            }
+            return refusal;
+        }
         const base = query.UserCanRun(user);
         if (!base.canRun || GenericDatabaseProvider.roleListGrants(query)) {
             // A role list authorizes on its own, whatever the SQL reads, and UserCanRun has
@@ -7487,10 +7685,41 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return compositeKey.KeyValuePairs.map(val => {
             const pk = entityInfo.PrimaryKeys.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase());
             if (!pk) throw new Error(`Primary key ${val.FieldName} not found in entity ${entityInfo.Name}`);
-            const quotes = pk.NeedsQuotes ? "'" : '';
-            const safeVal = quotes ? String(val.Value).replace(/'/g, "''") : val.Value;
-            return `${this.QuoteIdentifier(pk.CodeName)}=${quotes}${safeVal}${quotes}`;
+            return `${this.QuoteIdentifier(pk.CodeName)}=${this.RenderPrimaryKeyLiteral(pk, val.Value, entityInfo.Name)}`;
         }).join(' AND ');
+    }
+
+    /**
+     * A primary key value as a SQL literal: quoted with embedded quotes escaped, or a plain number
+     * for a key that takes no quotes. These statements are built as text, and a key value can come
+     * from the client, so an unquoted value that isn't a number throws, and a value for a UUID key
+     * that isn't a well-formed UUID throws.
+     */
+    protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
+        if (field?.IsUniqueIdentifier) {
+            return `'${this.ValidatedUUIDKeyValue(value, field.Name, entityName)}'`;
+        }
+        if (field?.NeedsQuotes) {
+            return `'${String(value).replace(/'/g, "''")}'`;
+        }
+        const raw = String(value);
+        if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+            throw new Error(`Invalid non-numeric value provided for numeric key field ${field?.Name} on entity ${entityName}`);
+        }
+        return raw;
+    }
+
+    /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
     }
 
     /**
@@ -7599,15 +7828,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
                     // An EntityRelationship joins on ONE column (RelatedEntityJoinField / JoinEntityJoinField)
                     // that references this entity's key — a single-column foreign-key target by metadata design.
-                    const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : ''; // first-pk-ok: relationship join field is a single-column FK target
-                    const pkValue = ret[entity.FirstPrimaryKey.Name]; // first-pk-ok: relationship join field is a single-column FK target
-                    let relSql: string;
-
-                    if (relInfo.Type.trim().toLowerCase() === 'one to many') {
-                        relSql = `SELECT * FROM ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView)} WHERE ${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = ${quotes}${pkValue}${quotes}`;
-                    } else {
-                        // many to many — use join view
-                        relSql = `SELECT _theview.* FROM ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView)} _theview INNER JOIN ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.JoinView)} _jv ON _theview.${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = _jv.${this.QuoteIdentifier(relInfo.JoinEntityInverseJoinField)} WHERE _jv.${this.QuoteIdentifier(relInfo.JoinEntityJoinField)} = ${quotes}${pkValue}${quotes}`;
+                    const pkField = entityInfo.FirstPrimaryKey ?? entityInfo.PrimaryKeys?.[0] ?? (entity.FirstPrimaryKey as unknown as EntityFieldInfo); // first-pk-ok: relationship join field is a single-column FK target
+                    const pkLiteral = this.RenderPrimaryKeyLiteral(pkField, ret[pkField.Name], entityInfo.Name);
+                    const relSql = this.BuildRelatedRowsLoadSQL(relInfo, relEntityInfo, pkLiteral, user);
+                    if (relSql === null) {
+                        LogStatus(`[GenericDatabaseProvider] Skipping relationship '${rel}' on '${entityInfo.Name}': the user cannot read '${relEntityInfo.Name}'.`);
+                        continue;
                     }
 
                     const rawRelData = await this.ExecuteSQL<Record<string, unknown>>(relSql, undefined, undefined, user);
@@ -7619,6 +7845,43 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return ret;
         }
         return null;
+    }
+
+    /**
+     * Builds the SELECT for one relationship of a single-record load, or returns null when the
+     * user may not read the related entity at all (the caller skips the relationship).
+     *
+     * The related rows get the same protection the parent row gets: the column list leaves out
+     * fields the user may not read, and the user's Read row filter narrows the rows. A user with
+     * no field denials and no row filter gets the same SQL as before. With no user (server-side
+     * system work) nothing is narrowed, which matches the parent load.
+     *
+     * For a many-to-many relationship the row filter is applied inside a derived table over the
+     * related view, so its column names cannot clash with the join view's.
+     *
+     * `keyLiteral` is the parent key already rendered by {@link RenderPrimaryKeyLiteral}.
+     */
+    protected BuildRelatedRowsLoadSQL(
+        relInfo: EntityRelationshipInfo,
+        relEntityInfo: EntityInfo,
+        keyLiteral: string,
+        user: UserInfo | undefined,
+    ): string | null {
+        if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
+            return null;
+        }
+        const rowFilter = user ? relEntityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '') : '';
+        const relatedView = this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView);
+
+        if (relInfo.Type.trim().toLowerCase() === 'one to many') {
+            const filterClause = rowFilter ? ` AND (${rowFilter})` : '';
+            return `SELECT ${this.buildFieldSecuritySelectList(relEntityInfo, user)} FROM ${relatedView} WHERE ${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = ${keyLiteral}${filterClause}`;
+        }
+
+        // many to many — through the join view
+        const columns = this.buildFieldSecuritySelectList(relEntityInfo, user, '_theview');
+        const source = rowFilter ? `(SELECT * FROM ${relatedView} WHERE (${rowFilter}))` : relatedView;
+        return `SELECT ${columns} FROM ${source} _theview INNER JOIN ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.JoinView)} _jv ON _theview.${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = _jv.${this.QuoteIdentifier(relInfo.JoinEntityInverseJoinField)} WHERE _jv.${this.QuoteIdentifier(relInfo.JoinEntityJoinField)} = ${keyLiteral}`;
     }
 
     /**************************************************************************/
@@ -7643,14 +7906,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const pkWhere = entity.PrimaryKeys.map(pk => {
             const fieldInfo = entityInfo.FieldByName(pk.Name);
-            const quotes = fieldInfo?.NeedsQuotes ? "'" : '';
-            // Escape embedded single quotes, mirroring the Load()-by-PK path above. The PK
-            // value can be CLIENT-SUPPLIED here (the update resolver loads OldValues from the
-            // client for entities without record tracking), and this method's only job is an
-            // authorization decision — an unescaped quote lets a crafted PK make the COUNT(*)
-            // pass RLS on rows the caller cannot see.
-            const safeVal = quotes ? String(pk.Value).replace(/'/g, "''") : pk.Value;
-            return `${this.QuoteIdentifier(pk.Name)}=${quotes}${safeVal}${quotes}`;
+            // Rendered as on the Load()-by-PK path above. The PK value can be CLIENT-SUPPLIED here
+            // (the update resolver loads OldValues from the client for entities without record
+            // tracking), and this method's only job is an authorization decision — a crafted PK
+            // must not make the COUNT(*) pass RLS on rows the caller cannot see.
+            return `${this.QuoteIdentifier(pk.Name)}=${this.RenderPrimaryKeyLiteral(fieldInfo, pk.Value, entityInfo.Name)}`;
         }).join(' AND ');
 
         const sql = `SELECT COUNT(*) AS cnt FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${pkWhere} AND (${rlsWhereClause})`;
@@ -7982,6 +8242,52 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!scope.RowFilter) return scope.Filter;
         if (!scope.Filter) return scope.RowFilter;
         return `(${scope.RowFilter}) AND ((${scope.Filter}))`;
+    }
+
+    /**
+     * Base-table columns that this line's PostgreSQL metadata views do not expose, by MJ_Metadata
+     * item code. On PostgreSQL an app-owned view's column list is fixed when the view is created,
+     * so a column added to the table later is missing from the view until a migration recreates
+     * it; on SQL Server the view selects every table column and always carries them. The line
+     * cannot recreate these views without breaking upgrades to later lines, so the values are
+     * read from the base table instead (MJ#7228).
+     */
+    private static readonly _metadataColumnsMissingFromViews: ReadonlyArray<{ Code: string; Table: string; Columns: readonly string[] }> = [
+        { Code: 'Entities', Table: 'Entity', Columns: ['EnableFieldLevelSecurity'] },
+        { Code: 'EntityFields', Table: 'EntityField', Columns: ['RelatedEntityFilter', 'RelatedEntityOrderBy'] },
+    ];
+
+    /**
+     * Fills MJ_Metadata rows with any {@link _metadataColumnsMissingFromViews} column the view did
+     * not return, reading the value from the base table by ID. A column the view does return is
+     * left alone, so this does nothing on SQL Server or on a database whose view carries it.
+     */
+    protected async backfillMetadataColumnsMissingFromViews(
+        results: DatasetItemResultType[],
+        readOptions: ExecuteSQLOptions,
+        contextUser: UserInfo | undefined,
+    ): Promise<void> {
+        for (const gap of GenericDatabaseProvider._metadataColumnsMissingFromViews) {
+            const result = results.find(r => r.Code === gap.Code && r.Success);
+            const firstRow = result?.Results?.[0] as Record<string, unknown> | undefined;
+            if (!result || !firstRow) continue;
+            const missing = gap.Columns.filter(c => !(c in firstRow));
+            if (missing.length === 0) continue;
+
+            const columnList = ['ID', ...missing].map(c => this.QuoteIdentifier(c)).join(', ');
+            const tableRows = await this.ExecuteSQL<Record<string, unknown>>(
+                `SELECT ${columnList} FROM ${this.QuoteSchemaAndView(this.MJCoreSchemaName, gap.Table)}`,
+                [], readOptions, contextUser,
+            );
+            const byID = new Map(tableRows.map(r => [NormalizeUUID(String(r['ID'])), r]));
+            result.Results = result.Results.map((row: Record<string, unknown>) => {
+                const source = byID.get(NormalizeUUID(String(row['ID'])));
+                if (!source) return row;
+                const filled: Record<string, unknown> = { ...row };
+                for (const c of missing) filled[c] = source[c];
+                return filled;
+            });
+        }
     }
 
     /**
@@ -8382,6 +8688,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ?? cachedResults.find(r => r.Code === code)
                 ?? sqlResults.find(r => r.Code === code);
             if (found) results.push(found);
+        }
+
+        if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+            await provider.backfillMetadataColumnsMissingFromViews(results, readOptions, contextUser);
         }
 
         const elapsedMs = (performance.now() - overallStart).toFixed(1);

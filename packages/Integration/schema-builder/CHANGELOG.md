@@ -1,5 +1,80 @@
 # @memberjunction/integration-schema-builder
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [961ff20]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/integration-engine@6.2.8
+  - @memberjunction/schema-engine@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+  - @memberjunction/core@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/schema-engine@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/schema-engine@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/integration-engine@6.2.5
+  - @memberjunction/schema-engine@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/schema-engine@6.2.4
+- @memberjunction/integration-engine@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/sql-dialect@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- eccb832: A schema refresh now adds a key column that is missing from an existing integration table. When a connector upgrade adds a field to an object's key (for example `id` to `id + newsletter_id`), the column is added as nullable, because the rows already stored have no value for it. A sync cannot match those rows, so the refresh warns that the object's rows and record maps must be cleared and the object fully re-synced (6.2 and later do this automatically). Before, the refresh skipped the column with no warning but still wrote the new key to `additionalSchemaInfo`, so the key named a column that did not exist and the sync wrote the values to `__mj_integration_CustomOverflow`. A type change on an existing key column is still only a warning, and that check now compares only the SQL type, so a key column added as nullable is not reported as changed on every later refresh.
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/integration-engine@6.2.3
+  - @memberjunction/schema-engine@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

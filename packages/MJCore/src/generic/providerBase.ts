@@ -1,9 +1,9 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { IsTransportError } from './transportError';
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, MarkFieldSecurityRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
-import { RecordChangeFieldSecurityProjector } from "./recordChangeFieldSecurity";
+import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
 import { RunQueryParams } from "./runQuery";
 import { LocalCacheManager, CachedRunViewResult, CacheCategory } from "./localCacheManager";
@@ -24,7 +24,7 @@ import { Metadata } from "./metadata";
 import { RunView, RunViewParams, IsMaterializedDataSource } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
-import { GetDataHooks, PreRunViewHook, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
 import { TransformSimpleObjectToEntityObject } from "./util";
 import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
@@ -1488,6 +1488,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // BypassCache skips this entirely — used by maintenance actions that need
             // to see the true DB state after direct SQL inserts.
             const preResult = await this.PreRunView(params, contextUser);
+            // PreRunView hooks may return a replacement params object; the rest of the run uses it.
+            params = preResult.effectiveParams ?? params;
 
             if (preResult.cachedResult) {
                 // Cache hit — transform and return directly
@@ -1564,6 +1566,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         const key = this.generateDedupKey(params, contextUser);
+        if (key === null) {
+            return this.executeRunViewsPipeline<T>(params, contextUser);
+        }
         const existing = this._inflightViews.get(key);
 
         // ── Linger hit: resolved result still within the linger window ──
@@ -1824,6 +1829,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const entryIndices: number[] = [];
             for (const param of entry.params) {
                 const key = this.generateDedupKey([param], contextUser);
+                if (key === null) {
+                    entryIndices.push(uniqueParams.length);
+                    uniqueParams.push(param);
+                    continue;
+                }
                 let idx = uniqueKeys.get(key);
                 if (idx === undefined) {
                     idx = uniqueParams.length;
@@ -2007,6 +2017,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     private async runViewsUncoalesced<T = any>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
         const key = this.generateDedupKey(params, contextUser);
+        if (key === null) {
+            return this.executeRunViewsPipeline<T>(params, contextUser);
+        }
         const existing = this._inflightViews.get(key);
 
         // ── Linger hit ──
@@ -2252,7 +2265,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return result;
     }
 
-    private generateDedupKey(params: RunViewParams[], contextUser?: UserInfo): string {
+    private static readonly UUID_VALUE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    private static normalizeDedupScalarString(value: string): string {
+        const trimmed = value.trim();
+        return ProviderBase.UUID_VALUE_REGEX.test(trimmed) ? NormalizeUUID(trimmed) : trimmed;
+    }
+
+    private generateDedupKey(params: RunViewParams[], contextUser?: UserInfo): string | null {
+        const effectiveUser = contextUser ?? this.CurrentUser;
+        const contextScope = this.ComputeRunViewDedupContextScope(effectiveUser);
+        if (contextScope === null) {
+            return null;
+        }
+        const userIdSegment = contextUser?.ID ? NormalizeUUID(contextUser.ID) : '';
         const parts = params.map(p => {
             const base = LocalCacheManager.Instance.GenerateRunViewFingerprint(p, this.InstanceConnectionString);
             const extras = [
@@ -2263,11 +2289,105 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 p.ViewName ?? '',
                 IsExplicitBaseViewOverride(p) ? 'abv_override:base' : '',
                 p.TimeZone ?? '',
-                contextUser?.ID ?? ''
+                userIdSegment
             ].join('|');
             return `${base}|${extras}`;
         });
-        return `${parts.join('||')}|||${this.RunViewDedupScope}`;
+        const baseScope = this.RunViewDedupScope;
+        const combinedScope = contextScope
+            ? (baseScope ? `${baseScope}|${contextScope}` : contextScope)
+            : baseScope;
+        return `${parts.join('||')}|||${combinedScope}`;
+    }
+
+    /**
+     * Per-call security and tenant scope appended to the RunView dedup key alongside
+     * {@link RunViewDedupScope}. Because request deduplication and the linger window run
+     * before `PreRunView` hooks (which inject tenant filters from `contextUser.TenantContext`)
+     * and before RLS evaluation, two callers sharing the same `contextUser.ID` under different
+     * tenant, magic-link, widget-guest, or API-key scopes must never share an in-flight or
+     * lingering dedup slot.
+     *
+     * Returns `''` when the user carries no per-request isolation context, keeping unscoped
+     * dedup keys unchanged. Returns `null` to bypass deduplication for the call when an
+     * unknown / non-primitive `TenantContext` field shape (e.g. a nested object or array of
+     * objects) is present so isolation is never silently weakened. Subclasses may override
+     * this (calling `super`) to fold in additional per-call scope such as async-local tenant state.
+     */
+    protected ComputeRunViewDedupContextScope(contextUser?: UserInfo): string | null {
+        if (!contextUser) return '';
+        const segments: string[] = [];
+
+        if (contextUser.TenantContext) {
+            const scalarEntries: string[] = [];
+            for (const [key, value] of Object.entries(contextUser.TenantContext)) {
+                if (value === undefined || value === null) {
+                    continue;
+                }
+                if (typeof value === 'string') {
+                    // Only lower-case genuine UUIDs; non-UUID tenant IDs can be case-sensitive (e.g. PostgreSQL)
+                    scalarEntries.push(`${key}=${ProviderBase.normalizeDedupScalarString(value)}`);
+                } else if (typeof value === 'number' || typeof value === 'boolean') {
+                    scalarEntries.push(`${key}=${String(value)}`);
+                } else if (Array.isArray(value) && value.every(v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) {
+                    const serialized = value
+                        .map(v => (typeof v === 'string' ? ProviderBase.normalizeDedupScalarString(v) : String(v)))
+                        .sort()
+                        .join(',');
+                    scalarEntries.push(`${key}=[${serialized}]`);
+                } else {
+                    // Fail closed: nested objects or arrays of objects cannot be safely folded
+                    // into a flat scalar key, so bypass dedup for this call.
+                    return null;
+                }
+            }
+            scalarEntries.sort();
+            segments.push(`tc:${scalarEntries.join(',')}`);
+        }
+
+        if (contextUser.MagicLinkScope) {
+            const rt = (contextUser.MagicLinkScope.ResourceType ?? '').trim().toLowerCase();
+            const rid = contextUser.MagicLinkScope.ResourceID ? NormalizeUUID(contextUser.MagicLinkScope.ResourceID) : '';
+            segments.push(`ml:${rt}:${rid}`);
+        }
+
+        if (contextUser.APIKeyActingContext) {
+            const ak = contextUser.APIKeyActingContext;
+            const orgId = ak.ActingOrganizationID ? NormalizeUUID(ak.ActingOrganizationID) : '';
+            const personId = ak.ActingPersonID ? NormalizeUUID(ak.ActingPersonID) : '';
+            const scopeId = (ak.ActingScopeID ?? '').trim().toLowerCase();
+            const companies = (ak.ActingCompanyIDs ?? []).map(id => NormalizeUUID(id)).sort().join(',');
+            segments.push(`ak:${orgId}:${personId}:${scopeId}:${companies}`);
+        }
+
+        if (contextUser.APIKeyRowFilters && contextUser.APIKeyRowFilters.length > 0) {
+            const filters = contextUser.APIKeyRowFilters
+                .map(f => `${NormalizeUUID(f.EntityID)}:${f.PermissionType}:${NormalizeUUID(f.FilterID)}`)
+                .sort()
+                .join(',');
+            segments.push(`akf:${filters}`);
+        }
+        if (contextUser.WidgetGuestContext) {
+            const widgetId = contextUser.WidgetGuestContext.WidgetID
+                ? NormalizeUUID(contextUser.WidgetGuestContext.WidgetID)
+                : '';
+            segments.push(`wg:${widgetId}`);
+        }
+
+        if (contextUser.AnonymousVisitorID) {
+            segments.push(`av:${contextUser.AnonymousVisitorID.trim().toLowerCase()}`);
+        }
+
+        if (contextUser.IsMagicLinkAnonymous) {
+            const roles = (contextUser.UserRoles ?? [])
+                .map(r => (r.RoleID ? NormalizeUUID(r.RoleID) : ''))
+                .filter(Boolean)
+                .sort()
+                .join(',');
+            segments.push(`mla:1:${roles}`);
+        }
+
+        return segments.join('|');
     }
 
     /**
@@ -3181,6 +3301,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
          * projection eligible to populate the Fields-agnostic cache slot in PostRunView.
          */
         populateCache?: boolean;
+        /** The params after PreRunView hooks, which may return a replacement object. */
+        effectiveParams?: RunViewParams;
     };
 
     /**
@@ -3782,6 +3904,34 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
+     * Returns true when a narrow `Fields` list on `MJ: Record Changes` selects a payload column
+     * (`ChangesJSON`, `FullRecordJSON`, `ChangesDescription`) without `EntityID`, so the query must
+     * fetch `EntityID` for per-row payload projection and then strip it back out.
+     */
+    private async needsRecordChangeEntityIDForProjection(
+        entity: EntityInfo | null | undefined,
+        params: RunViewParams,
+        contextUser?: UserInfo
+    ): Promise<boolean> {
+        const fields = params.Fields;
+        if (!fields || fields.length === 0) {
+            return false;
+        }
+        const lower = new Set(fields.map(f => f.trim().toLowerCase()));
+        if (lower.has(RecordChangeEntityIDField.toLowerCase()) || !RecordChangePayloadFields.some(f => lower.has(f.toLowerCase()))) {
+            return false;
+        }
+        const target = entity ?? this.ResolveRunViewEntitySync(params);
+        if (target || (!params.ViewID && !params.ViewName)) {
+            return RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target);
+        }
+        // A ViewID- or ViewName-only request: look up the stored view's entity, as
+        // EntityStatusCheck already did for this run. Only a narrow payload read gets here.
+        const viewEntityName = await RunView.GetEntityNameFromRunViewParams(params, this, contextUser);
+        return RecordChangeFieldSecurityProjector.IsRecordChangesEntity(this.EntityByName(viewEntityName));
+    }
+
+    /**
      * The entity a RunView targets, resolved with NO I/O — for gates that run on the result path,
      * where an async `RunView.GetEntityNameFromRunViewParams` (which issues a User Views query for
      * a bare `ViewID`) would be a query per result set.
@@ -3913,10 +4063,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     contextUser,
                     Boolean(params.PreserveRestrictedApiCiphertext),
                 );
-                if (projectedCallerFields && params.ResultType !== 'entity_object') {
-                    results = ProjectRowsToFields(results, projectedCallerFields);
-                }
-
                 // Field-level security MUST be applied here, not only in PostRunView: this path
                 // RETURNS (see RunView) without ever calling PostRunView, and it is the exact
                 // path a cross-user leak would run through. Slots are keyed by permission class,
@@ -3924,9 +4070,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // every column), and the caller's Fields list is unrelated to security.
                 results = this.ApplyFieldSecurityProjection(results, params, contextUser);
 
-                // Record Changes payload security, on the same cache-hit path: its denials belong
-                // to the entity each row is about, which the Record Changes slot key cannot carry.
+                // Record Changes payload security runs BEFORE ProjectRowsToFields so the projector
+                // can inspect each row's EntityID even when the caller requested narrow Fields.
                 results = this.ApplyRecordChangeFieldSecurityProjection(results, params, contextUser);
+
+                if (projectedCallerFields && params.ResultType !== 'entity_object') {
+                    results = ProjectRowsToFields(results, projectedCallerFields);
+                }
 
                 // Reconstruct RunViewResult from cached data
                 cachedResult = {
@@ -3952,11 +4102,22 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // On cache MISS (or uninitialized cache), widen Fields ONLY when populating a superset
-        // cache slot or materializing full BaseEntity objects.
+        // cache slot or materializing full BaseEntity objects. For narrow Record Changes queries
+        // that request payload columns without EntityID, include EntityID for per-row projection
+        // and strip it back out in PostRunView.
         let callerRequestedFieldsForPost: string[] | null = null;
         if (cacheStatus !== 'hit' && entity && (willPopulateCache || widenForEntityObject)) {
             params.Fields = this.ComputeRunViewFetchFields(entity, params);
             if (willPopulateCache && projectedCallerFields) {
+                callerRequestedFieldsForPost = projectedCallerFields;
+            }
+        } else if (
+            cacheStatus !== 'hit'
+            && params.ResultType !== 'entity_object'
+            && await this.needsRecordChangeEntityIDForProjection(entity, params, contextUser)
+        ) {
+            params.Fields = [...params.Fields!, RecordChangeEntityIDField];
+            if (projectedCallerFields) {
                 callerRequestedFieldsForPost = projectedCallerFields;
             }
         }
@@ -3976,6 +4137,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // PostRunView to project cache-miss DB results back to the caller's shape
             callerRequestedFields: callerRequestedFieldsForPost,
             populateCache: willPopulateCache,
+            effectiveParams: params,
         };
     }
 
@@ -4075,7 +4237,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (!(error instanceof Error) || (!(error instanceof FieldSecurityError) && error.name !== FieldSecurityError.ErrorName)) {
             throw error;
         }
-        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message };
+        return MarkFieldSecurityRefusal<RunViewResult<T>>({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message });
     }
 
     /**
@@ -4160,16 +4322,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         contextUser,
                         Boolean(param.PreserveRestrictedApiCiphertext),
                     );
+                    // Field-level security on the batch cache-hit path — runs BEFORE
+                    // ProjectRowsToFields so Record Changes payload projection sees each row's
+                    // EntityID even when the caller requested narrow Fields.
+                    results = this.ApplyFieldSecurityProjection(results, param, contextUser);
+                    results = this.ApplyRecordChangeFieldSecurityProjection(results, param, contextUser);
+
                     if (projectedCallerFields && param.ResultType !== 'entity_object') {
                         results = ProjectRowsToFields(results, projectedCallerFields);
                         callerFieldsMap.set(i, projectedCallerFields);
                     }
-
-                    // Field-level security on the batch cache-hit path — same reasoning as the
-                    // single-view path in PreRunView: this result is returned without
-                    // PostRunViews projecting it, and a slot can be wider than its class.
-                    results = this.ApplyFieldSecurityProjection(results, param, contextUser);
-                    results = this.ApplyRecordChangeFieldSecurityProjection(results, param, contextUser);
 
                     const cachedViewResult: RunViewResult = {
                         Success: true,
@@ -4208,6 +4370,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             if (batchEntity && (batchWillPopulateCache || batchWidenForEntityObject)) {
                 param.Fields = this.ComputeRunViewFetchFields(batchEntity, param);
                 if (batchWillPopulateCache && projectedCallerFields) {
+                    callerFieldsMap.set(i, projectedCallerFields);
+                }
+            } else if (
+                param.ResultType !== 'entity_object'
+                && await this.needsRecordChangeEntityIDForProjection(batchEntity, param, contextUser)
+            ) {
+                param.Fields = [...param.Fields!, RecordChangeEntityIDField];
+                if (projectedCallerFields) {
                     callerFieldsMap.set(i, projectedCallerFields);
                 }
             }
@@ -4774,24 +4944,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             LogStatusEx({ message: `  📦 [Auto-Cache] RunView "${params.EntityName || params.ViewName || 'unknown'}" — ${result.Results.length} rows auto-cached (small + unfiltered)`, verboseOnly: true });
         }
 
-        // Project cache-miss DB results back down to the caller's originally requested
-        // fields. PreRunView widened params.Fields to ALL entity fields (less the columns this
-        // user's permission class may not read) so the cache entry written above is a superset
-        // for that class — but the caller must receive
-        // the same shape on a miss as they do on a hit (which projects from cache).
-        // Must run AFTER the cache writes (cache keeps the superset) and only for
-        // plain-object results (entity objects need all fields).
-        if (result.Success && preResult.callerRequestedFields && params.ResultType !== 'entity_object') {
-            result.Results = ProjectRowsToFields(result.Results, preResult.callerRequestedFields);
-        }
-
         // Field-level security on the cache-MISS path (the hit path is enforced in PreRunView,
-        // which returns before this hook ever runs). Runs AFTER the cache write above, as on the
-        // hit path: the slot keeps what the database returned for this permission class, and
-        // every reader is projected against live metadata.
+        // which returns before this hook ever runs). Runs AFTER the cache write above and BEFORE
+        // ProjectRowsToFields so Record Changes payload projection sees each row's EntityID even
+        // when the caller requested narrow Fields.
         if (result.Success) {
             result.Results = this.ApplyFieldSecurityProjection(result.Results, params, contextUser);
             result.Results = this.ApplyRecordChangeFieldSecurityProjection(result.Results, params, contextUser);
+        }
+
+        // Project cache-miss DB results back down to the caller's originally requested
+        // fields. Must run AFTER the cache writes (cache keeps the superset) and AFTER Record
+        // Changes payload projection (which needs EntityID), and only for plain-object results.
+        if (result.Success && preResult.callerRequestedFields && params.ResultType !== 'entity_object') {
+            result.Results = ProjectRowsToFields(result.Results, preResult.callerRequestedFields);
         }
 
         // Transform the result set into BaseEntity-derived objects, if needed
@@ -4904,13 +5070,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
         await Promise.all(cachePromises);
 
-        // Project cache-miss DB results back down to each caller's originally
-        // requested fields. PreRunViews widened those params' Fields to ALL entity
-        // fields (less what each user's permission class may not read) so the cache entries
-        // written above are supersets for that class — but
-        // callers must receive the same shape on a miss as on a hit (which projects
-        // from cache). Skip hits (already projected) and entity_object results
-        // (need all fields).
+        // Field-level security on the batch cache-MISS results. Runs BEFORE ProjectRowsToFields so
+        // Record Changes payload projection sees each row's EntityID even when the caller requested
+        // narrow Fields. Cache hits are skipped because PreRunViews already projected them.
+        for (let i = 0; i < results.length; i++) {
+            if (preResult.cacheStatusMap?.get(i)?.status === 'hit' || !results[i].Success) {
+                continue;
+            }
+            results[i].Results = this.ApplyFieldSecurityProjection(results[i].Results, params[i], contextUser);
+            results[i].Results = this.ApplyRecordChangeFieldSecurityProjection(results[i].Results, params[i], contextUser);
+        }
+
+        // Project cache-miss DB results back down to each caller's originally requested fields.
+        // Skip hits (already projected) and entity_object results (need all fields).
         if (preResult.callerFieldsMap) {
             for (let i = 0; i < results.length; i++) {
                 const cacheInfo = preResult.cacheStatusMap?.get(i);
@@ -4922,19 +5094,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     results[i].Results = ProjectRowsToFields(results[i].Results, callerFields);
                 }
             }
-        }
-
-        // Field-level security on the batch cache-MISS results. Deliberately a separate loop
-        // from the projection above rather than folded into it: that one is gated on
-        // callerFieldsMap (present only when Fields were actually widened), while this must run
-        // for every uncached result regardless of whether the caller narrowed Fields. Cache hits
-        // are skipped because PreRunViews already projected them.
-        for (let i = 0; i < results.length; i++) {
-            if (preResult.cacheStatusMap?.get(i)?.status === 'hit' || !results[i].Success) {
-                continue;
-            }
-            results[i].Results = this.ApplyFieldSecurityProjection(results[i].Results, params[i], contextUser);
-            results[i].Results = this.ApplyRecordChangeFieldSecurityProjection(results[i].Results, params[i], contextUser);
         }
 
         // Transform results (both cache hits and DB misses) to entity objects AFTER caching plain objects.
@@ -5148,7 +5307,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * not BaseEntity.Save(), so cache invalidation events never fire).
      */
     protected IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
-        if (!params.EntityName) return true; // View-based queries without entity name — allow caching
+        if (!params.EntityName) {
+            // View-based queries without entity name — allow caching, unless the view's entity
+            // is PostRunView-protected (same rule as the EntityName path below).
+            const viewTarget = this.ResolveRunViewEntitySync(params);
+            return !(viewTarget && IsPostRunViewProtectedEntity(viewTarget.Name));
+        }
         const entity = this.EntityByName(params.EntityName);
         if (!entity) return true; // Entity not found — allow caching (will fail later anyway)
 
@@ -5171,6 +5335,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // (Base-view materializations reuse the SOURCE entity and are handled by the DataSource:'Materialized'
         // bypass in runViewCacheEligible; this covers the query-materialization Live-read path.)
         if (entity.VirtualEntity && entity.BaseView && entity.BaseView.toLowerCase().startsWith('materialized_vw')) return false;
+
+        // A PostRunView-protected entity's per-caller filtering depends on other tables whose
+        // changes never touch this entity's rows, so its results are never served from cache.
+        if (IsPostRunViewProtectedEntity(entity.Name)) return false;
 
         return entity.TrustServerCacheCompletely !== false;
     }

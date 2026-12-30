@@ -1,5 +1,256 @@
 # @memberjunction/ai-mcp-server
 
+## 6.2.8
+
+### Patch Changes
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- d794db2: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- 8598bc6: Scale fixes for MJAPI deployments with hundreds of thousands of users (MJ-125, MJ-126, MJ-132, MJ-133).
+  - **MJ-133:** `UserCache.FindUser` finds an uncached e-mail through `UQ_User_Email`. It sends the address both as given and lower-cased, and runs a `LOWER()` read only when neither matches. This works on SQL Server and PostgreSQL. It accepts a row only when its trimmed, lower-cased e-mail (or its ID) equals the one asked for, so a collation that matches other forms of an address cannot return another user. New option: `FindUserOptions.ReportReadErrors` rejects when the database read fails instead of answering "not found".
+  - **MJ-125:** `UserCache`'s email/ID index is now kept up to date at every mutation instead of being rebuilt after each change, and a lookup that misses an up-to-date index is answered without scanning every user (a stale slot still falls back to a scan). `FindUser` reading the database stays the authority for sign-in. New: `NoteUsersChanged` and `NoteUserReplaced` for callers that edit `Users` in place. `UsersByEmail`, `UserByEmail`, `UserByID` and `BlankEmailUserIDs` keep their contracts.
+  - **MJ-126:** a save or delete of `MJ: Users` or `MJ: User Roles` reloads only the users it names (`RefreshUsers`), after its transaction commits (a rolled-back write reads nothing), and their IDs go to other servers over Redis on `mj-user-cache-users-changed`. A change that cannot be named, or more than 200 users, still reloads everyone.
+    - A full reload keeps any user added or changed while it was reading.
+    - A change that needs every user read (an unnamed change, more than 200 users, a role rename), arriving while a full read is already under way, gets one more full read after it instead of joining a snapshot taken before the change. This applies to events and to direct `RefreshUsers` calls; a host's `reloadAll` is called once the older read settles.
+    - The periodic staleness check reloads only the rows changed since its last check.
+    - An unknown sign-in reads that one user (`FindUser(..., { IgnoreRecentMiss: true })`) instead of reloading every user.
+    - Overlapping reads are ordered per user: an older read never overwrites what a newer one applied.
+    - A rename or delete of an `MJ: Roles` row reloads every user; the staleness check also compares role definitions.
+    - A write through a provider without a commit hook whose transaction outlasts the wait is read again once that transaction settles, with or without Redis.
+    - The staleness check also runs when `MJ: Roles` declares `TrustServerCacheCompletely = false`.
+    - New setting `cacheSettings.userCacheReconcileIntervalSeconds` (default 21600, `0` disables): on the staleness check, reload every user at most this often, so a change no check can name does not stay cached. Each server starts it at its own offset. `StartStalenessChecks` takes it as an optional second argument; `cacheSettings.userCacheCheckIntervalSeconds: 0` turns it off too. `SetReconcileInterval` sets it for a host that checks on demand.
+    - MCP server: new setting `mcpServerSettings.userCacheReconcileIntervalSeconds` (default 21600, `0` disables), applied by the check it already runs before authenticating, so an idle server still sends no queries.
+  - **MJ-132:** magic-link redemption finds an existing user in the database, not only in this process's cache. It spends the invite's use only when the account was provisioned, because provisioning and the use commit in one transaction. The invitee lookup runs before the transaction, a failed lookup returns `server_error`, and a double submit that loses the race to create the user (a unique e-mail violation, or on SQL Server the losing insert chosen as a deadlock victim) is retried once as the existing user. The same retry covers a double submit for an existing user who lacks the role or application. MJAPI now loads the entity-action engine at startup, so the first save after a restart does not load it through the shared pool while a redemption holds a connection. `DatabaseProviderBase.ReleaseIndependentInstance` now abandons the instance's entity-event batch even when its reset throws.
+
+  **Rolling upgrades.** A new setting, `cacheSettings.userCacheLegacyStampNotice`, defaults to `true`. With it on, every user change is also announced with the old reload notice, so servers on an earlier release keep reloading during a rolling upgrade. Servers on this release answer that notice by reloading only the users that changed. Once every MJAPI instance runs this release, set it to `false`, so that a user change no longer triggers a check on every server. An instance on an earlier release does not hear the per-user messages: until every server runs this release, it relies on the reload notice, or on its staleness check (`cacheSettings.userCacheCheckIntervalSeconds`) if that notice is off.
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [64ca5e4]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/server@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agent-manager@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/auth-providers@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-provider-bundle@6.2.8
+  - @memberjunction/config@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 683dea2: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 721c9eb: Security fix in sign-in email verification (#6785).
+  - Sign-in refuses an identity provider token whose `email_verified` (or Entra ID `xms_edov`) claim is false, before the user lookup and before automatic user creation. This applies to MJServer sign-in, MCP server bearer tokens and the MCP OAuth proxy.
+  - Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs a verified claim and uses only the token's `email` claim to find the user.
+
+- db39fe0: Security fix in record access checks.
+- d72e4c2: Security fix in MCP server sessions (#7432).
+  - Clients must send credentials on every request to `/mcp` and `/mcp/messages`, as the MCP authorization spec requires.
+  - A request for a session ID the server does not have gets HTTP 404 (the Streamable HTTP signal to start a new session) instead of 400.
+  - New setting `mcpServerSettings.userCacheMaxAgeSeconds` (default 60, `0` turns it off): before authenticating, the server compares its cached users and roles with the database when that cache is older than this. `UserCache.RefreshIfChangedInDatabase` takes a `force` argument for this.
+  - Messages on the legacy SSE transport (`/mcp/messages`) no longer fail with `400 Invalid message` when the OAuth proxy is enabled.
+
+- Updated dependencies [a4aaee6]
+- Updated dependencies [b691091]
+- Updated dependencies [842370b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [721c9eb]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [3f5115d]
+- Updated dependencies [0da53d6]
+- Updated dependencies [c0974a2]
+- Updated dependencies [0a017d4]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9943a1]
+  - @memberjunction/server@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-agent-manager@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/auth-providers@6.2.7
+  - @memberjunction/ai-provider-bundle@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/config@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [0d0d811]
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/server@6.2.6
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-agent-manager@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/api-keys@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/auth-providers@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/server-bootstrap-lite@6.2.6
+  - @memberjunction/ai-provider-bundle@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/config@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agent-manager@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/auth-providers@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/ai-provider-bundle@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/config@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- f15abca: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- Updated dependencies [474bc49]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [22fb138]
+- Updated dependencies [088fa3b]
+- Updated dependencies [f15abca]
+- Updated dependencies [5e85665]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/server-bootstrap-lite@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/ai-agent-manager@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/api-keys@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/auth-providers@6.2.4
+  - @memberjunction/config@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/dynamic-packages@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- 619d7e2: Add `mcpServerSettings.trustProxy` and `mcpServerSettings.auth.proxy.rateLimit` (`windowMs`, `limit`). `trustProxy` is applied as Express's `trust proxy` setting. Behind CloudFront or a load balancer, the OAuth proxy's per-IP rate limit, which also covers `/mcp`, now counts each client by its own address instead of making everyone share one 60-per-minute limit, and the limit can be sized (#6497).
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/api-keys@6.2.3
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/server@6.2.3
+  - @memberjunction/ai-agent-manager@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/auth-providers@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/encryption@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/server-bootstrap-lite@6.2.3
+  - @memberjunction/ai-provider-bundle@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/config@6.2.3
+  - @memberjunction/dynamic-packages@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

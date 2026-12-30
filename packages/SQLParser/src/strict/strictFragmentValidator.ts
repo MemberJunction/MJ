@@ -4,6 +4,7 @@ import { RenderAggregateExpression } from './aggregateRenderer.js';
 import { CLAUSE_WRAPPER_TABLE, CollectReads, WrapperFromItem, type ReadableParse } from './statementReads.js';
 import { StrictGrammarOf, StrictParsingDialect } from './strictDialect.js';
 import { RewriteGrammarGaps } from './grammarGapRewrites.js';
+import { LexSQL } from '../sqlLexer.js';
 import type {
     StrictAggregateResult,
     StrictFilterOptions,
@@ -118,13 +119,28 @@ export class StrictFragmentValidator {
     /**
      * Parses `sql` with the dialect's grammar: through a `SQLParser`, with its fallbacks, or, when
      * fallbacks are not allowed, with the single direct reading `SQLParser.ParseSQL` makes.
+     *
+     * Text holding an unterminated token (a string, quoted identifier, block comment or dollar quote
+     * that runs to the end of the input) is refused as unparseable before any parse, on every path:
+     * a grammar may read such a token as swallowing the rest of the text, so the facts read would
+     * not describe what the database runs.
      */
     private static parse(sql: string, dialect: SQLParserDialect, options: StrictParseOptions | undefined): StrictParse {
         const grammar = StrictGrammarOf(dialect);
         if (grammar === null) return { SQL: sql, Tree: null, Refusal: 'NoGrammar' };
+        if (StrictFragmentValidator.hasUnterminatedToken(sql, dialect)) return { SQL: sql, Tree: null, Refusal: 'Unparseable' };
         const parsing = StrictParsingDialect(dialect, grammar);
         const tree = options?.AllowFallbackParse === false ? StrictFragmentValidator.directTree(sql, parsing) : StrictFragmentValidator.fallbackTree(sql, parsing);
         return tree && tree.AST !== null ? { SQL: sql, Tree: tree, Refusal: null } : { SQL: sql, Tree: null, Refusal: 'Unparseable' };
+    }
+
+    /**
+     * Whether `sql`, lexed with the dialect's own lexical rules (not the parsing dialect's, which may
+     * lack them), holds a token that runs unterminated to the end of the input. A trailing line
+     * comment is not one.
+     */
+    private static hasUnterminatedToken(sql: string, dialect: SQLParserDialect): boolean {
+        return LexSQL(sql, dialect).some(token => token.Unterminated === true);
     }
 
     /**

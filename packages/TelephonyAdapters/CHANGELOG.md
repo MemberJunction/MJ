@@ -1,5 +1,182 @@
 # @memberjunction/telephony-adapters
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/ai-bridge-base@6.2.8
+  - @memberjunction/ai-bridge-ringcentral@6.2.8
+  - @memberjunction/ai-bridge-teams@6.2.8
+  - @memberjunction/ai-bridge-twilio@6.2.8
+  - @memberjunction/ai-bridge-vonage@6.2.8
+  - @memberjunction/ai-bridge-server@6.2.8
+  - @memberjunction/communication-ms-graph@6.2.8
+  - @memberjunction/livekit-room-server@6.2.8
+  - @memberjunction/server-extensions-core@6.2.8
+  - @memberjunction/ai@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 683dea2: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-bridge-base@6.2.7
+  - @memberjunction/ai-bridge-ringcentral@6.2.7
+  - @memberjunction/ai-bridge-teams@6.2.7
+  - @memberjunction/ai-bridge-twilio@6.2.7
+  - @memberjunction/ai-bridge-vonage@6.2.7
+  - @memberjunction/ai-bridge-server@6.2.7
+  - @memberjunction/communication-ms-graph@6.2.7
+  - @memberjunction/livekit-room-server@6.2.7
+  - @memberjunction/server-extensions-core@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-bridge-base@6.2.6
+  - @memberjunction/ai-bridge-ringcentral@6.2.6
+  - @memberjunction/ai-bridge-teams@6.2.6
+  - @memberjunction/ai-bridge-twilio@6.2.6
+  - @memberjunction/ai-bridge-vonage@6.2.6
+  - @memberjunction/ai-bridge-server@6.2.6
+  - @memberjunction/communication-ms-graph@6.2.6
+  - @memberjunction/livekit-room-server@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/server-extensions-core@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-bridge-base@6.2.5
+  - @memberjunction/ai-bridge-ringcentral@6.2.5
+  - @memberjunction/ai-bridge-teams@6.2.5
+  - @memberjunction/ai-bridge-twilio@6.2.5
+  - @memberjunction/ai-bridge-vonage@6.2.5
+  - @memberjunction/ai-bridge-server@6.2.5
+  - @memberjunction/communication-ms-graph@6.2.5
+  - @memberjunction/livekit-room-server@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/server-extensions-core@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [5e73e7e]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/livekit-room-server@6.2.4
+  - @memberjunction/ai-bridge-server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/communication-ms-graph@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-bridge-base@6.2.4
+  - @memberjunction/ai-bridge-ringcentral@6.2.4
+  - @memberjunction/ai-bridge-teams@6.2.4
+  - @memberjunction/ai-bridge-twilio@6.2.4
+  - @memberjunction/ai-bridge-vonage@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/server-extensions-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-bridge-base@6.2.3
+  - @memberjunction/ai-bridge-ringcentral@6.2.3
+  - @memberjunction/ai-bridge-teams@6.2.3
+  - @memberjunction/ai-bridge-twilio@6.2.3
+  - @memberjunction/ai-bridge-vonage@6.2.3
+  - @memberjunction/ai-bridge-server@6.2.3
+  - @memberjunction/communication-ms-graph@6.2.3
+  - @memberjunction/livekit-room-server@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/core-entities-server@6.2.3
+  - @memberjunction/server-extensions-core@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

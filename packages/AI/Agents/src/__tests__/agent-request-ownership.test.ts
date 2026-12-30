@@ -110,3 +110,9 @@ describe('MJAIAgentRequestEntityServer.Validate — ownership', () => {
         expect(r.Validate().Success).toBe(true);
     });
 });
+
+describe('MJAIAgentRequestEntityServer — transaction groups', () => {
+    it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+        expect(makeRequest().EnforceSyncValidateOnTransactionVariable).toBe(true);
+    });
+});

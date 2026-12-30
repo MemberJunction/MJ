@@ -63,6 +63,7 @@ import {
     type TaskAgentRunParams,
     type TaskAgentRunResult,
     type TaskAgentRunner,
+    DeleteAsTaskGraph,
 } from '@memberjunction/task-graph';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { Assert, AssertEqual, IntegrationCheckRegistry, settle } from '@memberjunction/testing-integration';
@@ -266,13 +267,18 @@ export async function DeleteTaskGraphsAndLogs(
                 ctx.User,
             );
             for (const dep of depRes.Results ?? []) {
-                await dep.Delete().catch(() => false);
+                await DeleteAsTaskGraph(dep).catch(() => false);
             }
         }
         for (const child of children) {
-            await child.Delete().catch(() => false);
+            await DeleteAsTaskGraph(child).catch(() => false);
         }
-        await DeleteById('MJ: Tasks', parentID, ctx.Provider, ctx.User);
+        try {
+            const parent = await ctx.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', ctx.User);
+            if (await parent.Load(parentID)) await DeleteAsTaskGraph(parent);
+        } catch (err) {
+            console.error(`[agent-execution-primitives] cleanup MJ: Tasks ${parentID} failed:`, err);
+        }
     }
     for (const typeID of taskTypeIDs) {
         await DeleteById('MJ: Task Types', typeID, ctx.Provider, ctx.User);

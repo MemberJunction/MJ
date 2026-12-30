@@ -159,7 +159,48 @@ describe('QueryTemplate.Parameters', () => {
 
     it('counts composition arguments as uses', () => {
         const result = byName('SELECT * FROM {{query:"Cat/Q(Region=region, Since=Context.Today)"}} q {% if x %}{% endif %}');
-        expect(result.region).toEqual({ Type: 'unknown', Required: true, Filters: '' });
+        expect(result.region).toEqual({ Type: 'unknown', Required: false, Filters: '' });
+    });
+
+    describe('a parameter passed straight to a composed query', () => {
+        function forwardOf(sql: string, name: string): { Required: boolean; ForwardedTo: string[] } {
+            const p = parameters(sql).find(x => x.Name === name);
+            if (!p) throw new Error(`no parameter ${name}`);
+            return { Required: p.IsRequired, ForwardedTo: p.ForwardedTo.map(f => `${f.QueryPath}.${f.ParameterName}`) };
+        }
+
+        it('is not required by the template alone, and names the composed parameter', () => {
+            expect(forwardOf('SELECT * FROM {{query:"Membership/Terms(Division=Division)"}} m', 'Division'))
+                .toEqual({ Required: false, ForwardedTo: ['Membership/Terms.Division'] });
+        });
+
+        it('names every composed parameter it is passed to', () => {
+            const sql = 'SELECT * FROM {{query:"A/One(X=D)"}} a JOIN {{query:"A/Two(Y=D)"}} b ON 1 = 1';
+            expect(forwardOf(sql, 'D')).toEqual({ Required: false, ForwardedTo: ['A/One.X', 'A/Two.Y'] });
+        });
+
+        it('is optional, with no forward, when the composition sits inside {% if %}', () => {
+            const sql = 'SELECT * FROM t {% if UseIt %}JOIN {{query:"A/One(X=D)"}} a ON 1 = 1{% endif %}';
+            expect(forwardOf(sql, 'D')).toEqual({ Required: false, ForwardedTo: [] });
+        });
+
+        it('is optional, with no forward, when the argument gives a default', () => {
+            const p = parameters("SELECT * FROM {{query:\"A/One(X=D | default('ARP'))\"}} a").find(x => x.Name === 'D');
+            expect([p?.IsRequired, p?.ForwardedTo, p?.DefaultValue, p?.Uses[0].HasDefault]).toEqual([false, [], 'ARP', true]);
+        });
+
+        it('is required when the template also writes it unconditionally', () => {
+            const sql = 'SELECT * FROM {{query:"A/One(X=D)"}} a WHERE a.d = {{ D | sqlString }}';
+            expect(forwardOf(sql, 'D')).toEqual({ Required: true, ForwardedTo: ['A/One.X'] });
+        });
+
+        it('is required when it is read by an argument expression, which passes a value even without one', () => {
+            expect(forwardOf('SELECT * FROM {{query:"A/One(Lo=Floor + 4)"}} a', 'Floor')).toEqual({ Required: true, ForwardedTo: [] });
+        });
+
+        it('records no parameter for a literal argument', () => {
+            expect(parameters("SELECT * FROM {{query:\"A/One(X='ARP')\"}} a")).toEqual([]);
+        });
     });
 
     it('lists every use with its span, role and context', () => {

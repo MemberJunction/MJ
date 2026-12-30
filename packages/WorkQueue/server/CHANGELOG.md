@@ -1,5 +1,99 @@
 # @memberjunction/work-queue-server
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/server-extensions-core@6.2.8
+  - @memberjunction/work-queue-engine@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [b691091]
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [0da53d6]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/work-queue-engine@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/server-extensions-core@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/work-queue-core@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/api-keys@6.2.6
+  - @memberjunction/server-extensions-core@6.2.6
+  - @memberjunction/work-queue-engine@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/work-queue-core@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/server-extensions-core@6.2.5
+  - @memberjunction/work-queue-engine@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/work-queue-engine@6.2.4
+  - @memberjunction/api-keys@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/server-extensions-core@6.2.4
+  - @memberjunction/work-queue-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+  - @memberjunction/api-keys@6.2.3
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/server-extensions-core@6.2.3
+  - @memberjunction/work-queue-engine@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/work-queue-core@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

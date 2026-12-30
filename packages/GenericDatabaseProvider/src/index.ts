@@ -26,6 +26,22 @@ export {
 } from './crudSprocFieldRules.js';
 export { ResolveDbPlatformFromEnv, resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
 export { UserCache } from './UserCache.js';
+export type { FindUserOptions } from './UserCache.js';
+export {
+    USER_CACHE_CHANGED_CHANNEL,
+    ChangedUserIDsFromEvent,
+    ParseUsersChangedMessage,
+    FormatUsersChangedMessage,
+    PendingUserChanges,
+} from './userCacheChanges.js';
+export type { UsersChangedMessage, PendingUserChangeBatch } from './userCacheChanges.js';
+export {
+    GetServerPrincipal,
+    ResolveServerPrincipalFrom,
+    LowestActiveById,
+    NormalizePrincipalValue,
+} from './serverPrincipal.js';
+export type { ServerPrincipalCandidate, ServerPrincipalReason, ServerPrincipalResolution } from './serverPrincipal.js';
 export { ClientClauseScreen, IsClientClauseScreeningProvider } from './clientClauseScreen.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
 export {

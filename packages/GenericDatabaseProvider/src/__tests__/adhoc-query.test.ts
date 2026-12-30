@@ -193,6 +193,28 @@ describe('caller-supplied SQL may not call functions that read around the checks
         }
     });
 
+    it('decodes escaped identifiers before checking function names on the ad-hoc path', async () => {
+        for (const sql of [
+            String.raw`SELECT CAST(U&"\0071uery_to_xml"('select 1', true, false, '') AS text) AS X`,
+            String.raw`SELECT CAST(u&"\+000071uery_to_xml"('select 1', true, false, '') AS text) AS X`,
+            String.raw`SELECT CAST(U&"#0071uery_to_xml" UESCAPE '#' ('select 1', true, false, '') AS text) AS X`,
+        ]) {
+            const provider = new AdhocTestProvider('postgresql');
+            const result = await provider.RunAdhoc({ SQL: sql, MaxRows: 1 });
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toMatch(/may not call query_to_xml/);
+            expect(provider.Executed).toEqual([]);
+        }
+    });
+
+    it('still runs escaped string literals and quoted names that are not calls on the ad-hoc path', async () => {
+        const provider = new AdhocTestProvider('postgresql');
+        const result = await provider.RunAdhoc({ SQL: String.raw`SELECT U&'query_to_xml(\0028' AS "A", "query_to_xml" FROM t`, MaxRows: 1 });
+        expect(result.ErrorMessage).toBeFalsy();
+        expect(result.Success).toBe(true);
+        expect(provider.Executed.length).toBeGreaterThan(0);
+    });
+
     it('refuses OPENROWSET on the spec path', async () => {
         const provider = new AdhocTestProvider('sqlserver');
         const result = await provider.RunSpec({ SQL: `SELECT * FROM OPENROWSET(BULK 'c:\\secret.txt', SINGLE_CLOB) AS f`, MaxRows: 10 });

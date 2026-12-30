@@ -126,6 +126,7 @@ type Harness = {
     Delete: () => Promise<boolean>;
     MarkServerAuthoredReply: () => void;
     IsServerAuthoredReply: boolean;
+    CurrentUserMayWrite: () => Promise<boolean>;
 };
 
 async function makeEntity(): Promise<Harness> {
@@ -265,6 +266,45 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
 
         entity.Fields = [{ Name: 'UserFeedback', Dirty: false }];
         expect(await entity.Save()).toBe(true);
+    });
+
+    describe('CurrentUserMayWrite', () => {
+        it('allows the conversation owner, without saving', async () => {
+            const entity = await makeEntity();
+            entity.IsSaved = true;
+            entity.ContextCurrentUser = { ID: 'anon-1' };
+
+            expect(await entity.CurrentUserMayWrite()).toBe(true);
+            expect(mocks.superSave).not.toHaveBeenCalled();
+        });
+
+        it('refuses a user without a grant, without saving', async () => {
+            const entity = await makeEntity();
+            entity.IsSaved = true;
+            entity.ContextCurrentUser = { ID: 'other-1' };
+
+            expect(await entity.CurrentUserMayWrite()).toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+            expect(mocks.superSave).not.toHaveBeenCalled();
+        });
+
+        it('allows a user with an Edit grant', async () => {
+            const entity = await makeEntity();
+            entity.IsSaved = true;
+            entity.ContextCurrentUser = { ID: 'other-1' };
+            mocks.getUserAvailableResources.mockReturnValue([{ ResourceRecordID: 'conv-1', PermissionLevel: 'Edit' }]);
+
+            expect(await entity.CurrentUserMayWrite()).toBe(true);
+        });
+
+        it('refuses a user with a View grant', async () => {
+            const entity = await makeEntity();
+            entity.IsSaved = true;
+            entity.ContextCurrentUser = { ID: 'other-1' };
+            mocks.getUserAvailableResources.mockReturnValue([{ ResourceRecordID: 'conv-1', PermissionLevel: 'View' }]);
+
+            expect(await entity.CurrentUserMayWrite()).toBe(false);
+        });
     });
 });
 

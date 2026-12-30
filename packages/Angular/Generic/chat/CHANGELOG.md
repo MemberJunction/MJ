@@ -1,5 +1,78 @@
 # Change Log - @memberjunction/ng-chat
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [961ff20]
+- Updated dependencies [a541110]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/ng-container-directives@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [6c7256b]
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-markdown@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ng-container-directives@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-container-directives@6.2.3
+  - @memberjunction/ng-shared-generic@6.2.3
+  - @memberjunction/ng-markdown@6.2.3
+  - @memberjunction/ng-ui-components@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

@@ -1,5 +1,93 @@
 # Change Log - @memberjunction/external-change-detection
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/encryption@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

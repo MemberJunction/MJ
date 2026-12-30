@@ -1,5 +1,164 @@
 # @memberjunction/ng-explorer-app
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-agent-client@6.2.8
+  - @memberjunction/ng-bootstrap@6.2.8
+  - @memberjunction/ng-auth-services@6.2.8
+  - @memberjunction/ng-base-application@6.2.8
+  - @memberjunction/ng-explorer-core@6.2.8
+  - @memberjunction/ng-shared@6.2.8
+  - @memberjunction/ng-workspace-initializer@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-conversations@6.2.8
+  - @memberjunction/ng-feedback@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-realtime-channels@6.2.8
+  - @memberjunction/ng-agent-client@6.2.8
+  - @memberjunction/ng-explorer-service-worker@6.2.8
+  - @memberjunction/theme-engine@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [88f1575]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [3880a34]
+- Updated dependencies [561bb66]
+  - @memberjunction/ng-conversations@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-explorer-core@6.2.7
+  - @memberjunction/ng-base-application@6.2.7
+  - @memberjunction/ng-bootstrap@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-workspace-initializer@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ai-agent-client@6.2.7
+  - @memberjunction/ng-auth-services@6.2.7
+  - @memberjunction/ng-feedback@6.2.7
+  - @memberjunction/ng-realtime-channels@6.2.7
+  - @memberjunction/ng-agent-client@6.2.7
+  - @memberjunction/ng-explorer-service-worker@6.2.7
+  - @memberjunction/theme-engine@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agent-client@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ng-bootstrap@6.2.6
+  - @memberjunction/ng-auth-services@6.2.6
+  - @memberjunction/ng-base-application@6.2.6
+  - @memberjunction/ng-explorer-core@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-workspace-initializer@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-conversations@6.2.6
+  - @memberjunction/ng-feedback@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-realtime-channels@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/ng-agent-client@6.2.6
+  - @memberjunction/ng-explorer-service-worker@6.2.6
+  - @memberjunction/theme-engine@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-agent-client@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ng-bootstrap@6.2.5
+  - @memberjunction/ng-auth-services@6.2.5
+  - @memberjunction/ng-base-application@6.2.5
+  - @memberjunction/ng-explorer-core@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-workspace-initializer@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-conversations@6.2.5
+  - @memberjunction/ng-feedback@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-realtime-channels@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ng-agent-client@6.2.5
+  - @memberjunction/ng-explorer-service-worker@6.2.5
+  - @memberjunction/theme-engine@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-bootstrap@6.2.4
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-workspace-initializer@6.2.4
+- @memberjunction/ng-conversations@6.2.4
+- @memberjunction/ai-agent-client@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ng-auth-services@6.2.4
+- @memberjunction/ng-base-application@6.2.4
+- @memberjunction/ng-explorer-service-worker@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-agent-client@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-feedback@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-realtime-channels@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/theme-engine@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [53c0ffe]
+- Updated dependencies [1a73c82]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-conversations@6.2.3
+  - @memberjunction/ai-agent-client@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/ng-bootstrap@6.2.3
+  - @memberjunction/ng-auth-services@6.2.3
+  - @memberjunction/ng-base-application@6.2.3
+  - @memberjunction/ng-explorer-core@6.2.3
+  - @memberjunction/ng-shared@6.2.3
+  - @memberjunction/ng-workspace-initializer@6.2.3
+  - @memberjunction/ng-base-types@6.2.3
+  - @memberjunction/ng-feedback@6.2.3
+  - @memberjunction/ng-notifications@6.2.3
+  - @memberjunction/ng-realtime-channels@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/ng-agent-client@6.2.3
+  - @memberjunction/ng-explorer-service-worker@6.2.3
+  - @memberjunction/theme-engine@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

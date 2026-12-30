@@ -1,5 +1,54 @@
 # @memberjunction/work-queue-samples
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [cd88beb]
+  - @memberjunction/global@6.2.8
+  - @memberjunction/work-queue-engine@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.7
+- @memberjunction/global@6.2.7
+- @memberjunction/work-queue-core@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.6
+- @memberjunction/global@6.2.6
+- @memberjunction/work-queue-core@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.5
+- @memberjunction/global@6.2.5
+- @memberjunction/work-queue-core@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/work-queue-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.3
+- @memberjunction/global@6.2.3
+- @memberjunction/work-queue-core@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

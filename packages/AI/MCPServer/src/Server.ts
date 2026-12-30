@@ -14,14 +14,15 @@
  */
 
 import { EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { randomUUID } from 'crypto';
-import { Readable } from 'stream';
+import { timingSafeEqual } from 'crypto';
+import { ForwardSessionMessage } from './sessionMessages.js';
 import express, { Request, Response, NextFunction } from 'express';
 import sql from "mssql";
 import { z } from "zod";
@@ -71,10 +72,13 @@ import {
 } from './auth/ProtectedResourceMetadata.js';
 import { HasAuthProviders, SetProxyTokenConfig } from './auth/TokenValidator.js';
 import { Send401Response } from './auth/WWWAuthenticate.js';
+import { CreateStreamableHttpHandler } from './StreamableHttpHandler.js';
+import { AdmitToSession, UserCacheFreshness } from './SessionAccess.js';
 // OAuth Proxy imports
 import { CreateOAuthProxyRouter } from './auth/OAuthProxyRouter.js';
 import type { OAuthProxyConfig } from './auth/OAuthProxyTypes.js';
 import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
+import { ApplyTrustProxy } from './ProxySettings.js';
 
 
 /*******************************************************************************
@@ -181,6 +185,15 @@ let mcpServerPort!: number;
 /** Map of SSE transports keyed by session ID for message endpoint routing */
 const transports: Map<string, SSEServerTransport> = new Map();
 
+/** The context each open SSE session's tools were registered with. Entries go when the transport does. */
+const sseSessionContexts: WeakMap<SSEServerTransport, MCPSessionContext> = new WeakMap();
+
+/**
+ * Keeps cached users and roles current enough to authenticate against - created once the database
+ * is connected. Null before that, and in the `--list-tools` path, which authenticates nothing.
+ */
+let userCacheFreshness: UserCacheFreshness | null = null;
+
 /*******************************************************************************
  * DATABASE CONFIGURATION
  ******************************************************************************/
@@ -222,7 +235,8 @@ function buildPoolConfig(): sql.config {
  * 1. x-api-key header
  * 2. x-mj-api-key header
  * 3. Authorization: Bearer <token> header
- * 4. URL query parameter (apiKey or api_key)
+ *
+ * API keys are never read from the URL query string (see `ExtractCredentials` in auth/AuthGate.ts).
  *
  * @param request - The incoming HTTP request
  * @returns The extracted API key string, or null if not found
@@ -240,16 +254,22 @@ function extractAPIKeyFromRequest(request: Request | http.IncomingMessage): stri
         }
     }
 
-    // Check URL query parameters as fallback
-    if (!apiKey && request.url) {
-        const url = new URL(request.url, `http://${request.headers.host}`);
-        const queryKey = url.searchParams.get('apiKey') || url.searchParams.get('api_key');
-        if (queryKey) {
-            apiKey = queryKey;
-        }
-    }
-
     return apiKey || null;
+}
+
+/**
+ * Compares two secrets without leaking, through timing, how many leading bytes matched.
+ * `timingSafeEqual` needs equal-length inputs, so a length mismatch is answered after a
+ * same-cost self-comparison: only the length (not secret for a fixed-format key) is observable.
+ */
+function constantTimeEquals(provided: string, expected: string): boolean {
+    const providedBytes = Buffer.from(provided, 'utf8');
+    const expectedBytes = Buffer.from(expected, 'utf8');
+    if (providedBytes.length !== expectedBytes.length) {
+        timingSafeEqual(providedBytes, providedBytes);
+        return false;
+    }
+    return timingSafeEqual(providedBytes, expectedBytes);
 }
 
 /**
@@ -325,7 +345,9 @@ async function validateApiKey(
         const sharedApiKey = _config.apiKey;
         const configuredSystemApiKey = mcpSystemKey || sharedApiKey;
 
-        if (configuredSystemApiKey && apiKey === configuredSystemApiKey) {
+        // Constant-time comparison: this is the superadmin credential, and a byte-by-byte `===`
+        // leaks how much of a guess matched through response timing.
+        if (configuredSystemApiKey && constantTimeEquals(apiKey, configuredSystemApiKey)) {
             return {
                 valid: true,
                 user: systemUser,
@@ -390,7 +412,7 @@ let authGateConfig: AuthGateConfig;
  * @throws Error if authentication fails
  */
 async function authenticateRequest(request: Request | http.IncomingMessage): Promise<MCPSessionContext> {
-    const result = await oauthAuthenticateRequest(request, authGateConfig);
+    const result = await authenticateRequestWithResult(request);
 
     if (!result.authenticated) {
         const error = result.error;
@@ -404,12 +426,16 @@ async function authenticateRequest(request: Request | http.IncomingMessage): Pro
  * Authenticates a request and returns the full AuthResult for error handling.
  * Use this when you need to send proper WWW-Authenticate headers on failure.
  *
+ * Runs for every request, including each one on an open session, so it first makes sure the
+ * users and roles it is about to answer from are recent (see {@link UserCacheFreshness}).
+ *
  * @param request - The incoming HTTP request
  * @returns The AuthResult with success/failure details
  */
 async function authenticateRequestWithResult(
     request: Request | http.IncomingMessage
 ): Promise<AuthResult> {
+    await userCacheFreshness?.EnsureFresh();
     return oauthAuthenticateRequest(request, authGateConfig);
 }
 
@@ -1058,6 +1084,19 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         await setupSQLServerClient(sqlConfig);
         console.log("Database connection setup completed.");
 
+        // Users are deactivated and roles reassigned in MJAPI, a separate process this one hears
+        // nothing from, so the user cache is compared with the database before authenticating
+        // whenever it is older than this.
+        const userCacheMaxAgeSeconds = _config.mcpServerSettings?.userCacheMaxAgeSeconds;
+        userCacheFreshness = new UserCacheFreshness({
+            MaxAgeMs: userCacheMaxAgeSeconds === undefined ? UserCacheFreshness.DEFAULT_MAX_AGE_MS : userCacheMaxAgeSeconds * 1000,
+            Refresh: () => UserCache.Instance.RefreshIfChangedInDatabase(true),
+        });
+        // That comparison cannot name a change committed after its lookback; a full reload at most
+        // this often, run by the same on-demand check, bounds how long such a change stays cached.
+        const userCacheReconcileSeconds = _config.mcpServerSettings?.userCacheReconcileIntervalSeconds ?? UserCacheFreshness.DEFAULT_RECONCILE_INTERVAL_SECONDS;
+        UserCache.Instance.SetReconcileInterval(userCacheReconcileSeconds * 1000);
+
         // Use system user for server initialization tasks (loading credentials, discovering agents)
         // Note: Individual tool executions use the authenticated session user, not this system user
         const systemUser = UserCache.Instance.GetSystemUser();
@@ -1123,6 +1162,13 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
 
         // Create Express app for SSE transport
         const app = express();
+
+        // Behind a reverse proxy (CloudFront, a load balancer, ...) trust its forwarded client address
+        // before anything reads req.ip; otherwise every client shares the OAuth proxy's per-IP rate limit.
+        const trustProxy = _config.mcpServerSettings?.trustProxy;
+        if (ApplyTrustProxy(app, trustProxy)) {
+            console.log(`[MCP Server] Express trust proxy: ${JSON.stringify(trustProxy)}`);
+        }
 
         // CORS must be FIRST - browser preflight OPTIONS requests need immediate handling
         // before any other middleware touches the request
@@ -1250,6 +1296,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                             stateTtlMs: proxySettings?.stateTtlMs,
                             jwt: jwtConfig,
                             enableConsentScreen: proxySettings?.enableConsentScreen ?? false,
+                            rateLimit: proxySettings?.rateLimit,
                         };
 
                         // Create and mount OAuth proxy router
@@ -1346,6 +1393,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 // Store transport for message routing
                 const sessionId = transport.sessionId;
                 transports.set(sessionId, transport);
+                sseSessionContexts.set(transport, sessionContext);
                 console.log(`[SSE] New session for ${sessionContext.user.Email}: ${sessionId}`);
 
                 // Set up keepalive ping to prevent connection timeout (every 15 seconds)
@@ -1391,9 +1439,8 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         });
 
         // Message endpoint for receiving MCP messages from clients
-        // Note: Authentication happens when establishing the SSE connection (/mcp/sse).
-        // This endpoint routes messages to existing authenticated sessions.
-        // The sessionId acts as a session token - clients must first authenticate via SSE.
+        // The sessionId routes a message to its session but is not a credential: every message is
+        // authenticated like the request that opened the session, and must come from the same user.
         app.post('/mcp/messages', async (req: Request, res: Response) => {
             const sessionId = req.query.sessionId as string;
 
@@ -1406,9 +1453,23 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 return;
             }
 
-            const transport = transports.get(sessionId);
+            // Authenticate before looking the session up, so a caller without credentials learns
+            // nothing about which sessions exist.
+            const authResult = await authenticateRequestWithResult(req);
+            if (!authResult.authenticated) {
+                SendAuthErrorResponse(res, authResult);
+                return;
+            }
+
+            // A session opened for another user is reported exactly like one that does not exist.
+            const knownTransport = transports.get(sessionId);
+            const sessionContext = knownTransport ? sseSessionContexts.get(knownTransport) : undefined;
+            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, ToSessionContext(authResult))
+                ? knownTransport
+                : undefined;
             if (!transport) {
-                // Session expired or invalid - client needs to re-authenticate
+                // Session gone - the client needs to open a new one via /mcp/sse. The response is
+                // this transport's long-standing one, kept so existing clients react as before.
                 // When OAuth is enabled, include WWW-Authenticate header to guide client
                 if (IsOAuthEnabled()) {
                     Send401Response(res, 'Session expired or invalid. Please re-authenticate via /mcp/sse endpoint.', {
@@ -1423,39 +1484,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 return;
             }
 
-            // Buffer the body then pass to transport
-            const chunks: Buffer[] = [];
-            for await (const chunk of req) {
-                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
-            }
-            const bodyBuffer = Buffer.concat(chunks as unknown as Uint8Array[]);
-
-            // Create a new readable stream from the buffered body for the transport
-            const bodyStream = new Readable({
-                read() {
-                    this.push(bodyBuffer);
-                    this.push(null);
-                }
-            });
-
-            // Create a mock request with the buffered body stream
-            const mockReq = Object.assign(bodyStream, {
-                headers: req.headers,
-                method: req.method,
-                url: req.url,
-                query: req.query
-            });
-
-            try {
-                await transport.handlePostMessage(mockReq as unknown as Request, res);
-            } catch (error) {
-                console.error('[Messages] Error handling message:', error);
-                if (!res.headersSent) {
-                    res.status(500).json({
-                        error: error instanceof Error ? error.message : 'Internal server error'
-                    });
-                }
-            }
+            await ForwardSessionMessage(transport, req, res);
         });
 
         // Health check endpoint
@@ -1470,86 +1499,13 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         // Store for Streamable HTTP transports (session ID -> transport)
         const streamableTransports = new Map<string, StreamableHTTPServerTransport>();
 
-        // Streamable HTTP endpoint - handles both GET (SSE stream) and POST (messages)
+        // Streamable HTTP endpoint - handles GET (SSE stream), POST (messages) and DELETE (end of session)
         // This is the newer, recommended MCP transport
-        app.all('/mcp', async (req: Request, res: Response) => {
-            // Get or validate session ID from header
-            const sessionId = req.headers['mcp-session-id'] as string | undefined;
-
-            // For existing sessions, route to the existing transport
-            if (sessionId && streamableTransports.has(sessionId)) {
-                const transport = streamableTransports.get(sessionId)!;
-                try {
-                    // Pass parsed body to handleRequest - required for SDK to properly parse the message
-                    await transport.handleRequest(req, res, req.body);
-                } catch (error) {
-                    console.error(`[StreamableHTTP] Error on session ${sessionId}:`, error);
-                    if (!res.headersSent) {
-                        res.status(500).json({ error: 'Internal server error' });
-                    }
-                }
-                return;
-            }
-
-            // For new sessions (no session ID or unknown session ID with initialization request)
-            // We need to authenticate and create a new transport
-            const authResult = await authenticateRequestWithResult(req);
-            if (!authResult.authenticated) {
-                SendAuthErrorResponse(res, authResult);
-                return;
-            }
-
-            const sessionContext = ToSessionContext(authResult);
-
-            try {
-                // Create a new MCP server for this session
-                const mcpServer = new McpServer({
-                    name: "MemberJunction",
-                    version: "1.0.0"
-                });
-
-                // Register all tools with user-scoped context
-                await registerAllTools(mcpServer, sessionContext, systemUser);
-
-                // Create Streamable HTTP transport with session ID generation
-                const transport = new StreamableHTTPServerTransport({
-                    sessionIdGenerator: () => randomUUID()
-                });
-
-                // Connect the server to the transport
-                await mcpServer.connect(transport);
-
-                // Store for future requests (after first request establishes session)
-                transport.onclose = () => {
-                    const sid = transport.sessionId;
-                    if (sid) {
-                        streamableTransports.delete(sid);
-                    }
-                };
-
-                // Handle the current request
-                // Pass the parsed body to help the SDK recognize the initialize request
-                await transport.handleRequest(req, res, req.body);
-
-                // Store the transport after successful request handling
-                const newSessionId = transport.sessionId;
-                if (newSessionId) {
-                    streamableTransports.set(newSessionId, transport);
-                    console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId}`);
-                } else {
-                    console.warn(`[StreamableHTTP] WARNING: No session ID assigned after handleRequest`);
-                }
-
-            } catch (error) {
-                console.error('[StreamableHTTP] Connection error:', error);
-                if (!res.headersSent) {
-                    res.status(500).json({
-                        error: 'internal_error',
-                        message: error instanceof Error ? error.message : 'Connection failed'
-                    });
-                }
-            }
-        });
+        app.all('/mcp', CreateStreamableHttpHandler({
+            Sessions: streamableTransports,
+            Authenticate: authenticateRequestWithResult,
+            RegisterTools: (mcpServer, sessionContext) => registerAllTools(mcpServer, sessionContext, systemUser),
+        }));
 
         // Start the Express server
         app.listen(mcpServerPort, () => {
@@ -2183,13 +2139,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
                 filter += ` AND Status = '${props.status}'`;
             }
 
-            const result = await rv.RunView({
+            const result = await RunViewForClient(rv.RunView({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: filter,
                 OrderBy: 'StartedAt DESC',
                 MaxRows: props.limit as number,
                 Fields: ['ID', 'AgentID', 'Agent', 'Status', 'StartedAt', 'CompletedAt', 'TotalTokensUsed', 'TotalCost', 'ErrorMessage']
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
                 return JSON.stringify({ error: result.ErrorMessage });
@@ -2220,13 +2176,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             // Load all steps for this run
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2285,12 +2241,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2346,12 +2302,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2784,11 +2740,11 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             async execute(_props, activeSessionContext) {
                 const sessionUser = (activeSessionContext ?? sessionContext).user;
                 const rv = new RunView();
-                const result = await rv.RunView({
+                const result = await RunViewForClient(rv.RunView({
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name',
                     Fields: ['ID', 'Name', 'Description', 'Status', 'SupportsSending']
-                }, sessionUser);
+                }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
                     return JSON.stringify({ error: result.ErrorMessage });

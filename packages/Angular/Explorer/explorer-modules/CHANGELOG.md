@@ -1,5 +1,79 @@
 # @memberjunction/ng-explorer-modules
 
+## 6.2.8
+
+### Patch Changes
+
+- @memberjunction/ng-core-entity-forms@6.2.8
+- @memberjunction/ng-explorer-core@6.2.8
+- @memberjunction/ng-explorer-settings@6.2.8
+- @memberjunction/ng-link-directives@6.2.8
+- @memberjunction/ng-shared@6.2.8
+- @memberjunction/ng-workspace-initializer@6.2.8
+- @memberjunction/ng-container-directives@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [3880a34]
+- Updated dependencies [f9c676f]
+  - @memberjunction/ng-explorer-core@6.2.7
+  - @memberjunction/ng-core-entity-forms@6.2.7
+  - @memberjunction/ng-explorer-settings@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-workspace-initializer@6.2.7
+  - @memberjunction/ng-link-directives@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ng-core-entity-forms@6.2.6
+- @memberjunction/ng-explorer-core@6.2.6
+- @memberjunction/ng-explorer-settings@6.2.6
+- @memberjunction/ng-link-directives@6.2.6
+- @memberjunction/ng-shared@6.2.6
+- @memberjunction/ng-workspace-initializer@6.2.6
+- @memberjunction/ng-container-directives@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ng-core-entity-forms@6.2.5
+- @memberjunction/ng-explorer-core@6.2.5
+- @memberjunction/ng-explorer-settings@6.2.5
+- @memberjunction/ng-link-directives@6.2.5
+- @memberjunction/ng-shared@6.2.5
+- @memberjunction/ng-workspace-initializer@6.2.5
+- @memberjunction/ng-container-directives@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-workspace-initializer@6.2.4
+- @memberjunction/ng-core-entity-forms@6.2.4
+- @memberjunction/ng-explorer-settings@6.2.4
+- @memberjunction/ng-link-directives@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-container-directives@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ng-core-entity-forms@6.2.3
+- @memberjunction/ng-explorer-core@6.2.3
+- @memberjunction/ng-explorer-settings@6.2.3
+- @memberjunction/ng-link-directives@6.2.3
+- @memberjunction/ng-shared@6.2.3
+- @memberjunction/ng-workspace-initializer@6.2.3
+- @memberjunction/ng-container-directives@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

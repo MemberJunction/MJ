@@ -1,5 +1,89 @@
 # @memberjunction/actions-bizapps-accounting
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/integration-engine@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/integration-engine@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/actions@6.2.4
+- @memberjunction/integration-engine@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/integration-engine@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

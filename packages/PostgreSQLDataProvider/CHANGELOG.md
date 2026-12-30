@@ -1,5 +1,106 @@
 # @memberjunction/postgresql-dataprovider
 
+## 6.2.8
+
+### Patch Changes
+
+- 6032be7: Security fix in PostgreSQL filter handling (#6787).
+  - The PostgreSQL provider rewrites client filter and order clauses (field-name quoting, bracket identifiers, date functions, boolean literals) in code only. String literals, `E''` and dollar-quoted strings, quoted identifiers and comments stay as written.
+  - It refuses a clause that PostgreSQL cannot read, or whose rewritten code words are not the original code words in the same order (apart from the words the rewrites add). A filter or order clause that only worked by accident before may now be refused.
+
+- 01d8960: Security fix in conversation access (counts), ported from `next`: scope conversation counts and pages in SQL so a grid can page through every readable conversation, with counts that name only readable conversations, report a conversation count that cannot be checked as failed, and check the linked records of comment threads in bulk. Limits: a counted read checks at most 500,000 rows of comment threads and folder conversations, and names at most 100,000 readable ones (as one JSON array); past either limit, counts and pages agree but leave the rest out, and the server logs a warning. The PostgreSQL provider prepares filters with many string literals in linear time.
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/query-processor@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 8588ddc: fix: a DATE column is parsed to UTC midnight, the same shape the SQL Server driver delivers, so a calendar day renders as its stored day regardless of where the API server runs
+
+  node-postgres' default parser builds a `date` value at local midnight on the API server, so a stored 2026-11-20 reached the framework as 2026-11-19T23:00Z on a server in Berlin, and every display path that reads the UTC parts of a date-only value (the form field since #4177, the grid, cards and detail panel since #4501) showed the 19th. The provider now registers a DATE parser beside its numeric and bigint ones that returns UTC midnight; timestamps keep the pg defaults. `ParseDateOnly` and `PG_DATE_OID` are exported for hosts that build their own pool.
+
+  **Behavior change for custom server code.** The value changes on every server whose time zone is not at a zero UTC offset at midnight on that date, including servers behind UTC, where the day was already right: a stored 2026-11-20 used to arrive as 2026-11-20T05:00Z in New York and now arrives as 2026-11-20T00:00Z. On a server behind UTC, MemberJunction's own rendering and saving behave as before; on one ahead of UTC they are what this change fixes. Custom code that handles these values itself needs two things: read the day with the UTC getters (`getUTCDate()`, not `getDate()`), and when writing through its own `pg` query pass `value.toISOString()`, not the `Date`. node-postgres serializes a `Date` parameter in local time, so on a server behind UTC a UTC-midnight `Date` sent as-is is stored as the previous day.
+
+- Updated dependencies [b691091]
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [0da53d6]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/query-processor@6.2.7
+  - @memberjunction/ai-vectordb@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/query-processor@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/ai-vectordb@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/query-processor@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- f7368de: Loading a record (including its relationships), checking record dependencies, and the row-level security check on a record now refuse a value for a numeric primary key that is not a number, with a clear error, instead of failing later in the database. Cleaning up geocodes after a delete and loading relationships now handle a key containing a quote, and numeric SET values in SQL Server save statements are validated as decimal/scientific number literals.
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/ai-vectordb@6.2.3
+  - @memberjunction/query-processor@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

@@ -1,5 +1,184 @@
 # @memberjunction/scheduling-engine
 
+## 6.2.8
+
+### Patch Changes
+
+- a4802f5: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions, record comparison and record clone refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- cd88beb: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/templates@6.2.8
+  - @memberjunction/task-graph@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/notifications@6.2.8
+  - @memberjunction/integration-engine@6.2.8
+  - @memberjunction/materialization@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+  - @memberjunction/record-set-processor@6.2.8
+  - @memberjunction/rubrics@6.2.8
+  - @memberjunction/scheduling-engine-base@6.2.8
+  - @memberjunction/scheduling-base-types@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [3a91547]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/task-graph@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/notifications@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/materialization@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/scheduling-engine-base@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/scheduling-base-types@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/notifications@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/materialization@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/record-set-processor@6.2.6
+  - @memberjunction/rubrics@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/scheduling-engine-base@6.2.6
+  - @memberjunction/task-graph@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/scheduling-base-types@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/notifications@6.2.5
+  - @memberjunction/integration-engine@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/materialization@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/record-set-processor@6.2.5
+  - @memberjunction/rubrics@6.2.5
+  - @memberjunction/scheduling-engine-base@6.2.5
+  - @memberjunction/task-graph@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/scheduling-base-types@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/notifications@6.2.4
+  - @memberjunction/record-set-processor@6.2.4
+  - @memberjunction/task-graph@6.2.4
+  - @memberjunction/materialization@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/rubrics@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/integration-engine@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/record-set-processor-base@6.2.4
+  - @memberjunction/scheduling-engine-base@6.2.4
+  - @memberjunction/scheduling-base-types@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/notifications@6.2.3
+  - @memberjunction/integration-engine@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/materialization@6.2.3
+  - @memberjunction/record-set-processor-base@6.2.3
+  - @memberjunction/record-set-processor@6.2.3
+  - @memberjunction/rubrics@6.2.3
+  - @memberjunction/scheduling-engine-base@6.2.3
+  - @memberjunction/task-graph@6.2.3
+  - @memberjunction/templates@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/scheduling-base-types@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

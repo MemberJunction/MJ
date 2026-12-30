@@ -1,5 +1,191 @@
 # @memberjunction/generic-database-provider
 
+## 6.2.8
+
+### Patch Changes
+
+- 5888d4d: Security fix in secret value handling (#6781).
+  - Record Changes store the encrypted-value sentinel for fields marked for encryption, in the change JSON, the change description and create and update snapshots; a delete snapshot keeps the stored ciphertext. Reads of Record Changes mask unencrypted values of encrypted fields, and the restore preview skips masked fields. Enable Field Encryption also scrubs earlier plaintext values of the field from Record Changes.
+  - A save never stores the sentinel: an update keeps the stored value and a create stores null. An update always passes the primary key to the update procedure.
+  - API reads send a value of an encrypted field that is not yet encrypted only when the field allows decryption in the API; otherwise they send its ciphertext (when configured) or the sentinel.
+  - Aggregates and ad-hoc SQL over `MJ: Record Changes` are refused for non-system callers; read change history with RunView.
+  - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
+  - A message marked `ContainsSecrets` is logged without its body; magic-link invites, identity-claim emails and delivered realtime verification emails set it.
+  - Agent harness runs read granted credentials through the credential engine.
+  - Metadata (and the line migration `V202611161610`) encrypts the MCP server OAuth client secret, the OAuth client registration secret, access token and registration response, and MCP connection environment variables. The UI role no longer reads Credentials, O Auth Client Registrations or Communication Logs, and reads only its own Action Execution Logs. Business Central actions on a connection with a Credential load it as the user running the action, so that user needs a role that reads Credentials.
+
+- a4802f5: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions, record comparison and record clone refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- d794db2: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- 5868ca9: Security fix in SQL function checks: decode escaped identifiers before checking function names.
+- b2a23cf: On PostgreSQL, a composed query (`{{query:"Category/Name"}}`) now writes each dependency's CTE as `AS NOT MATERIALIZED (`. PostgreSQL computes a CTE read more than once in full and stores it without indexes, so a saved query referenced twice (for example in a `LATERAL` join and an `EXISTS` filter) used to scan its whole table and ignore the outer query's filters. It now plans like a subquery and uses the table's indexes. A dependency that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) and is read more than once, counting reads through the dependencies that wrap it, is written `AS MATERIALIZED` instead, so every read sees the same rows when its `ORDER BY` has ties; read once, it stays inline. A dependency's own CTEs and the outer query's CTEs are unchanged, and SQL Server output is byte-for-byte the same. The new `DialectGrammar.InlineCTEKeyword` and `DialectGrammar.MaterializeCTEKeyword` facets hold the keywords (`'NOT MATERIALIZED'` and `'MATERIALIZED'` on PostgreSQL, `null` elsewhere).
+- cd88beb: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- 8598bc6: Scale fixes for MJAPI deployments with hundreds of thousands of users (MJ-125, MJ-126, MJ-132, MJ-133).
+  - **MJ-133:** `UserCache.FindUser` finds an uncached e-mail through `UQ_User_Email`. It sends the address both as given and lower-cased, and runs a `LOWER()` read only when neither matches. This works on SQL Server and PostgreSQL. It accepts a row only when its trimmed, lower-cased e-mail (or its ID) equals the one asked for, so a collation that matches other forms of an address cannot return another user. New option: `FindUserOptions.ReportReadErrors` rejects when the database read fails instead of answering "not found".
+  - **MJ-125:** `UserCache`'s email/ID index is now kept up to date at every mutation instead of being rebuilt after each change, and a lookup that misses an up-to-date index is answered without scanning every user (a stale slot still falls back to a scan). `FindUser` reading the database stays the authority for sign-in. New: `NoteUsersChanged` and `NoteUserReplaced` for callers that edit `Users` in place. `UsersByEmail`, `UserByEmail`, `UserByID` and `BlankEmailUserIDs` keep their contracts.
+  - **MJ-126:** a save or delete of `MJ: Users` or `MJ: User Roles` reloads only the users it names (`RefreshUsers`), after its transaction commits (a rolled-back write reads nothing), and their IDs go to other servers over Redis on `mj-user-cache-users-changed`. A change that cannot be named, or more than 200 users, still reloads everyone.
+    - A full reload keeps any user added or changed while it was reading.
+    - A change that needs every user read (an unnamed change, more than 200 users, a role rename), arriving while a full read is already under way, gets one more full read after it instead of joining a snapshot taken before the change. This applies to events and to direct `RefreshUsers` calls; a host's `reloadAll` is called once the older read settles.
+    - The periodic staleness check reloads only the rows changed since its last check.
+    - An unknown sign-in reads that one user (`FindUser(..., { IgnoreRecentMiss: true })`) instead of reloading every user.
+    - Overlapping reads are ordered per user: an older read never overwrites what a newer one applied.
+    - A rename or delete of an `MJ: Roles` row reloads every user; the staleness check also compares role definitions.
+    - A write through a provider without a commit hook whose transaction outlasts the wait is read again once that transaction settles, with or without Redis.
+    - The staleness check also runs when `MJ: Roles` declares `TrustServerCacheCompletely = false`.
+    - New setting `cacheSettings.userCacheReconcileIntervalSeconds` (default 21600, `0` disables): on the staleness check, reload every user at most this often, so a change no check can name does not stay cached. Each server starts it at its own offset. `StartStalenessChecks` takes it as an optional second argument; `cacheSettings.userCacheCheckIntervalSeconds: 0` turns it off too. `SetReconcileInterval` sets it for a host that checks on demand.
+    - MCP server: new setting `mcpServerSettings.userCacheReconcileIntervalSeconds` (default 21600, `0` disables), applied by the check it already runs before authenticating, so an idle server still sends no queries.
+  - **MJ-132:** magic-link redemption finds an existing user in the database, not only in this process's cache. It spends the invite's use only when the account was provisioned, because provisioning and the use commit in one transaction. The invitee lookup runs before the transaction, a failed lookup returns `server_error`, and a double submit that loses the race to create the user (a unique e-mail violation, or on SQL Server the losing insert chosen as a deadlock victim) is retried once as the existing user. The same retry covers a double submit for an existing user who lacks the role or application. MJAPI now loads the entity-action engine at startup, so the first save after a restart does not load it through the shared pool while a redemption holds a connection. `DatabaseProviderBase.ReleaseIndependentInstance` now abandons the instance's entity-event batch even when its reset throws.
+
+  **Rolling upgrades.** A new setting, `cacheSettings.userCacheLegacyStampNotice`, defaults to `true`. With it on, every user change is also announced with the old reload notice, so servers on an earlier release keep reloading during a rolling upgrade. Servers on this release answer that notice by reloading only the users that changed. Once every MJAPI instance runs this release, set it to `false`, so that a user change no longer triggers a check on every server. An instance on an earlier release does not hear the per-user messages: until every server runs this release, it relies on the reload notice, or on its staleness check (`cacheSettings.userCacheCheckIntervalSeconds`) if that notice is off.
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/sql-parser@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/queue@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/ai-vectors-memory@6.2.8
+  - @memberjunction/query-processor@6.2.8
+  - @memberjunction/geo-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- b691091: Security fix in conversation and artifact queries (backport #6671).
+- c654894: Security fix in view and query reads.
+- d72e4c2: Security fix in MCP server sessions (#7432).
+  - Clients must send credentials on every request to `/mcp` and `/mcp/messages`, as the MCP authorization spec requires.
+  - A request for a session ID the server does not have gets HTTP 404 (the Streamable HTTP signal to start a new session) instead of 400.
+  - New setting `mcpServerSettings.userCacheMaxAgeSeconds` (default 60, `0` turns it off): before authenticating, the server compares its cached users and roles with the database when that cache is older than this. `UserCache.RefreshIfChangedInDatabase` takes a `force` argument for this.
+  - Messages on the legacy SSE transport (`/mcp/messages`) no longer fail with `400 Invalid message` when the OAuth proxy is enabled.
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [60a2e0d]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [9ab5902]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/sql-parser@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/queue@6.2.7
+  - @memberjunction/query-processor@6.2.7
+  - @memberjunction/geo-core@6.2.7
+  - @memberjunction/ai-vectors-memory@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- c6eecab: Security fix in PostgreSQL field-level security metadata (#7228).
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/ai-vectors-memory@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/queue@6.2.6
+  - @memberjunction/query-processor@6.2.6
+  - @memberjunction/geo-core@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+  - @memberjunction/sql-parser@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- 47312fb: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/queue@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/geo-core@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+  - @memberjunction/sql-parser@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- f15abca: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- 8ebbe77: Security fix for user search: on entities with a field that uses UserSearchParamFormatAPI with the term spliced into SQL unquoted, the search term must now be a plain number. Quoted formats and the built-in search are unchanged.
+- Updated dependencies [63d5fc5]
+  - @memberjunction/sql-parser@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/queue@6.2.4
+  - @memberjunction/ai-vectors-memory@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/query-processor@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+  - @memberjunction/geo-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- f7368de: Loading a record (including its relationships), checking record dependencies, and the row-level security check on a record now refuse a value for a numeric primary key that is not a number, with a clear error, instead of failing later in the database. Cleaning up geocodes after a delete and loading relationships now handle a key containing a quote, and numeric SET values in SQL Server save statements are validated as decimal/scientific number literals.
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/ai-vectors-memory@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/encryption@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/queue@6.2.3
+  - @memberjunction/query-processor@6.2.3
+  - @memberjunction/geo-core@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+  - @memberjunction/sql-parser@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

@@ -112,6 +112,7 @@ import { VideoStudioHandoffChecks } from '../checks/video-studio-handoff.checks'
 import { VideoStudioProductionChecks } from '../checks/video-studio-production.checks';
 import { VideoStudioLiveSmokeChecks } from '../checks/video-studio-live-smoke.checks';
 import { SemanticGraphChecks } from '../checks/semantic-graph.checks';
+import { ArchivePagingChecks } from '../checks/archive-paging.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -236,7 +237,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         // move of this count has been deliberate, which is what the guard is for.
         ['task-graph-execution', TaskGraphExecutionChecks, 27],
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
-        ['fls-enforcement', FlsEnforcementChecks, 24], // FLS1-FLS24 field-level security against a live DB (IT90); FLS22/FLS23 cover the Record Changes payload projection, FLS24 record names, FLS21 measures metadata-refresh cost
+        ['fls-enforcement', FlsEnforcementChecks, 27], // FLS1-FLS27 field-level security against a live DB (IT90); FLS22/FLS23 cover the Record Changes payload projection, FLS24 record names, FLS25-FLS27 related rows, constraint errors and re-enable, FLS21 measures metadata-refresh cost
         ['fls-lifecycle', FlsLifecycleChecks, 9], // LC1-LC9 FLS lifecycle + system-user guards, mutation tier (IT91)
         ['fls-enforcement-client', FlsClientChecks, 6], // FC1-FC6 FLS over the wire via per-user API keys (IT92)
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
@@ -260,7 +261,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['video-studio-handoff', VideoStudioHandoffChecks, 3], // VSH1-VSH3 top-level transfer to shipped Video Studio agent, preset resolution (Standard/High), and conversation continuity (IT150)
         ['video-studio-production', VideoStudioProductionChecks, 5], // VSP1-VSP5 end-to-end Video Studio production pipeline with fakes (IT151)
         ['video-studio-live-smoke', VideoStudioLiveSmokeChecks, 1], // VSLS1 live Draft 15s Social Short smoke test (IT152)
-        ['query-extraction', QueryExtractionChecks, 15], // QE1-QE15 exact fields, entities, parameters, doc comments and dependencies a query save extracts, both platforms (IT138)
+        ['query-extraction', QueryExtractionChecks, 17], // QE1-QE17 exact fields, entities, parameters, doc comments and dependencies a query save extracts, both platforms (IT138)
         ['query-refresh', QueryRefreshChecks, 16], // QR1-QR16 refresh and re-bind against a fixture schema the checks alter, dry run, order, drift, nullability, field deletes, authorization (IT139)
         ['metadata-sync-queries', MetadataSyncQueriesChecks, 10], // MSQ1-MSQ10 declared query children through PushService, re-push, pull and shipped-tree no-ops (IT140)
         ['query-api-lifecycle', QueryApiLifecycleChecks, 12], // QAL1-QAL12 create / edit / refresh through GraphQL, every column of every child row (IT141)
@@ -276,6 +277,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['encrypted-read-client', EncryptedReadClientChecks, 4], // ER1-ER4 encrypted field plaintext over GraphQL, miss and hit (IT160)
         ['ciphertext-cache', CiphertextCacheChecks, 7], // CT0-CT4 ciphertext at rest in the RunViewCache, plaintext to the caller; CT5-CT6 a peer's cache event leaves CredentialEngine plaintext (IT161)
         ['semantic-graph', SemanticGraphChecks, 7], // SG1-SG7 Semantic Graph substrate, Content Pipeline GraphStage overlay, and Executable Canon DAG similarity & telemetry (IT162)
+        ['archive-paging', ArchivePagingChecks, 3], // ARP1-ARP3 one archive run strips (ARP1) or deletes (ARP3) every row past the cutoff page by page; a second run loads nothing (IT182)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -357,6 +359,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'api-keys': 3,
         'app-behavioral': 3,
         'app-wiring': 11,
+        'archive-paging': 3,
         'auth-validation': 7,
         'binary-fields': 6,
         'cache-architecture': 11,
@@ -392,7 +395,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout-client': 9,
         'fls-closeout-pending': 7,
         'fls-closeout': 20,
-        'fls-enforcement': 24,
+        'fls-enforcement': 27,
         'fls-enforcement-client': 6,
         'fls-lifecycle': 9,
         'form-contributions': 17,
@@ -438,7 +441,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-truth-datasets': 68,
         'query-api-lifecycle': 12,
         'query-approvals': 5,
-        'query-extraction': 15,
+        'query-extraction': 17,
         'query-refresh': 16,
         'query-security': 10,
         'queue': 7,
@@ -453,19 +456,19 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'remote-operations': 7,
         'rls-isolation': 20,
         'rls-isolation-client': 1,
-        'role-elevation': 6,
+        'role-elevation': 8,
         'rubrics': 15,
         'runquery-cache': 21,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
-        'runquery-rendering': 13,
+        'runquery-rendering': 14,
         'runquery-rendering-client': 10,
         'runview-features': 7,
         'runview-matrix': 19,
         'scheduled-jobs': 2,
         'scheduling-concurrency': 3,
-        'scope-enforcement': 5,
+        'scope-enforcement': 6,
         'scoped-anon-elevation': 6,
         'search': 8,
         'search-origin-gate': 4,
@@ -490,7 +493,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'trailing-runtime-state': 6,
         'transaction-groups': 6,
         'transaction-groups-batched': 5,
-        'user-elevation': 4,
+        'user-elevation': 6,
         'user-routines': 18,
         'video-data-snapshot': 3,
         'video-generation-cost': 2,
@@ -525,7 +528,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(179);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(180);
     });
 });
 
@@ -566,6 +569,9 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'actions-pipeline.AP2',
         'app-behavioral.AB1',
         'app-behavioral.AB2',
+        'archive-paging.ARP1',
+        'archive-paging.ARP2',
+        'archive-paging.ARP3',
         'binary-fields.BF4',
         'binary-fields.BF6',
         'cache-architecture.CA10',

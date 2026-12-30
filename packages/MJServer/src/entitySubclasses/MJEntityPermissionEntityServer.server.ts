@@ -1,8 +1,15 @@
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider, ValidationResult } from '@memberjunction/core';
 import { MJEntityPermissionEntity } from '@memberjunction/core-entities';
 import { HttpPost } from '@memberjunction/network-utils';
-import { ReconcileFieldPermissionsQuietly } from '@memberjunction/core-entities-server';
+import {
+  ApplyOwnerOnlyValidation,
+  CallerIsOwner,
+  OwnerOnlyRecordLabel,
+  OwnerOnlyRefusal,
+  RecordOwnerOnlyRefusal,
+  ReconcileFieldPermissionsQuietly,
+} from '@memberjunction/core-entities-server';
 import { ___codeGenAPIPort, ___codeGenAPISubmissionDelay, ___codeGenAPIURL } from '../config.js';
 
 /**
@@ -101,7 +108,23 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     }
   }
 
+  private static readonly ownerOnlyLabel: OwnerOnlyRecordLabel = {
+    WithArticle: 'an entity permission',
+    Consequence: 'Entity permissions decide which records each role can read, create, update or delete.',
+  };
+
+  /** Only an Owner may create or change an entity permission — see core-entities-server's ownerOnlyWrites. */
+  override Validate(): ValidationResult {
+    return ApplyOwnerOnlyValidation(super.Validate(), this.ActiveUser, this.IsSaved, this.ID, MJEntityPermissionEntityServer.ownerOnlyLabel);
+  }
+
   override async Save(options?: EntitySaveOptions): Promise<boolean> {
+    // ReplayOnly skips Validate(), where the Owner-only rule lives — refuse it for non-Owners.
+    if (options?.ReplayOnly && !CallerIsOwner(this.ActiveUser)) {
+      return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJEntityPermissionEntityServer.ownerOnlyLabel, 'replay'));
+    }
+    this.clearFiltersOfUngrantedVerbs();
+
     // simply queue up the entity ID
     if (this.Dirty || options?.IgnoreDirtyState) MJEntityPermissionEntityServer.AddToQueue(this.EntityID);
 
@@ -115,6 +138,9 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
   }
 
   override async Delete(options: EntityDeleteOptions): Promise<boolean> {
+    if (!CallerIsOwner(this.ActiveUser)) {
+      return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJEntityPermissionEntityServer.ownerOnlyLabel, 'delete'));
+    }
     // Capture before the delete — afterwards this record's EntityID is gone.
     const targetEntityID = this.EntityID;
 
@@ -127,6 +153,19 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     }
 
     return success;
+  }
+
+  /**
+   * Clears the row-level security filter of every verb this row does not grant, so a row never
+   * keeps a filter beside a cleared `Can<Op>` flag. Readers ignore such a filter (they only collect
+   * filters from rows whose flag is set), but code that reads permissions more widely would still
+   * see it, and an administrator reading the row cannot tell whether it applies.
+   */
+  protected clearFiltersOfUngrantedVerbs(): void {
+    if (!this.CanRead && this.ReadRLSFilterID) this.ReadRLSFilterID = null;
+    if (!this.CanCreate && this.CreateRLSFilterID) this.CreateRLSFilterID = null;
+    if (!this.CanUpdate && this.UpdateRLSFilterID) this.UpdateRLSFilterID = null;
+    if (!this.CanDelete && this.DeleteRLSFilterID) this.DeleteRLSFilterID = null;
   }
 
   /**

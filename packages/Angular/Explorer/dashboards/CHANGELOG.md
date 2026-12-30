@@ -1,5 +1,498 @@
 # @memberjunction/ng-dashboards
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/tag-engine-base@6.2.8
+  - @memberjunction/api-keys-base@6.2.8
+  - @memberjunction/ng-auth-services@6.2.8
+  - @memberjunction/ng-base-application@6.2.8
+  - @memberjunction/ng-core-entity-forms@6.2.8
+  - @memberjunction/ng-explorer-settings@6.2.8
+  - @memberjunction/ng-shared@6.2.8
+  - @memberjunction/ng-testing@6.2.8
+  - @memberjunction/ng-action-gallery@6.2.8
+  - @memberjunction/ng-actions@6.2.8
+  - @memberjunction/ng-agent-requests@6.2.8
+  - @memberjunction/ng-agents@6.2.8
+  - @memberjunction/ng-ai-test-harness@6.2.8
+  - @memberjunction/ng-archive-manager@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-base-forms@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-brand-kits@6.2.8
+  - @memberjunction/ng-clustering@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-composer@6.2.8
+  - @memberjunction/ng-container-directives@6.2.8
+  - @memberjunction/ng-conversations@6.2.8
+  - @memberjunction/ng-credentials@6.2.8
+  - @memberjunction/ng-dashboard-viewer@6.2.8
+  - @memberjunction/ng-entity-relationship-diagram@6.2.8
+  - @memberjunction/ng-entity-viewer@6.2.8
+  - @memberjunction/ng-export-service@6.2.8
+  - @memberjunction/ng-filter-builder@6.2.8
+  - @memberjunction/ng-list-management@6.2.8
+  - @memberjunction/ng-media-player@6.2.8
+  - @memberjunction/ng-map-view@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-query-viewer@6.2.8
+  - @memberjunction/ng-react@6.2.8
+  - @memberjunction/ng-record-process-studio@6.2.8
+  - @memberjunction/ng-resource-permissions@6.2.8
+  - @memberjunction/ng-rubrics@6.2.8
+  - @memberjunction/ng-scheduling@6.2.8
+  - @memberjunction/ng-search@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-task-graph-editor@6.2.8
+  - @memberjunction/ng-trees@6.2.8
+  - @memberjunction/ng-user-routines@6.2.8
+  - @memberjunction/ng-versions@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/integration-engine-base@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/templates-base-types@6.2.8
+  - @memberjunction/testing-engine-base@6.2.8
+  - @memberjunction/work-queue-base@6.2.8
+  - @memberjunction/ng-graph-view@6.2.8
+  - @memberjunction/ng-tabstrip@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+  - @memberjunction/ng-word-cloud@6.2.8
+  - @memberjunction/predictive-studio-core@6.2.8
+  - @memberjunction/video-studio-core@6.2.8
+  - @memberjunction/lists-base@6.2.8
+  - @memberjunction/export-engine@6.2.8
+  - @memberjunction/theme-engine@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [6c7256b]
+- Updated dependencies [88f1575]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [3880a34]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9c676f]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/ng-artifacts@6.2.7
+  - @memberjunction/ng-conversations@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/ng-entity-viewer@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-application@6.2.7
+  - @memberjunction/ng-core-entity-forms@6.2.7
+  - @memberjunction/ng-base-forms@6.2.7
+  - @memberjunction/ng-query-viewer@6.2.7
+  - @memberjunction/ng-dashboard-viewer@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/tag-engine-base@6.2.7
+  - @memberjunction/api-keys-base@6.2.7
+  - @memberjunction/ng-explorer-settings@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-testing@6.2.7
+  - @memberjunction/ng-action-gallery@6.2.7
+  - @memberjunction/ng-actions@6.2.7
+  - @memberjunction/ng-agent-requests@6.2.7
+  - @memberjunction/ng-agents@6.2.7
+  - @memberjunction/ng-ai-test-harness@6.2.7
+  - @memberjunction/ng-archive-manager@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-brand-kits@6.2.7
+  - @memberjunction/ng-clustering@6.2.7
+  - @memberjunction/ng-credentials@6.2.7
+  - @memberjunction/ng-list-management@6.2.7
+  - @memberjunction/ng-map-view@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-react@6.2.7
+  - @memberjunction/ng-record-process-studio@6.2.7
+  - @memberjunction/ng-resource-permissions@6.2.7
+  - @memberjunction/ng-rubrics@6.2.7
+  - @memberjunction/ng-scheduling@6.2.7
+  - @memberjunction/ng-search@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/ng-task-graph-editor@6.2.7
+  - @memberjunction/ng-trees@6.2.7
+  - @memberjunction/ng-user-routines@6.2.7
+  - @memberjunction/ng-versions@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/integration-engine-base@6.2.7
+  - @memberjunction/templates-base-types@6.2.7
+  - @memberjunction/testing-engine-base@6.2.7
+  - @memberjunction/work-queue-base@6.2.7
+  - @memberjunction/ng-auth-services@6.2.7
+  - @memberjunction/ng-composer@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+  - @memberjunction/ng-entity-relationship-diagram@6.2.7
+  - @memberjunction/ng-export-service@6.2.7
+  - @memberjunction/ng-filter-builder@6.2.7
+  - @memberjunction/ng-media-player@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/ng-tabstrip@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/ng-word-cloud@6.2.7
+  - @memberjunction/predictive-studio-core@6.2.7
+  - @memberjunction/video-studio-core@6.2.7
+  - @memberjunction/ng-graph-view@6.2.7
+  - @memberjunction/lists-base@6.2.7
+  - @memberjunction/export-engine@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/theme-engine@6.2.7
+  - @memberjunction/work-queue-core@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/tag-engine-base@6.2.6
+  - @memberjunction/api-keys-base@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/ng-auth-services@6.2.6
+  - @memberjunction/ng-base-application@6.2.6
+  - @memberjunction/ng-core-entity-forms@6.2.6
+  - @memberjunction/ng-explorer-settings@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-testing@6.2.6
+  - @memberjunction/ng-action-gallery@6.2.6
+  - @memberjunction/ng-actions@6.2.6
+  - @memberjunction/ng-agent-requests@6.2.6
+  - @memberjunction/ng-agents@6.2.6
+  - @memberjunction/ng-ai-test-harness@6.2.6
+  - @memberjunction/ng-archive-manager@6.2.6
+  - @memberjunction/ng-artifacts@6.2.6
+  - @memberjunction/ng-base-forms@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-brand-kits@6.2.6
+  - @memberjunction/ng-clustering@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-composer@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/ng-conversations@6.2.6
+  - @memberjunction/ng-credentials@6.2.6
+  - @memberjunction/ng-dashboard-viewer@6.2.6
+  - @memberjunction/ng-entity-relationship-diagram@6.2.6
+  - @memberjunction/ng-entity-viewer@6.2.6
+  - @memberjunction/ng-export-service@6.2.6
+  - @memberjunction/ng-filter-builder@6.2.6
+  - @memberjunction/ng-list-management@6.2.6
+  - @memberjunction/ng-media-player@6.2.6
+  - @memberjunction/ng-map-view@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-query-viewer@6.2.6
+  - @memberjunction/ng-react@6.2.6
+  - @memberjunction/ng-record-process-studio@6.2.6
+  - @memberjunction/ng-resource-permissions@6.2.6
+  - @memberjunction/ng-rubrics@6.2.6
+  - @memberjunction/ng-scheduling@6.2.6
+  - @memberjunction/ng-search@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-task-graph-editor@6.2.6
+  - @memberjunction/ng-trees@6.2.6
+  - @memberjunction/ng-user-routines@6.2.6
+  - @memberjunction/ng-versions@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/integration-engine-base@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/templates-base-types@6.2.6
+  - @memberjunction/testing-engine-base@6.2.6
+  - @memberjunction/work-queue-base@6.2.6
+  - @memberjunction/ng-tabstrip@6.2.6
+  - @memberjunction/ng-markdown@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ng-word-cloud@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/video-studio-core@6.2.6
+  - @memberjunction/ng-graph-view@6.2.6
+  - @memberjunction/lists-base@6.2.6
+  - @memberjunction/export-engine@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/theme-engine@6.2.6
+  - @memberjunction/work-queue-core@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/tag-engine-base@6.2.5
+  - @memberjunction/api-keys-base@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-auth-services@6.2.5
+  - @memberjunction/ng-base-application@6.2.5
+  - @memberjunction/ng-core-entity-forms@6.2.5
+  - @memberjunction/ng-explorer-settings@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-testing@6.2.5
+  - @memberjunction/ng-action-gallery@6.2.5
+  - @memberjunction/ng-actions@6.2.5
+  - @memberjunction/ng-agent-requests@6.2.5
+  - @memberjunction/ng-agents@6.2.5
+  - @memberjunction/ng-ai-test-harness@6.2.5
+  - @memberjunction/ng-archive-manager@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-base-forms@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-brand-kits@6.2.5
+  - @memberjunction/ng-clustering@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-composer@6.2.5
+  - @memberjunction/ng-container-directives@6.2.5
+  - @memberjunction/ng-conversations@6.2.5
+  - @memberjunction/ng-credentials@6.2.5
+  - @memberjunction/ng-dashboard-viewer@6.2.5
+  - @memberjunction/ng-entity-relationship-diagram@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/ng-export-service@6.2.5
+  - @memberjunction/ng-filter-builder@6.2.5
+  - @memberjunction/ng-list-management@6.2.5
+  - @memberjunction/ng-media-player@6.2.5
+  - @memberjunction/ng-map-view@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-query-viewer@6.2.5
+  - @memberjunction/ng-react@6.2.5
+  - @memberjunction/ng-record-process-studio@6.2.5
+  - @memberjunction/ng-resource-permissions@6.2.5
+  - @memberjunction/ng-rubrics@6.2.5
+  - @memberjunction/ng-scheduling@6.2.5
+  - @memberjunction/ng-search@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-task-graph-editor@6.2.5
+  - @memberjunction/ng-trees@6.2.5
+  - @memberjunction/ng-user-routines@6.2.5
+  - @memberjunction/ng-versions@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/integration-engine-base@6.2.5
+  - @memberjunction/interactive-component-types@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/templates-base-types@6.2.5
+  - @memberjunction/testing-engine-base@6.2.5
+  - @memberjunction/work-queue-base@6.2.5
+  - @memberjunction/ng-tabstrip@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ng-word-cloud@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/video-studio-core@6.2.5
+  - @memberjunction/ng-graph-view@6.2.5
+  - @memberjunction/lists-base@6.2.5
+  - @memberjunction/export-engine@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/theme-engine@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- ea63782: Testing dashboard: Submit on the Review tab now saves the review. The feedback record did not get the required reviewer, so the save failed in the browser with no message. The current user is now set as the reviewer, and a failed save writes its reason to the console. The Review queue, the feedback numbers and the run history now read saved reviews. Their queries filtered on `CreatedAt`, a field that the feedback record does not have, so a reviewed item stayed in the queue.
+- Updated dependencies [f15abca]
+  - @memberjunction/export-engine@6.2.4
+  - @memberjunction/ng-entity-viewer@6.2.4
+  - @memberjunction/ng-export-service@6.2.4
+  - @memberjunction/ng-query-viewer@6.2.4
+  - @memberjunction/ng-core-entity-forms@6.2.4
+  - @memberjunction/ng-base-forms@6.2.4
+  - @memberjunction/ng-clustering@6.2.4
+  - @memberjunction/ng-dashboard-viewer@6.2.4
+  - @memberjunction/ng-artifacts@6.2.4
+  - @memberjunction/ng-explorer-settings@6.2.4
+  - @memberjunction/ng-conversations@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/feature-pipelines@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/predictive-studio-core@6.2.4
+  - @memberjunction/video-studio-core@6.2.4
+  - @memberjunction/api-keys-base@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/ng-auth-services@6.2.4
+  - @memberjunction/ng-base-application@6.2.4
+  - @memberjunction/ng-shared@6.2.4
+  - @memberjunction/ng-testing@6.2.4
+  - @memberjunction/ng-action-gallery@6.2.4
+  - @memberjunction/ng-actions@6.2.4
+  - @memberjunction/ng-agent-requests@6.2.4
+  - @memberjunction/ng-agents@6.2.4
+  - @memberjunction/ng-ai-test-harness@6.2.4
+  - @memberjunction/ng-archive-manager@6.2.4
+  - @memberjunction/ng-base-types@6.2.4
+  - @memberjunction/ng-brand-kits@6.2.4
+  - @memberjunction/ng-code-editor@6.2.4
+  - @memberjunction/ng-composer@6.2.4
+  - @memberjunction/ng-container-directives@6.2.4
+  - @memberjunction/ng-credentials@6.2.4
+  - @memberjunction/ng-entity-relationship-diagram@6.2.4
+  - @memberjunction/ng-filter-builder@6.2.4
+  - @memberjunction/ng-graph-view@6.2.4
+  - @memberjunction/ng-list-management@6.2.4
+  - @memberjunction/ng-markdown@6.2.4
+  - @memberjunction/ng-media-player@6.2.4
+  - @memberjunction/ng-map-view@6.2.4
+  - @memberjunction/ng-notifications@6.2.4
+  - @memberjunction/ng-react@6.2.4
+  - @memberjunction/ng-record-process-studio@6.2.4
+  - @memberjunction/ng-resource-permissions@6.2.4
+  - @memberjunction/ng-rubrics@6.2.4
+  - @memberjunction/ng-scheduling@6.2.4
+  - @memberjunction/ng-search@6.2.4
+  - @memberjunction/ng-shared-generic@6.2.4
+  - @memberjunction/ng-tabstrip@6.2.4
+  - @memberjunction/ng-task-graph-editor@6.2.4
+  - @memberjunction/ng-trees@6.2.4
+  - @memberjunction/ng-ui-components@6.2.4
+  - @memberjunction/ng-user-routines@6.2.4
+  - @memberjunction/ng-versions@6.2.4
+  - @memberjunction/ng-word-cloud@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/graphql-dataprovider@6.2.4
+  - @memberjunction/integration-engine-base@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/lists-base@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/record-set-processor-base@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/templates-base-types@6.2.4
+  - @memberjunction/testing-engine-base@6.2.4
+  - @memberjunction/theme-engine@6.2.4
+  - @memberjunction/work-queue-base@6.2.4
+  - @memberjunction/work-queue-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [53c0ffe]
+- Updated dependencies [6e8d459]
+- Updated dependencies [1a73c82]
+  - @memberjunction/api-keys-base@6.2.3
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-conversations@6.2.3
+  - @memberjunction/ng-artifacts@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/feature-pipelines@6.2.3
+  - @memberjunction/tag-engine-base@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/ng-auth-services@6.2.3
+  - @memberjunction/ng-base-application@6.2.3
+  - @memberjunction/ng-core-entity-forms@6.2.3
+  - @memberjunction/ng-explorer-settings@6.2.3
+  - @memberjunction/ng-shared@6.2.3
+  - @memberjunction/ng-testing@6.2.3
+  - @memberjunction/ng-action-gallery@6.2.3
+  - @memberjunction/ng-actions@6.2.3
+  - @memberjunction/ng-agent-requests@6.2.3
+  - @memberjunction/ng-agents@6.2.3
+  - @memberjunction/ng-ai-test-harness@6.2.3
+  - @memberjunction/ng-archive-manager@6.2.3
+  - @memberjunction/ng-base-forms@6.2.3
+  - @memberjunction/ng-base-types@6.2.3
+  - @memberjunction/ng-brand-kits@6.2.3
+  - @memberjunction/ng-clustering@6.2.3
+  - @memberjunction/ng-code-editor@6.2.3
+  - @memberjunction/ng-composer@6.2.3
+  - @memberjunction/ng-container-directives@6.2.3
+  - @memberjunction/ng-credentials@6.2.3
+  - @memberjunction/ng-dashboard-viewer@6.2.3
+  - @memberjunction/ng-entity-relationship-diagram@6.2.3
+  - @memberjunction/ng-entity-viewer@6.2.3
+  - @memberjunction/ng-export-service@6.2.3
+  - @memberjunction/ng-filter-builder@6.2.3
+  - @memberjunction/ng-list-management@6.2.3
+  - @memberjunction/ng-media-player@6.2.3
+  - @memberjunction/ng-map-view@6.2.3
+  - @memberjunction/ng-notifications@6.2.3
+  - @memberjunction/ng-query-viewer@6.2.3
+  - @memberjunction/ng-react@6.2.3
+  - @memberjunction/ng-record-process-studio@6.2.3
+  - @memberjunction/ng-resource-permissions@6.2.3
+  - @memberjunction/ng-rubrics@6.2.3
+  - @memberjunction/ng-scheduling@6.2.3
+  - @memberjunction/ng-search@6.2.3
+  - @memberjunction/ng-shared-generic@6.2.3
+  - @memberjunction/ng-task-graph-editor@6.2.3
+  - @memberjunction/ng-trees@6.2.3
+  - @memberjunction/ng-user-routines@6.2.3
+  - @memberjunction/ng-versions@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/graphql-dataprovider@6.2.3
+  - @memberjunction/integration-engine-base@6.2.3
+  - @memberjunction/interactive-component-types@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/record-set-processor-base@6.2.3
+  - @memberjunction/rubrics-base@6.2.3
+  - @memberjunction/templates-base-types@6.2.3
+  - @memberjunction/testing-engine-base@6.2.3
+  - @memberjunction/work-queue-base@6.2.3
+  - @memberjunction/ng-tabstrip@6.2.3
+  - @memberjunction/ng-markdown@6.2.3
+  - @memberjunction/ng-ui-components@6.2.3
+  - @memberjunction/ng-word-cloud@6.2.3
+  - @memberjunction/predictive-studio-core@6.2.3
+  - @memberjunction/video-studio-core@6.2.3
+  - @memberjunction/ng-graph-view@6.2.3
+  - @memberjunction/lists-base@6.2.3
+  - @memberjunction/export-engine@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/theme-engine@6.2.3
+  - @memberjunction/work-queue-core@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

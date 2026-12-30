@@ -55,7 +55,7 @@ import {
     type TaskGraphDecisionAnswer,
 } from '@memberjunction/ai-core-plus';
 import { DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { IShutdownable, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
+import { IShutdownable, IsValidUUID, NormalizeUUID, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
 import { TaskClaimStore, TERMINAL_PARENT_STATUSES, TERMINAL_PARENT_STATUS_SQL } from './TaskClaimStore';
@@ -103,6 +103,7 @@ import {
 import { RunForEachLoop, RunWhileLoop, type LoopBodyInvoker } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
 import { NotificationEngine } from '@memberjunction/notifications';
+import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 
 /** Metadata-seeded notification type for human tasks (metadata/notifications/.task-assignment-type.json). */
 const HUMAN_TASK_NOTIFICATION_TYPE = 'Task Assignment';
@@ -209,11 +210,14 @@ export function ParseTaskInputPayload(taskID: string, raw: string | null | undef
     }
 }
 import { IsReinvokeCapReached, MAX_REINVOKE_DEPTH, ParseTaskGraphParentMetadata, TASK_TYPE_NAME, type TaskGraphParentMetadata } from './TaskGraphService';
+import { SaveAsTaskGraph } from './TaskGraphWriteScope';
 import {
     DEFAULT_DISPATCHER_CONFIG,
     ProviderFactory,
     type ReconciliationEvent,
     TaskActionRunner,
+    type TaskActionRunParams,
+    type TaskActionRunResult,
     TaskAgentRunner,
     TaskPromptRunner,
     TaskGraphDispatcherConfig,
@@ -290,6 +294,11 @@ type GraphContext = {
      * to the dispatcher's `this.contextUser` when no distinct submitting user is recorded.
      */
     ExecutionUser: UserInfo;
+    /**
+     * Decides which actions `ExecutionUser` may run in this graph: the ones the user is authorized for,
+     * and the ones bound to the submitting agent run or durable entity-action binding.
+     */
+    ActionAuthorizer: ActionRunAuthorizer;
 };
 
 /**
@@ -462,6 +471,16 @@ export type ClaimedTaskCandidate = {
      */
     dependencyOutputs?: Map<string, unknown> | Record<string, unknown>;
 };
+
+/**
+ * Per-task-execution cache of action run authorization results, scoped to the lifetime of the
+ * task's `ActionRunAuthorizer`. Deduplicates authorization reads across loop iterations while
+ * letting every later task dispatch re-check live authorizations.
+ */
+const actionRefusalsByAuthorizer = new WeakMap<
+    ActionRunAuthorizer,
+    Map<string, Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>>>
+>();
 
 export class TaskGraphDispatcher implements IShutdownable {
     private readonly config: TaskGraphDispatcherConfig;
@@ -1348,7 +1367,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (pendingHumanTasks.length > 0) {
                 await this.expireOverdueRequests(provider, parentID, pendingHumanTasks);
                 const settledHumanCount = await this.settleAnsweredHumanTasks(provider, parentID, pendingHumanTasks);
-                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks);
+                await this.reconcileWaitingHumanTasks(provider, parentID, pendingHumanTasks, graph.parent);
                 if (settledHumanCount > 0) {
                     // Re-evaluate conditional edges and skip/block cascades now that a human step's
                     // answer and status have landed, reusing the already-loaded parent task.
@@ -1418,7 +1437,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 const entity = graph.entityById.get(taskID);
                 if (!entity) continue;
                 entity.Status = 'Blocked';
-                if (await entity.Save()) {
+                if (await SaveAsTaskGraph(entity)) {
                     const node = graph.nodes.find((n) => n.id === taskID);
                     if (node) node.status = 'Blocked';
                     LogStatus(`[TaskGraphDispatcher] Blocked '${entity.Name}' (${taskID}) — a dependency can never be satisfied.`);
@@ -1902,6 +1921,7 @@ export class TaskGraphDispatcher implements IShutdownable {
     ): Promise<GraphContext> {
         let depth = 0;
         let submittingAgentRunID: string | null = null;
+        let entityActionID: string | null = null;
         let invocation: { data?: unknown; context?: unknown } = {};
         let submittedByUserID: string | null | undefined = task.UserID;
         let parentAgentHierarchy: string[] | undefined = undefined;
@@ -1913,6 +1933,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 : ParseTaskGraphParentMetadata(parent?.InputPayload ?? null);
             depth = meta.reinvokeDepth + 1;
             submittingAgentRunID = parent?.AgentRunID ?? meta.submittedByAgentRunID ?? null;
+            entityActionID = meta.submittedByEntityActionID ?? null;
             invocation = { data: meta.invocation?.data, context: meta.invocation?.context };
             submittedByUserID = meta.submittedByUserID ?? parent?.UserID ?? task.UserID;
         } else if (task.ParentID && typeof provider?.GetEntityObject === 'function') {
@@ -1924,6 +1945,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
                     depth = meta.reinvokeDepth + 1;
                     submittingAgentRunID = parent.AgentRunID;
+                    entityActionID = meta.submittedByEntityActionID ?? null;
                     parentAgentHierarchy = meta.parentAgentHierarchy;
                     invocation = { data: meta.invocation?.data, context: meta.invocation?.context };
                     submittedByUserID = meta.submittedByUserID ?? parent.UserID ?? task.UserID;
@@ -1942,6 +1964,12 @@ export class TaskGraphDispatcher implements IShutdownable {
             ParentAgentHierarchy: parentAgentHierarchy,
             Invocation: invocation,
             ExecutionUser: executionUser,
+            ActionAuthorizer: new ActionRunAuthorizer(
+                { AgentRunID: submittingAgentRunID, EntityActionID: entityActionID },
+                executionUser,
+                provider,
+                this.contextUser,
+            ),
         };
     }
 
@@ -2809,7 +2837,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 request.ExpiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000);
             }
 
-            if (await request.Save()) {
+            if (await SaveAsTaskGraph(request)) {
                 // INSERT-THEN-RESELECT (R3-5). The check above is read-then-write in a system whose
                 // every other cross-instance write is a CAS, and there is no unique index behind it —
                 // so two overlapping instances both read "none open", both insert, and both ping the
@@ -2958,7 +2986,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 task.ErrorMessage = 'Nobody answered this step before its request expired.';
             }
 
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not settle human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -3006,6 +3034,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         graphID: string,
         pendingHumanTasks?: readonly MJTaskEntity[],
+        preloadedParent?: MJTaskEntity | null,
     ): Promise<void> {
         let tasksToInspect: readonly MJTaskEntity[];
         if (pendingHumanTasks) {
@@ -3048,13 +3077,18 @@ export class TaskGraphDispatcher implements IShutdownable {
                 continue;
             }
             if (await this.answeredRequestFor(provider, task.ID)) continue;
+            // No owning agent means no request was ever raised, so there is nothing to ask again:
+            // the marker is the permanent-failure stop from `notifyHumanTaskReady`. Clearing it would
+            // rewrite the step on every poll, and that full-row save of the row as loaded at the
+            // start of the pass would overwrite an assignee who completed the step in the meantime.
+            if (!(await this.owningAgentOf(provider, task, preloadedParent))) continue;
 
             LogStatus(
                 `[TaskGraphDispatcher] The request for '${task.Name}' was cancelled and nothing ` +
                 `replaced it; asking again.`,
             );
             task.ClaimedBy = null;
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 LogError(
                     `[TaskGraphDispatcher] Could not re-open cancelled human task ${task.ID}: ` +
                     `${task.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -3131,7 +3165,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
         for (const request of overdue.Results ?? []) {
             request.Status = 'Expired';
-            if (!(await request.Save())) {
+            if (!(await SaveAsTaskGraph(request))) {
                 LogError(`[TaskGraphDispatcher] Could not expire request ${request.ID}.`);
             }
         }
@@ -3772,7 +3806,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
 
         const raw = task.ActionID
-            ? { ...await this.actionRunner!.RunActionForTask({
+            ? { ...await this.runAuthorizedAction({
                 TaskID: task.ID,
                 ActionID: task.ActionID,
                 InputPayload: effectiveInput,
@@ -3780,7 +3814,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 Provider: provider,
                 ContextUser: context.ExecutionUser,
                 OnProgress: onProgress,
-            }), AgentRunID: null }
+            }, context.ActionAuthorizer), AgentRunID: null }
             : await this.runAgentNode(task, provider, effectiveInput, dependencyOutputs, onProgress, context);
 
         return {
@@ -3788,6 +3822,42 @@ export class TaskGraphDispatcher implements IShutdownable {
             Output: this.applyStepOutputMapping(task, payload, raw.Output, config?.outputMapping),
             PayloadAtStart: payload,
         };
+    }
+
+    /**
+     * Runs one action through the action runner when `authorizer` allows it; otherwise returns a
+     * failed result and runs nothing. Every action step, loop body and loop step runs through here.
+     */
+    private async runAuthorizedAction(params: TaskActionRunParams, authorizer: ActionRunAuthorizer): Promise<TaskActionRunResult> {
+        const refusal = await this.checkAuthorizedAction(authorizer, params.ActionID);
+        if (refusal) {
+            const message = `Action ${refusal.ActionID} was not run: ${refusal.Reason}`;
+            LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
+            return { Success: false, ErrorMessage: message };
+        }
+        return this.actionRunner!.RunActionForTask(params);
+    }
+
+    /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */
+    private checkAuthorizedAction(
+        authorizer: ActionRunAuthorizer,
+        actionID: string,
+    ): Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>> {
+        let byAction = actionRefusalsByAuthorizer.get(authorizer);
+        if (!byAction) {
+            byAction = new Map();
+            actionRefusalsByAuthorizer.set(authorizer, byAction);
+        }
+        const key = IsValidUUID(actionID) ? NormalizeUUID(actionID) : actionID;
+        let pending = byAction.get(key);
+        if (!pending) {
+            pending = authorizer.Refusal([actionID]).catch((err: unknown) => {
+                byAction.delete(key);
+                throw err;
+            });
+            byAction.set(key, pending);
+        }
+        return pending;
     }
 
     /**
@@ -3895,6 +3965,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     dependencyOutputs,
                     provider,
                     executionUser: graphContext.ExecutionUser,
+                    actionAuthorizer: graphContext.ActionAuthorizer,
                     invocation: graphContext.Invocation,
                     iterationTrace,
                     budget,
@@ -3984,14 +4055,14 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
 
             if (task.ActionID) {
-                return absorb(await this.actionRunner!.RunActionForTask({
+                return absorb(await this.runAuthorizedAction({
                     TaskID: task.ID,
                     ActionID: task.ActionID,
                     InputPayload: resolved,
                     DependencyOutputs: dependencyOutputs,
                     Provider: provider,
                     ContextUser: graphContext.ExecutionUser,
-                }), resolved);
+                }, graphContext.ActionAuthorizer), resolved);
             }
 
             const agentInput = Object.keys(resolved).length > 0 ? resolved : iterationPayload;
@@ -4120,6 +4191,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         dependencyOutputs: Map<string, unknown>;
         provider: IMetadataProvider;
         executionUser: UserInfo;
+        actionAuthorizer: ActionRunAuthorizer;
         invocation: { data?: unknown; context?: unknown };
         iterationTrace: MJTaskEntity_ITaskLoopIteration[];
         budget: IterationPayloadBudget;
@@ -4127,7 +4199,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         const {
             task, op, steps, stepActionIds, index, bindings,
             getLivePayload, setLivePayload, deferLivePayloadFold, deferredFoldsByIndex,
-            dependencyOutputs, provider, executionUser, invocation, iterationTrace, budget,
+            dependencyOutputs, provider, executionUser, actionAuthorizer, invocation, iterationTrace, budget,
         } = args;
 
         const evaluator = this.conditionEvaluator ?? new DispatcherConditionEvaluator();
@@ -4192,14 +4264,14 @@ export class TaskGraphDispatcher implements IShutdownable {
             stepInputsTrace[stepKey] = resolvedParams;
 
             const actionId = stepActionIds.get(step.name)!;
-            const actionOutcome = await this.actionRunner!.RunActionForTask({
+            const actionOutcome = await this.runAuthorizedAction({
                 TaskID: task.ID,
                 ActionID: actionId,
                 InputPayload: resolvedParams,
                 DependencyOutputs: dependencyOutputs,
                 Provider: provider,
                 ContextUser: executionUser,
-            });
+            }, actionAuthorizer);
             if (actionOutcome.ActionLogID) {
                 lastActionLogID = actionOutcome.ActionLogID;
             }
@@ -4623,7 +4695,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             for (const duplicate of open.slice(1)) {
                 duplicate.Status = 'Canceled';
                 duplicate.Comments = 'A duplicate request for the same step; the earlier one stands.';
-                if (!(await duplicate.Save())) {
+                if (!(await SaveAsTaskGraph(duplicate))) {
                     LogError(
                         `[TaskGraphDispatcher] Could not withdraw duplicate request ${duplicate.ID}: ` +
                         `${duplicate.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -4670,7 +4742,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             for (const request of open.Results ?? []) {
                 request.Status = 'Canceled';
                 request.Comments = reason;
-                if (!(await request.Save())) {
+                if (!(await SaveAsTaskGraph(request))) {
                     LogError(
                         `[TaskGraphDispatcher] Could not withdraw request ${request.ID}: ` +
                         `${request.LatestResult?.CompleteMessage ?? 'unknown error'}. It will keep showing ` +
@@ -4993,7 +5065,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
             await Promise.all(
                 tasksToSave.map(async (task) => {
-                    if (!(await task.Save())) {
+                    if (!(await SaveAsTaskGraph(task))) {
                         LogError(`[TaskGraphDispatcher] Could not save computed layout for ${task.ID}: ${task.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                     }
                 }),

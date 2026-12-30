@@ -1,5 +1,181 @@
 # @memberjunction/ng-entity-viewer
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/ng-record-changes@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-entity-action-ux@6.2.8
+  - @memberjunction/ng-export-service@6.2.8
+  - @memberjunction/ng-filter-builder@6.2.8
+  - @memberjunction/ng-list-management@6.2.8
+  - @memberjunction/ng-map-view@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-record-merge@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-timeline@6.2.8
+  - @memberjunction/excel-addin@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+  - @memberjunction/ng-pagination@6.2.8
+  - @memberjunction/export-engine@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 0da53d6: Explorer shows user-supplied values as data. The entity data grid uses only plain CSS colours from a saved view's column styles and escapes every value it writes into an HTML attribute; a URL cell links with `http:` or `https:` only. `HighlightUtil.EscapeHtml` escapes `&`, `<`, `>`, `"` and `'` in every environment, and entity cards use it for their text. The composition token tooltip in the code editor shows the query category as text. `CoerceImageSrc` reads a value's scheme the way a browser does and returns the cleaned value. The Component artifact viewer asks before it runs a component from a version that a different user wrote, and names that user; `IsArtifactVersionWrittenByUser` and `ArtifactVersionAuthorName` are exported from `@memberjunction/ng-artifacts`. The realtime interactive component channel loads only Component artifact versions that the signed-in user wrote.
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-entity-action-ux@6.2.7
+  - @memberjunction/ng-list-management@6.2.7
+  - @memberjunction/ng-map-view@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-record-changes@6.2.7
+  - @memberjunction/ng-record-merge@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/ng-export-service@6.2.7
+  - @memberjunction/ng-filter-builder@6.2.7
+  - @memberjunction/ng-timeline@6.2.7
+  - @memberjunction/excel-addin@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/ng-pagination@6.2.7
+  - @memberjunction/export-engine@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-entity-action-ux@6.2.6
+  - @memberjunction/ng-export-service@6.2.6
+  - @memberjunction/ng-filter-builder@6.2.6
+  - @memberjunction/ng-list-management@6.2.6
+  - @memberjunction/ng-map-view@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-record-changes@6.2.6
+  - @memberjunction/ng-record-merge@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-timeline@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/excel-addin@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ng-pagination@6.2.6
+  - @memberjunction/export-engine@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-entity-action-ux@6.2.5
+  - @memberjunction/ng-export-service@6.2.5
+  - @memberjunction/ng-filter-builder@6.2.5
+  - @memberjunction/ng-list-management@6.2.5
+  - @memberjunction/ng-map-view@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-record-changes@6.2.5
+  - @memberjunction/ng-record-merge@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-timeline@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/excel-addin@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ng-pagination@6.2.5
+  - @memberjunction/export-engine@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [f15abca]
+  - @memberjunction/export-engine@6.2.4
+  - @memberjunction/ng-export-service@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/ng-base-types@6.2.4
+  - @memberjunction/ng-code-editor@6.2.4
+  - @memberjunction/ng-entity-action-ux@6.2.4
+  - @memberjunction/ng-filter-builder@6.2.4
+  - @memberjunction/ng-list-management@6.2.4
+  - @memberjunction/ng-map-view@6.2.4
+  - @memberjunction/ng-notifications@6.2.4
+  - @memberjunction/ng-pagination@6.2.4
+  - @memberjunction/ng-record-changes@6.2.4
+  - @memberjunction/ng-record-merge@6.2.4
+  - @memberjunction/ng-shared-generic@6.2.4
+  - @memberjunction/ng-timeline@6.2.4
+  - @memberjunction/ng-ui-components@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/excel-addin@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/ng-base-types@6.2.3
+  - @memberjunction/ng-code-editor@6.2.3
+  - @memberjunction/ng-entity-action-ux@6.2.3
+  - @memberjunction/ng-export-service@6.2.3
+  - @memberjunction/ng-filter-builder@6.2.3
+  - @memberjunction/ng-list-management@6.2.3
+  - @memberjunction/ng-map-view@6.2.3
+  - @memberjunction/ng-notifications@6.2.3
+  - @memberjunction/ng-record-changes@6.2.3
+  - @memberjunction/ng-record-merge@6.2.3
+  - @memberjunction/ng-shared-generic@6.2.3
+  - @memberjunction/ng-timeline@6.2.3
+  - @memberjunction/communication-types@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/excel-addin@6.2.3
+  - @memberjunction/ng-ui-components@6.2.3
+  - @memberjunction/ng-pagination@6.2.3
+  - @memberjunction/export-engine@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

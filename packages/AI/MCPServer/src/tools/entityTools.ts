@@ -12,6 +12,7 @@ import {
     EntityFieldInfo,
     EntityInfo,
     FieldSecurityError,
+    LoadRecordPassingReadHooks,
     Metadata,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
@@ -21,6 +22,7 @@ import {
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { z } from "zod";
 import type { AddToolFn } from '../Server.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 /**
  * Creates a RunView tool for querying entity records.
@@ -46,19 +48,19 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
             const orderBy = props.orderBy ? props.orderBy as string : undefined;
-            const refusal = clientClauseRefusal(md, extraFilter, orderBy, sessionUser);
+            const refusal = clientClauseRefusal(md, entity, extraFilter, orderBy, sessionUser);
             if (refusal) {
                 return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const result = await rv.RunView<Record<string, unknown>>({
+            const result = await RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
                 ResultType: 'simple',
-            }, sessionUser);
+            }, sessionUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
             return JSON.stringify({ ...result, Results: rows });
         }
@@ -70,13 +72,14 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
  * clause reads must be an entity base view the caller may read unscoped, and the text must parse
  * as a read-only fragment. Returns the refusal message, or null when both clauses pass.
  */
-function clientClauseRefusal(md: Metadata, extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
+function clientClauseRefusal(md: Metadata, entity: EntityInfo, extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
     try {
         ClientClauseScreen.ScreenViewClauses(
             { ExtraFilter: extraFilter, OrderBy: orderBy },
             md.Entities,
             ClientClauseScreen.DialectFor(Metadata.Provider), // global-provider-ok: MCP server bootstrap
             user,
+            entity,
         );
         return null;
     } catch (error) {
@@ -146,15 +149,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
+            const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
                 // remove the primary keys from the props so we don't try to update them
                 const newProps = { ...props };
@@ -195,15 +190,7 @@ export function AddEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
+            const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
                 const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser, md);
                 const success = await record.Delete();
@@ -430,6 +417,11 @@ function addSingleParamToObject(
     }
 }
 
+/** The primary key of `entity` from the key values in a tool's input. */
+function primaryKeyOf(entity: EntityInfo, props: Record<string, unknown>): CompositeKey {
+    return new CompositeKey(entity.PrimaryKeys.map((pk) => ({ FieldName: pk.Name, Value: props[pk.Name] })));
+}
+
 /**
  * Builds a Zod parameter object containing only the primary key fields for an entity.
  * Used for Get and Delete operations that only need to identify the record.
@@ -463,13 +455,11 @@ export function AddEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInf
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            await record.InnerLoad(new CompositeKey(
-                entity.PrimaryKeys.map((pk) => ({
-                    FieldName: pk.Name,
-                    Value: props[pk.Name]
-                }))
-            ));
-            return await convertEntityObjectToJSON(record, sessionUser, md);
+            if (await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser)) {
+                return await convertEntityObjectToJSON(record, sessionUser, md);
+            }
+            // A record that is not found or that the read hooks remove: an unloaded record, so no value is returned.
+            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser, md);
         }
     });
 }

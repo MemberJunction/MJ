@@ -1,5 +1,193 @@
 # @memberjunction/ng-bootstrap-lite
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/ai-vectors-memory@6.2.8
+  - @memberjunction/ng-auth-services@6.2.8
+  - @memberjunction/ng-core-entity-forms@6.2.8
+  - @memberjunction/ng-explorer-core@6.2.8
+  - @memberjunction/ng-shared@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-conversations@6.2.8
+  - @memberjunction/ng-dashboard-viewer@6.2.8
+  - @memberjunction/ng-entity-action-ux@6.2.8
+  - @memberjunction/ng-entity-viewer@6.2.8
+  - @memberjunction/ng-file-storage@6.2.8
+  - @memberjunction/entity-communications-base@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/ai-realtime-client@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [88f1575]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [3880a34]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9c676f]
+  - @memberjunction/ng-artifacts@6.2.7
+  - @memberjunction/ng-conversations@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/ng-entity-viewer@6.2.7
+  - @memberjunction/ng-explorer-core@6.2.7
+  - @memberjunction/ng-core-entity-forms@6.2.7
+  - @memberjunction/ng-dashboard-viewer@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-entity-action-ux@6.2.7
+  - @memberjunction/ng-file-storage@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/entity-communications-base@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/ai-vectors-memory@6.2.7
+  - @memberjunction/ng-auth-services@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/ai-realtime-client@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/ai-vectors-memory@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/ng-auth-services@6.2.6
+  - @memberjunction/ng-core-entity-forms@6.2.6
+  - @memberjunction/ng-explorer-core@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-artifacts@6.2.6
+  - @memberjunction/ng-conversations@6.2.6
+  - @memberjunction/ng-dashboard-viewer@6.2.6
+  - @memberjunction/ng-entity-action-ux@6.2.6
+  - @memberjunction/ng-entity-viewer@6.2.6
+  - @memberjunction/ng-file-storage@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/entity-communications-base@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/ai-realtime-client@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/ai-vectors-memory@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-auth-services@6.2.5
+  - @memberjunction/ng-core-entity-forms@6.2.5
+  - @memberjunction/ng-explorer-core@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-conversations@6.2.5
+  - @memberjunction/ng-dashboard-viewer@6.2.5
+  - @memberjunction/ng-entity-action-ux@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/ng-file-storage@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/entity-communications-base@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/ai-realtime-client@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-entity-viewer@6.2.4
+- @memberjunction/ng-core-entity-forms@6.2.4
+- @memberjunction/ng-dashboard-viewer@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ng-conversations@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/feature-pipelines@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/ai-vectors-memory@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/ng-auth-services@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-entity-action-ux@6.2.4
+- @memberjunction/ng-file-storage@6.2.4
+- @memberjunction/communication-types@6.2.4
+- @memberjunction/entity-communications-base@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/rubrics-base@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [53c0ffe]
+- Updated dependencies [6e8d459]
+- Updated dependencies [1a73c82]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-conversations@6.2.3
+  - @memberjunction/ng-artifacts@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/feature-pipelines@6.2.3
+  - @memberjunction/ai-vectors-memory@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/ng-auth-services@6.2.3
+  - @memberjunction/ng-core-entity-forms@6.2.3
+  - @memberjunction/ng-explorer-core@6.2.3
+  - @memberjunction/ng-shared@6.2.3
+  - @memberjunction/ng-dashboard-viewer@6.2.3
+  - @memberjunction/ng-entity-action-ux@6.2.3
+  - @memberjunction/ng-entity-viewer@6.2.3
+  - @memberjunction/ng-file-storage@6.2.3
+  - @memberjunction/communication-types@6.2.3
+  - @memberjunction/entity-communications-base@6.2.3
+  - @memberjunction/graphql-dataprovider@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/rubrics-base@6.2.3
+  - @memberjunction/ai-realtime-client@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

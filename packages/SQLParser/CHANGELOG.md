@@ -1,5 +1,50 @@
 # @memberjunction/sql-parser
 
+## 6.2.8
+
+### Patch Changes
+
+- 5868ca9: Security fix in SQL function checks: decode escaped identifiers before checking function names.
+- 5868ca9: Refuse `U&"..."` identifiers whose `UESCAPE` literal is not one character in SQL function checks, as PostgreSQL does, read `UESCAPE` dollar-quoted literals with any tag the lexer accepts, and add set_config and set_session_authorization to the PostgreSQL function list.
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+  - @memberjunction/sql-dialect@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 60a2e0d: The strict read-only validator reads GROUPING SETS, PostgreSQL window and CTE syntax (an expression list in `PARTITION BY`, `[NOT] MATERIALIZED`, a refined named window, `FILTER (WHERE …) OVER`), `FOR JSON` subqueries, PostgreSQL aggregate `ORDER BY` and bare `AT` aliases, so valid ad-hoc SQL is no longer refused as unparseable. The grammar-gap rewrites are hardened against unterminated literals, token gluing and non-aggregate calls, and text holding an unterminated string, quoted identifier, block comment or dollar quote is refused before parsing. Backport of #7179 and the strict-validator fixes in #7501.
+- 9ab5902: Refresh the shipped-query test snapshots for the updated conversation queries.
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/sql-dialect@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/sql-dialect@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- 63d5fc5: A parameter a query passes straight to a composed query (`{{query:"Path/Child(X=X)"}}`) is now required only when the composed query's parameter is required. Before, the pass-through alone made it required, so a query that only forwarded an optional filter refused every run without it ("Required parameter 'X' is missing"), and every query composing it had to pass the value too (`MJQ_COMPOSITION_MISSING_ARGUMENT`).
+  - `TemplateParameter.IsRequired` no longer counts a pass-through argument; the new `ForwardedTo` lists the composed parameters such an argument feeds, and `ParameterUse.ForwardedTo` marks the use. A `default(…)` wrapping a whole composition argument (`Child(X=X | default('ARP'))`) now makes it optional, like a `default` in a hole. An argument expression that reads the parameter (`Lo=Floor + 4`) still makes it required.
+  - Query extraction sets a pass-through parameter's stored `IsRequired` from the composed query's stored parameter row (a server-set row never requires it). A chain resolves one level at a time; `mj query refresh` re-extracts queries dependencies first, so rows written before this change are corrected by a refresh. A composed query that cannot be read leaves the parameter optional, with a note in `ExtractionMessage`. `Manual` rows keep their flag as before.
+  - @memberjunction/sql-dialect@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/sql-dialect@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

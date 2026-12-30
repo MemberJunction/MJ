@@ -8,6 +8,7 @@ import { FindForbiddenFunctionCalls } from '../callerSqlFunctions';
 
 const pg = new PostgreSQLDialect();
 const tsql = new SQLServerDialect();
+const UNREADABLE_UESCAPE = '<u&"..." identifier with an unreadable uescape>';
 
 describe('FindForbiddenFunctionCalls on PostgreSQL', () => {
     it('finds a call that runs SQL from a string', () => {
@@ -38,6 +39,42 @@ describe('FindForbiddenFunctionCalls on PostgreSQL', () => {
 
     it('allows ordinary functions', () => {
         expect(FindForbiddenFunctionCalls(`SELECT count(*), string_agg(n::text, ','), xpath('/a', x) FROM t`, pg)).toEqual([]);
+    });
+
+    it('decodes escaped identifiers before checking function names', () => {
+        expect(FindForbiddenFunctionCalls(String.raw`SELECT U&"\0071uery_to_xml"('select 1', true, true, '')`, pg)).toEqual(['query_to_xml']);
+        expect(FindForbiddenFunctionCalls(String.raw`SELECT pg_catalog.u&"\+000070g_read_file"('x')`, pg)).toEqual(['pg_read_file']);
+        expect(FindForbiddenFunctionCalls(String.raw`SELECT U&"!0071uery_to_xml" UESCAPE '!' ('select 1', true, true, '')`, pg)).toEqual(['query_to_xml']);
+        expect(FindForbiddenFunctionCalls(String.raw`SELECT U&"!0071uery_to_xml" UESCAPE E'!' ('select 1', true, true, '')`, pg)).toEqual(['query_to_xml']);
+        expect(FindForbiddenFunctionCalls(String.raw`SELECT U&"!0071uery_to_xml" UESCAPE $$!$$ ('select 1', true, true, '')`, pg)).toEqual(['query_to_xml']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0071uery_to_xml" UESCAPE ''\n'!' ('select 1', true, true, '')`, pg)).toEqual(['query_to_xml']);
+    });
+
+    it('still allows escaped string literals and quoted names that are not calls', () => {
+        const sql = String.raw`SELECT U&'query_to_xml(\0028' AS a, "query_to_xml" AS b, U&"\0071uery_to_xml" AS c, U&"\0071" FROM t`;
+        expect(FindForbiddenFunctionCalls(sql, pg)).toEqual([]);
+    });
+    it('finds a name escaped with a UESCAPE dollar-quoted literal whose tag is not ASCII', () => {
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0071uery_to_xml" UESCAPE $标$!$标$ ('SELECT 1', true, false, '')`, pg)).toEqual(['query_to_xml']);
+    });
+
+    it('finds a name spelled with a doubled escape character', () => {
+        expect(FindForbiddenFunctionCalls(`SELECT U&"qquery_to_xml" UESCAPE 'q' ('SELECT 1', true, false, '')`, pg)).toEqual(['query_to_xml']);
+    });
+
+    it('refuses a name when the UESCAPE literal is not one character', () => {
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0071uery_to_xml" UESCAPE 'xx' ('SELECT 1', true, false, '')`, pg)).toEqual([UNREADABLE_UESCAPE]);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"qquery_to_xml" UESCAPE 'xx' ('SELECT 1', true, false, '')`, pg)).toEqual([UNREADABLE_UESCAPE]);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"lower" UESCAPE '' ('X')`, pg)).toEqual([UNREADABLE_UESCAPE]);
+    });
+
+    it('refuses many identifiers with an unreadable UESCAPE promptly', () => {
+        const body = Array.from({ length: 500 }, (_, i) => String.fromCharCode(0x4e00 + i)).join('');
+        const sql = `SELECT ${Array.from({ length: 2000 }, () => `U&"${body}" UESCAPE 'xx' (1)`).join(', ')}`;
+        const start = performance.now();
+        const calls = FindForbiddenFunctionCalls(sql, pg);
+        expect(performance.now() - start).toBeLessThan(1000);
+        expect(calls).toEqual([UNREADABLE_UESCAPE]);
     });
 });
 

@@ -122,3 +122,37 @@ export function ClearAllDataHooks(): void {
         gos[DATA_HOOKS_KEY] = {};
     }
 }
+
+const POST_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_postRunViewProtectedEntities';
+
+/** The registered protected entity names, trimmed and lowercased; null when there is no global store. */
+function protectedEntitySet(): Set<string> | null {
+    const gos = globalStore();
+    if (!gos) return null;
+    if (!gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY]) gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+    return gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string>;
+}
+
+/**
+ * Registers an entity whose row-level read access is enforced by a server-side `PostRunView`
+ * hook rather than by a row filter in SQL. Reads that the hook cannot see are refused for such
+ * an entity: SQL over its base view (client filter subqueries, ad-hoc SQL), aggregates, and
+ * smart-cache replies that skip the full run.
+ */
+export function RegisterPostRunViewProtectedEntity(entityName: string): void {
+    const key = entityName?.trim().toLowerCase();
+    if (!key) return;
+    protectedEntitySet()?.add(key);
+}
+
+/** True when `entityName` was registered with {@link RegisterPostRunViewProtectedEntity} (trimmed, case-insensitive). */
+export function IsPostRunViewProtectedEntity(entityName: string | null | undefined): boolean {
+    const key = entityName?.trim().toLowerCase();
+    if (!key) return false;
+    return protectedEntitySet()?.has(key) ?? false;
+}
+
+/** Removes every registered protected entity. For testing only; {@link ClearAllDataHooks} leaves them in place. */
+export function ClearPostRunViewProtectedEntities(): void {
+    protectedEntitySet()?.clear();
+}

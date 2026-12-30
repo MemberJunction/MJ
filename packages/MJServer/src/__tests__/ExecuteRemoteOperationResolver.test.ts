@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { PubSubEngine } from 'type-graphql';
+import { getMetadataStorage, type PubSubEngine } from 'type-graphql';
 
 vi.mock('../config.js', () => ({
     configInfo: {},
@@ -209,5 +209,40 @@ describe('ExecuteRemoteOperationResolver', () => {
         expect(res.success).toBe(false);
         expect(res.resultCode).toBe('CUSTOM_DOMAIN_CODE');
         expect(res.errorMessage).toBe('Structured domain validation rejected request');
+    });
+});
+
+describe('ExecuteRemoteOperationResolver — progress subscription', () => {
+    const OWNER = '11111111-1111-4111-8111-111111111111';
+    const OTHER = '22222222-2222-4222-8222-222222222222';
+
+    type ProgressFilter = (data: { payload: Record<string, string>; args: { channelId: string }; context?: object }) => boolean;
+
+    /** The filter type-graphql actually applies to the `RemoteOperationProgress` subscription. */
+    function registeredFilter(): ProgressFilter {
+        const sub = getMetadataStorage().subscriptions.find(
+            (s) => s.target === ExecuteRemoteOperationResolver && s.methodName === 'RemoteOperationProgress',
+        );
+        expect(sub?.filter).toBeTypeOf('function');
+        return sub!.filter as unknown as ProgressFilter;
+    }
+
+    function ctxFor(userId: string): object {
+        return { userPayload: { userRecord: { ID: userId } } };
+    }
+
+    it('delivers progress only to the user who started the operation', () => {
+        const filter = registeredFilter();
+        const payload = { ChannelId: 'chan-1', OwnerUserId: OWNER, ProgressJSON: '{}' };
+        expect(filter({ payload, args: { channelId: 'chan-1' }, context: ctxFor(OWNER) })).toBe(true);
+        expect(filter({ payload, args: { channelId: 'chan-1' }, context: ctxFor(OTHER) })).toBe(false);
+        expect(filter({ payload, args: { channelId: 'chan-1' } })).toBe(false);
+        expect(filter({ payload, args: { channelId: 'chan-2' }, context: ctxFor(OWNER) })).toBe(false);
+    });
+
+    it('drops progress events that carry no owner', () => {
+        const filter = registeredFilter();
+        const payload = { ChannelId: 'chan-1', ProgressJSON: '{}' };
+        expect(filter({ payload, args: { channelId: 'chan-1' }, context: ctxFor(OWNER) })).toBe(false);
     });
 });

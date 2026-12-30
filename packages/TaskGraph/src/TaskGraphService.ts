@@ -44,7 +44,8 @@ import {
     type WhileOperation,
     ConfigOf,
 } from '@memberjunction/ai-core-plus';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentDecisionService } from '@memberjunction/ai-agents';
@@ -53,6 +54,7 @@ import { HeldDecisionAnswers, type DecisionTaskRow, type TaskStepConfiguration }
 import { TaskClaimStore, type TaskGraphDebugFieldWrite } from './TaskClaimStore';
 import { ParseTaskGraphDebugState, type EdgeOverrideVerdict, type StepTarget, type TaskGraphDebugState } from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
+import { SaveAsTaskGraph } from './TaskGraphWriteScope';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -80,8 +82,16 @@ export type TaskGraphSubmitContext = {
     ContextUser: UserInfo;
     /** Provider to persist through. */
     Provider: IMetadataProvider;
-    /** The agent run that emitted this graph, for provenance and `reinvoke` routing. */
+    /**
+     * The agent run that emitted this graph, for provenance and `reinvoke` routing. The actions bound
+     * to that run's agent need no authorization of the user. Set only by server code.
+     */
     AgentRunID?: string | null;
+    /**
+     * The `MJ: Entity Actions` binding whose durable dispatch submitted this graph. Its action needs no
+     * authorization of the user. Set only by the server's durable entity-action submitter.
+     */
+    EntityActionID?: string | null;
     /**
      * Root-first ancestor agent hierarchy (`[...parentAgentHierarchy, submittingAgentName]`) of the
      * run that emitted this graph, persisted on the parent row so dispatched tasks inherit the
@@ -124,6 +134,8 @@ export type TaskGraphParentMetadata = {
      */
     failureSemantics?: 'block' | 'edges';
     submittedByAgentRunID: string | null;
+    /** The durable entity-action binding that submitted the graph, when one did. */
+    submittedByEntityActionID?: string | null;
     /**
      * Root-first ancestor agent hierarchy (`[...parentAgentHierarchy, submittingAgentName]`) of the
      * submitting run, persisted so dispatched tasks inherit the hierarchy directly without walking
@@ -254,6 +266,7 @@ export function BuildTaskGraphParentInputPayload(args: {
     reinvokeDepth: number;
     failureSemantics: NonNullable<TaskGraphParentMetadata['failureSemantics']>;
     submittedByAgentRunID: string | null;
+    submittedByEntityActionID?: string | null;
     submittedByUserID: string | null;
     parentAgentHierarchy?: string[];
     invocation?: { data?: unknown; context?: unknown } | null;
@@ -270,6 +283,7 @@ export function BuildTaskGraphParentInputPayload(args: {
         reinvokeDepth: args.reinvokeDepth,
         failureSemantics: args.failureSemantics,
         submittedByAgentRunID: args.submittedByAgentRunID,
+        ...(args.submittedByEntityActionID ? { submittedByEntityActionID: args.submittedByEntityActionID } : {}),
         submittedByUserID: args.submittedByUserID,
         ...(parentAgentHierarchy.length > 0 ? { parentAgentHierarchy } : {}),
         ...(args.invocation
@@ -706,6 +720,11 @@ export class TaskGraphService {
             if (!promptIDsByName.Success) {
                 return { Success: false, ErrorMessage: promptIDsByName.ErrorMessage };
             }
+            const authorizationCheck = await this.authorizeActions(spec, actionIDsByName.Map!, context);
+            if (!authorizationCheck.Success) {
+                LogError(`[TaskGraphService] ${authorizationCheck.ErrorMessage}`);
+                return { Success: false, ErrorMessage: authorizationCheck.ErrorMessage };
+            }
 
             const taskTypeID = await this.ensureTaskType(context);
 
@@ -784,6 +803,9 @@ export class TaskGraphService {
      * graph stays active, so retrying is meaningful rather than cosmetic.
      */
     public async Cancel(parentTaskID: string, context: TaskGraphSubmitContext): Promise<TaskGraphCancelResult> {
+        if (!IsValidUUID(parentTaskID)) {
+            return { Success: false, Cancelled: false, UncancelledTaskNames: [], ErrorMessage: 'The workflow run ID is not a valid UUID.' };
+        }
         return this.cancelWithDepth(parentTaskID, context, 0, new Set());
     }
 
@@ -979,7 +1001,7 @@ export class TaskGraphService {
             for (const request of open.Results ?? []) {
                 request.Status = 'Canceled';
                 request.Comments = 'The workflow that asked this was cancelled.';
-                if (!(await request.Save())) {
+                if (!(await SaveAsTaskGraph(request))) {
                     LogError(
                         `[TaskGraphService] Could not withdraw request ${request.ID}: ` +
                         `${request.LatestResult?.CompleteMessage ?? 'unknown error'}. It will keep showing ` +
@@ -1062,13 +1084,13 @@ export class TaskGraphService {
                 task.InputPayload = json;
             }
             PrepareTaskForRetry(task);
-            if (!(await task.Save())) return false;
+            if (!(await SaveAsTaskGraph(task))) return false;
 
             if (task.ParentID) {
                 for (const sibling of await this.loadChildren(task.ParentID, context)) {
                     if (sibling.Status === 'Blocked') {
                         sibling.Status = 'Pending';
-                        await sibling.Save();
+                        await SaveAsTaskGraph(sibling);
                     }
                 }
             }
@@ -1332,9 +1354,9 @@ export class TaskGraphService {
     /**
      * Marks a step Complete with an operator-supplied output.
      *
-     * Human steps are refused here on purpose: they already have a first-class completion path
-     * (`TaskGraph.CompleteTask`) with the assignee/elevation check, and this verb must not become
-     * the door that bypasses it.
+     * Human steps are refused here on purpose: they complete through their assignee (answering the
+     * step's request, or, in a workflow with no agent, saving the step as Complete or Failed), and
+     * this verb must not become the door that bypasses that check.
      */
     public async ForceCompleteTask(
         taskID: string,
@@ -1344,7 +1366,12 @@ export class TaskGraphService {
         const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
         if (!(await task.Load(taskID))) return { Success: false, ErrorMessage: 'No such step.' };
         if (task.UserID) {
-            return { Success: false, ErrorMessage: 'A human step completes through its assignee — use CompleteTask.' };
+            return {
+                Success: false,
+                ErrorMessage:
+                    'A human step completes through its assignee: they answer its request, or, in a ' +
+                    'workflow with no agent, save the step as Complete or Failed.',
+            };
         }
         const json = outputPayload == null
             ? null
@@ -1560,6 +1587,28 @@ export class TaskGraphService {
         return { Success: true, Map: found };
     }
 
+    /**
+     * Refuses a graph that names an action the submitter may not run. An action bound to the
+     * submitting agent or to the durable entity-action binding passes. See `ActionRunAuthorizer`.
+     */
+    private async authorizeActions(
+        spec: TaskGraphSpec,
+        actionIDsByName: Map<string, string>,
+        context: TaskGraphSubmitContext,
+    ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const authorizer = new ActionRunAuthorizer(
+            { AgentRunID: context.AgentRunID, EntityActionID: context.EntityActionID },
+            context.ContextUser,
+            context.Provider,
+        );
+        const refusal = await authorizer.Refusal([...new Set(actionIDsByName.values())]);
+        if (!refusal) return { Success: true };
+        return {
+            Success: false,
+            ErrorMessage: `Task graph "${spec.workflowName}" was not started: you are not authorized to run action ${refusal.ActionID}. ${refusal.Reason}`,
+        };
+    }
+
     private async resolveActions(
         spec: TaskGraphSpec,
         context: TaskGraphSubmitContext,
@@ -1696,6 +1745,7 @@ export class TaskGraphService {
             reinvokeDepth: context.ReinvokeDepth ?? 0,
             failureSemantics: spec.failureSemantics ?? 'block',
             submittedByAgentRunID: context.AgentRunID ?? null,
+            submittedByEntityActionID: context.EntityActionID ?? null,
             submittedByUserID: context.ContextUser?.ID ?? null,
             parentAgentHierarchy: context.ParentAgentHierarchy,
             invocation: sanitized.Envelope
@@ -1703,7 +1753,7 @@ export class TaskGraphService {
                 : null,
             startPaused: context.Debug?.paused === true,
         }));
-        if (!(await parent.Save())) {
+        if (!(await SaveAsTaskGraph(parent))) {
             throw new Error(`Could not create parent task: ${parent.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
         return parent.ID;
@@ -1841,7 +1891,7 @@ export class TaskGraphService {
                 // Input rides in its own column; Description stays human-readable.
                 task.InputPayload = node.inputPayload ? JSON.stringify(node.inputPayload) : null;
 
-                if (!(await task.Save())) {
+                if (!(await SaveAsTaskGraph(task))) {
                     throw new Error(`Could not create task "${node.name}": ${task.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                 }
                 map.set(node.tempId, task.ID);
@@ -1905,7 +1955,7 @@ export class TaskGraphService {
                         dep.ExclusiveGroup = edge.exclusiveGroup ?? null;
                         dep.Priority = edge.priority ?? 0;
                         dep.Sequence = edge.sequence ?? 0;
-                        if (!(await dep.Save())) {
+                        if (!(await SaveAsTaskGraph(dep))) {
                             throw new Error(
                                 `Could not create dependency ${node.tempId} -> ${edge.tempId}: ${dep.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                             );
@@ -1918,6 +1968,9 @@ export class TaskGraphService {
     }
 
     private async loadChildren(parentTaskID: string, context: TaskGraphSubmitContext): Promise<MJTaskEntity[]> {
+        if (!IsValidUUID(parentTaskID)) {
+            throw new Error('The workflow run ID is not a valid UUID.');
+        }
         // `BypassCache` for the reason the dispatcher documents at every one of its reads (C4): task
         // status is written by the claim protocol's direct SQL, which fires no cache invalidation.
         // A cached read here returns PRE-EXECUTION state, and both callers act on status — Cancel's
@@ -1931,7 +1984,7 @@ export class TaskGraphService {
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJTaskEntity>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `${ofType}ParentID='${parentTaskID}'`,
+                ExtraFilter: `${ofType}ParentID='${EscapeSQLString(parentTaskID)}'`,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },

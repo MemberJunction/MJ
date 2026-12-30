@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import { OAuthProxyRateLimitSchema, TrustProxySettingSchema } from './ProxySettings.js';
 
 /**
  * IMPORTANT: Why we use dynamic import() for DEFAULT_SERVER_CONFIG
@@ -184,6 +185,13 @@ const oauthProxySettingsSchema = z.object({
    * @default false
    */
   enableConsentScreen: z.boolean().default(false),
+  /**
+   * Per-client-IP rate limit for every request that passes through the OAuth proxy router. The
+   * router is mounted at the app root, so `/mcp` traffic counts too, not only the `/oauth/*` routes.
+   * A field left out keeps the default (60 requests per 60-second window). Behind a reverse proxy,
+   * also set `mcpServerSettings.trustProxy`, or every client shares one limit.
+   */
+  rateLimit: OAuthProxyRateLimitSchema.optional(),
 });
 
 /**
@@ -239,6 +247,29 @@ const mcpServerInfoSchema = z.object({
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
   auth: mcpServerAuthSettingsSchema.optional(),
+  /**
+   * Express `trust proxy` setting, for a server behind CloudFront, a load balancer or another
+   * reverse proxy: a hop count, `true`, or a list of trusted addresses (see `ProxySettings.ts`).
+   * Without it Express sees the proxy as every request's client, so all clients share the OAuth
+   * proxy's per-IP rate limit. Leave unset when clients connect directly.
+   */
+  trustProxy: TrustProxySettingSchema.optional(),
+  /**
+   * The oldest (seconds) this server's cached users and roles may be when a request is
+   * authenticated. Every request is authenticated, so this bounds how long a user deactivated or a
+   * role reassigned in MJAPI can keep working here. When the cache is older, it is compared with
+   * the database first (one small query) and reloaded only if something changed. The check runs on
+   * demand, so an idle server sends no queries. Defaults to 60. Set to `0` to turn the check off.
+   */
+  userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
+  /**
+   * How long (seconds) after its last full reload the user cache reloads every user, on the next
+   * authentication that runs the check above. It bounds how long a change the comparison cannot name
+   * (one committed after the comparison's lookback) stays cached. Runs on demand, so an idle server
+   * sends no queries. Defaults to 21600 (six hours), as MJAPI's `userCacheReconcileIntervalSeconds`.
+   * Set to `0` to turn it off.
+   */
+  userCacheReconcileIntervalSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({

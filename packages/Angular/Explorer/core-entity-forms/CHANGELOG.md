@@ -1,5 +1,349 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/ng-base-application@6.2.8
+  - @memberjunction/ng-link-directives@6.2.8
+  - @memberjunction/ng-shared@6.2.8
+  - @memberjunction/ng-testing@6.2.8
+  - @memberjunction/ng-action-gallery@6.2.8
+  - @memberjunction/ng-actions@6.2.8
+  - @memberjunction/ng-agents@6.2.8
+  - @memberjunction/ng-ai-test-harness@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-base-forms@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-brand-kits@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-deep-diff@6.2.8
+  - @memberjunction/ng-entity-relationship-diagram@6.2.8
+  - @memberjunction/ng-entity-viewer@6.2.8
+  - @memberjunction/ng-flow-editor@6.2.8
+  - @memberjunction/ng-hierarchy-tree@6.2.8
+  - @memberjunction/ng-join-grid@6.2.8
+  - @memberjunction/ng-list-management@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-query-viewer@6.2.8
+  - @memberjunction/ng-record-clone@6.2.8
+  - @memberjunction/ng-record-process-studio@6.2.8
+  - @memberjunction/ng-resource-permissions@6.2.8
+  - @memberjunction/ng-rubrics@6.2.8
+  - @memberjunction/ng-search@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-task-graph-editor@6.2.8
+  - @memberjunction/ng-timeline@6.2.8
+  - @memberjunction/ng-trees@6.2.8
+  - @memberjunction/ng-versions@6.2.8
+  - @memberjunction/record-cloning-base@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/templates-base-types@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ng-tabstrip@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+  - @memberjunction/predictive-studio-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- f9c676f: Security fix in template parameter display.
+- Updated dependencies [6c7256b]
+- Updated dependencies [88f1575]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [3880a34]
+- Updated dependencies [561bb66]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/ng-artifacts@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/ng-entity-viewer@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-application@6.2.7
+  - @memberjunction/ng-base-forms@6.2.7
+  - @memberjunction/ng-query-viewer@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/ng-shared@6.2.7
+  - @memberjunction/ng-testing@6.2.7
+  - @memberjunction/ng-action-gallery@6.2.7
+  - @memberjunction/ng-actions@6.2.7
+  - @memberjunction/ng-agents@6.2.7
+  - @memberjunction/ng-ai-test-harness@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-brand-kits@6.2.7
+  - @memberjunction/ng-flow-editor@6.2.7
+  - @memberjunction/ng-hierarchy-tree@6.2.7
+  - @memberjunction/ng-join-grid@6.2.7
+  - @memberjunction/ng-list-management@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-record-clone@6.2.7
+  - @memberjunction/ng-record-process-studio@6.2.7
+  - @memberjunction/ng-resource-permissions@6.2.7
+  - @memberjunction/ng-rubrics@6.2.7
+  - @memberjunction/ng-search@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/ng-task-graph-editor@6.2.7
+  - @memberjunction/ng-trees@6.2.7
+  - @memberjunction/ng-versions@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/templates-base-types@6.2.7
+  - @memberjunction/ng-link-directives@6.2.7
+  - @memberjunction/ng-deep-diff@6.2.7
+  - @memberjunction/ng-entity-relationship-diagram@6.2.7
+  - @memberjunction/ng-timeline@6.2.7
+  - @memberjunction/record-cloning-base@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/ng-tabstrip@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/predictive-studio-core@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/ng-base-application@6.2.6
+  - @memberjunction/ng-link-directives@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-testing@6.2.6
+  - @memberjunction/ng-action-gallery@6.2.6
+  - @memberjunction/ng-actions@6.2.6
+  - @memberjunction/ng-agents@6.2.6
+  - @memberjunction/ng-ai-test-harness@6.2.6
+  - @memberjunction/ng-artifacts@6.2.6
+  - @memberjunction/ng-base-forms@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-brand-kits@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-deep-diff@6.2.6
+  - @memberjunction/ng-entity-relationship-diagram@6.2.6
+  - @memberjunction/ng-entity-viewer@6.2.6
+  - @memberjunction/ng-flow-editor@6.2.6
+  - @memberjunction/ng-hierarchy-tree@6.2.6
+  - @memberjunction/ng-join-grid@6.2.6
+  - @memberjunction/ng-list-management@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-query-viewer@6.2.6
+  - @memberjunction/ng-record-clone@6.2.6
+  - @memberjunction/ng-record-process-studio@6.2.6
+  - @memberjunction/ng-resource-permissions@6.2.6
+  - @memberjunction/ng-rubrics@6.2.6
+  - @memberjunction/ng-search@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-task-graph-editor@6.2.6
+  - @memberjunction/ng-timeline@6.2.6
+  - @memberjunction/ng-trees@6.2.6
+  - @memberjunction/ng-versions@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/record-cloning-base@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/templates-base-types@6.2.6
+  - @memberjunction/ng-tabstrip@6.2.6
+  - @memberjunction/ng-markdown@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/ng-base-application@6.2.5
+  - @memberjunction/ng-link-directives@6.2.5
+  - @memberjunction/ng-shared@6.2.5
+  - @memberjunction/ng-testing@6.2.5
+  - @memberjunction/ng-action-gallery@6.2.5
+  - @memberjunction/ng-actions@6.2.5
+  - @memberjunction/ng-agents@6.2.5
+  - @memberjunction/ng-ai-test-harness@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-base-forms@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-brand-kits@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-deep-diff@6.2.5
+  - @memberjunction/ng-entity-relationship-diagram@6.2.5
+  - @memberjunction/ng-entity-viewer@6.2.5
+  - @memberjunction/ng-flow-editor@6.2.5
+  - @memberjunction/ng-hierarchy-tree@6.2.5
+  - @memberjunction/ng-join-grid@6.2.5
+  - @memberjunction/ng-list-management@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-query-viewer@6.2.5
+  - @memberjunction/ng-record-clone@6.2.5
+  - @memberjunction/ng-record-process-studio@6.2.5
+  - @memberjunction/ng-resource-permissions@6.2.5
+  - @memberjunction/ng-rubrics@6.2.5
+  - @memberjunction/ng-search@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-task-graph-editor@6.2.5
+  - @memberjunction/ng-timeline@6.2.5
+  - @memberjunction/ng-trees@6.2.5
+  - @memberjunction/ng-versions@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-cloning-base@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/templates-base-types@6.2.5
+  - @memberjunction/ng-tabstrip@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-entity-viewer@6.2.4
+- @memberjunction/ng-query-viewer@6.2.4
+- @memberjunction/ng-base-forms@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ng-hierarchy-tree@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/feature-pipelines@6.2.4
+- @memberjunction/predictive-studio-core@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/ng-base-application@6.2.4
+- @memberjunction/ng-link-directives@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-testing@6.2.4
+- @memberjunction/ng-action-gallery@6.2.4
+- @memberjunction/ng-actions@6.2.4
+- @memberjunction/ng-agents@6.2.4
+- @memberjunction/ng-ai-test-harness@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-brand-kits@6.2.4
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-deep-diff@6.2.4
+- @memberjunction/ng-entity-relationship-diagram@6.2.4
+- @memberjunction/ng-flow-editor@6.2.4
+- @memberjunction/ng-join-grid@6.2.4
+- @memberjunction/ng-list-management@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-record-clone@6.2.4
+- @memberjunction/ng-record-process-studio@6.2.4
+- @memberjunction/ng-resource-permissions@6.2.4
+- @memberjunction/ng-rubrics@6.2.4
+- @memberjunction/ng-search@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-tabstrip@6.2.4
+- @memberjunction/ng-task-graph-editor@6.2.4
+- @memberjunction/ng-timeline@6.2.4
+- @memberjunction/ng-trees@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/ng-versions@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/record-cloning-base@6.2.4
+- @memberjunction/rubrics-base@6.2.4
+- @memberjunction/templates-base-types@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [6e8d459]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-artifacts@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/feature-pipelines@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/ng-base-application@6.2.3
+  - @memberjunction/ng-link-directives@6.2.3
+  - @memberjunction/ng-shared@6.2.3
+  - @memberjunction/ng-testing@6.2.3
+  - @memberjunction/ng-action-gallery@6.2.3
+  - @memberjunction/ng-actions@6.2.3
+  - @memberjunction/ng-agents@6.2.3
+  - @memberjunction/ng-ai-test-harness@6.2.3
+  - @memberjunction/ng-base-forms@6.2.3
+  - @memberjunction/ng-base-types@6.2.3
+  - @memberjunction/ng-brand-kits@6.2.3
+  - @memberjunction/ng-code-editor@6.2.3
+  - @memberjunction/ng-deep-diff@6.2.3
+  - @memberjunction/ng-entity-relationship-diagram@6.2.3
+  - @memberjunction/ng-entity-viewer@6.2.3
+  - @memberjunction/ng-flow-editor@6.2.3
+  - @memberjunction/ng-hierarchy-tree@6.2.3
+  - @memberjunction/ng-join-grid@6.2.3
+  - @memberjunction/ng-list-management@6.2.3
+  - @memberjunction/ng-notifications@6.2.3
+  - @memberjunction/ng-query-viewer@6.2.3
+  - @memberjunction/ng-record-clone@6.2.3
+  - @memberjunction/ng-record-process-studio@6.2.3
+  - @memberjunction/ng-resource-permissions@6.2.3
+  - @memberjunction/ng-rubrics@6.2.3
+  - @memberjunction/ng-search@6.2.3
+  - @memberjunction/ng-shared-generic@6.2.3
+  - @memberjunction/ng-task-graph-editor@6.2.3
+  - @memberjunction/ng-timeline@6.2.3
+  - @memberjunction/ng-trees@6.2.3
+  - @memberjunction/ng-versions@6.2.3
+  - @memberjunction/graphql-dataprovider@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/record-cloning-base@6.2.3
+  - @memberjunction/rubrics-base@6.2.3
+  - @memberjunction/templates-base-types@6.2.3
+  - @memberjunction/ng-tabstrip@6.2.3
+  - @memberjunction/ng-markdown@6.2.3
+  - @memberjunction/ng-ui-components@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/predictive-studio-core@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

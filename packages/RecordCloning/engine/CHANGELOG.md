@@ -1,5 +1,96 @@
 # @memberjunction/record-cloning
 
+## 6.2.8
+
+### Patch Changes
+
+- a4802f5: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions, record comparison and record clone refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/record-cloning-base@6.2.8
+  - @memberjunction/record-graph@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 1ee63b4: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. Cloning an Application or an Action now requires an Owner. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/record-cloning-base@6.2.7
+  - @memberjunction/record-graph@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/record-cloning-base@6.2.6
+  - @memberjunction/record-graph@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/record-cloning-base@6.2.5
+  - @memberjunction/record-graph@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/record-cloning-base@6.2.4
+- @memberjunction/record-graph@6.2.4
+- @memberjunction/record-set-processor-base@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/record-cloning-base@6.2.3
+  - @memberjunction/record-graph@6.2.3
+  - @memberjunction/record-set-processor-base@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

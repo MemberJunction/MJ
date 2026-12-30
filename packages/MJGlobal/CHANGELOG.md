@@ -1,5 +1,21 @@
 # Change Log - @memberjunction/global
 
+## 6.2.8
+
+### Patch Changes
+
+- cd88beb: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+
+## 6.2.7
+
+## 6.2.6
+
+## 6.2.5
+
+## 6.2.4
+
+## 6.2.3
+
 ## 6.2.2
 
 ## 6.2.1

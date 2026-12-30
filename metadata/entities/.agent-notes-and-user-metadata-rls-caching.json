@@ -1,0 +1,20 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: Workspace Items",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workspace Items"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Favorites",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Favorites"
+    }
+  }
+]

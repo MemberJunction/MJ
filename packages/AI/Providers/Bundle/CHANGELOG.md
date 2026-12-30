@@ -1,5 +1,227 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.2.8
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.2.8
+- @memberjunction/ai-vectors-pinecone@6.2.8
+- @memberjunction/ai-anthropic@6.2.8
+- @memberjunction/ai-assemblyai@6.2.8
+- @memberjunction/ai-azure@6.2.8
+- @memberjunction/ai-bedrock@6.2.8
+- @memberjunction/ai-betty-bot@6.2.8
+- @memberjunction/ai-blackforestlabs@6.2.8
+- @memberjunction/ai-cerebras@6.2.8
+- @memberjunction/ai-cloudflare@6.2.8
+- @memberjunction/ai-cohere@6.2.8
+- @memberjunction/ai-deepinfra@6.2.8
+- @memberjunction/ai-elevenlabs@6.2.8
+- @memberjunction/ai-fireworks@6.2.8
+- @memberjunction/ai-gemini@6.2.8
+- @memberjunction/ai-groq@6.2.8
+- @memberjunction/ai-heygen@6.2.8
+- @memberjunction/ai-inception@6.2.8
+- @memberjunction/ai-inworld@6.2.8
+- @memberjunction/ai-lmstudio@6.2.8
+- @memberjunction/ai-llamacpp@6.2.8
+- @memberjunction/ai-local-embeddings@6.2.8
+- @memberjunction/ai-minimax@6.2.8
+- @memberjunction/ai-mistral@6.2.8
+- @memberjunction/ai-ollama@6.2.8
+- @memberjunction/ai-openai@6.2.8
+- @memberjunction/ai-openrouter@6.2.8
+- @memberjunction/ai-siliconflow@6.2.8
+- @memberjunction/ai-systemone@6.2.8
+- @memberjunction/ai-vertex@6.2.8
+- @memberjunction/ai-zhipu@6.2.8
+- @memberjunction/ai-xai@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.2.7
+- @memberjunction/ai-vectors-pinecone@6.2.7
+- @memberjunction/ai-anthropic@6.2.7
+- @memberjunction/ai-azure@6.2.7
+- @memberjunction/ai-cerebras@6.2.7
+- @memberjunction/ai-deepinfra@6.2.7
+- @memberjunction/ai-gemini@6.2.7
+- @memberjunction/ai-groq@6.2.7
+- @memberjunction/ai-minimax@6.2.7
+- @memberjunction/ai-mistral@6.2.7
+- @memberjunction/ai-ollama@6.2.7
+- @memberjunction/ai-openai@6.2.7
+- @memberjunction/ai-openrouter@6.2.7
+- @memberjunction/ai-siliconflow@6.2.7
+- @memberjunction/ai-zhipu@6.2.7
+- @memberjunction/ai-assemblyai@6.2.7
+- @memberjunction/ai-bedrock@6.2.7
+- @memberjunction/ai-betty-bot@6.2.7
+- @memberjunction/ai-blackforestlabs@6.2.7
+- @memberjunction/ai-cloudflare@6.2.7
+- @memberjunction/ai-cohere@6.2.7
+- @memberjunction/ai-elevenlabs@6.2.7
+- @memberjunction/ai-fireworks@6.2.7
+- @memberjunction/ai-heygen@6.2.7
+- @memberjunction/ai-inception@6.2.7
+- @memberjunction/ai-inworld@6.2.7
+- @memberjunction/ai-lmstudio@6.2.7
+- @memberjunction/ai-llamacpp@6.2.7
+- @memberjunction/ai-local-embeddings@6.2.7
+- @memberjunction/ai-systemone@6.2.7
+- @memberjunction/ai-vertex@6.2.7
+- @memberjunction/ai-xai@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.2.6
+- @memberjunction/ai-vectors-pinecone@6.2.6
+- @memberjunction/ai-anthropic@6.2.6
+- @memberjunction/ai-azure@6.2.6
+- @memberjunction/ai-cerebras@6.2.6
+- @memberjunction/ai-deepinfra@6.2.6
+- @memberjunction/ai-gemini@6.2.6
+- @memberjunction/ai-groq@6.2.6
+- @memberjunction/ai-minimax@6.2.6
+- @memberjunction/ai-mistral@6.2.6
+- @memberjunction/ai-ollama@6.2.6
+- @memberjunction/ai-openai@6.2.6
+- @memberjunction/ai-openrouter@6.2.6
+- @memberjunction/ai-siliconflow@6.2.6
+- @memberjunction/ai-zhipu@6.2.6
+- @memberjunction/ai-assemblyai@6.2.6
+- @memberjunction/ai-bedrock@6.2.6
+- @memberjunction/ai-betty-bot@6.2.6
+- @memberjunction/ai-blackforestlabs@6.2.6
+- @memberjunction/ai-cloudflare@6.2.6
+- @memberjunction/ai-cohere@6.2.6
+- @memberjunction/ai-elevenlabs@6.2.6
+- @memberjunction/ai-fireworks@6.2.6
+- @memberjunction/ai-heygen@6.2.6
+- @memberjunction/ai-inception@6.2.6
+- @memberjunction/ai-inworld@6.2.6
+- @memberjunction/ai-lmstudio@6.2.6
+- @memberjunction/ai-llamacpp@6.2.6
+- @memberjunction/ai-local-embeddings@6.2.6
+- @memberjunction/ai-systemone@6.2.6
+- @memberjunction/ai-vertex@6.2.6
+- @memberjunction/ai-xai@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.2.5
+- @memberjunction/ai-vectors-pinecone@6.2.5
+- @memberjunction/ai-anthropic@6.2.5
+- @memberjunction/ai-azure@6.2.5
+- @memberjunction/ai-cerebras@6.2.5
+- @memberjunction/ai-deepinfra@6.2.5
+- @memberjunction/ai-gemini@6.2.5
+- @memberjunction/ai-groq@6.2.5
+- @memberjunction/ai-minimax@6.2.5
+- @memberjunction/ai-mistral@6.2.5
+- @memberjunction/ai-ollama@6.2.5
+- @memberjunction/ai-openai@6.2.5
+- @memberjunction/ai-openrouter@6.2.5
+- @memberjunction/ai-siliconflow@6.2.5
+- @memberjunction/ai-zhipu@6.2.5
+- @memberjunction/ai-assemblyai@6.2.5
+- @memberjunction/ai-bedrock@6.2.5
+- @memberjunction/ai-betty-bot@6.2.5
+- @memberjunction/ai-blackforestlabs@6.2.5
+- @memberjunction/ai-cloudflare@6.2.5
+- @memberjunction/ai-cohere@6.2.5
+- @memberjunction/ai-elevenlabs@6.2.5
+- @memberjunction/ai-fireworks@6.2.5
+- @memberjunction/ai-heygen@6.2.5
+- @memberjunction/ai-inception@6.2.5
+- @memberjunction/ai-inworld@6.2.5
+- @memberjunction/ai-lmstudio@6.2.5
+- @memberjunction/ai-llamacpp@6.2.5
+- @memberjunction/ai-local-embeddings@6.2.5
+- @memberjunction/ai-systemone@6.2.5
+- @memberjunction/ai-vertex@6.2.5
+- @memberjunction/ai-xai@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-vectors-pinecone@6.2.4
+- @memberjunction/ai-anthropic@6.2.4
+- @memberjunction/ai-assemblyai@6.2.4
+- @memberjunction/ai-azure@6.2.4
+- @memberjunction/ai-bedrock@6.2.4
+- @memberjunction/ai-betty-bot@6.2.4
+- @memberjunction/ai-blackforestlabs@6.2.4
+- @memberjunction/ai-cerebras@6.2.4
+- @memberjunction/ai-cloudflare@6.2.4
+- @memberjunction/ai-cohere@6.2.4
+- @memberjunction/ai-deepinfra@6.2.4
+- @memberjunction/ai-elevenlabs@6.2.4
+- @memberjunction/ai-fireworks@6.2.4
+- @memberjunction/ai-gemini@6.2.4
+- @memberjunction/ai-groq@6.2.4
+- @memberjunction/ai-heygen@6.2.4
+- @memberjunction/ai-inception@6.2.4
+- @memberjunction/ai-inworld@6.2.4
+- @memberjunction/ai-lmstudio@6.2.4
+- @memberjunction/ai-llamacpp@6.2.4
+- @memberjunction/ai-local-embeddings@6.2.4
+- @memberjunction/ai-minimax@6.2.4
+- @memberjunction/ai-mistral@6.2.4
+- @memberjunction/ai-ollama@6.2.4
+- @memberjunction/ai-openai@6.2.4
+- @memberjunction/ai-openrouter@6.2.4
+- @memberjunction/ai-recommendations-rex@6.2.4
+- @memberjunction/ai-siliconflow@6.2.4
+- @memberjunction/ai-systemone@6.2.4
+- @memberjunction/ai-vertex@6.2.4
+- @memberjunction/ai-zhipu@6.2.4
+- @memberjunction/ai-xai@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.2.3
+- @memberjunction/ai-vectors-pinecone@6.2.3
+- @memberjunction/ai-anthropic@6.2.3
+- @memberjunction/ai-azure@6.2.3
+- @memberjunction/ai-cerebras@6.2.3
+- @memberjunction/ai-deepinfra@6.2.3
+- @memberjunction/ai-gemini@6.2.3
+- @memberjunction/ai-groq@6.2.3
+- @memberjunction/ai-minimax@6.2.3
+- @memberjunction/ai-mistral@6.2.3
+- @memberjunction/ai-ollama@6.2.3
+- @memberjunction/ai-openai@6.2.3
+- @memberjunction/ai-openrouter@6.2.3
+- @memberjunction/ai-siliconflow@6.2.3
+- @memberjunction/ai-zhipu@6.2.3
+- @memberjunction/ai-assemblyai@6.2.3
+- @memberjunction/ai-bedrock@6.2.3
+- @memberjunction/ai-betty-bot@6.2.3
+- @memberjunction/ai-blackforestlabs@6.2.3
+- @memberjunction/ai-cloudflare@6.2.3
+- @memberjunction/ai-cohere@6.2.3
+- @memberjunction/ai-elevenlabs@6.2.3
+- @memberjunction/ai-fireworks@6.2.3
+- @memberjunction/ai-heygen@6.2.3
+- @memberjunction/ai-inception@6.2.3
+- @memberjunction/ai-inworld@6.2.3
+- @memberjunction/ai-lmstudio@6.2.3
+- @memberjunction/ai-llamacpp@6.2.3
+- @memberjunction/ai-local-embeddings@6.2.3
+- @memberjunction/ai-systemone@6.2.3
+- @memberjunction/ai-vertex@6.2.3
+- @memberjunction/ai-xai@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

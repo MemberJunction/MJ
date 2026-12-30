@@ -4,7 +4,8 @@ import { RegisterClass } from '@memberjunction/global';
 import { DataSnapshot } from '@memberjunction/core';
 import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
 import { ArtifactFileService } from '../../services/artifact-file.service';
-import { EscapeHtml, FetchArrayBuffer } from '../previews/office-preview.logic';
+import { FetchArrayBuffer } from '../previews/office-preview.logic';
+import { PrintHtmlInSandboxedIframe } from '../../utils/html-sandbox.util';
 
 /**
  * Viewer plugin for Word (DOCX) artifact versions stored in MJStorage.
@@ -202,36 +203,16 @@ export class DocxArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   private readonly sanitizer = inject(DomSanitizer);
 
   /**
-   * Open a minimal print window containing only the document HTML. The window shares this one's origin, so what goes
-   * into it is sanitized as the display path sanitizes it, and the file name is escaped before it sits in `<title>`.
+   * Print only the document HTML inside a sandboxed print frame. What goes into it is sanitized as the display path
+   * sanitizes it, and again by the frame helper; the file name is escaped before it sits in `<title>`.
    */
   private openPrintWindow(html: string): void {
-    const printWindow = window.open('', '_blank', 'width=900,height=700');
-    if (!printWindow) {
-      console.warn('[DocxViewer] Popup was blocked — cannot print');
-      return;
-    }
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8">
-          <title>${EscapeHtml(this.artifactVersion?.FileName ?? 'Document')}</title>
-          <style>
-            body { font-family: Georgia, serif; font-size: 13pt; line-height: 1.6; margin: 2cm; color: #000; }
-            table { border-collapse: collapse; width: 100%; }
-            td, th { border: 1px solid #999; padding: 4px 8px; }
-            th { background: #eee; font-weight: bold; }
-            img { max-width: 100%; }
-          </style>
-        </head>
-        <body>${this.sanitizer.sanitize(SecurityContext.HTML, html) ?? ''}</body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
-    printWindow.close();
+    const cleanHtml = this.sanitizer.sanitize(SecurityContext.HTML, html) ?? '';
+    PrintHtmlInSandboxedIframe(cleanHtml, {
+      Title: this.artifactVersion?.FileName ?? 'Document',
+      TrustedPrintCss:
+        'body { font-family: Georgia, serif; font-size: 13pt; line-height: 1.6; margin: 2cm; color: #000; } table { border-collapse: collapse; width: 100%; } td, th { border: 1px solid #999; padding: 4px 8px; } th { background: #eee; font-weight: bold; } img { max-width: 100%; }',
+    });
   }
 
   public ShowError(message: string): void {

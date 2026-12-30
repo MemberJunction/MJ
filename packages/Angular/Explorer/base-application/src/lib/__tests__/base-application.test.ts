@@ -310,6 +310,28 @@ describe('WorkspaceStateManager', () => {
       manager.UpdateTabTitle(tabId, 'Updated Title');
       expect(manager.GetTab(tabId)!.title).toBe('Updated Title');
     });
+
+    it('should not emit a configuration change when the title is unchanged or tab is missing', async () => {
+      const { CreateDefaultWorkspaceConfiguration } = await import('../interfaces/workspace-configuration.interface');
+      manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
+
+      const tabId = manager.OpenTab(
+        { ApplicationId: 'app-1', Title: 'Same Title', IsPinned: true, Configuration: { resourceType: 'Records' }, ResourceRecordId: '1' },
+        '#ff0000'
+      );
+
+      let emissions = 0;
+      const sub = manager.Configuration.subscribe(() => { emissions++; });
+      emissions = 0; // ignore BehaviorSubject replay
+
+      manager.UpdateTabTitle(tabId, 'Same Title');
+      manager.UpdateTabTitle('non-existent-tab', 'Anything');
+      expect(emissions).toBe(0);
+
+      manager.UpdateTabTitle(tabId, 'Actually Changed');
+      expect(emissions).toBe(1);
+      sub.unsubscribe();
+    });
   });
 
   describe('UpdateTabResourceRecordId', () => {

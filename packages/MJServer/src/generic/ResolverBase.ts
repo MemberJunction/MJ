@@ -2,6 +2,7 @@ import {
   AggregateExpression,
   AssertClientInputWritableForUser,
   BaseEntity,
+  BaseEntityResult,
   BaseEntityEvent,
   CompositeKey,
   DatabaseProviderBase,
@@ -22,6 +23,10 @@ import {
   ReadableFieldsTransportKey,
   RecordChangeFieldSecurityProjector,
   RecordChangePayloadFields,
+  RecordPassesReadHooks,
+  RowsPassingReadHooks,
+  LoadRecordPassingReadHooks,
+  IsPostRunViewProtectedEntity,
   RunView,
   RunViewParams,
   RunViewResult,
@@ -42,7 +47,7 @@ import { ClientClauseScreen, UserCache, type EntityBaseViewAllowList } from '@me
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
-import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import sql from 'mssql';
 import { httpTransport, CloudEvent, emitterFor } from 'cloudevents';
 
@@ -57,6 +62,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } f
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
+import { ClientSafeViewFailure, ClientSafeViewResult } from './viewQueryFailure.js';
 import { Subscription } from 'rxjs';
 
 /**
@@ -68,21 +74,47 @@ import { Subscription } from 'rxjs';
  * (`ExternalID` / `ConversationID`), which their server entities refuse an anonymous visitor to change — a rule
  * that decides on `Dirty`, so the baseline must be the stored row, not a client-supplied one (#4931).
  *
+ * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
+ * `Dirty`, so the baseline must be the stored row.
+ *
  * `mj: projects` (conversation folders) is refused a change to `OwnerUserID` or `ParentID` by anyone but the
  * stored owner, a rule that reads the stored owner, so it must hold even if a host stops tracking its changes.
  *
  * `mj: diagnostic sender registrations` is refused a change to its guarded fields by a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
+ *
+ * `mj: artifact permissions`, `mj: collection permissions` and `mj: dashboard permissions` check updates and
+ * deletes against the stored grantor, grantee and resource, so the baseline must be the stored row.
+ *
+ * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+ * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+ * the baseline must be the stored row.
+ *
+ * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+ * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: tasks`, `mj: task dependencies`, `mj: task types` and `mj: ai agent requests` have task-graph rules that
+ * decide on `Dirty` and stored values, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
   'mj: conversation details',
   'mj: data context items',
+  'mj: files',
   'mj: conversations',
   'mj: ai agent sessions',
   'mj: ai agent runs',
   'mj: projects',
   'mj: diagnostic sender registrations',
+  'mj: artifact permissions',
+  'mj: collection permissions',
+  'mj: dashboard permissions',
+  'mj: resource permissions',
+  'mj: user routines',
+  'mj: tasks',
+  'mj: task dependencies',
+  'mj: task types',
+  'mj: ai agent requests',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
@@ -246,6 +278,7 @@ export class ResolverBase {
 
   /**
    * Decrypts or masks encrypted fields on a mapped row when `plan.encryptedFields.length > 0`.
+   * A value not in the encrypted format gets the same rule as {@link FilterEncryptedFieldsForAPI}.
    */
   private async decryptRowEncryptedFields(
     row: Record<string, unknown>,
@@ -281,7 +314,30 @@ export class ResolverBase {
         } else if (!field.SendEncryptedValue) {
           row[fieldName] = ENCRYPTED_SENTINEL;
         }
+      } else {
+        row[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
+    }
+  }
+
+  /**
+   * The value an API caller gets for an encrypted field whose value is not in the encrypted
+   * format: the value itself when the field allows decryption in the API, its ciphertext when the
+   * field sends encrypted values, else the sentinel. Encryption failure gives the sentinel.
+   */
+  private async apiValueForClearEncryptedField(
+    field: EntityFieldInfo,
+    value: unknown,
+    fieldName: string,
+    contextUser?: UserInfo
+  ): Promise<unknown> {
+    if (field.AllowDecryptInAPI) return value;
+    if (!field.SendEncryptedValue || typeof value !== 'string' || !field.EncryptionKeyID) return ENCRYPTED_SENTINEL;
+    try {
+      return await EncryptionEngine.Instance.Encrypt(value, field.EncryptionKeyID, contextUser);
+    } catch (err) {
+      LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
+      return ENCRYPTED_SENTINEL;
     }
   }
 
@@ -294,6 +350,9 @@ export class ResolverBase {
     recordChangeProjector?: RecordChangeFieldSecurityProjector
   ): Promise<any> {
     if (!dataObject || Object.keys(dataObject).length === 0) {
+      return null;
+    }
+    if (!(await RecordPassesReadHooks(entityName, dataObject as Record<string, unknown>, contextUser, provider))) {
       return null;
     }
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider, deniedReadFields, recordChangeProjector);
@@ -360,6 +419,10 @@ export class ResolverBase {
   protected async ArrayMapFieldNamesToCodeNames(entityName: string, dataObjectArray: any[], contextUser?: UserInfo, provider?: IMetadataProvider): Promise<any[]> {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
+    }
+    dataObjectArray = await RowsPassingReadHooks(entityName, dataObjectArray as Record<string, unknown>[], contextUser, provider);
+    if (dataObjectArray.length === 0) {
+      return [];
     }
     // Precompute the entity lookup, FieldMapper plan, denied-fields set, readable-fields list,
     // and Record Changes projector ONCE for the whole array rather than per row.
@@ -481,20 +544,9 @@ export class ResolverBase {
       const engine = EncryptionEngine.Instance;
       await engine.Config(false, contextUser);
       const keyMarker = field.EncryptionKeyID ? engine.GetKeyByID(field.EncryptionKeyID)?.Marker : undefined;
-      // Only encrypt if the value is not already encrypted (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
-      if (typeof value === 'string' && !IsValueEncrypted(value, keyMarker)) {
-        try {
-          const encryptedValue = await engine.Encrypt(
-            value,
-            field.EncryptionKeyID as string,
-            contextUser
-          );
-          dataObject[fieldName] = encryptedValue;
-        } catch (err) {
-          // If re-encryption fails, use sentinel for safety
-          LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
-          dataObject[fieldName] = ENCRYPTED_SENTINEL;
-        }
+      // Ciphertext passes as it is (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
+      if (typeof value !== 'string' || !IsValueEncrypted(value, keyMarker)) {
+        dataObject[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
     }
 
@@ -820,13 +872,19 @@ export class ResolverBase {
           viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, userPayload.userRecord);
           // Populate EntityName on the input so callers (e.g. RunViews resolver) can
           // look up the entity without re-querying the view
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(`EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`);
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.ViewID) {
           viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser);
           // Populate EntityName on the input so callers can look up the entity
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(`EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`);
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.EntityName) {
@@ -1006,68 +1064,14 @@ export class ResolverBase {
     if (!userPayload.apiKeyHash) {
       return;
     }
-
-    // Get system user for authorization call
-    // NOTE: We use system user here because Authorize() needs to run internal
-    // database queries (loading scope rules, logging decisions). The system user
-    // ensures these queries work regardless of what permissions the API key's
-    // user has. The API key's associated user (in userPayload.userRecord) is
-    // used later when the actual operation executes - their permissions are
-    // the ultimate ceiling that scopes can only narrow, never expand.
-    const systemUser = UserCache.Instance.GetSystemUser();
-    if (!systemUser) {
-      throw new Error('System user not found');
-    }
-
-    const apiKeyEngine = GetAPIKeyEngine();
-
-    // Check for full_access scope first (god power - bypasses all other checks).
-    // Use skipLogging to avoid polluting the usage log with expected denials —
-    // this is a fast-path optimization, not the real authorization decision.
-    const fullAccessResult = await apiKeyEngine.Authorize(
+    // One implementation for every transport: the REST routes run the same check.
+    await AssertAPIKeyScopeForRequest(
       userPayload.apiKeyHash,
-      'MJAPI',
-      'full_access',
-      '*',
-      systemUser,
-      { endpoint: '/graphql', method: 'POST' },
-      { skipLogging: true }
-    );
-
-    if (fullAccessResult.Allowed) {
-      // full_access granted - skip specific scope check
-      return;
-    }
-
-    // Check specific scope. The acting context stamped on the session user (set
-    // server-side in context.ts, never client-supplied) rides along so filtered
-    // rules with {{Acting*}} tokens can validate their required values — without
-    // it, a filtered rule fails closed even for a session carrying valid context.
-    const sessionUser = this.GetUserFromPayload(userPayload);
-    const result = await apiKeyEngine.Authorize(
-      userPayload.apiKeyHash,
-      'MJAPI',
       scopePath,
       resource,
-      systemUser,
-      {
-        endpoint: '/graphql',
-        method: 'POST'
-      },
-      {
-        actingContext: sessionUser?.APIKeyActingContext
-      }
+      this.GetUserFromPayload(userPayload),
+      { endpoint: '/graphql', method: 'POST' }
     );
-
-    if (!result.Allowed) {
-      // Provide specific, actionable error message
-      throw new AuthorizationError(
-        `Access denied. This API key requires the '${scopePath}' scope ` +
-        `for resource '${resource}' to perform this operation. ` +
-        `Please update the API key's scopes or use an API key with appropriate permissions. ` +
-        `Denial reason: ${result.Reason}`
-      );
-    }
   }
 
   /**
@@ -1107,7 +1111,7 @@ export class ResolverBase {
     label: string,
     provider?: IMetadataProvider,
     user?: UserInfo,
-    options?: { LeaveUnparseableToProvider?: boolean },
+    options?: { LeaveUnparseableToProvider?: boolean; TargetEntity?: EntityInfo | null },
   ): void {
     if (!clause?.trim()) return;
 
@@ -1201,6 +1205,9 @@ export class ResolverBase {
    * goes on to the provider, which refuses it per aggregate. The provider never runs the caller's
    * aggregate text: it runs the SQL that `CheckAggregateExpression` rebuilds from a single
    * aggregate call over the entity's columns, and refuses everything else per aggregate.
+   *
+   * `entityName` is the entity the view runs on. Its restricted columns are checked against the
+   * filter and sort clauses ({@link ClientClauseScreen.AssertNoRestrictedColumns}).
    */
   protected screenClientViewClauses(
     clauses: {
@@ -1210,12 +1217,15 @@ export class ResolverBase {
       overrideExcludeFilter?: string | null;
       aggregates?: AggregateExpression[] | null;
     },
-    provider?: IMetadataProvider,
-    user?: UserInfo,
+    provider: IMetadataProvider | undefined,
+    user: UserInfo | undefined,
+    entityName: string | null | undefined,
   ): void {
-    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user);
+    const key = entityName?.trim().toLowerCase();
+    const target = { TargetEntity: key ? provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === key) : undefined };
+    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user, target);
     for (const aggregate of clauses.aggregates ?? []) {
       this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
     }
@@ -1303,6 +1313,7 @@ export class ResolverBase {
         { extraFilter, orderBy, userSearchString, overrideExcludeFilter, aggregates },
         provider as unknown as IMetadataProvider,
         user,
+        viewInfo.Entity,
       );
 
       // Check API key scope authorization for view operations
@@ -1341,7 +1352,7 @@ export class ResolverBase {
         LogStatus(`[ResolverBase] RunViewGenericInternal with aggregates: entityName=${viewInfo.Entity}, viewName=${viewInfo.Name}, aggregateCount=${aggregates.length}, aggregates=${JSON.stringify(aggregates.map(a => ({ expression: a.expression, alias: a.alias })))}`);
       }
 
-      const result = await rv.RunView(
+      let result = await rv.RunView(
         {
           ViewID: viewInfo.ID,
           ViewName: viewInfo.Name,
@@ -1373,7 +1384,8 @@ export class ResolverBase {
           PreserveRestrictedApiCiphertext: true,
         },
         user
-      );
+      ).catch((err: unknown) => ClientSafeViewFailure(err, viewInfo.Entity));
+      result = ClientSafeViewResult(result, viewInfo.Entity);
 
       if (result && typeof result === 'object') {
         Object.defineProperty(result, '_resolvedViewEntity', {
@@ -1487,6 +1499,7 @@ export class ResolverBase {
           },
           md,
           contextUser ?? undefined,
+          param.viewInfo?.Entity,
         );
 
         if (param.viewInfo) {
@@ -1541,11 +1554,15 @@ export class ResolverBase {
       }
 
       // Fix #4: Run views in a single batch through RunViews
-      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
+      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser).catch((err: unknown) => {
+        const failed = ClientSafeViewFailure(err);
+        return runViewParams.map(() => failed);
+      });
 
       // Process results
       const mapper = new FieldMapper();
       for (let i = 0; i < runViewResults.length; i++) {
+        runViewResults[i] = ClientSafeViewResult(runViewResults[i], params[i]?.viewInfo?.Entity);
         const runViewResult = runViewResults[i];
         if (runViewResult?.Success && runViewResult.Results?.length) {
           // Copy-then-map, same reason as the single-view path above: these rows
@@ -2003,7 +2020,7 @@ export class ResolverBase {
           })
         );
 
-        if (await entityObject.InnerLoad(cKey)) {
+        if (await LoadRecordPassingReadHooks(entityObject, cKey, userInfo)) {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
@@ -2145,6 +2162,8 @@ export class ResolverBase {
    * moved the row outside the caller's scope without the check ever running. Evaluated last: it
    * builds the filter clause, and only callers with such a filter pay for the load. A missing user
    * (a user-cache miss) also loads: with no user the filter can't be ruled out.
+   *
+   * An entity guarded by read hooks always loads, so the hooks decide whether the caller may see the record.
    */
   protected MustLoadTruthFromDatabase(
     entityInfo: EntityInfo,
@@ -2160,6 +2179,7 @@ export class ResolverBase {
       hasDeniedReadFields ||
       hasNarrowedAuditPayload ||
       entityInfo.FieldLevelSecurityApplies ||
+      IsPostRunViewProtectedEntity(entityInfo.Name) ||
       !user ||
       entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '').length > 0
     );
@@ -2661,6 +2681,35 @@ export class ResolverBase {
     }
   }
 
+  /**
+   * Loads `entity` by `key` through the read hooks of its entity for `user`. Returns 'refused'
+   * when the record exists but the hooks remove it for `user`: the entity is then reset to a new
+   * record, so it holds no stored value, and holds a failed result with the not-found message.
+   * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
+   */
+  protected async LoadRecordForWrite(
+    entity: BaseEntity,
+    key: CompositeKey,
+    user: UserInfo,
+    operation: 'update' | 'delete'
+  ): Promise<'loaded' | 'missing' | 'refused'> {
+    if (await LoadRecordPassingReadHooks(entity, key, user)) {
+      return 'loaded';
+    }
+    if (!entity.IsSaved) {
+      return 'missing';
+    }
+    entity.NewRecord();
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = operation;
+    result.Message = 'Record not found or access denied';
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
+    return 'refused';
+  }
+
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -2679,7 +2728,7 @@ export class ResolverBase {
     if (await this.BeforeDelete(provider, key)) {
       // fire event and proceed if it wasn't cancelled
       const entityObject = await provider.GetEntityObject(entityName, this.GetUserFromPayload(userPayload));
-      const loadSuccess = await entityObject.InnerLoad(key);
+      const loadSuccess = await LoadRecordPassingReadHooks(entityObject, key, this.GetUserFromPayload(userPayload));
       if (!loadSuccess) {
         // Use a generic message to avoid leaking whether a record exists — distinguishing
         // "not found" from "access denied" would let an attacker enumerate valid record IDs.

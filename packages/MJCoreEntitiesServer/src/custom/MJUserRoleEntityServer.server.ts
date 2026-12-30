@@ -165,6 +165,10 @@ const UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE =
  */
 @RegisterClass(BaseEntity, 'MJ: User Roles')
 export class MJUserRoleEntityServer extends MJUserRoleEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /** This write's place in its transaction group, held from guard B's group check until the write enrols. */
     private pendingGroupWrite: PendingGuardedGroupWrite | null = null;
 

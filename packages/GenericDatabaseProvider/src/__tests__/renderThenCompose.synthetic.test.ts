@@ -73,10 +73,10 @@ function renderPG(c: SyntheticCase): string {
 
 /**
  * Counts the CTE definitions generated for a dependency: `[__cte_<Name>_xxxx] AS (` on SQL Server,
- * `"__cte_<Name>_xxxx" AS (` on PostgreSQL.
+ * `"__cte_<Name>_xxxx" AS NOT MATERIALIZED (` on PostgreSQL.
  */
 function countInstances(sql: string, dependencyName: string): number {
-    return (sql.match(new RegExp(`[\\["]__cte_${dependencyName}_\\w+[\\]"] AS \\(`, 'g')) ?? []).length;
+    return (sql.match(new RegExp(`[\\["]__cte_${dependencyName}_\\w+[\\]"] AS (?:NOT MATERIALIZED )?\\(`, 'g')) ?? []).length;
 }
 
 describe('render-then-compose (synthetic cases)', () => {

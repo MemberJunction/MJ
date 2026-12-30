@@ -8,6 +8,7 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
+import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
 import { AuthCache } from './cache.js';
@@ -546,7 +547,13 @@ export const GetUserPayload = async (
 
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
-    const loginEmail = ResolveUserLookupEmail(userInfo, userEmailMap);
+    // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
+    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    if (!screened.Claims) {
+      console.warn(`Token refused: ${screened.Reason}`);
+      throw new AuthenticationError('Email address not verified');
+    }
+    const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
     const email = loginEmail.LookupEmail;
     
     const userRecord = await VerifyUserRecord(
@@ -600,9 +607,8 @@ export const GetUserPayload = async (
       });
     }
 
-    // The IdP's OIDC email_verified assertion, read off the JWKS-verified payload. Standard
-    // claim name across Auth0/Okta/Cognito/WorkOS; MSAL and others simply omit it (undefined).
-    const emailVerified = typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
+    // Normalized verification status from the verified payload (`email_verified` or Entra ID `xms_edov`).
+    const emailVerified = ReadTokenEmailVerifiedStatus(payload);
 
     // Automatic claim-on-login — once per issued token (deduped, own prefix so it can't eat the
     // audit's first-seen slot), fire-and-forget so it never adds latency. Discovers pending

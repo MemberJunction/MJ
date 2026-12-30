@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseArtifactViewerPluginComponent } from '@memberjunction/ng-artifacts';
+import { BaseArtifactViewerPluginComponent, PrintHtmlInSandboxedIframe } from '@memberjunction/ng-artifacts';
 import {
   BuildWhiteboardExportHtml, BuildWhiteboardExportSvg, ParseBoardStateJson,
   WhiteboardSnapshotComponent, WhiteboardState
@@ -152,25 +152,21 @@ export class WhiteboardArtifactViewerComponent extends BaseArtifactViewerPluginC
   }
 
   /**
-   * Print the board: open a blank window, write the self-contained export document and
-   * invoke the print dialog (same precedent as the live board host's print path). When
-   * the popup is blocked this is a logged no-op — nothing breaks, the user can retry.
+   * Print the board: render the self-contained export document in a sandboxed iframe
+   * and invoke the browser print dialog from there.
    */
   public OnPrint(): void {
     const state = this.BoardState;
     if (!state) {
       return;
     }
-    const printWindow = window.open('about:blank', '_blank');
-    if (!printWindow) {
-      console.warn('Whiteboard print: popup was blocked — allow popups for this site and retry.');
-      return;
-    }
-    printWindow.document.write(this.buildExportHtml(state));
-    printWindow.document.close();
-    printWindow.focus();
-    // let the document lay out before invoking the dialog (artifact-viewer precedent)
-    setTimeout(() => printWindow.print(), 250);
+    const exportHtml = this.buildExportHtml(state);
+    const styleMatch = exportHtml.match(/<style>([\s\S]*?)<\/style>/i);
+    const trustedCss = styleMatch ? styleMatch[1] : undefined;
+    PrintHtmlInSandboxedIframe(exportHtml, {
+      Title: 'Print Whiteboard',
+      TrustedPrintCss: trustedCss,
+    });
   }
 
   private buildExportHtml(state: WhiteboardState): string {

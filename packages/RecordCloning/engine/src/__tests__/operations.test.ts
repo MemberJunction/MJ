@@ -47,7 +47,10 @@ describe('RecordCloneOperationsHandler', () => {
     const unconfigured = baseEntity({ ID: 'ent-ops-4', Name: 'Plain', CloneConfig: null } as Partial<EntityInfo>);
     const noCreate = baseEntity({ ID: 'ent-ops-3', Name: 'LockedEntity', GetUserPermisions: perms(false), CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
 
-    const entities = [cloneable, disabled, unconfigured, noCreate];
+    const actions = baseEntity({ ID: 'ent-ops-5', Name: 'MJ: Actions', CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
+    const applications = baseEntity({ ID: 'ent-ops-6', Name: 'MJ: Applications', CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
+
+    const entities = [cloneable, disabled, unconfigured, noCreate, actions, applications];
     const providerWith = (granted: boolean): IMetadataProvider =>
         ({
             Authorizations: GrantedCloneAuthorizations(granted),
@@ -151,6 +154,24 @@ describe('RecordCloneOperationsHandler', () => {
             expect(desc.Relationships.map((r) => [r.Name, r.DefaultPolicy])).toEqual([['Children', 'Deep'], ['Lines', 'Deep']]);
         });
 
+        it('builds the template flag check from primary key fields only', async () => {
+            const templated = { ...cloneable, CloneConfig: { Enabled: true, Presets: [{ Key: 'template', TemplateSourceField: 'IsTemplate' }] } } as unknown as EntityInfo;
+            const provider = { ...providerWith(true), EntityByName: () => templated } as unknown as IMetadataProvider;
+            const filters: string[] = [];
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: async (params: { ExtraFilter?: string }) => {
+                    filters.push(params.ExtraFilter ?? '');
+                    return { Success: true, Results: [] };
+                },
+            } as unknown as RunView);
+
+            await new RecordCloneOperationsHandler(provider)
+                .Describe({ EntityName: 'ParentEntity', Key: { KeyValuePairs: [{ FieldName: 'ID IS NOT NULL AND 1=1 AND ID', Value: 'x' }] } }, mockUser)
+                .catch(() => undefined);
+
+            expect(filters.filter((f) => f.includes('1=1'))).toEqual([]);
+        });
+
         it('lists presets written in the legacy keyed-object form instead of throwing', async () => {
             const legacy = { ...cloneable, CloneConfig: { Enabled: true, Presets: { 'deep-prompts': { Description: 'd' } } } } as unknown as EntityInfo;
             const provider = { ...providerWith(true), EntityByName: () => legacy } as unknown as IMetadataProvider;
@@ -174,6 +195,16 @@ describe('RecordCloneOperationsHandler', () => {
             const desc = await handler.Describe({ EntityName: 'LockedEntity' }, mockUser);
             expect(desc.CanClone).toBe(false);
             expect(desc.Reason).toContain('permission to create');
+        });
+
+        it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to clone %s', async (name) => {
+            const ownerUser = { ...mockUser, Type: 'Owner' } as UserInfo;
+            const userDesc = await handler.Describe({ EntityName: name }, { ...mockUser, Type: 'User' } as UserInfo);
+            expect(userDesc.CanClone).toBe(false);
+            expect(userDesc.Reason).toContain("requires user type 'Owner'");
+
+            const ownerDesc = await handler.Describe({ EntityName: name }, ownerUser);
+            expect(ownerDesc.CanClone).toBe(true);
         });
 
         it('refuses and reports the authorization when the user lacks it', async () => {
@@ -200,12 +231,22 @@ describe('RecordCloneOperationsHandler', () => {
 
         it('passes every key column to the planner (composite keys)', async () => {
             const spy = vi.spyOn(ClonePlanner.prototype, 'Plan').mockResolvedValue(enginePlan() as never);
-            await handler.Plan(
+            const composite = { ...cloneable, PrimaryKeys: [{ Name: 'A' }, { Name: 'B' }] } as unknown as EntityInfo;
+            const provider = { ...providerWith(true), EntityByName: () => composite } as unknown as IMetadataProvider;
+            await new RecordCloneOperationsHandler(provider).Plan(
                 { EntityName: 'ParentEntity', SourceRecordKey: { KeyValuePairs: [{ FieldName: 'A', Value: '1' }, { FieldName: 'B', Value: '2' }] } },
                 mockUser
             );
             const sent = spy.mock.calls[0][0].SourceRecordKey as { KeyValuePairs: Array<{ FieldName: string; Value: unknown }> };
             expect(sent.KeyValuePairs.map((p) => [p.FieldName, p.Value])).toEqual([['A', '1'], ['B', '2']]);
+        });
+
+        it('refuses a key whose field is not a primary key field, before the planner runs', async () => {
+            const spy = vi.spyOn(ClonePlanner.prototype, 'Plan').mockResolvedValue(enginePlan() as never);
+            await expect(
+                handler.Plan({ EntityName: 'ParentEntity', SourceRecordKey: { KeyValuePairs: [{ FieldName: 'Name', Value: 'x' }] } }, mockUser)
+            ).rejects.toThrow("Key fields must be the primary key fields of entity 'ParentEntity'.");
+            expect(spy).not.toHaveBeenCalled();
         });
 
         it('rejects a request without a key', async () => {

@@ -1,5 +1,177 @@
 # Change Log - @memberjunction/a2aserver
 
+## 6.2.8
+
+### Patch Changes
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- d794db2: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [64ca5e4]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/server@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/config@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- db39fe0: Security fix in record access checks.
+- Updated dependencies [a4aaee6]
+- Updated dependencies [b691091]
+- Updated dependencies [842370b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [721c9eb]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [3f5115d]
+- Updated dependencies [0da53d6]
+- Updated dependencies [c0974a2]
+- Updated dependencies [0a017d4]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9943a1]
+  - @memberjunction/server@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/config@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [0d0d811]
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/server@6.2.6
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/api-keys@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/server-bootstrap-lite@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/config@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/config@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [474bc49]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [22fb138]
+- Updated dependencies [088fa3b]
+- Updated dependencies [f15abca]
+- Updated dependencies [5e85665]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/server-bootstrap-lite@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/api-keys@6.2.4
+  - @memberjunction/config@6.2.4
+  - @memberjunction/dynamic-packages@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/api-keys@6.2.3
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/server@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/encryption@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/server-bootstrap-lite@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/config@6.2.3
+  - @memberjunction/dynamic-packages@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

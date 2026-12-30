@@ -65,11 +65,6 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-fireworks (1 classes)
-import {
-    FireworksLLM,
-} from '@memberjunction/ai-fireworks';
-
 // @memberjunction/ai-gemini (4 classes)
 import {
     GeminiEmbedding,
@@ -138,6 +133,11 @@ import {
     ElevenLabsRealtime,
     ElevenRealtime,
 } from '@memberjunction/ai-elevenlabs';
+
+// @memberjunction/ai-fireworks (1 classes)
+import {
+    FireworksLLM,
+} from '@memberjunction/ai-fireworks';
 
 // @memberjunction/ai-inception (2 classes)
 import {
@@ -1174,7 +1174,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (70 classes)
+// @memberjunction/core-entities-server (77 classes)
 import {
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
@@ -1195,9 +1195,13 @@ import {
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
@@ -1238,6 +1242,9 @@ import {
     MJSearchScopeEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
+    MJTaskDependencyEntityServer,
+    MJTaskEntityServer,
+    MJTaskTypeEntityServer,
     MJTemplateContentEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
@@ -1507,7 +1514,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
-    FireworksLLM,
     GeminiEmbedding,
     GeminiImageGenerator,
     GeminiLLM,
@@ -1533,6 +1539,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     ElevenLabsAudioGenerator,
     ElevenLabsRealtime,
     ElevenRealtime,
+    FireworksLLM,
     InceptionDecision,
     InceptionLLM,
     LlamaCppLLM,
@@ -2387,9 +2394,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
@@ -2430,6 +2441,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJSearchScopeEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
+    MJTaskDependencyEntityServer,
+    MJTaskEntityServer,
+    MJTaskTypeEntityServer,
     MJTemplateContentEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
@@ -2502,6 +2516,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GenerateImageAction,
     GenerateIntegrationActionAction,
     GenerateVideoAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetArchitectureDiagramReferenceAction,
@@ -2509,10 +2527,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
@@ -2666,7 +2680,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1137;
+export const CLASS_REGISTRATIONS_COUNT = 1144;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -2680,7 +2694,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-cerebras',
     '@memberjunction/ai-cloudflare',
     '@memberjunction/ai-cohere',
-    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-gemini',
     '@memberjunction/ai-groq',
     '@memberjunction/ai-heygen',
@@ -2692,6 +2705,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-openai',
     '@memberjunction/ai-deepinfra',
     '@memberjunction/ai-elevenlabs',
+    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-inception',
     '@memberjunction/ai-llamacpp',
     '@memberjunction/ai-minimax',

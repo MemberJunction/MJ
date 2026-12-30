@@ -110,6 +110,16 @@ describe('assertFullQueryUsesReadableEntityViews', () => {
         ).toThrow(/'Bar' is row-level-security filtered/);
     });
 
+    it('refuses ad-hoc SQL over the Record Changes view for non-system users', () => {
+        const provider = fakeProvider([PUBLIC_FOO, { Name: 'MJ: Record Changes', SchemaName: '__mj', BaseView: 'vwRecordChanges' }]);
+        expect(() => new Probe().Screen('SELECT ID, FullRecordJSON FROM [__mj].[vwRecordChanges]', provider)).toThrow(
+            /entity 'MJ: Record Changes' must be read with RunView/,
+        );
+        expect(() =>
+            new Probe().Screen('SELECT ID FROM public.vwFoo WHERE ID IN (SELECT RecordID FROM __mj.vwRecordChanges)', provider),
+        ).toThrow(/entity 'MJ: Record Changes' must be read with RunView/);
+    });
+
     it('exempts CTE names the statement defines', () => {
         expect(() =>
             new Probe().Screen('WITH x AS (SELECT ID FROM public.vwFoo) SELECT ID FROM x', fakeProvider([PUBLIC_FOO])),

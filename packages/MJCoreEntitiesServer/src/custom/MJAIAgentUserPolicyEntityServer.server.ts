@@ -19,6 +19,10 @@ import { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
  */
 @RegisterClass(BaseEntity, 'MJ: AI Agent User Policies')
 export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!this.IsSaved && !this.UserID && this.ContextCurrentUser) {
             this.UserID = this.ContextCurrentUser.ID;

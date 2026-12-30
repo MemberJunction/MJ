@@ -1,5 +1,49 @@
 # @memberjunction/ng-markdown
 
+## 6.2.8
+
+### Patch Changes
+
+- a541110: Security: `katex` is raised from `^0.16.28` to `^0.19.1`, which fixes CVE-2026-103923. The range skips 0.18.11, which KaTeX deprecated because it was published with breaking changes by accident. The MathML that `RenderMath` produces is unchanged. KaTeX 0.18 renamed some classes in its HTML output (`base` is now `katex-base`, `strut` is now `katex-strut`), so an app that calls the hoisted `katex` itself and styles those classes must update its selectors.
+  - @memberjunction/ai-diagrams@6.2.8
+  - @memberjunction/markdown-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 6c7256b: Security fix in markdown rendering.
+  - @memberjunction/ai-diagrams@6.2.7
+  - @memberjunction/markdown-core@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.2.6
+- @memberjunction/markdown-core@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.2.5
+- @memberjunction/markdown-core@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.2.4
+- @memberjunction/markdown-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ai-diagrams@6.2.3
+- @memberjunction/markdown-core@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

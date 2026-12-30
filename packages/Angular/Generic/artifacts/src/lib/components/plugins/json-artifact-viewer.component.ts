@@ -1,11 +1,12 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
+import { Component, OnInit, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
 import { DataSnapshot, RunView } from '@memberjunction/core';
 import { MJArtifactVersionAttributeEntity } from '@memberjunction/core-entities';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
+import { OpenHtmlInSandboxedWindow, PrintHtmlInSandboxedIframe } from '../../utils/html-sandbox.util';
 
 /**
  * Viewer component for JSON artifacts.
@@ -34,16 +35,16 @@ import { CreateJsonSnapshot } from '../../snapshot-helpers';
 
       <!-- Display content: priority order = displayHtml > displayMarkdown > JSON editor -->
       <div class="display-content">
-        @if (displayHtml && htmlBlobUrl) {
-          <!-- Sandboxed iframe for rich HTML using blob URL.
-               SECURITY: never add allow-same-origin here — a blob: URL inherits the app origin,
-               so allow-same-origin + allow-scripts on LLM-produced HTML is in-origin XSS
-               (script in the artifact could read the app's storage/cookies and DOM).
-               Same pattern as whiteboard-srcdoc.pipe.ts. -->
+        @if (displayHtml && SafeDisplayHtml) {
+          <!-- Opaque-origin sandboxed iframe for interactive HTML via [srcdoc].
+               SECURITY: never use a host-origin Blob URL and never add allow-same-origin,
+               allow-popups, or allow-popups-to-escape-sandbox. With sandbox="allow-scripts"
+               on [srcdoc], the frame runs in an opaque null origin with no access to host
+               cookies, storage, or DOM. -->
           <iframe
             #htmlFrame
-            [src]="htmlBlobUrl"
-            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals"
+            [srcdoc]="SafeDisplayHtml"
+            sandbox="allow-scripts"
             class="html-iframe"
             (load)="onIframeLoad()">
           </iframe>
@@ -138,7 +139,7 @@ import { CreateJsonSnapshot } from '../../snapshot-helpers';
   `]
 })
 @RegisterClass(BaseArtifactViewerPluginComponent, 'JsonArtifactViewerPlugin')
-export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginComponent implements OnInit, OnDestroy {
+export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginComponent implements OnInit {
   @ViewChild('htmlFrame') HtmlFrame?: ElementRef<HTMLIFrameElement>;
 
   /** @deprecated Use {@link HtmlFrame}. */
@@ -180,18 +181,8 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   public set displayHtml(value: string | null) {
     this.DisplayHtml = value;
   }
-  public HtmlBlobUrl: SafeResourceUrl | null = null;
-
-  /** @deprecated Use {@link HtmlBlobUrl}. */
-  public get htmlBlobUrl(): SafeResourceUrl | null {
-    return this.HtmlBlobUrl;
-  }
-  /** @deprecated Use {@link HtmlBlobUrl}. */
-  public set htmlBlobUrl(value: SafeResourceUrl | null) {
-    this.HtmlBlobUrl = value;
-  }
+  public SafeDisplayHtml: SafeHtml | null = null;
   private versionAttributes: MJArtifactVersionAttributeEntity[] = [];
-  private unsafeBlobUrl: string | null = null; // Keep unsafe URL for cleanup
 
   /**
    * JSON artifacts always have content to display (JSON editor, displayHtml, or displayMarkdown)
@@ -205,15 +196,6 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     private sanitizer: DomSanitizer
   ) {
     super();
-  }
-
-  ngOnDestroy(): void {
-    // Clean up blob URL to prevent memory leaks
-    if (this.unsafeBlobUrl) {
-      URL.revokeObjectURL(this.unsafeBlobUrl);
-      this.unsafeBlobUrl = null;
-      this.HtmlBlobUrl = null;
-    }
   }
 
   async ngOnInit(): Promise<void> {
@@ -284,13 +266,8 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
           this.DisplayHtml = this.cleanEscapedCharacters(this.DisplayHtml);
         }
 
-        // Create blob URL for HTML to avoid srcdoc sanitization issues
-        if (this.DisplayHtml) {
-          const blob = new Blob([this.DisplayHtml], { type: 'text/html' });
-          this.unsafeBlobUrl = URL.createObjectURL(blob);
-          // Sanitize the blob URL so Angular trusts it in the iframe
-          this.HtmlBlobUrl = this.sanitizer.bypassSecurityTrustResourceUrl(this.unsafeBlobUrl);
-        }
+        // Bound to an opaque-origin [srcdoc] iframe (sandbox="allow-scripts"); see the template.
+        this.SafeDisplayHtml = this.DisplayHtml ? this.sanitizer.bypassSecurityTrustHtml(this.DisplayHtml) : null;
 
         // Note: Markdown rendering is now handled by <mj-markdown> component in template
 
@@ -435,11 +412,7 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
 
   OpenInNewWindow(): void {
     if (this.DisplayHtml) {
-      const newWindow = window.open('', '_blank');
-      if (newWindow) {
-        newWindow.document.write(this.DisplayHtml);
-        newWindow.document.close();
-      }
+      OpenHtmlInSandboxedWindow(this.DisplayHtml, this.getDisplayTitle() || 'Artifact Preview');
     }
   }
 
@@ -449,20 +422,8 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   }
 
   PrintHtml(): void {
-    if (this.HtmlFrame) {
-      try {
-        const iframe = this.HtmlFrame.nativeElement;
-        const iframeWindow = iframe.contentWindow;
-        if (iframeWindow) {
-          iframeWindow.focus();
-          iframeWindow.print();
-        }
-      } catch {
-        // The sandboxed frame is cross-origin, so scripting into it can throw a
-        // SecurityError in some browsers. Fall back to printing the host page,
-        // which includes the rendered iframe content.
-        window.print();
-      }
+    if (this.DisplayHtml) {
+      PrintHtmlInSandboxedIframe(this.DisplayHtml, { Title: this.getDisplayTitle() || 'Print' });
     }
   }
 

@@ -61,6 +61,8 @@ function render(props: FormPanelHostProps | null = {} as FormPanelHostProps) {
             viewer.FormRecord = {} as BaseEntity;
             viewer.FormRecordLabel = 'Ada Lovelace';
             viewer.PanelPreviewProps = props;
+            // The run prompt for another user's code is covered in component-artifact-viewer.run-consent.dom.test.ts.
+            viewer.RunApproved = true;
         },
     });
 }
@@ -187,7 +189,7 @@ describe('ComponentArtifactViewerComponent (DOM) — which form a panel goes on'
             declarations: [ComponentArtifactViewerComponent],
             providers: [{ provide: AngularAdapterService, useValue: { initialize: async () => undefined } }],
             inputs: { Provider: provider },
-            setup: (viewer) => { viewer.Component = spec; },
+            setup: (viewer) => { viewer.Component = spec; viewer.RunApproved = true; },
         });
         await (f.componentInstance as unknown as InitProto).detectAndInitFormArtifact();
         redraw(f);

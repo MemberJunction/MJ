@@ -1,5 +1,67 @@
 # @memberjunction/ng-realtime-channel-examples
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [7eff16b]
+- Updated dependencies [cd88beb]
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ng-realtime-channels@6.2.8
+  - @memberjunction/realtime-runtime@6.2.8
+  - @memberjunction/ai@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.7
+- @memberjunction/realtime-runtime@6.2.7
+- @memberjunction/ng-realtime-channels@6.2.7
+- @memberjunction/ai@6.2.7
+- @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.6
+- @memberjunction/ng-realtime-channels@6.2.6
+- @memberjunction/realtime-runtime@6.2.6
+- @memberjunction/ai@6.2.6
+- @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.5
+- @memberjunction/ng-realtime-channels@6.2.5
+- @memberjunction/realtime-runtime@6.2.5
+- @memberjunction/ai@6.2.5
+- @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ng-realtime-channels@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/realtime-runtime@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.3
+- @memberjunction/ng-realtime-channels@6.2.3
+- @memberjunction/realtime-runtime@6.2.3
+- @memberjunction/ai@6.2.3
+- @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

@@ -1,5 +1,56 @@
 # @memberjunction/ng-forms
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [6c7256b]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.6
+- @memberjunction/ng-markdown@6.2.6
+- @memberjunction/ng-ui-components@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.5
+- @memberjunction/ng-markdown@6.2.5
+- @memberjunction/ng-ui-components@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@6.2.3
+- @memberjunction/ng-markdown@6.2.3
+- @memberjunction/ng-ui-components@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

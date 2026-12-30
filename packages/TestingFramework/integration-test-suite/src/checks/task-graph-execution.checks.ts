@@ -44,6 +44,8 @@ import {
     type TaskContinuationParams,
     type TaskGraphFrame,
     type TaskGraphObserver,
+    DeleteAsTaskGraph,
+    SaveAsTaskGraph,
 } from '@memberjunction/task-graph';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import {
@@ -405,7 +407,7 @@ async function stripDeliveryMarker(ctx: IntegrationCheckContext, parentID: strin
     delete meta.continuationDeliveredAt;
     delete meta.continuationDeliveredAs;
     parent.InputPayload = JSON.stringify(meta);
-    Assert(await parent.Save(), `could not strip the delivery marker: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    Assert(await SaveAsTaskGraph(parent), `could not strip the delivery marker: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
 }
 
 /** The delivery marker on a graph's parent, or null while it has not been claimed. */
@@ -747,7 +749,7 @@ async function repointSubmittingRun(
     const meta = ParseTaskGraphParentMetadata(parent.InputPayload) as Record<string, unknown>;
     meta.submittedByAgentRunID = runID;
     parent.InputPayload = JSON.stringify(meta);
-    Assert(await parent.Save(), `could not repoint the submitting run: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    Assert(await SaveAsTaskGraph(parent), `could not repoint the submitting run: ${parent.LatestResult?.CompleteMessage ?? 'unknown'}`);
 }
 
 /** Creates an agent run in a chosen state, for the settle-path checks. */
@@ -1077,7 +1079,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx7-dead-instance';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000); // lease already expired
-            Assert(await child.Save(), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await SaveAsTaskGraph(child), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             const mine = await taskNames(ctx, parentID);
             const survivor = buildDispatcher(ctx, RUNNER, 'it-tx7-survivor');
@@ -1349,7 +1351,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx12-dead-instance';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000);
-            Assert(await child.Save(), `could not stage the orphaned prompt claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await SaveAsTaskGraph(child), `could not stage the orphaned prompt claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             const survivor = buildDispatcher(ctx, RUNNER, 'it-tx12', undefined, undefined, TEST_POLL_SECONDS, promptRunner);
             await survivor.Reconcile();
@@ -1664,7 +1666,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 duplicate.Status = 'Requested';
                 duplicate.RequestedAt = new Date();
                 duplicate.Request = 'a second ask for the same step';
-                Assert(await duplicate.Save(), 'could not stage the duplicate request');
+                Assert(await SaveAsTaskGraph(duplicate), 'could not stage the duplicate request');
                 AssertEqual(await openRequestCount(ctx, task.ID), 2, 'the fixture did not stage a duplicate');
 
                 await waitFor(() => openRequestCount(ctx, task.ID), n => n === 1,
@@ -1893,7 +1895,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
             child.Status = 'In Progress';
             child.ClaimedBy = 'it-tx26-dead-peer';
             child.ClaimExpiresAt = new Date(Date.now() - 60_000);
-            Assert(await child.Save(), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await SaveAsTaskGraph(child), `could not stage the orphaned claim: ${child.LatestResult?.CompleteMessage ?? 'unknown'}`);
 
             await settle(4_000);   // several reconcile intervals, had one been installed
 
@@ -2161,16 +2163,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
                     { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${ids})`, ResultType: 'entity_object' }, ctx.User,
                 );
                 for (const dep of (depRes.Results ?? []) as Array<{ Delete: () => Promise<boolean> }>) {
-                    await dep.Delete();
+                    await DeleteAsTaskGraph(dep);
                 }
             }
-            for (const c of children) await c.Delete();
+            for (const c of children) await DeleteAsTaskGraph(c);
 
             const parentRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJTaskEntity>(
                 { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${parentID}'`, ResultType: 'entity_object' }, ctx.User,
             );
             const parent = parentRes.Results?.[0];
-            if (parent) await parent.Delete();
+            if (parent) await DeleteAsTaskGraph(parent);
         }
         CREATED_PARENT_IDS.length = 0;
 

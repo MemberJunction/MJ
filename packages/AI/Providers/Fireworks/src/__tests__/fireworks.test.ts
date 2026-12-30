@@ -1,4 +1,5 @@
 import { FireworksLLM } from '../models/fireworks';
+import { OpenAILLM } from '@memberjunction/ai-openai';
 import { ChatParams, ChatMessage, ChatMessageRole, ChatResult } from '@memberjunction/ai';
 
 describe('FireworksLLM', () => {
@@ -13,16 +14,82 @@ describe('FireworksLLM', () => {
     it('should create instance with default base URL', () => {
       expect(fireworks).toBeInstanceOf(FireworksLLM);
       expect(fireworks.Client).toBeDefined();
+      expect(fireworks.Client.baseURL).toBe('https://api.fireworks.ai/inference/v1');
     });
 
     it('should create instance with custom base URL', () => {
       const customURL = 'https://custom.fireworks.ai/v1';
       const customFireworks = new FireworksLLM(apiKey, customURL);
       expect(customFireworks).toBeInstanceOf(FireworksLLM);
+      expect(customFireworks.Client.baseURL).toBe(customURL);
     });
 
     it('should support streaming', () => {
       expect(fireworks.SupportsStreaming).toBe(true);
+    });
+
+    it('should extend OpenAILLM and expose Client alias matching OpenAI getter', () => {
+      expect(fireworks).toBeInstanceOf(OpenAILLM);
+      expect(fireworks.Client).toBe(fireworks.OpenAI);
+      expect(fireworks.SupportsTools).toBe(true);
+    });
+
+    it('should forward topK as top_k in getProviderRequestExtras', () => {
+      const extras = (fireworks as unknown as { getProviderRequestExtras(p: ChatParams): Record<string, unknown> })
+        .getProviderRequestExtras({ model: 'm', messages: [], topK: 40 } as ChatParams);
+      expect(extras).toEqual({ top_k: 40 });
+    });
+
+    it('should forward native tools, effortLevel as reasoning_effort, and normalize cached_tokens via inherited OpenAILLM path', async () => {
+      const create = vi.spyOn(fireworks.Client.chat.completions, 'create').mockResolvedValueOnce({
+        id: 'chatcmpl-fw-1',
+        object: 'chat.completion',
+        created: 1700000000,
+        model: 'accounts/fireworks/models/glm-5p3',
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{
+              id: 'call_fw_1',
+              type: 'function',
+              function: { name: 'get_weather', arguments: '{"city":"Chicago"}' }
+            }]
+          },
+          finish_reason: 'tool_calls'
+        }],
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 120,
+          prompt_tokens_details: { cached_tokens: 800 }
+        }
+      } as unknown as Awaited<ReturnType<typeof fireworks.Client.chat.completions.create>>);
+
+      const params = new ChatParams();
+      params.model = 'accounts/fireworks/models/glm-5p3';
+      params.messages = [{ role: ChatMessageRole.user, content: 'Weather in Chicago?' }];
+      params.effortLevel = '50';
+      params.topK = 40;
+      params.tools = [{
+        name: 'get_weather',
+        description: 'Get weather',
+        inputSchema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }];
+
+      const result = await fireworks.ChatCompletion(params);
+      expect(create).toHaveBeenCalledTimes(1);
+      const sent = create.mock.calls[0][0] as unknown as Record<string, unknown>;
+      expect(sent.reasoning_effort).toBe('medium');
+      expect(sent.top_k).toBe(40);
+      expect(sent.tools).toHaveLength(1);
+      expect(result.success).toBe(true);
+      expect(result.data.choices[0].message.toolCalls).toEqual([
+        { id: 'call_fw_1', name: 'get_weather', arguments: { city: 'Chicago' } }
+      ]);
+      expect(result.data.usage.promptTokens).toBe(200);
+      expect(result.data.usage.cacheReadTokens).toBe(800);
+      expect(result.cacheInfo).toEqual({ cacheHit: true, cachedTokenCount: 800 });
     });
   });
 

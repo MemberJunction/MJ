@@ -60,9 +60,15 @@ describe('Anchored Record Comments Cross-Package Security & Notification Integra
 
         const savedNotifications: Array<{ UserID: string; Title: string; Message: string }> = [];
         let activeConversation: MJConversationEntity | null = null;
-        const runViewFn = vi.fn().mockImplementation(async (params: { ResultType?: string }) => {
+        /** The conversations "stored" so far; a read of `MJ: Conversations` by ID returns them. */
+        const storedConversations: MJConversationEntity[] = [];
+        const runViewFn = vi.fn().mockImplementation(async (params: { ResultType?: string; EntityName?: string; ExtraFilter?: string }) => {
             if (params.ResultType === 'count_only') {
                 return { Success: true, TotalRowCount: 1, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                const filter = (params.ExtraFilter ?? '').toUpperCase();
+                return { Success: true, Results: storedConversations.filter((c) => filter.includes(c.ID.toUpperCase())) };
             }
             return {
                 Success: true,
@@ -143,6 +149,7 @@ describe('Anchored Record Comments Cross-Package Security & Notification Integra
                 Save: vi.fn().mockResolvedValue(true)
             } as unknown as MJConversationEntity;
             activeConversation = recordLevelConversation;
+            storedConversations.push(recordLevelConversation);
 
             // 2. HR Director posts an unanchored Record comment mentioning Team Peer and discussing "total comp package"
             const commentMessage =
@@ -220,6 +227,7 @@ describe('Anchored Record Comments Cross-Package Security & Notification Integra
                 Save: vi.fn().mockResolvedValue(true)
             } as unknown as MJConversationEntity;
             activeConversation = titleConversation;
+            storedConversations.push(titleConversation);
 
             const titleComment =
                 'Hey @{"type":"user","id":"U0000000-0000-0000-0000-000000000002","name":"Team Peer"} should we update Job Title to Principal Engineer?';

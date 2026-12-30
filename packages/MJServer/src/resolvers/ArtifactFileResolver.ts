@@ -1,10 +1,93 @@
 import { Resolver, Query, Arg, Ctx } from 'type-graphql';
-import { Metadata, IMetadataProvider } from '@memberjunction/core';
+import { IMetadataProvider, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import { MJArtifactVersionEntity, MJFileEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
+
+export const ARTIFACT_FILE_ACCESS_DENIED_MESSAGE = 'You do not have permission to view this artifact file.';
+
+interface GrantFlags {
+    CanRead?: boolean;
+    CanEdit?: boolean;
+    CanDelete?: boolean;
+    CanShare?: boolean;
+}
+
+const GRANT_FIELDS = ['CanRead', 'CanEdit', 'CanDelete', 'CanShare'];
+
+function anyGrant(rows: GrantFlags[]): boolean {
+    return rows.some((r) => Boolean(r.CanRead || r.CanEdit || r.CanDelete || r.CanShare));
+}
+
+function inList(ids: string[]): string {
+    return ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+}
+
+/** Runs one lookup as `user`; a failed lookup throws so the caller is refused. */
+async function lookup<T>(rv: RunView, params: RunViewParams, user: UserInfo): Promise<T[]> {
+    const result = await rv.RunView<T>({ ...params, ResultType: 'simple', IgnoreMaxRows: true }, user);
+    if (!result.Success) {
+        throw new Error(`${params.EntityName} lookup failed: ${result.ErrorMessage}`);
+    }
+    return result.Results ?? [];
+}
+
+/**
+ * Whether `user` may read artifact `artifactId`: the artifact owner, a direct `MJ: Artifact Permissions`
+ * grant, or ownership of / a `MJ: Collection Permissions` grant on a collection holding one of its versions.
+ * Every lookup runs as the caller.
+ */
+async function callerCanReadArtifact(provider: IMetadataProvider, artifactId: string, user: UserInfo): Promise<boolean> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const id = EscapeSQLString(artifactId);
+    const userId = EscapeSQLString(user.ID);
+
+    const artifacts = await lookup<{ UserID: string }>(rv, { EntityName: 'MJ: Artifacts', ExtraFilter: `ID='${id}'`, Fields: ['ID', 'UserID'] }, user);
+    if (artifacts.length === 0) {
+        return false;
+    }
+    if (UUIDsEqual(artifacts[0].UserID, user.ID)) {
+        return true;
+    }
+
+    const direct = await lookup<GrantFlags>(rv, { EntityName: 'MJ: Artifact Permissions', ExtraFilter: `ArtifactID='${id}' AND UserID='${userId}'`, Fields: GRANT_FIELDS }, user);
+    if (anyGrant(direct)) {
+        return true;
+    }
+
+    const versions = await lookup<{ ID: string }>(rv, { EntityName: 'MJ: Artifact Versions', ExtraFilter: `ArtifactID='${id}'`, Fields: ['ID'] }, user);
+    if (versions.length === 0) {
+        return false;
+    }
+    const memberships = await lookup<{ CollectionID: string }>(rv, { EntityName: 'MJ: Collection Artifacts', ExtraFilter: `ArtifactVersionID IN (${inList(versions.map((v) => v.ID))})`, Fields: ['CollectionID'] }, user);
+    const collectionIds = Array.from(new Set(memberships.map((m) => m.CollectionID)));
+    if (collectionIds.length === 0) {
+        return false;
+    }
+
+    const collections = await lookup<{ OwnerID: string | null }>(rv, { EntityName: 'MJ: Collections', ExtraFilter: `ID IN (${inList(collectionIds)})`, Fields: ['ID', 'OwnerID'] }, user);
+    if (collections.some((c) => UUIDsEqual(c.OwnerID, user.ID))) {
+        return true;
+    }
+    const collectionGrants = await lookup<GrantFlags>(rv, { EntityName: 'MJ: Collection Permissions', ExtraFilter: `CollectionID IN (${inList(collectionIds)}) AND UserID='${userId}'`, Fields: GRANT_FIELDS }, user);
+    return anyGrant(collectionGrants);
+}
+
+/** Throws the access-denied error unless `user` may read the artifact; a failed lookup also denies. */
+async function assertCallerCanReadArtifact(provider: IMetadataProvider, artifactId: string, user: UserInfo): Promise<void> {
+    let allowed = false;
+    try {
+        allowed = await callerCanReadArtifact(provider, artifactId, user);
+    } catch (e) {
+        LogError(`ArtifactFileDownloadUrl: artifact read check failed for artifact ${artifactId}: ${(e as Error).message}`);
+    }
+    if (!allowed) {
+        throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+    }
+}
 
 /**
  * GraphQL resolver that produces a short-lived download URL for an artifact version
@@ -25,6 +108,9 @@ export class ArtifactFileResolver extends ResolverBase {
         if (!user) {
             throw new Error('Unauthorized');
         }
+        if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
+            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+        }
 
         const p = GetReadWriteProvider(context.providers);
 
@@ -35,6 +121,9 @@ export class ArtifactFileResolver extends ResolverBase {
             throw new Error(`Artifact version ${artifactVersionId} not found`);
         }
 
+        // Gate 1: the caller must be able to read the parent artifact
+        await assertCallerCanReadArtifact(p, artifactVersion.ArtifactID, user);
+
         if (artifactVersion.ContentMode !== 'File') {
             throw new Error(`Artifact version ${artifactVersionId} is not a file artifact (ContentMode=${artifactVersion.ContentMode})`);
         }
@@ -43,6 +132,7 @@ export class ArtifactFileResolver extends ResolverBase {
             throw new Error(`Artifact version ${artifactVersionId} has no associated file`);
         }
 
+        // Gate 2: the storage gate in buildDownloadUrl
         return this.buildDownloadUrl(artifactVersion.FileID, user, p);
     }
 

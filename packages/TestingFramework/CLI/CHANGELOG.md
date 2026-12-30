@@ -1,5 +1,140 @@
 # @memberjunction/testing-cli
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/rubrics@6.2.8
+  - @memberjunction/testing-engine@6.2.8
+  - @memberjunction/testing-engine-base@6.2.8
+  - @memberjunction/testing-integration@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/testing-integration@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/testing-engine@6.2.7
+  - @memberjunction/testing-engine-base@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/rubrics@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/testing-engine@6.2.6
+  - @memberjunction/testing-engine-base@6.2.6
+  - @memberjunction/testing-integration@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/rubrics@6.2.5
+  - @memberjunction/testing-engine@6.2.5
+  - @memberjunction/testing-engine-base@6.2.5
+  - @memberjunction/testing-integration@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/testing-integration@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/testing-engine@6.2.4
+  - @memberjunction/rubrics@6.2.4
+  - @memberjunction/dynamic-packages@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/testing-engine-base@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/rubrics-base@6.2.3
+  - @memberjunction/rubrics@6.2.3
+  - @memberjunction/testing-engine@6.2.3
+  - @memberjunction/testing-engine-base@6.2.3
+  - @memberjunction/testing-integration@6.2.3
+  - @memberjunction/dynamic-packages@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

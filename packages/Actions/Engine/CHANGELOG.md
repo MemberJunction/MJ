@@ -1,5 +1,116 @@
 # Change Log - @memberjunction/actions
 
+## 6.2.8
+
+### Patch Changes
+
+- a4802f5: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions, record comparison and record clone refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [5b80a04]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/code-execution@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/action-runtime@6.2.8
+  - @memberjunction/doc-utils@6.2.8
+  - @memberjunction/ai@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 5c663d6: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps, loop body actions and multi-step loop steps). An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/doc-utils@6.2.7
+  - @memberjunction/action-runtime@6.2.7
+  - @memberjunction/code-execution@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/code-execution@6.2.6
+  - @memberjunction/action-runtime@6.2.6
+  - @memberjunction/doc-utils@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/code-execution@6.2.5
+  - @memberjunction/action-runtime@6.2.5
+  - @memberjunction/doc-utils@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/code-execution@6.2.4
+- @memberjunction/action-runtime@6.2.4
+- @memberjunction/doc-utils@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/code-execution@6.2.3
+  - @memberjunction/action-runtime@6.2.3
+  - @memberjunction/doc-utils@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

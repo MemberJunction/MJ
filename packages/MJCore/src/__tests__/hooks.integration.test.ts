@@ -13,6 +13,7 @@ import { RunViewParams } from '../views/runView';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
 import { BaseEntity } from '../generic/baseEntity';
 import { EntitySaveOptions } from '../generic/interfaces';
+import { LocalCacheManager } from '../generic/localCacheManager';
 
 /** Concrete subclass so we can instantiate BaseEntity (which is abstract). */
 class TestEntity extends BaseEntity {}
@@ -242,6 +243,50 @@ describe('Hook Integration Tests', () => {
 
             const calledParams = (spy.mock.calls[0][0] as RunViewParams[])[0];
             expect(calledParams.ExtraFilter).toBe('Injected=1');
+        });
+
+        it('passes a hook\'s replacement params to InternalRunView and PostRunView on the server path', async () => {
+            vi.spyOn(provider, 'TrustLocalCacheCompletely', 'get').mockReturnValue(true);
+            const internalRunViewSpy = vi.spyOn(provider as never, 'InternalRunView')
+                .mockResolvedValue(makeRunViewResult([{ ID: '1' }]));
+
+            let postSawParams: RunViewParams | undefined;
+            const preHook: PreRunViewHook = async (params) => ({ ...params, ExtraFilter: 'Scoped=1' });
+            const postHook: PostRunViewHook = (params, result) => {
+                postSawParams = params;
+                return result;
+            };
+            RegisterDataHook('PreRunView', preHook);
+            RegisterDataHook('PostRunView', postHook);
+
+            await provider.RunView({ EntityName: 'Customers' });
+
+            const internalParams = internalRunViewSpy.mock.calls[0][0] as RunViewParams;
+            expect(internalParams.ExtraFilter).toBe('Scoped=1');
+            expect(postSawParams).toBe(internalParams);
+        });
+
+        it('caches server-path rows only with the params that produced them', async () => {
+            vi.spyOn(provider, 'TrustLocalCacheCompletely', 'get').mockReturnValue(true);
+            vi.spyOn(provider as never, 'runViewCacheEligible').mockReturnValue(true as never);
+            const cache = LocalCacheManager.Instance;
+            vi.spyOn(cache, 'IsInitialized', 'get').mockReturnValue(true);
+            vi.spyOn(cache, 'GetRunViewResult').mockResolvedValue(null);
+            const setSpy = vi.spyOn(cache, 'SetRunViewResult').mockResolvedValue(undefined as never);
+            // Rows depend on the filter the query actually ran with.
+            vi.spyOn(provider as never, 'InternalRunView').mockImplementation((async (p: RunViewParams) =>
+                makeRunViewResult(p.ExtraFilter === 'Scoped=1' ? [{ ID: 'scoped' }] : [{ ID: 'scoped' }, { ID: 'other' }])) as never);
+
+            RegisterDataHook('PreRunView', async (params) => ({ ...params, ExtraFilter: 'Scoped=1' }));
+
+            const result = await provider.RunView({ EntityName: 'Customers' });
+
+            expect(result.Results).toEqual([{ ID: 'scoped' }]);
+            expect(setSpy).toHaveBeenCalledTimes(1);
+            const storedParams = setSpy.mock.calls[0][1] as RunViewParams;
+            const storedRows = setSpy.mock.calls[0][2] as unknown[];
+            expect(storedParams.ExtraFilter).toBe('Scoped=1');
+            expect(storedRows).toEqual([{ ID: 'scoped' }]);
         });
     });
 

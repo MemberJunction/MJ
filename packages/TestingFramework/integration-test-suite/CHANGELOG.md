@@ -1,5 +1,600 @@
 # @memberjunction/integration-test-suite
 
+## 6.2.8
+
+### Patch Changes
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- 6dad81f: Security fix in task saves (follow-up).
+  - New `MJTaskTypeEntityServer` (`MJ: Task Types`). The `AI Workflow` task type can only be renamed or deleted by the system user, and only the system user can rename another task type to that name. Creating it, and every other task type, are unchanged. The task-type lookup in `MJTaskEntityServer` now reads past the cache.
+  - New `MJTaskDependencyEntityServer` (`MJ: Task Dependencies`). A dependency whose task is a workflow or workflow step can only be created, changed or deleted through the task graph. Dependencies of other tasks are unchanged.
+  - `MJTaskEntityServer` now refuses deleting a workflow or workflow step outside the task graph. `@memberjunction/task-graph` exports `DeleteAsTaskGraph`, the delete counterpart of `SaveAsTaskGraph`, and the integration checks' teardowns use it.
+  - `MJAIAgentRequestEntityServer`: a request naming a workflow step (`OriginatingTaskID`) can only be created through the task graph, and `OriginatingTaskID` cannot change once a request exists. Outside the task graph, such a request's `Request` and `ResponseSchema` cannot change, `Response` and `ResponseData` are written only by the save that answers it, and its answer cannot change once given. Who may answer it is unchanged.
+  - The task-graph service saves its dependency edges, and the service and dispatcher save their requests, inside `SaveAsTaskGraph`.
+  - `@memberjunction/server` always loads the stored row before an update of `MJ: Task Dependencies`, `MJ: Task Types` or `MJ: AI Agent Requests`. The server class-registration manifests are regenerated to include the two new classes.
+
+- 7eff16b: Security fix in task saves.
+  - New `MJTaskEntityServer` (`MJ: Tasks`). Workflows and workflow steps can only be created through the task graph: creating one, adding a child to a workflow, or turning a task into either with an ordinary save is refused. Any child of a workflow counts as a step, whatever its type, and a task cannot be saved under a parent the saving user cannot read.
+  - The task graph's fields can only be changed through the task graph. On a step: `InputPayload`, `OutputPayload`, `Name`, `Description`, `Status`, `UserID`, `StepType`, `ActionID`, `AgentID`, `PromptID`, `ParentID`, `TypeID` and `Configuration` (apart from its `layout` key). On a workflow: `InputPayload`, `OutputPayload`, `AgentRunID`, `AgentID`, `UserID`, `ConversationDetailID`, `TypeID`, `EnvironmentID`, `StepType`, `ParentID` and `Configuration`. This applies to every user, Owner-type and system users included. Other fields, and tasks outside workflows, are unchanged.
+  - Completing a Human step: in a workflow started by an agent, the assignee answers the request in their inbox, as before. In a workflow with no agent (for example one submitted with `TaskGraph.Submit`), the assignee may still save their own Pending Human step as `Complete` or `Failed` with an output; none of the other step fields above may change in that save. The dispatcher no longer overwrites such a step after its assignee completes it, and no longer rewrites it on every poll while it waits.
+  - Server code that creates or changes workflow rows must save them with `SaveAsTaskGraph` from `@memberjunction/task-graph`, as the task graph and the integration checks now do. `@memberjunction/ai-core-plus` exports `TASK_GRAPH_WORKFLOW_TYPE_NAME` and `TASK_GRAPH_WRITE_SCOPE_STORE_KEY`. The server class-registration manifests are regenerated to include `MJTaskEntityServer`.
+  - `@memberjunction/server` always loads the stored `MJ: Tasks` row before an update.
+
+- b2a23cf: On PostgreSQL, a composed query (`{{query:"Category/Name"}}`) now writes each dependency's CTE as `AS NOT MATERIALIZED (`. PostgreSQL computes a CTE read more than once in full and stores it without indexes, so a saved query referenced twice (for example in a `LATERAL` join and an `EXISTS` filter) used to scan its whole table and ignore the outer query's filters. It now plans like a subquery and uses the table's indexes. A dependency that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) and is read more than once, counting reads through the dependencies that wrap it, is written `AS MATERIALIZED` instead, so every read sees the same rows when its `ORDER BY` has ties; read once, it stays inline. A dependency's own CTEs and the outer query's CTEs are unchanged, and SQL Server output is byte-for-byte the same. The new `DialectGrammar.InlineCTEKeyword` and `DialectGrammar.MaterializeCTEKeyword` facets hold the keywords (`'NOT MATERIALIZED'` and `'MATERIALIZED'` on PostgreSQL, `null` elsewhere).
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [6032be7]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [89644ed]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/ai-agent-harness@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/scheduling-engine@6.2.8
+  - @memberjunction/templates@6.2.8
+  - @memberjunction/postgresql-dataprovider@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/task-graph@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/open-app-engine@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/codegen-lib@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/queue@6.2.8
+  - @memberjunction/metadata-sync@6.2.8
+  - @memberjunction/telephony-adapters@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/feature-pipelines-engine@6.2.8
+  - @memberjunction/predictive-studio@6.2.8
+  - @memberjunction/predictive-studio-truth-suite@6.2.8
+  - @memberjunction/ai-bridge-base@6.2.8
+  - @memberjunction/ai-bridge-server@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/ai-vector-dupe@6.2.8
+  - @memberjunction/video-studio@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/archiving-engine@6.2.8
+  - @memberjunction/auth-providers@6.2.8
+  - @memberjunction/communication-engine@6.2.8
+  - @memberjunction/notifications@6.2.8
+  - @memberjunction/communication-ms-graph@6.2.8
+  - @memberjunction/communication-expo-push@6.2.8
+  - @memberjunction/communication-gmail@6.2.8
+  - @memberjunction/communication-sendgrid@6.2.8
+  - @memberjunction/communication-twilio@6.2.8
+  - @memberjunction/content-autotagging@6.2.8
+  - @memberjunction/content-pipeline-base@6.2.8
+  - @memberjunction/content-pipeline@6.2.8
+  - @memberjunction/conversations-runtime@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/diagnostics-server@6.2.8
+  - @memberjunction/external-data-sources@6.2.8
+  - @memberjunction/livekit-room-server@6.2.8
+  - @memberjunction/storage@6.2.8
+  - @memberjunction/query-processor@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+  - @memberjunction/record-set-processor@6.2.8
+  - @memberjunction/redis-provider@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/rubrics@6.2.8
+  - @memberjunction/search-engine@6.2.8
+  - @memberjunction/templates-base-types@6.2.8
+  - @memberjunction/testing-engine@6.2.8
+  - @memberjunction/testing-engine-base@6.2.8
+  - @memberjunction/testing-integration@6.2.8
+  - @memberjunction/unit-testing@6.2.8
+  - @memberjunction/work-queue-engine@6.2.8
+  - @memberjunction/work-queue-server@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-anthropic@6.2.8
+  - @memberjunction/ai-cloudflare@6.2.8
+  - @memberjunction/ai-gemini@6.2.8
+  - @memberjunction/ai-inception@6.2.8
+  - @memberjunction/ai-openai@6.2.8
+  - @memberjunction/ai-openrouter@6.2.8
+  - @memberjunction/ai-systemone@6.2.8
+  - @memberjunction/diagnostics@6.2.8
+  - @memberjunction/predictive-studio-core@6.2.8
+  - @memberjunction/video-studio-core@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 1ee63b4: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. Cloning an Application or an Action now requires an Owner. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- f9943a1: `ExecuteTransactionGroup` accepts transaction variables only when they link a new record to the records that refer to it: each `Define` reads the primary key of an item the group creates, and each `Use` writes, on a different item the group creates, a foreign key that relates to the entity of that `Define` item and that the caller may set on create. Each variable is registered with the entity's own field name. Any other variable refuses the group before any item is saved, with an error that names the variable. Integration check CA8 now sends a group of that shape.
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [3a91547]
+- Updated dependencies [8588ddc]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/task-graph@6.2.7
+  - @memberjunction/telephony-adapters@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/postgresql-dataprovider@6.2.7
+  - @memberjunction/diagnostics-server@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/codegen-lib@6.2.7
+  - @memberjunction/notifications@6.2.7
+  - @memberjunction/metadata-sync@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/testing-integration@6.2.7
+  - @memberjunction/work-queue-engine@6.2.7
+  - @memberjunction/work-queue-server@6.2.7
+  - @memberjunction/ai-agent-harness@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/feature-pipelines-engine@6.2.7
+  - @memberjunction/predictive-studio@6.2.7
+  - @memberjunction/predictive-studio-truth-suite@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-bridge-base@6.2.7
+  - @memberjunction/ai-bridge-server@6.2.7
+  - @memberjunction/ai-vector-dupe@6.2.7
+  - @memberjunction/video-studio@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/archiving-engine@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/communication-engine@6.2.7
+  - @memberjunction/communication-ms-graph@6.2.7
+  - @memberjunction/communication-sendgrid@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/content-pipeline@6.2.7
+  - @memberjunction/conversations-runtime@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/external-data-sources@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/livekit-room-server@6.2.7
+  - @memberjunction/queue@6.2.7
+  - @memberjunction/open-app-engine@6.2.7
+  - @memberjunction/query-processor@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/scheduling-engine@6.2.7
+  - @memberjunction/search-engine@6.2.7
+  - @memberjunction/templates-base-types@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/testing-engine@6.2.7
+  - @memberjunction/testing-engine-base@6.2.7
+  - @memberjunction/ai-vectordb@6.2.7
+  - @memberjunction/auth-providers@6.2.7
+  - @memberjunction/communication-expo-push@6.2.7
+  - @memberjunction/communication-gmail@6.2.7
+  - @memberjunction/communication-twilio@6.2.7
+  - @memberjunction/content-pipeline-base@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/redis-provider@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/unit-testing@6.2.7
+  - @memberjunction/ai-anthropic@6.2.7
+  - @memberjunction/ai-gemini@6.2.7
+  - @memberjunction/ai-openai@6.2.7
+  - @memberjunction/ai-openrouter@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/predictive-studio-core@6.2.7
+  - @memberjunction/ai-cloudflare@6.2.7
+  - @memberjunction/ai-inception@6.2.7
+  - @memberjunction/ai-systemone@6.2.7
+  - @memberjunction/video-studio-core@6.2.7
+  - @memberjunction/diagnostics@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/work-queue-core@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/diagnostics-server@6.2.6
+  - @memberjunction/ai-agent-harness@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/feature-pipelines-engine@6.2.6
+  - @memberjunction/predictive-studio@6.2.6
+  - @memberjunction/predictive-studio-truth-suite@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-bridge-base@6.2.6
+  - @memberjunction/ai-bridge-server@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-dupe@6.2.6
+  - @memberjunction/video-studio@6.2.6
+  - @memberjunction/api-keys@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/archiving-engine@6.2.6
+  - @memberjunction/auth-providers@6.2.6
+  - @memberjunction/codegen-lib@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/communication-engine@6.2.6
+  - @memberjunction/notifications@6.2.6
+  - @memberjunction/communication-ms-graph@6.2.6
+  - @memberjunction/communication-expo-push@6.2.6
+  - @memberjunction/communication-gmail@6.2.6
+  - @memberjunction/communication-sendgrid@6.2.6
+  - @memberjunction/communication-twilio@6.2.6
+  - @memberjunction/content-autotagging@6.2.6
+  - @memberjunction/content-pipeline-base@6.2.6
+  - @memberjunction/content-pipeline@6.2.6
+  - @memberjunction/conversations-runtime@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/external-data-sources@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/livekit-room-server@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/queue@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/metadata-sync@6.2.6
+  - @memberjunction/open-app-engine@6.2.6
+  - @memberjunction/postgresql-dataprovider@6.2.6
+  - @memberjunction/query-processor@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/record-set-processor@6.2.6
+  - @memberjunction/redis-provider@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/rubrics@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/scheduling-engine@6.2.6
+  - @memberjunction/search-engine@6.2.6
+  - @memberjunction/server-bootstrap-lite@6.2.6
+  - @memberjunction/task-graph@6.2.6
+  - @memberjunction/telephony-adapters@6.2.6
+  - @memberjunction/templates-base-types@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/testing-engine@6.2.6
+  - @memberjunction/testing-engine-base@6.2.6
+  - @memberjunction/testing-integration@6.2.6
+  - @memberjunction/unit-testing@6.2.6
+  - @memberjunction/work-queue-engine@6.2.6
+  - @memberjunction/work-queue-server@6.2.6
+  - @memberjunction/ai-anthropic@6.2.6
+  - @memberjunction/ai-gemini@6.2.6
+  - @memberjunction/ai-openai@6.2.6
+  - @memberjunction/ai-openrouter@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/ai-cloudflare@6.2.6
+  - @memberjunction/ai-inception@6.2.6
+  - @memberjunction/ai-systemone@6.2.6
+  - @memberjunction/video-studio-core@6.2.6
+  - @memberjunction/diagnostics@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/work-queue-core@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- 47312fb: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agent-harness@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/feature-pipelines@6.2.5
+  - @memberjunction/feature-pipelines-engine@6.2.5
+  - @memberjunction/predictive-studio@6.2.5
+  - @memberjunction/predictive-studio-truth-suite@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-bridge-base@6.2.5
+  - @memberjunction/ai-bridge-server@6.2.5
+  - @memberjunction/ai-vectordb@6.2.5
+  - @memberjunction/ai-vector-dupe@6.2.5
+  - @memberjunction/video-studio@6.2.5
+  - @memberjunction/api-keys@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/archiving-engine@6.2.5
+  - @memberjunction/auth-providers@6.2.5
+  - @memberjunction/codegen-lib@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/communication-engine@6.2.5
+  - @memberjunction/notifications@6.2.5
+  - @memberjunction/communication-ms-graph@6.2.5
+  - @memberjunction/communication-expo-push@6.2.5
+  - @memberjunction/communication-gmail@6.2.5
+  - @memberjunction/communication-sendgrid@6.2.5
+  - @memberjunction/communication-twilio@6.2.5
+  - @memberjunction/content-autotagging@6.2.5
+  - @memberjunction/content-pipeline-base@6.2.5
+  - @memberjunction/content-pipeline@6.2.5
+  - @memberjunction/conversations-runtime@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/diagnostics-server@6.2.5
+  - @memberjunction/encryption@6.2.5
+  - @memberjunction/external-data-sources@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/livekit-room-server@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/queue@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/metadata-sync@6.2.5
+  - @memberjunction/open-app-engine@6.2.5
+  - @memberjunction/postgresql-dataprovider@6.2.5
+  - @memberjunction/query-processor@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/record-set-processor@6.2.5
+  - @memberjunction/redis-provider@6.2.5
+  - @memberjunction/rubrics-base@6.2.5
+  - @memberjunction/rubrics@6.2.5
+  - @memberjunction/scheduling-engine@6.2.5
+  - @memberjunction/search-engine@6.2.5
+  - @memberjunction/server-bootstrap-lite@6.2.5
+  - @memberjunction/task-graph@6.2.5
+  - @memberjunction/telephony-adapters@6.2.5
+  - @memberjunction/templates-base-types@6.2.5
+  - @memberjunction/templates@6.2.5
+  - @memberjunction/testing-engine@6.2.5
+  - @memberjunction/testing-engine-base@6.2.5
+  - @memberjunction/testing-integration@6.2.5
+  - @memberjunction/unit-testing@6.2.5
+  - @memberjunction/work-queue-engine@6.2.5
+  - @memberjunction/work-queue-server@6.2.5
+  - @memberjunction/ai-anthropic@6.2.5
+  - @memberjunction/ai-gemini@6.2.5
+  - @memberjunction/ai-openai@6.2.5
+  - @memberjunction/ai-openrouter@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/predictive-studio-core@6.2.5
+  - @memberjunction/ai-cloudflare@6.2.5
+  - @memberjunction/ai-inception@6.2.5
+  - @memberjunction/ai-systemone@6.2.5
+  - @memberjunction/video-studio-core@6.2.5
+  - @memberjunction/diagnostics@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/work-queue-core@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- Updated dependencies [5e73e7e]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [b96877e]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/livekit-room-server@6.2.4
+  - @memberjunction/ai-bridge-server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/codegen-lib@6.2.4
+  - @memberjunction/metadata-sync@6.2.4
+  - @memberjunction/testing-integration@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/ai-agent-harness@6.2.4
+  - @memberjunction/diagnostics-server@6.2.4
+  - @memberjunction/telephony-adapters@6.2.4
+  - @memberjunction/notifications@6.2.4
+  - @memberjunction/postgresql-dataprovider@6.2.4
+  - @memberjunction/server-bootstrap-lite@6.2.4
+  - @memberjunction/work-queue-engine@6.2.4
+  - @memberjunction/work-queue-server@6.2.4
+  - @memberjunction/communication-ms-graph@6.2.4
+  - @memberjunction/scheduling-engine@6.2.4
+  - @memberjunction/predictive-studio-truth-suite@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/video-studio@6.2.4
+  - @memberjunction/archiving-engine@6.2.4
+  - @memberjunction/content-autotagging@6.2.4
+  - @memberjunction/content-pipeline@6.2.4
+  - @memberjunction/search-engine@6.2.4
+  - @memberjunction/predictive-studio@6.2.4
+  - @memberjunction/record-set-processor@6.2.4
+  - @memberjunction/task-graph@6.2.4
+  - @memberjunction/testing-engine@6.2.4
+  - @memberjunction/external-data-sources@6.2.4
+  - @memberjunction/feature-pipelines-engine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-vector-dupe@6.2.4
+  - @memberjunction/queue@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/rubrics@6.2.4
+  - @memberjunction/communication-engine@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/feature-pipelines@6.2.4
+  - @memberjunction/predictive-studio-core@6.2.4
+  - @memberjunction/ai-anthropic@6.2.4
+  - @memberjunction/ai-cloudflare@6.2.4
+  - @memberjunction/ai-gemini@6.2.4
+  - @memberjunction/ai-inception@6.2.4
+  - @memberjunction/ai-openai@6.2.4
+  - @memberjunction/ai-openrouter@6.2.4
+  - @memberjunction/ai-systemone@6.2.4
+  - @memberjunction/ai-bridge-base@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/video-studio-core@6.2.4
+  - @memberjunction/api-keys@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/auth-providers@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/communication-expo-push@6.2.4
+  - @memberjunction/communication-gmail@6.2.4
+  - @memberjunction/communication-sendgrid@6.2.4
+  - @memberjunction/communication-twilio@6.2.4
+  - @memberjunction/content-pipeline-base@6.2.4
+  - @memberjunction/conversations-runtime@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/diagnostics@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/graphql-dataprovider@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/open-app-engine@6.2.4
+  - @memberjunction/query-processor@6.2.4
+  - @memberjunction/record-set-processor-base@6.2.4
+  - @memberjunction/redis-provider@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/templates-base-types@6.2.4
+  - @memberjunction/testing-engine-base@6.2.4
+  - @memberjunction/unit-testing@6.2.4
+  - @memberjunction/work-queue-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- 5cbf19b: API-key scope, application and key-binding rows are re-read from the database every `scopeCacheTTLMs` (default 60 s), so a scope removed or an application deactivated by another process stops granting within one TTL instead of at restart. A `BaseEngine` expiry tick now reads the database instead of the server cache, a failed tick re-arms the timer instead of ending the refresh, a failed first load still starts it, setting the interval to 0 stops it, and expiry timers no longer keep a Node process alive.
+- 66406eb: Archive runs process every eligible record in one run, one batch in memory at a time.
+  - `ArchiveProcessor` loads records a page of `BatchSize` at a time, ordered by primary key, until a page comes back empty. A run used to read one query capped at the entity's `UserViewMaxRows` (1,000 by default) and stop. Each page starts after the last key of the previous page, copied when the page loads: single-key entities use `AfterKey`; composite-key entities seek with `(k1 > v1) OR (k1 = v1 AND k2 > v2) ...` and must have only string or number key columns (otherwise the entity is refused before any record is read). Paging never depends on what the driver did to a record, so deleted, stripped, skipped and failed records are each loaded once.
+  - `BaseArchiveDriver.BuildEligibilityFilter(context)` (new, default null) lets a driver add a SQL filter matching the records its `ShouldArchiveRecord` accepts. `DefaultArchiveDriver` returns an OR of `[field] IS NOT NULL` (nullable) and, in StripFields mode, `[field] LIKE '_%'` (NOT NULL string) over `SkipIfAllNullFields` or the active fields, so records a StripFields run already cleared are no longer loaded or counted as skipped on every later run. `FilterExpression` still applies.
+  - In StripFields mode `DefaultArchiveDriver.ShouldArchiveRecord` treats an empty string in a NOT NULL column as no value, since that is what StripFields writes there; such records (for example stripped Record Changes) were archived again on every run. Other modes are unchanged.
+  - The configured `DateField` must be a field of the entity and is written in square brackets.
+  - New deterministic integration test IT182 (`archive-paging`).
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [66406eb]
+- Updated dependencies [488f8e1]
+- Updated dependencies [2882b4c]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/api-keys@6.2.3
+  - @memberjunction/core@6.2.3
+  - @memberjunction/archiving-engine@6.2.3
+  - @memberjunction/open-app-engine@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/postgresql-dataprovider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/work-queue-server@6.2.3
+  - @memberjunction/ai-agent-harness@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/feature-pipelines@6.2.3
+  - @memberjunction/feature-pipelines-engine@6.2.3
+  - @memberjunction/predictive-studio@6.2.3
+  - @memberjunction/predictive-studio-truth-suite@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/ai-bridge-base@6.2.3
+  - @memberjunction/ai-bridge-server@6.2.3
+  - @memberjunction/ai-vectordb@6.2.3
+  - @memberjunction/ai-vector-dupe@6.2.3
+  - @memberjunction/video-studio@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/auth-providers@6.2.3
+  - @memberjunction/codegen-lib@6.2.3
+  - @memberjunction/communication-types@6.2.3
+  - @memberjunction/communication-engine@6.2.3
+  - @memberjunction/notifications@6.2.3
+  - @memberjunction/communication-ms-graph@6.2.3
+  - @memberjunction/communication-expo-push@6.2.3
+  - @memberjunction/communication-gmail@6.2.3
+  - @memberjunction/communication-sendgrid@6.2.3
+  - @memberjunction/communication-twilio@6.2.3
+  - @memberjunction/content-autotagging@6.2.3
+  - @memberjunction/content-pipeline-base@6.2.3
+  - @memberjunction/content-pipeline@6.2.3
+  - @memberjunction/conversations-runtime@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/diagnostics-server@6.2.3
+  - @memberjunction/encryption@6.2.3
+  - @memberjunction/external-data-sources@6.2.3
+  - @memberjunction/graphql-dataprovider@6.2.3
+  - @memberjunction/livekit-room-server@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/core-entities-server@6.2.3
+  - @memberjunction/queue@6.2.3
+  - @memberjunction/storage@6.2.3
+  - @memberjunction/metadata-sync@6.2.3
+  - @memberjunction/query-processor@6.2.3
+  - @memberjunction/record-set-processor-base@6.2.3
+  - @memberjunction/record-set-processor@6.2.3
+  - @memberjunction/redis-provider@6.2.3
+  - @memberjunction/rubrics-base@6.2.3
+  - @memberjunction/rubrics@6.2.3
+  - @memberjunction/scheduling-engine@6.2.3
+  - @memberjunction/search-engine@6.2.3
+  - @memberjunction/server-bootstrap-lite@6.2.3
+  - @memberjunction/task-graph@6.2.3
+  - @memberjunction/telephony-adapters@6.2.3
+  - @memberjunction/templates-base-types@6.2.3
+  - @memberjunction/templates@6.2.3
+  - @memberjunction/testing-engine@6.2.3
+  - @memberjunction/testing-engine-base@6.2.3
+  - @memberjunction/testing-integration@6.2.3
+  - @memberjunction/unit-testing@6.2.3
+  - @memberjunction/work-queue-engine@6.2.3
+  - @memberjunction/ai-anthropic@6.2.3
+  - @memberjunction/ai-gemini@6.2.3
+  - @memberjunction/ai-openai@6.2.3
+  - @memberjunction/ai-openrouter@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/predictive-studio-core@6.2.3
+  - @memberjunction/ai-cloudflare@6.2.3
+  - @memberjunction/ai-inception@6.2.3
+  - @memberjunction/ai-systemone@6.2.3
+  - @memberjunction/video-studio-core@6.2.3
+  - @memberjunction/diagnostics@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/work-queue-core@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

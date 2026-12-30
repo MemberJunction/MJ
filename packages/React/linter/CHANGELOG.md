@@ -1,5 +1,101 @@
 # @memberjunction/react-linter
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/sql-parser@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/react-runtime@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- b8b6499: Type inference resolves a variable in the scope where it is read instead of taking the type of any same-named variable elsewhere in the component, so `const m = Number(mStr); m - 1` is no longer flagged as arithmetic on an object because another function declares `const m = {...}`. String-method checks respect `typeof` guards (including a ternary's test), a state setter called with a functional updater no longer types the state as a function, a later write of another type widens a variable's type, and `for...of` / `for...in` variables are unknown. Backport of 3ee4afcf33 from #6362.
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [60a2e0d]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [9ab5902]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/sql-parser@6.2.7
+  - @memberjunction/react-runtime@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/react-runtime@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+  - @memberjunction/sql-parser@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/interactive-component-types@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/react-runtime@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+  - @memberjunction/sql-parser@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [63d5fc5]
+  - @memberjunction/sql-parser@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/react-runtime@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/interactive-component-types@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/react-runtime@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+  - @memberjunction/sql-parser@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

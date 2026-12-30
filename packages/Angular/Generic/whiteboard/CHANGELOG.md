@@ -1,5 +1,63 @@
 # @memberjunction/ng-whiteboard
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [6c7256b]
+- Updated dependencies [0da53d6]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ng-code-editor@6.2.6
+- @memberjunction/ng-markdown@6.2.6
+- @memberjunction/ng-ui-components@6.2.6
+- @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ng-code-editor@6.2.5
+- @memberjunction/ng-markdown@6.2.5
+- @memberjunction/ng-ui-components@6.2.5
+- @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/global@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ng-code-editor@6.2.3
+- @memberjunction/ng-markdown@6.2.3
+- @memberjunction/ng-ui-components@6.2.3
+- @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

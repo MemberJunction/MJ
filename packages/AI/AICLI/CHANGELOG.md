@@ -1,5 +1,190 @@
 # @memberjunction/ai-cli
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/core-actions@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-anthropic@6.2.8
+  - @memberjunction/ai-betty@6.2.8
+  - @memberjunction/ai-betty-bot@6.2.8
+  - @memberjunction/ai-cerebras@6.2.8
+  - @memberjunction/ai-groq@6.2.8
+  - @memberjunction/ai-mistral@6.2.8
+  - @memberjunction/ai-openai@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/core-actions@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-anthropic@6.2.7
+  - @memberjunction/ai-cerebras@6.2.7
+  - @memberjunction/ai-groq@6.2.7
+  - @memberjunction/ai-mistral@6.2.7
+  - @memberjunction/ai-openai@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/ai-betty@6.2.7
+  - @memberjunction/ai-betty-bot@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/core-actions@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/ai-anthropic@6.2.6
+  - @memberjunction/ai-cerebras@6.2.6
+  - @memberjunction/ai-groq@6.2.6
+  - @memberjunction/ai-mistral@6.2.6
+  - @memberjunction/ai-openai@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-betty@6.2.6
+  - @memberjunction/ai-betty-bot@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/core-actions@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/ai-anthropic@6.2.5
+  - @memberjunction/ai-cerebras@6.2.5
+  - @memberjunction/ai-groq@6.2.5
+  - @memberjunction/ai-mistral@6.2.5
+  - @memberjunction/ai-openai@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/ai-betty@6.2.5
+  - @memberjunction/ai-betty-bot@6.2.5
+  - @memberjunction/dynamic-packages@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/core-actions@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/ai-anthropic@6.2.4
+  - @memberjunction/ai-betty@6.2.4
+  - @memberjunction/ai-betty-bot@6.2.4
+  - @memberjunction/ai-cerebras@6.2.4
+  - @memberjunction/ai-groq@6.2.4
+  - @memberjunction/ai-mistral@6.2.4
+  - @memberjunction/ai-openai@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/dynamic-packages@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/core-actions@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/core-entities-server@6.2.3
+  - @memberjunction/ai-anthropic@6.2.3
+  - @memberjunction/ai-cerebras@6.2.3
+  - @memberjunction/ai-groq@6.2.3
+  - @memberjunction/ai-mistral@6.2.3
+  - @memberjunction/ai-openai@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/ai-betty@6.2.3
+  - @memberjunction/ai-betty-bot@6.2.3
+  - @memberjunction/dynamic-packages@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

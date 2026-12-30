@@ -32,7 +32,7 @@ describe('RecordDependencyResolver', () => {
     const resolver = new RecordDependencyResolver();
     const mockContext = {
       dataSource: {},
-      userPayload: {},
+      userPayload: { userRecord: { ID: 'u-1', Email: 'test@example.com' } },
       providers: [],
     } as unknown as AppContext;
     const mockPubSub = {} as PubSubEngine;
@@ -73,7 +73,7 @@ describe('RecordDependencyResolver', () => {
     const resolver = new RecordDependencyResolver();
     const mockContext = {
       dataSource: {},
-      userPayload: {},
+      userPayload: { userRecord: { ID: 'u-1', Email: 'test@example.com' } },
       providers: [],
     } as unknown as AppContext;
     const mockPubSub = {} as PubSubEngine;

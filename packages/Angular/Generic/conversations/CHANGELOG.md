@@ -1,5 +1,267 @@
 # @memberjunction/ng-conversations
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-agent-client@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/ng-testing@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-base-forms@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-composer@6.2.8
+  - @memberjunction/ng-container-directives@6.2.8
+  - @memberjunction/ng-media-player@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-react@6.2.8
+  - @memberjunction/ng-realtime-channels@6.2.8
+  - @memberjunction/ng-resource-permissions@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-task-graph-editor@6.2.8
+  - @memberjunction/ng-tasks@6.2.8
+  - @memberjunction/ng-user-routines@6.2.8
+  - @memberjunction/conversations-runtime@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/realtime-runtime@6.2.8
+  - @memberjunction/ng-forms@6.2.8
+  - @memberjunction/ng-whiteboard@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-realtime-client@6.2.8
+  - @memberjunction/ng-agent-client@6.2.8
+  - @memberjunction/ng-realtime-media@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 88f1575: Security fix in artifact and whiteboard printing.
+- c654894: Security fix in view and query reads.
+- 0da53d6: Explorer shows user-supplied values as data. The entity data grid uses only plain CSS colours from a saved view's column styles and escapes every value it writes into an HTML attribute; a URL cell links with `http:` or `https:` only. `HighlightUtil.EscapeHtml` escapes `&`, `<`, `>`, `"` and `'` in every environment, and entity cards use it for their text. The composition token tooltip in the code editor shows the query category as text. `CoerceImageSrc` reads a value's scheme the way a browser does and returns the cleaned value. The Component artifact viewer asks before it runs a component from a version that a different user wrote, and names that user; `IsArtifactVersionWrittenByUser` and `ArtifactVersionAuthorName` are exported from `@memberjunction/ng-artifacts`. The realtime interactive component channel loads only Component artifact versions that the signed-in user wrote.
+- Updated dependencies [6c7256b]
+- Updated dependencies [88f1575]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/ng-artifacts@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-forms@6.2.7
+  - @memberjunction/ng-forms@6.2.7
+  - @memberjunction/ng-whiteboard@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/ng-testing@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-react@6.2.7
+  - @memberjunction/ng-resource-permissions@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/ng-task-graph-editor@6.2.7
+  - @memberjunction/ng-tasks@6.2.7
+  - @memberjunction/ng-user-routines@6.2.7
+  - @memberjunction/conversations-runtime@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/realtime-runtime@6.2.7
+  - @memberjunction/ai-agent-client@6.2.7
+  - @memberjunction/ng-composer@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+  - @memberjunction/ng-media-player@6.2.7
+  - @memberjunction/ng-realtime-channels@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/ng-agent-client@6.2.7
+  - @memberjunction/ng-realtime-media@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/ai-realtime-client@6.2.7
+  - @memberjunction/global@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agent-client@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ng-testing@6.2.6
+  - @memberjunction/ng-artifacts@6.2.6
+  - @memberjunction/ng-base-forms@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-composer@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/ng-media-player@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-react@6.2.6
+  - @memberjunction/ng-realtime-channels@6.2.6
+  - @memberjunction/ng-resource-permissions@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-task-graph-editor@6.2.6
+  - @memberjunction/ng-tasks@6.2.6
+  - @memberjunction/ng-user-routines@6.2.6
+  - @memberjunction/conversations-runtime@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/realtime-runtime@6.2.6
+  - @memberjunction/ng-agent-client@6.2.6
+  - @memberjunction/ng-forms@6.2.6
+  - @memberjunction/ng-whiteboard@6.2.6
+  - @memberjunction/ng-markdown@6.2.6
+  - @memberjunction/ng-realtime-media@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-realtime-client@6.2.6
+  - @memberjunction/global@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/ai-agent-client@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/ng-testing@6.2.5
+  - @memberjunction/ng-artifacts@6.2.5
+  - @memberjunction/ng-base-forms@6.2.5
+  - @memberjunction/ng-base-types@6.2.5
+  - @memberjunction/ng-code-editor@6.2.5
+  - @memberjunction/ng-composer@6.2.5
+  - @memberjunction/ng-container-directives@6.2.5
+  - @memberjunction/ng-media-player@6.2.5
+  - @memberjunction/ng-notifications@6.2.5
+  - @memberjunction/ng-react@6.2.5
+  - @memberjunction/ng-realtime-channels@6.2.5
+  - @memberjunction/ng-resource-permissions@6.2.5
+  - @memberjunction/ng-shared-generic@6.2.5
+  - @memberjunction/ng-task-graph-editor@6.2.5
+  - @memberjunction/ng-tasks@6.2.5
+  - @memberjunction/ng-user-routines@6.2.5
+  - @memberjunction/conversations-runtime@6.2.5
+  - @memberjunction/graphql-dataprovider@6.2.5
+  - @memberjunction/interactive-component-types@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/realtime-runtime@6.2.5
+  - @memberjunction/ng-agent-client@6.2.5
+  - @memberjunction/ng-forms@6.2.5
+  - @memberjunction/ng-whiteboard@6.2.5
+  - @memberjunction/ng-markdown@6.2.5
+  - @memberjunction/ng-realtime-media@6.2.5
+  - @memberjunction/ng-ui-components@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/ai-realtime-client@6.2.5
+  - @memberjunction/global@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-base-forms@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ai-agent-client@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/ng-testing@6.2.4
+- @memberjunction/ng-agent-client@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-composer@6.2.4
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-forms@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-media-player@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-react@6.2.4
+- @memberjunction/ng-realtime-channels@6.2.4
+- @memberjunction/ng-realtime-media@6.2.4
+- @memberjunction/ng-resource-permissions@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-task-graph-editor@6.2.4
+- @memberjunction/ng-tasks@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/ng-user-routines@6.2.4
+- @memberjunction/ng-whiteboard@6.2.4
+- @memberjunction/conversations-runtime@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/interactive-component-types@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/realtime-runtime@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- 53c0ffe: `ConversationAgentService` reads an agent's output artifact links from `MJ: Conversation Detail Artifacts` with its own `RunView` instead of a subquery over `[__mj].[vwConversationDetailArtifacts]`. MJ 6.2's `ClientClauseScreen` refused that subquery for any user whose read of conversation detail artifacts is row-filtered, so their follow-up turns lost the agent's previous output (`FindLatestAgentOutputVersion`, `FindAgentArtifacts` and the continuity intent check returned nothing). The intent check now calls the public `FindAgentArtifacts`, so a subclass override applies, and `FindArtifactVersionById` escapes its ID.
+- 1a73c82: Realtime call: the compact dock's closed "•••" sheet is now inert, so its invisible buttons (Type, Details, Camera, Share) are no longer reachable with Tab or by screen readers, and a click where they sit no longer lands on a hidden control (#6545).
+- Updated dependencies [5cbf19b]
+- Updated dependencies [6e8d459]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/ng-artifacts@6.2.3
+  - @memberjunction/ai-agent-client@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/ng-testing@6.2.3
+  - @memberjunction/ng-base-forms@6.2.3
+  - @memberjunction/ng-base-types@6.2.3
+  - @memberjunction/ng-code-editor@6.2.3
+  - @memberjunction/ng-composer@6.2.3
+  - @memberjunction/ng-container-directives@6.2.3
+  - @memberjunction/ng-media-player@6.2.3
+  - @memberjunction/ng-notifications@6.2.3
+  - @memberjunction/ng-react@6.2.3
+  - @memberjunction/ng-realtime-channels@6.2.3
+  - @memberjunction/ng-resource-permissions@6.2.3
+  - @memberjunction/ng-shared-generic@6.2.3
+  - @memberjunction/ng-task-graph-editor@6.2.3
+  - @memberjunction/ng-tasks@6.2.3
+  - @memberjunction/ng-user-routines@6.2.3
+  - @memberjunction/conversations-runtime@6.2.3
+  - @memberjunction/graphql-dataprovider@6.2.3
+  - @memberjunction/interactive-component-types@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/realtime-runtime@6.2.3
+  - @memberjunction/ng-agent-client@6.2.3
+  - @memberjunction/ng-forms@6.2.3
+  - @memberjunction/ng-whiteboard@6.2.3
+  - @memberjunction/ng-markdown@6.2.3
+  - @memberjunction/ng-realtime-media@6.2.3
+  - @memberjunction/ng-ui-components@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/ai-realtime-client@6.2.3
+  - @memberjunction/global@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

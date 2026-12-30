@@ -1,7 +1,8 @@
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase, type RunViewResultWithResolvedView } from './ResolverBase.js';
-import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues } from '@memberjunction/core';
+import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+import { LogError, LogStatus, EntityInfo, FieldSecurityError, IsFieldSecurityRefusal, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues } from '@memberjunction/core';
 import { GraphQLJSONObject } from 'graphql-type-json';
 
 import { ReplaceByteArraysWithBase64, UUIDsEqual } from '@memberjunction/global';
@@ -1324,13 +1325,15 @@ export class RunViewResolver extends ResolverBase {
           },
           provider,
           user,
+          item.params.EntityName,
         );
       }
 
       // Convert GraphQL input types to core types
       const coreParams: RunViewWithCacheCheckParams[] = input.map(item => ({
         params: {
-          EntityName: item.params.EntityName,
+          // The metadata name, so hooks keyed on an entity name see the one they expect.
+          EntityName: (item.params.EntityName && provider.EntityByName?.(item.params.EntityName)?.Name) || item.params.EntityName,
           ExtraFilter: item.params.ExtraFilter,
           OrderBy: item.params.OrderBy,
           Fields: item.params.Fields,
@@ -1373,7 +1376,13 @@ export class RunViewResolver extends ResolverBase {
         } : undefined,
       }));
 
-      const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
+      const response = this.clientSafeCacheCheckResponse(
+        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord).catch((err: unknown) => ({
+          success: false,
+          results: [],
+          errorMessage: ClientSafeViewFailure(err).ErrorMessage,
+        }))
+      );
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
       const protectRawRows = async (
@@ -1490,6 +1499,20 @@ export class RunViewResolver extends ResolverBase {
       });
     }
     return returnResult;
+  }
+
+  /** Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
+  private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse): RunViewsWithCacheCheckResponse {
+    const safe = (message: string | undefined): string | undefined => {
+      if (!message || message === VIEW_QUERY_FAILED_MESSAGE) return message;
+      LogError(`RunViewsWithCacheCheck failed: ${message}`);
+      return VIEW_QUERY_FAILED_MESSAGE;
+    };
+    return {
+      ...response,
+      errorMessage: safe(response.errorMessage),
+      results: response.results?.map((r) => (r.errorMessage && !IsFieldSecurityRefusal(r) ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
+    };
   }
 
   /**

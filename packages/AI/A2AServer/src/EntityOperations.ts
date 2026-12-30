@@ -5,6 +5,7 @@ import {
     EntityInfo,
     FieldSecurityError,
     IMetadataProvider,
+    LoadRecordPassingReadHooks,
     LogError,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
@@ -13,6 +14,7 @@ import {
 } from "@memberjunction/core";
 import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 export interface OperationResult {
     success: boolean;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
@@ -184,7 +186,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
                 const result = await this.ConvertEntityObjectToJSON(record);
                 return { success: true, result };
@@ -274,7 +276,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
                 // Remove primary keys from update parameters
                 const updateParams = { ...parameters };
@@ -334,7 +336,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
                 const success = await record.Delete();
                 
@@ -386,16 +388,17 @@ export class EntityOperations {
                 this.provider.Entities,
                 ClientClauseScreen.DialectFor(this.provider),
                 contextUser,
+                entity,
             );
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const queryResult = await rv.RunView<Record<string, unknown>>({
+            const queryResult = await RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
                 ResultType: 'simple',
-            }, contextUser);
+            }, contextUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, contextUser);
 
             return { success: true, result: { ...queryResult, Results: rows } };

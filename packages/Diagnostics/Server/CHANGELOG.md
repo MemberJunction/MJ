@@ -1,5 +1,154 @@
 # @memberjunction/diagnostics-server
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [64ca5e4]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/server@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/scheduling-engine@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/storage@6.2.8
+  - @memberjunction/diagnostics@6.2.8
+  - @memberjunction/scheduling-base-types@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [a4aaee6]
+- Updated dependencies [b691091]
+- Updated dependencies [842370b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [721c9eb]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [3f5115d]
+- Updated dependencies [0da53d6]
+- Updated dependencies [c0974a2]
+- Updated dependencies [0a017d4]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9943a1]
+  - @memberjunction/server@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/scheduling-engine@6.2.7
+  - @memberjunction/diagnostics@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/scheduling-base-types@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [0d0d811]
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/server@6.2.6
+  - @memberjunction/core@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/scheduling-engine@6.2.6
+  - @memberjunction/diagnostics@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/scheduling-base-types@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/server@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/scheduling-engine@6.2.5
+  - @memberjunction/diagnostics@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/scheduling-base-types@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [474bc49]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [22fb138]
+- Updated dependencies [088fa3b]
+- Updated dependencies [f15abca]
+- Updated dependencies [5e85665]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/scheduling-engine@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/diagnostics@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/scheduling-base-types@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/server@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/storage@6.2.3
+  - @memberjunction/scheduling-engine@6.2.3
+  - @memberjunction/diagnostics@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/scheduling-base-types@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

@@ -203,6 +203,20 @@ describe('MagicLinkService programmatic extension capabilities (Item 3.6)', () =
             expect(service.ResolveVerifiedRedirectUrl('mj_ml_0000000000000000000000000000000000000000000000000000000000000000', rt)).toBeUndefined();
         });
 
+        it('marks the invite email as containing secrets, so its link is not logged', async () => {
+            const invites = new Map<string, StoredInviteState>();
+            const provider = makeFakeProvider(invites);
+            const service = new MagicLinkService('https://api.example.com', makeConfig());
+            const send = vi.mocked(CommunicationEngine.Instance.SendSingleMessage);
+            send.mockClear();
+
+            const res = await service.CreateInvite({ email: 'recipient@example.com', ApplicationId: 'app-forms' }, ownerUser, provider);
+
+            expect(res.success).toBe(true);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(send.mock.calls[0][2]).toMatchObject({ ContainsSecrets: true });
+        });
+
         it('rejects disallowed RedirectUrl origins with invalid_redirect_url', async () => {
             const invites = new Map<string, StoredInviteState>();
             const provider = makeFakeProvider(invites);

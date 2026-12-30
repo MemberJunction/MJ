@@ -90,6 +90,7 @@ import { BehaviorSubject, Observable, Subject, concatMap, from, catchError, of }
 import { SQLServerTransactionGroup } from './SQLServerTransactionGroup';
 import {
   EXECUTED_VARIABLE_SUFFIX,
+  IsKeptAsInlineLiteral,
   IsSaveParameterList,
   RenderSaveSQL,
   SaveParameterCollector,
@@ -393,9 +394,31 @@ async function executeSQLCore(
     // Preserve the original error type (ConnectionError vs RequestError) so callers
     // can structurally distinguish infrastructure failures from query-level errors.
     // Attach the detailed message while keeping the error's class identity and code.
+    if (IsUserRaisedSqlError(error)) {
+      // A THROW or RAISERROR from a trigger or procedure (error number 50000 and up) is a
+      // business message written for the caller, such as a refused change. The caller gets that
+      // message alone; the statement and parameters stay in the server log, since they are
+      // internal detail and can carry values the caller should not see.
+      LogError(errorMessage);
+      throw error;
+    }
     error.message = errorMessage;
     throw error;
   }
+}
+
+/** SQL Server numbers its own errors below 50000; THROW and user RAISERROR messages use 50000 and up. */
+const FIRST_USER_ERROR_NUMBER = 50000;
+
+/**
+ * True when the error was raised by T-SQL code (THROW, or RAISERROR with a user message) rather
+ * than by the engine. mssql's RequestError copies the server's error number onto `number`; the
+ * driver's original error keeps it under `info.number`.
+ */
+export function IsUserRaisedSqlError(error: unknown): boolean {
+  const candidate = error as { number?: unknown; originalError?: { info?: { number?: unknown } } } | null | undefined;
+  const errorNumber = candidate?.number ?? candidate?.originalError?.info?.number;
+  return typeof errorNumber === 'number' && errorNumber >= FIRST_USER_ERROR_NUMBER;
 }
 
 
@@ -1786,8 +1809,9 @@ export class SQLServerDataProvider
       }
     }
 
-    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey.
-    if (isUpdate && execParams.length > 0) {
+    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey. Every update gets
+    // them, also one with no other parameter, which then changes no column.
+    if (isUpdate) {
       for (const pkv of entity.PrimaryKey.KeyValuePairs) {
         const f = entity.EntityInfo.FieldByName(pkv.FieldName);
         if (!f) continue;
@@ -1796,7 +1820,8 @@ export class SQLServerDataProvider
         setStatements.push(`SET ${varName} = ${params.AddField(f, this.generateSetStatementValue(f, pkv.Value))}`);
         execParams.push(`@${f.CodeName}=${varName}`);
         const pkeyQuotes = f.NeedsQuotes ? "'" : '';
-        simpleParams += `, @${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        simpleParams += `${bFirst ? '' : ', '}@${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        bFirst = false;
       }
     }
 
@@ -2048,6 +2073,19 @@ export class SQLServerDataProvider
    * @param value The value to set
    * @returns SQL value string
    */
+  /**
+   * Renders a value for a numeric field as a SQL number literal, keeping the caller's digits so a
+   * high-precision decimal isn't rounded through a JS number. Throws for anything else: this text
+   * goes into the save statement as written, and a value that isn't a number must not reach it.
+   */
+  protected static RenderNumberLiteral(value: unknown, fieldName: string): string {
+    const raw = String(value).trim();
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
+      throw new Error(`Invalid non-numeric value provided for numeric field ${fieldName}`);
+    }
+    return raw;
+  }
+
   private generateSetStatementValue(f: EntityFieldInfo, value: any): string {
     if (f.IsBinaryFieldType) return this.FormatBinaryLiteral(f, value);
     let val: any = value;
@@ -2087,7 +2125,10 @@ export class SQLServerDataProvider
         return `'${val}'`;
         
       case EntityFieldTSType.Number:
-        return val.toString();
+        if (f.Type && (IsKeptAsInlineLiteral(f) || f.Type.trim().toLowerCase() === 'sysname')) {
+          return val.toString();
+        }
+        return SQLServerDataProvider.RenderNumberLiteral(val, f.Name);
         
       default:
         // For other types, convert to string and quote if needed

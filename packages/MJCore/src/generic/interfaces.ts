@@ -779,6 +779,35 @@ export interface ILocalStorageProvider {
     GetIndexGroupKeys?(category: string, group: string): Promise<string[]>;
 
     /**
+     * Whether {@link PublishMessageAndWait} and {@link SubscribeToChannel} carry messages between
+     * processes. Implemented by shared providers (Redis, when created with pub/sub enabled). A
+     * provider that does not declare it, or declares `false`, has no message channel.
+     */
+    readonly IsPubSubEnabled?: boolean;
+
+    /**
+     * Publishes `payload` on a named channel and resolves once the store has accepted it.
+     *
+     * @param channel - Logical channel name (the provider namespaces it)
+     * @param payload - The serialized message
+     * @returns The number of subscribers that received it, across every process sharing the store,
+     *          this one included when it subscribes to the same channel. `0` also means the store
+     *          could not be reached (Redis answers `0` while disconnected, without throwing), so a
+     *          caller must not treat `0` as delivered.
+     */
+    PublishMessageAndWait?(channel: string, payload: string): Promise<number>;
+
+    /**
+     * Registers `handler` for messages on a named channel. Messages published while this process is
+     * not subscribed are not replayed.
+     *
+     * @param channel - Logical channel name (the provider namespaces it)
+     * @param handler - Called with each message body
+     * @returns A function that removes the handler
+     */
+    SubscribeToChannel?(channel: string, handler: (message: string) => void | Promise<void>): Promise<() => void>;
+
+    /**
      * Runs `work` while holding an exclusive lock on one key across every process that shares this
      * storage. Implemented by shared providers (Redis): a read-modify-write of one entry from two
      * servers at once otherwise loses one of the writes. Rejects when the lock cannot be acquired

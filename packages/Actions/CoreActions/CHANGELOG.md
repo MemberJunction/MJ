@@ -1,5 +1,366 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.2.8
+
+### Patch Changes
+
+- a4802f5: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters. A record load refuses a value for a UUID key that is not a well-formed UUID.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions, record comparison and record clone refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [5b80a04]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/lists@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agent-manager@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/ai-mcp-client@6.2.8
+  - @memberjunction/clustering-engine@6.2.8
+  - @memberjunction/record-cloning@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/code-execution@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/ai-vector-sync@6.2.8
+  - @memberjunction/communication-engine@6.2.8
+  - @memberjunction/content-autotagging@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/external-change-detection@6.2.8
+  - @memberjunction/integration-engine@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/storage@6.2.8
+  - @memberjunction/react-linter@6.2.8
+  - @memberjunction/record-cloning-base@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+  - @memberjunction/record-set-processor@6.2.8
+  - @memberjunction/search-engine@6.2.8
+  - @memberjunction/web-search-engine@6.2.8
+  - @memberjunction/esignature@6.2.8
+  - @memberjunction/geo-core@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-betty-bot@6.2.8
+  - @memberjunction/ai-diagrams@6.2.8
+  - @memberjunction/document-parsing@6.2.8
+  - @memberjunction/lists-base@6.2.8
+  - @memberjunction/export-engine@6.2.8
+  - @memberjunction/network-utils@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- 5c663d6: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps, loop body actions and multi-step loop steps). An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- 683dea2: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 561bb66: Security fix in the Execute Agent action.
+- Updated dependencies [b8b6499]
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/react-linter@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/ai-mcp-client@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/record-cloning@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-agent-manager@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/clustering-engine@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-vector-sync@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/communication-engine@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/external-change-detection@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/lists@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/search-engine@6.2.7
+  - @memberjunction/web-search-engine@6.2.7
+  - @memberjunction/esignature@6.2.7
+  - @memberjunction/geo-core@6.2.7
+  - @memberjunction/code-execution@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/record-cloning-base@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/ai-diagrams@6.2.7
+  - @memberjunction/ai-betty-bot@6.2.7
+  - @memberjunction/document-parsing@6.2.7
+  - @memberjunction/lists-base@6.2.7
+  - @memberjunction/export-engine@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/network-utils@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- 9e84821: Security fix in approvals for user-scoped email and calendar actions (backport of #7305).
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-agent-manager@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/clustering-engine@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/ai-mcp-client@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-vector-sync@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/code-execution@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/communication-engine@6.2.6
+  - @memberjunction/content-autotagging@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/external-change-detection@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/lists@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/react-linter@6.2.6
+  - @memberjunction/record-cloning-base@6.2.6
+  - @memberjunction/record-cloning@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/record-set-processor@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/search-engine@6.2.6
+  - @memberjunction/web-search-engine@6.2.6
+  - @memberjunction/esignature@6.2.6
+  - @memberjunction/geo-core@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-diagrams@6.2.6
+  - @memberjunction/ai-betty-bot@6.2.6
+  - @memberjunction/document-parsing@6.2.6
+  - @memberjunction/lists-base@6.2.6
+  - @memberjunction/export-engine@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/network-utils@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- Updated dependencies [47312fb]
+  - @memberjunction/core@6.2.5
+  - @memberjunction/generic-database-provider@6.2.5
+  - @memberjunction/core-entities-server@6.2.5
+  - @memberjunction/sqlserver-dataprovider@6.2.5
+  - @memberjunction/ai-agent-manager@6.2.5
+  - @memberjunction/ai-agents@6.2.5
+  - @memberjunction/ai-engine-base@6.2.5
+  - @memberjunction/clustering-engine@6.2.5
+  - @memberjunction/ai-core-plus@6.2.5
+  - @memberjunction/aiengine@6.2.5
+  - @memberjunction/ai-mcp-client@6.2.5
+  - @memberjunction/ai-prompts@6.2.5
+  - @memberjunction/ai-vector-sync@6.2.5
+  - @memberjunction/actions-base@6.2.5
+  - @memberjunction/code-execution@6.2.5
+  - @memberjunction/actions@6.2.5
+  - @memberjunction/communication-types@6.2.5
+  - @memberjunction/communication-engine@6.2.5
+  - @memberjunction/content-autotagging@6.2.5
+  - @memberjunction/credentials@6.2.5
+  - @memberjunction/external-change-detection@6.2.5
+  - @memberjunction/integration-engine@6.2.5
+  - @memberjunction/interactive-component-types@6.2.5
+  - @memberjunction/lists@6.2.5
+  - @memberjunction/core-entities@6.2.5
+  - @memberjunction/storage@6.2.5
+  - @memberjunction/react-linter@6.2.5
+  - @memberjunction/record-cloning-base@6.2.5
+  - @memberjunction/record-cloning@6.2.5
+  - @memberjunction/record-set-processor-base@6.2.5
+  - @memberjunction/record-set-processor@6.2.5
+  - @memberjunction/search-engine@6.2.5
+  - @memberjunction/web-search-engine@6.2.5
+  - @memberjunction/esignature@6.2.5
+  - @memberjunction/geo-core@6.2.5
+  - @memberjunction/ai@6.2.5
+  - @memberjunction/ai-diagrams@6.2.5
+  - @memberjunction/ai-betty-bot@6.2.5
+  - @memberjunction/document-parsing@6.2.5
+  - @memberjunction/lists-base@6.2.5
+  - @memberjunction/export-engine@6.2.5
+  - @memberjunction/global@6.2.5
+  - @memberjunction/network-utils@6.2.5
+  - @memberjunction/sql-dialect@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- f15abca: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/export-engine@6.2.4
+  - @memberjunction/external-change-detection@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/content-autotagging@6.2.4
+  - @memberjunction/search-engine@6.2.4
+  - @memberjunction/esignature@6.2.4
+  - @memberjunction/ai-agent-manager@6.2.4
+  - @memberjunction/record-set-processor@6.2.4
+  - @memberjunction/react-linter@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-vector-sync@6.2.4
+  - @memberjunction/clustering-engine@6.2.4
+  - @memberjunction/communication-engine@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/ai-diagrams@6.2.4
+  - @memberjunction/ai-mcp-client@6.2.4
+  - @memberjunction/ai-betty-bot@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/code-execution@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/document-parsing@6.2.4
+  - @memberjunction/integration-engine@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/lists-base@6.2.4
+  - @memberjunction/lists@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/network-utils@6.2.4
+  - @memberjunction/record-cloning-base@6.2.4
+  - @memberjunction/record-cloning@6.2.4
+  - @memberjunction/record-set-processor-base@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+  - @memberjunction/web-search-engine@6.2.4
+  - @memberjunction/geo-core@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- Updated dependencies [5cbf19b]
+- Updated dependencies [f7368de]
+- Updated dependencies [20791da]
+  - @memberjunction/core@6.2.3
+  - @memberjunction/generic-database-provider@6.2.3
+  - @memberjunction/sqlserver-dataprovider@6.2.3
+  - @memberjunction/ai-agent-manager@6.2.3
+  - @memberjunction/ai-agents@6.2.3
+  - @memberjunction/ai-engine-base@6.2.3
+  - @memberjunction/clustering-engine@6.2.3
+  - @memberjunction/ai-core-plus@6.2.3
+  - @memberjunction/aiengine@6.2.3
+  - @memberjunction/ai-mcp-client@6.2.3
+  - @memberjunction/ai-prompts@6.2.3
+  - @memberjunction/ai-vector-sync@6.2.3
+  - @memberjunction/actions-base@6.2.3
+  - @memberjunction/code-execution@6.2.3
+  - @memberjunction/actions@6.2.3
+  - @memberjunction/communication-types@6.2.3
+  - @memberjunction/communication-engine@6.2.3
+  - @memberjunction/content-autotagging@6.2.3
+  - @memberjunction/credentials@6.2.3
+  - @memberjunction/external-change-detection@6.2.3
+  - @memberjunction/integration-engine@6.2.3
+  - @memberjunction/interactive-component-types@6.2.3
+  - @memberjunction/lists@6.2.3
+  - @memberjunction/core-entities@6.2.3
+  - @memberjunction/core-entities-server@6.2.3
+  - @memberjunction/storage@6.2.3
+  - @memberjunction/react-linter@6.2.3
+  - @memberjunction/record-cloning-base@6.2.3
+  - @memberjunction/record-cloning@6.2.3
+  - @memberjunction/record-set-processor-base@6.2.3
+  - @memberjunction/record-set-processor@6.2.3
+  - @memberjunction/search-engine@6.2.3
+  - @memberjunction/web-search-engine@6.2.3
+  - @memberjunction/esignature@6.2.3
+  - @memberjunction/geo-core@6.2.3
+  - @memberjunction/ai@6.2.3
+  - @memberjunction/ai-diagrams@6.2.3
+  - @memberjunction/ai-betty-bot@6.2.3
+  - @memberjunction/document-parsing@6.2.3
+  - @memberjunction/lists-base@6.2.3
+  - @memberjunction/export-engine@6.2.3
+  - @memberjunction/global@6.2.3
+  - @memberjunction/network-utils@6.2.3
+  - @memberjunction/sql-dialect@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

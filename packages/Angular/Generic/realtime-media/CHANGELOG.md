@@ -1,5 +1,53 @@
 # @memberjunction/ng-realtime-media
 
+## 6.2.8
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.8
+- @memberjunction/ai-realtime-client@6.2.8
+- @memberjunction/ng-ui-components@6.2.8
+
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.7
+- @memberjunction/ai@6.2.7
+- @memberjunction/ai-realtime-client@6.2.7
+
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.6
+- @memberjunction/ai@6.2.6
+- @memberjunction/ai-realtime-client@6.2.6
+
+## 6.2.5
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.5
+- @memberjunction/ai@6.2.5
+- @memberjunction/ai-realtime-client@6.2.5
+
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+
+## 6.2.3
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.3
+- @memberjunction/ai@6.2.3
+- @memberjunction/ai-realtime-client@6.2.3
+
 ## 6.2.2
 
 ### Patch Changes

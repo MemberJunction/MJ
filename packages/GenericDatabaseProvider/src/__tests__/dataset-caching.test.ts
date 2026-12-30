@@ -63,6 +63,9 @@ class TestProvider extends GenericDatabaseProviderTestBase {
         return result as unknown as Array<T>;
     }
 
+    /** The view-gap backfill (its own ExecuteSQL read) is covered in dataset-metadataViewGap.test.ts; these tests count SQL calls. */
+    protected override async backfillMetadataColumnsMissingFromViews(): Promise<void> {}
+
     public resetState(): void {
         this.executeSQLCalls = [];
         this.executeSQLResults = [];
