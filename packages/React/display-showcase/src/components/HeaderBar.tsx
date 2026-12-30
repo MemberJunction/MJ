@@ -1,6 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
-export type ShowcaseSurfaceTab = 'displays' | 'inbox' | 'scheduling';
+export type ShowcaseSurfaceTab = 'displays' | 'inbox' | 'scheduling' | 'media';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -112,6 +112,15 @@ export function HeaderBar(props: HeaderBarProps) {
               data-testid="showcase-tab-scheduling-btn"
             >
               Scheduling
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'media'}
+              onClick={() => OnSelectSurfaceTab('media')}
+              data-testid="showcase-tab-media-btn"
+            >
+              Media Studio
             </button>
           </div>
         ) : null}

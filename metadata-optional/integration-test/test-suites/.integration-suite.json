@@ -3378,7 +3378,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT265 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
-            "Sequence": 92,
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {
