@@ -64,7 +64,7 @@ const row = { ID: 'd1000000-0000-4000-8000-000000000001', Name: 'Hidden Name', E
 
 /** Private members of the service these tests drive or replace. */
 type ServiceInternals = Record<
-  'canReadEntity' | 'evaluateAgentListScope' | 'loadSharedAccountPartition' | 'loadInactiveAccountIds' | 'loadActivePersonalAccountIdsForSemanticSearch' | 'queryPartitionedThreads',
+  'canReadEntity' | 'evaluateAgentListScope' | 'loadSharedAccountPartition' | 'loadInactiveAccountIds' | 'loadVerifiedCachedAccountIds' | 'loadActivePersonalAccountIdsForSemanticSearch' | 'queryPartitionedThreads',
   () => unknown
 > & {
   getDeniedReadFields(p: IMetadataProvider, u: UserInfo, entity: string): Set<string>;
@@ -79,6 +79,7 @@ function service(): { Service: InboxService; Internals: ServiceInternals; Query:
   vi.spyOn(internals, 'evaluateAgentListScope').mockResolvedValue({ Status: 'ok', AllowedAccountIDs: null });
   vi.spyOn(internals, 'loadSharedAccountPartition').mockResolvedValue({ AuthorizedIDs: [], UnauthorizedIDs: [], AllIDs: [] });
   vi.spyOn(internals, 'loadInactiveAccountIds').mockResolvedValue(new UUIDSet());
+  vi.spyOn(internals, 'loadVerifiedCachedAccountIds').mockResolvedValue(new UUIDSet(['c1000000-0000-4000-8000-000000000001']));
   vi.spyOn(internals, 'loadActivePersonalAccountIdsForSemanticSearch').mockResolvedValue([]);
   return { Service: svc, Internals: internals, Query: vi.spyOn(internals, 'queryPartitionedThreads').mockResolvedValue({ Threads: [], TotalCount: 0 }) };
 }
