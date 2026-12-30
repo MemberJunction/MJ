@@ -1,6 +1,7 @@
 export {
   ComponentLinter,
   TSX_SKIPPED_TYPE_RULES,
+  LEGACY_SKIPPED_RULES,
   LintResult,
   Violation,
   ViolationDetails,
@@ -12,7 +13,7 @@ export {
   CompiledLibraryRules,
   CompiledValidator,
 } from './library-lint-cache';
-export type { LinterOptions } from './linter-options';
+export type { ComponentTarget, LinterOptions } from './linter-options';
 export {
   SemanticValidator,
   SemanticValidatorRegistry,

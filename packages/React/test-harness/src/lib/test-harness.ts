@@ -60,7 +60,10 @@ export class ReactTestHarness {
     };
 
     this.browserManager = new BrowserManager(this.options);
-    this.componentRunner = new ComponentRunner(this.browserManager);
+    this.componentRunner = new ComponentRunner(this.browserManager, {
+      Target: this.options.Target,
+      componentLibraries: this.options.componentLibraries,
+    });
   }
 
   async Initialize(): Promise<void> {
@@ -78,9 +81,14 @@ export class ReactTestHarness {
   async TestComponent(
     options: ComponentExecutionOptions
   ): Promise<ComponentExecutionResult> {
+    const effectiveOptions: ComponentExecutionOptions = {
+      ...options,
+      Target: options.Target ?? this.options.Target ?? 'displays',
+    };
+
     // Check if contextUser is required for library lint rules
-    const spec = options.componentSpec;
-    if (spec.libraries && spec.libraries.length > 0 && !options.contextUser) {
+    const spec = effectiveOptions.componentSpec;
+    if (spec.libraries && spec.libraries.length > 0 && !effectiveOptions.contextUser) {
       throw new Error('contextUser is required in ComponentExecutionOptions when testing components with library dependencies. This is needed to load library-specific lint rules from the database.');
     }
     
@@ -90,9 +98,9 @@ export class ReactTestHarness {
         spec.code,
         spec.name,
         spec,
-        options.isRootComponent,
-        options.contextUser,
-        options
+        effectiveOptions.isRootComponent,
+        effectiveOptions.contextUser,
+        effectiveOptions
       );
 
       if (lintResult.hasErrors) {
@@ -109,7 +117,7 @@ export class ReactTestHarness {
       }
     }
 
-    const result = await this.componentRunner.executeComponent(options);
+    const result = await this.componentRunner.executeComponent(effectiveOptions);
 
     if (this.options.debug) {
       console.log('=== Test Execution Debug Info ===');
@@ -200,6 +208,7 @@ export class ReactTestHarness {
     }
     
     const componentCode = fs.readFileSync(absolutePath, 'utf-8');
+    const ext = path.extname(absolutePath).toLowerCase();
     const componentName = path.basename(absolutePath, path.extname(absolutePath));
     
     // Create a minimal ComponentSpec for the file
@@ -207,6 +216,7 @@ export class ReactTestHarness {
       name: componentName,
       location: 'embedded',
       code: componentCode,
+      ...(ext === '.tsx' ? { language: 'tsx' as const } : ext === '.ts' ? { language: 'ts' as const } : {}),
       description: `Component loaded from ${filePath}`,
       title: componentName,
       type: 'component',
@@ -217,6 +227,7 @@ export class ReactTestHarness {
     };
     
     return this.TestComponent({
+      props,
       ...options,
       componentSpec: spec
     });

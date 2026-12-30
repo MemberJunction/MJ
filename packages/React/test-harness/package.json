@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "start": "ts-node-dev src/index.ts",
-    "build": "tsc && tsc-alias -f",
+    "build": "tsc && tsc-alias -f && node scripts/build-displays-bundle.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -21,6 +21,7 @@
   "license": "BUSL-1.1",
   "devDependencies": {
     "dotenv": "^16.5.0",
+    "esbuild": "^0.28.2",
     "mssql": "^11.0.1",
     "ts-node-dev": "^2.0.0",
     "vitest": "^4.0.18",
@@ -30,6 +31,7 @@
   },
   "dependencies": {
     "@babel/parser": "^7.29.0",
+    "@babel/standalone": "^7.29.1",
     "@babel/traverse": "^7.29.0",
     "@babel/types": "^7.29.0",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.7",
@@ -38,10 +40,13 @@
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/core-entities-server": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/display-react": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/react-linter": "6.3.0-edge.7",
     "@memberjunction/react-runtime": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@playwright/test": "^1.58.1",
     "axe-core": "^4.12.1",
     "chalk": "^5.6.2",
@@ -50,6 +55,9 @@
     "@memberjunction/sql-parser": "6.3.0-edge.7",
     "ora": "^9.3.0",
     "playwright": "^1.58.1",
+    "react": "19.1.0",
+    "react-aria": "^3.53.1",
+    "react-dom": "19.1.0",
     "typescript": "^5.9.3",
     "glob": "^10.5.0"
   },

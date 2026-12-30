@@ -12,6 +12,7 @@ import './datagrid-field-validation';
 import './dependency-shadowing';
 import './entity-field-access-validation';
 import './event-parameter-validation';
+import './legacy-target-contract';
 import './library-variable-names';
 import './no-child-implementation';
 import './no-data-prop';

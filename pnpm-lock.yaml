@@ -18049,6 +18049,9 @@ importers:
       '@babel/parser':
         specifier: ^7.29.0
         version: 7.29.7
+      '@babel/standalone':
+        specifier: ^7.29.1
+        version: 7.29.1
       '@babel/traverse':
         specifier: ^7.29.0
         version: 7.29.7
@@ -18073,6 +18076,12 @@ importers:
       '@memberjunction/core-entities-server':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntitiesServer
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/display-core
+      '@memberjunction/display-react':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/display-react
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
@@ -18091,6 +18100,9 @@ importers:
       '@memberjunction/sql-parser':
         specifier: 6.3.0-edge.7
         version: link:../../SQLParser
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/primitives-core
       '@playwright/test':
         specifier: ^1.58.1
         version: 1.58.1
@@ -18112,6 +18124,15 @@ importers:
       playwright:
         specifier: ^1.58.1
         version: 1.58.1
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-aria:
+        specifier: ^3.53.1
+        version: 3.53.1(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -18128,6 +18149,9 @@ importers:
       dotenv:
         specifier: ^16.5.0
         version: 16.6.1
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       mssql:
         specifier: ^11.0.1
         version: 11.0.1

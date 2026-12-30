@@ -1,4 +1,7 @@
 import { createRequire } from 'module';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BrowserManager } from './browser-context';
 import { CreateRunViewResultNormalizer, ROW_TYPE_HINTS_KEY, WithRowTypeHints } from './row-type-shaping';
 import type { HintedRunViewResult, RowTypeHintParams, RunViewBridge, RunViewResultNormalizer } from './row-type-shaping';
@@ -13,8 +16,9 @@ import { Metadata, RunView, RunQuery, LogError } from '@memberjunction/core';
 // ESM compatibility: require is not available in ESM, use createRequire
 // See: https://nodejs.org/api/module.html#modulecreaterequirefilename
 const _require = createRequire(import.meta.url);
+const _thisDir = dirname(fileURLToPath(import.meta.url));
 import type { RunViewParams, RunQueryParams, UserInfo, RunViewResult, RunQueryResult, BaseEntity, EntityInfo } from '@memberjunction/core';
-import { ComponentLinter, Violation, type LinterOptions } from '@memberjunction/react-linter';
+import { ComponentLinter, ResolveTsxLanguageInfo, Violation, type ComponentTarget, type LinterOptions } from '@memberjunction/react-linter';
 import {
   ComponentSpec,
   ComponentUtilities,
@@ -23,11 +27,23 @@ import {
   SimpleExecutePromptResult,
   SimpleEmbedTextParams,
   SimpleEmbedTextResult,
+  SimpleExecuteViewParams,
+  SimpleExecuteQueryParams,
+  SimpleQuerySearchParams,
+  SimpleQuerySelector,
+  SimpleViewSearchParams,
+  SimpleViewSelector,
   ComponentObject,
   SimpleEntityInfo
 } from '@memberjunction/interactive-component-types';
 import { MJComponentLibraryEntity, ComponentMetadataEngine } from '@memberjunction/core-entities';
-import type { ExternalLibraryConfig } from '@memberjunction/react-runtime';
+import {
+  CreateInRealmQueryingTransport,
+  CreateInRealmViewingTransport,
+  CreateQueryingUtilities,
+  CreateViewingUtilities,
+  type ExternalLibraryConfig,
+} from '@memberjunction/react-runtime';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
@@ -510,6 +526,12 @@ export interface ComponentExecutionOptions extends LinterOptions {
   onPageReady?: (page: any, result: ComponentExecutionResult) => Promise<void>;
 
   /**
+   * Optional pre-loaded component libraries (bypasses `ComponentMetadataEngine.Instance.Config`
+   * when running in DB-less unit/integration environments).
+   */
+  componentLibraries?: MJComponentLibraryEntity[];
+
+  /**
    * When true, the final screenshot captures the entire scrollable page content
    * (Playwright's `fullPage: true`) instead of only the viewport. Use this when
    * testing tall components (dashboards, long forms) where viewport-only
@@ -748,7 +770,64 @@ export class ComponentRunner {
     'browser closed unexpectedly'
   ];
 
-  constructor(private browserManager: BrowserManager) {}
+  private static cachedRuntimeUmdBundle: string | null = null;
+  private static cachedBabelBundle: string | null = null;
+  private static cachedDisplaysDevBundle: string | null = null;
+  private static cachedDisplaysProdBundle: string | null = null;
+  private static cachedDisplaysCss: string | null = null;
+
+  private readonly defaultTarget: ComponentTarget;
+  private readonly defaultComponentLibraries?: MJComponentLibraryEntity[];
+
+  constructor(
+    private browserManager: BrowserManager,
+    defaults?: { Target?: ComponentTarget; componentLibraries?: MJComponentLibraryEntity[] }
+  ) {
+    this.defaultTarget = defaults?.Target ?? 'displays';
+    this.defaultComponentLibraries = defaults?.componentLibraries;
+  }
+
+  private static loadDisplaysBundleArtifacts(debug: boolean): { js: string; css: string; babel: string; runtime: string } {
+    const distDir = resolve(_thisDir, '../../dist');
+    if (debug) {
+      if (ComponentRunner.cachedDisplaysDevBundle === null) {
+        ComponentRunner.cachedDisplaysDevBundle = readFileSync(resolve(distDir, 'displays-runtime.dev.bundle.js'), 'utf-8');
+      }
+    } else if (ComponentRunner.cachedDisplaysProdBundle === null) {
+      ComponentRunner.cachedDisplaysProdBundle = readFileSync(resolve(distDir, 'displays-runtime.prod.bundle.js'), 'utf-8');
+    }
+    if (ComponentRunner.cachedDisplaysCss === null) {
+      ComponentRunner.cachedDisplaysCss = readFileSync(resolve(distDir, 'displays-runtime.css'), 'utf-8');
+    }
+    if (ComponentRunner.cachedBabelBundle === null) {
+      const babelPath = _require.resolve('@babel/standalone/babel.min.js');
+      ComponentRunner.cachedBabelBundle = readFileSync(babelPath, 'utf-8');
+    }
+    if (ComponentRunner.cachedRuntimeUmdBundle === null) {
+      const runtimePath = _require.resolve('@memberjunction/react-runtime/dist/runtime.umd.js');
+      ComponentRunner.cachedRuntimeUmdBundle = readFileSync(runtimePath, 'utf-8');
+    }
+    return {
+      js: debug ? ComponentRunner.cachedDisplaysDevBundle! : ComponentRunner.cachedDisplaysProdBundle!,
+      css: ComponentRunner.cachedDisplaysCss!,
+      babel: ComponentRunner.cachedBabelBundle!,
+      runtime: ComponentRunner.cachedRuntimeUmdBundle!,
+    };
+  }
+
+  private static findDisallowedLegacyLanguage(spec: ComponentSpec | undefined, visited = new Set<ComponentSpec>()): { name: string; language: string } | null {
+    if (!spec || visited.has(spec)) return null;
+    visited.add(spec);
+    const lang = ResolveTsxLanguageInfo(spec).language;
+    if (lang !== 'jsx') {
+      return { name: spec.name || 'Component', language: lang };
+    }
+    for (const dep of spec.dependencies ?? []) {
+      const found = ComponentRunner.findDisallowedLegacyLanguage(dep, visited);
+      if (found) return found;
+    }
+    return null;
+  }
 
   /**
    * Check if an error message indicates a browser/page crash (infrastructure issue)
@@ -909,6 +988,10 @@ export class ComponentRunner {
     contextUser?: UserInfo,
     options?: any
   ): Promise<{ violations: Violation[]; hasErrors: boolean }> {
+    const effectiveOptions = {
+      ...(options ?? {}),
+      Target: options?.Target ?? this.defaultTarget,
+    };
     const lintResult = await ComponentLinter.lintComponent(
       componentCode,
       componentName,
@@ -916,7 +999,7 @@ export class ComponentRunner {
       isRootComponent,
       contextUser,
       false, // debugMode
-      options
+      effectiveOptions
     );
 
     const hasErrors = lintResult.violations.some(v => v.severity === 'critical' || v.severity === 'high');
@@ -951,10 +1034,41 @@ export class ComponentRunner {
     
     const debug = options.debug !== false; // Default to true for debugging
     const globalTimeout = options.timeout || 30000; // Default 30 seconds total timeout
+    const effectiveTarget: ComponentTarget = options.Target ?? this.defaultTarget;
+
+    // Under Target: 'legacy', reject TSX/TS components immediately before launching/loading a page
+    if (effectiveTarget === 'legacy') {
+      const disallowed = ComponentRunner.findDisallowedLegacyLanguage(options.componentSpec);
+      if (disallowed) {
+        const violation: Violation = {
+          rule: 'legacy-target-contract',
+          severity: 'critical',
+          line: 1,
+          column: 0,
+          message:
+            `Component "${disallowed.name}" uses language "${disallowed.language}", which is not supported under Target "legacy" ` +
+            `(MJ 6.2 contract supports JSX only). Omit "language" or set language: "jsx" and remove TypeScript syntax, ` +
+            `or use Target: "displays" for MJ 6.3+.`,
+          code: `language: "${disallowed.language}"`,
+          source: 'test-harness',
+        };
+        return {
+          success: false,
+          codeExecutionSuccess: false,
+          html: '',
+          errors: [violation],
+          warnings: [],
+          console: [],
+          executionTime: Date.now() - startTime,
+          lintViolations: [violation],
+        };
+      }
+    }
     
     if (debug) {
       console.log('\n🔍 === Component Execution Debug Mode ===');
       console.log('Component:', options.componentSpec.name);
+      console.log('Target:', effectiveTarget);
       console.log('Props:', JSON.stringify(options.props || {}, null, 2));
     }
 
@@ -965,9 +1079,25 @@ export class ComponentRunner {
     // Set default timeout for all page operations (Recommendation #2)
     page.setDefaultTimeout(globalTimeout);
 
-    // Load component metadata and libraries first (needed for library loading)
-    await ComponentMetadataEngine.Instance.Config(false, options.contextUser);
-    const allLibraries = ComponentMetadataEngine.Instance.ComponentLibraries.map(c=>c.GetAll()) as MJComponentLibraryEntity[];
+    // Load component metadata and libraries first (needed for library loading).
+    // Allow pre-supplied componentLibraries or graceful empty fallback when running DB-less tests
+    // with no external component libraries declared on the spec.
+    const preSuppliedLibraries = options.componentLibraries ?? this.defaultComponentLibraries;
+    let allLibraries: MJComponentLibraryEntity[];
+    if (preSuppliedLibraries !== undefined) {
+      allLibraries = preSuppliedLibraries;
+    } else {
+      try {
+        await ComponentMetadataEngine.Instance.Config(false, options.contextUser);
+        allLibraries = ComponentMetadataEngine.Instance.ComponentLibraries.map(c => c.GetAll()) as MJComponentLibraryEntity[];
+      } catch (configError) {
+        if (!options.componentSpec.libraries || options.componentSpec.libraries.length === 0) {
+          allLibraries = [];
+        } else {
+          throw configError;
+        }
+      }
+    }
     this.browserManager.AllowNetworkUrls(LibraryNetworkUrls(allLibraries));
 
     try {
@@ -975,10 +1105,10 @@ export class ComponentRunner {
       // Navigate to a blank page FIRST, then load runtime
       await page.goto('about:blank');
       
-      // Set up the basic HTML structure
+      // Set up the basic HTML structure (data-theme="light" enables --mj-* tokens in displays mode)
       await page.setContent(`
         <!DOCTYPE html>
-        <html>
+        <html lang="en"${effectiveTarget === 'displays' ? ' data-theme="light"' : ''}>
         <head>
           <meta charset="utf-8">
           <title>React Component Test (V2)</title>
@@ -1003,9 +1133,9 @@ export class ComponentRunner {
 
       // Always load runtime libraries after setting content
       // This ensures they persist in the current page context
-      // NOTE: We only load core React/Babel here. Component-specific libraries
-      // are loaded by the runtime's ComponentCompiler with proper dependency resolution
-      await this.loadRuntimeLibraries(page, debug);
+      // NOTE: We only load core React/Babel (+ bundled primitives/displays in displays mode) here.
+      // Component-specific external libraries are loaded by ComponentCompiler.
+      await this.loadRuntimeLibraries(page, debug, effectiveTarget);
       
       // Verify the runtime is actually loaded
       const runtimeCheck = await page.evaluate(() => {
@@ -1032,7 +1162,7 @@ export class ComponentRunner {
       this.setupConsoleLogging(page, consoleLogs, warnings);
       
       // Expose MJ utilities to the page
-      await this.exposeMJUtilities(page, options, dataErrors, unavailableUtilities, dataAccess, debug)
+      await this.exposeMJUtilities(page, options, dataErrors, unavailableUtilities, dataAccess, debug, effectiveTarget);
       if (debug) {
         console.log('📤 NODE: About to call page.evaluate with:');
         console.log('  - spec.name:', options.componentSpec.name);
@@ -1065,7 +1195,7 @@ export class ComponentRunner {
       // }
 
       // Execute the component using the real React runtime with timeout (Recommendation #1)
-      const executionPromise = page.evaluate(async ({ spec, props, debug, componentLibraries, savedUserSettings }: { spec: any; props: any; debug: boolean; componentLibraries: any[]; savedUserSettings: Record<string, unknown> }) => {
+      const executionPromise = page.evaluate(async ({ spec, props, debug, componentLibraries, savedUserSettings, target }: { spec: any; props: any; debug: boolean; componentLibraries: any[]; savedUserSettings: Record<string, unknown>; target: ComponentTarget }) => {
         if (debug) {
           console.log('🎯 Starting component execution');
           console.log('📚 BROWSER: Component libraries available for loading:', componentLibraries?.length || 0);
@@ -1597,8 +1727,27 @@ export class ComponentRunner {
           // the production host's persist behavior so tests can inspect prefs.
           const userSettingsState: Record<string, unknown> = { ...(savedUserSettings || {}) };
 
-          // Build complete props
-          const componentProps = {
+          const baseCallbacks: Record<string, unknown> = {
+            OpenEntityRecord: (entityName: string, key: any) => {
+              console.log('[Test Harness] OpenEntityRecord called:', { entityName, key });
+            },
+            RegisterMethod: (methodName: string, handler: any) => {
+              console.log('[Test Harness] RegisterMethod called:', { methodName });
+              // In test harness, we just log but don't actually register
+            },
+            CreateSimpleNotification: (message: string, style: "none" | "success" | "error" | "warning" | "info", hideAfter?: number) => {
+              console.log('[Test Harness] CreateSimpleNotification called:', { message, style, hideAfter });
+              // In test harness, we just log but don't display actual notifications
+            }
+          };
+          if (target === 'displays') {
+            baseCallbacks['OpenUserView'] = (viewOpts: unknown) => {
+              console.log('[Test Harness] OpenUserView called:', viewOpts);
+            };
+          }
+
+          // Build complete props (exact 6.2 surface under 'legacy'; adds host primitives + displays under 'displays')
+          const componentProps: Record<string, unknown> = {
             ...props,
             utilities,
             styles,
@@ -1621,20 +1770,18 @@ export class ComponentRunner {
                 console.log('User settings saved:', settings);
               }
             },
-            callbacks: {
-              OpenEntityRecord: (entityName: string, key: any) => {
-                console.log('[Test Harness] OpenEntityRecord called:', { entityName, key });
-              },
-              RegisterMethod: (methodName: string, handler: any) => {
-                console.log('[Test Harness] RegisterMethod called:', { methodName });
-                // In test harness, we just log but don't actually register
-              },
-              CreateSimpleNotification: (message: string, style: "none" | "success" | "error" | "warning" | "info", hideAfter?: number) => {
-                console.log('[Test Harness] CreateSimpleNotification called:', { message, style, hideAfter });
-                // In test harness, we just log but don't display actual notifications
-              }
-            }
+            callbacks: baseCallbacks,
           };
+          if (target === 'displays') {
+            const primitivesRegistry = (window as any).__mjPrimitivesRegistry;
+            const pureWidgets = (window as any).__mjPureDisplayWidgets;
+            if (primitivesRegistry) {
+              componentProps['primitives'] = primitivesRegistry;
+            }
+            if (pureWidgets && typeof MJRuntime.CreateMJDisplayRegistry === 'function') {
+              componentProps['displays'] = MJRuntime.CreateMJDisplayRegistry((window as any).React, pureWidgets);
+            }
+          }
 
           if (debug) {
             console.log('🎨 Rendering component with props:', Object.keys(componentProps));
@@ -1755,7 +1902,8 @@ export class ComponentRunner {
         props: options.props,
         debug,
         componentLibraries: allLibraries || [],
-        savedUserSettings: options.savedUserSettings || {}
+        savedUserSettings: options.savedUserSettings || {},
+        target: effectiveTarget,
       }) as Promise<{ success: boolean; error?: string; componentCount?: number }>;
       
       // Create timeout promise (Recommendation #1)
@@ -2254,35 +2402,68 @@ export class ComponentRunner {
   }
 
   /**
-   * Load core runtime libraries into the page (React, ReactDOM, Babel, MJRuntime)
-   * Component-specific libraries are loaded by the runtime's ComponentCompiler
+   * Load core runtime libraries into the page (React, ReactDOM, Babel, MJRuntime).
+   * - `target === 'displays'`: injects locally bundled React 19.1.0 + ReactDOM 19.1.0 +
+   *   `@memberjunction/ui-primitives-core` (17 primitives) + `@memberjunction/display-react`
+   *   (15 pure display widgets) + CSS tokens + local `@babel/standalone` + `runtime.umd.js`
+   *   with zero external CDN requests.
+   * - `target === 'legacy'`: loads the exact MJ 6.2 runtime (React 18.2, ReactDOM 18.2,
+   *   Babel 7.24.4 via `getCoreRuntimeLibraries`) + `runtime.umd.js`.
    */
-  private async loadRuntimeLibraries(page: any, debug: boolean = false) {
-    // Import getCoreRuntimeLibraries to get the correct URLs for React libraries
-    // We can't use LibraryLoader.loadAllLibraries() here because it expects to run in a browser
-    // environment with window/document, but we're in Node.js with Playwright
+  private async loadRuntimeLibraries(page: any, debug: boolean = false, target: ComponentTarget = 'displays') {
+    if (target === 'displays') {
+      const artifacts = ComponentRunner.loadDisplaysBundleArtifacts(debug);
+      await page.addStyleTag({ content: artifacts.css });
+      await page.addScriptTag({ content: artifacts.js });
+      await page.addScriptTag({ content: artifacts.babel });
+      await page.addScriptTag({ content: artifacts.runtime });
+
+      const loaded = await page.evaluate(() => ({
+        React: typeof (window as any).React !== 'undefined',
+        ReactDOM: typeof (window as any).ReactDOM !== 'undefined',
+        Babel: typeof (window as any).Babel !== 'undefined',
+        MJRuntime: typeof (window as any).MJReactRuntime !== 'undefined',
+        Primitives: typeof (window as any).__mjPrimitivesRegistry !== 'undefined',
+        PureDisplays: typeof (window as any).__mjPureDisplayWidgets !== 'undefined',
+      }));
+      if (!loaded.React || !loaded.ReactDOM || !loaded.Babel || !loaded.MJRuntime || !loaded.Primitives || !loaded.PureDisplays) {
+        throw new Error(`Failed to load required displays runtime libraries: ${JSON.stringify(loaded)}`);
+      }
+      if (debug) {
+        console.log('✅ Bundled displays runtime libraries loaded (React 19 + primitives + displays + Babel + MJReactRuntime).');
+      }
+      return;
+    }
+
+    // Target === 'legacy': exact MJ 6.2 runtime (React 18.2 + ReactDOM 18.2 + Babel 7.24.4)
     const { getCoreRuntimeLibraries } = await import('@memberjunction/react-runtime');
     const coreLibraries = getCoreRuntimeLibraries(debug);
     this.browserManager.AllowNetworkUrls(CoreRuntimeNetworkUrls(coreLibraries));
     
-    // Helper function to load scripts with timeout
-    const loadScriptWithTimeout = async (url: string, timeout: number = 10000) => {
-      try {
-        await Promise.race([
-          page.addScriptTag({ url }),
-          new Promise((_, reject) => 
-            setTimeout(() => reject(new Error(`Script load timeout: ${url}`)), timeout)
-          )
-        ]);
-      } catch (error) {
-        throw new Error(`Failed to load script ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    // Helper function to load scripts with timeout and fallback URLs
+    const loadScriptWithTimeout = async (urls: string[], timeout: number = 10000) => {
+      let lastError: unknown;
+      for (const url of urls) {
+        try {
+          await Promise.race([
+            page.addScriptTag({ url }),
+            new Promise((_, reject) => 
+              setTimeout(() => reject(new Error(`Script load timeout: ${url}`)), timeout)
+            )
+          ]);
+          return;
+        } catch (error) {
+          lastError = error;
+        }
       }
+      throw new Error(`Failed to load script ${urls[0]}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
     };
     
-    // Load the core libraries (React, ReactDOM, Babel) into the Playwright page context
+    // Load the core libraries (React 18.2, ReactDOM 18.2, Babel 7.24.4) into the Playwright page context
     for (const lib of coreLibraries) {
       if (lib.cdnUrl) {
-        await loadScriptWithTimeout(lib.cdnUrl);
+        const urls = [lib.cdnUrl, ...(lib.fallbackCdnUrls ?? [])];
+        await loadScriptWithTimeout(urls);
         if (debug) {
           console.log(`  ✓ Loaded ${lib.displayName} (${lib.globalVariable})`);
         }
@@ -2290,25 +2471,13 @@ export class ComponentRunner {
     }
     
     // Load the real MemberJunction React Runtime UMD bundle
-    const fs = await import('fs');
-    
-    // Resolve the path to the UMD bundle
-    const runtimePath = _require.resolve('@memberjunction/react-runtime/dist/runtime.umd.js');
-    const runtimeBundle = fs.readFileSync(runtimePath, 'utf-8');
+    if (ComponentRunner.cachedRuntimeUmdBundle === null) {
+      const runtimePath = _require.resolve('@memberjunction/react-runtime/dist/runtime.umd.js');
+      ComponentRunner.cachedRuntimeUmdBundle = readFileSync(runtimePath, 'utf-8');
+    }
     
     // Inject the UMD bundle into the page
-    await page.addScriptTag({ content: runtimeBundle });
-
-    // The UMD bundle should have created window.MJReactRuntime
-    // Let's verify and potentially add any test-harness specific overrides
-    await page.evaluate(() => {
-      // Check if MJReactRuntime was loaded from the UMD bundle
-      if (typeof (window as any).MJReactRuntime === 'undefined') {
-        throw new Error('MJReactRuntime UMD bundle did not load correctly');
-      }
-
-      // The real runtime is now available!
-    });
+    await page.addScriptTag({ content: ComponentRunner.cachedRuntimeUmdBundle });
 
     // Verify everything loaded
     const loaded = await page.evaluate(() => {
@@ -2320,15 +2489,12 @@ export class ComponentRunner {
       };
     });
 
-    // All core libraries loaded successfully
     if (!loaded.React || !loaded.ReactDOM || !loaded.Babel || !loaded.MJRuntime) {
       throw new Error('Failed to load required core libraries');
     }
     
-    // Component-specific libraries are now loaded by the runtime's ComponentCompiler
-    // which properly handles dependency resolution (e.g., dayjs for antd)
     if (debug) {
-      console.log('✅ Core runtime libraries loaded. Component libraries will be loaded by the runtime.');
+      console.log('✅ Core legacy runtime libraries loaded (React 18.2). Component libraries will be loaded by the runtime.');
     }
   }
 
@@ -2947,13 +3113,13 @@ export class ComponentRunner {
     });
   }
 
-  private async buildLocalMJUtilities(contextUser: UserInfo): Promise<ComponentUtilities> {
+  private async buildLocalMJUtilities(contextUser: UserInfo, target: ComponentTarget = 'displays'): Promise<ComponentUtilities> {
     console.log("   Building local MJ utilities");
     const rv = new RunView();
     const rq = new RunQuery();
     const md = new Metadata(); // global-provider-ok: test/demo harness, single-provider context
     // Bound, because the component calls them as utilities.rv.RunView(...), not as rv.RunView(...).
-    return {
+    const baseUtilities: ComponentUtilities = {
       rv: {
         RunView: rv.RunView.bind(rv),
         RunViews: rv.RunViews.bind(rv)
@@ -2966,7 +3132,21 @@ export class ComponentRunner {
         Entities: md.Entities
       },
       ai: await this.BuildLocalSimpleAITools(contextUser)
+    };
+    if (target === 'displays') {
+      try {
+        baseUtilities.views = CreateViewingUtilities(
+          CreateInRealmViewingTransport(Metadata.Provider, rv), // global-provider-ok: test/demo harness, single-provider context
+          contextUser,
+        );
+        baseUtilities.queries = CreateQueryingUtilities(
+          CreateInRealmQueryingTransport(Metadata.Provider, rq), // global-provider-ok: test/demo harness, single-provider context
+        );
+      } catch {
+        // Provider may not be initialized in DB-less runs; fall back to rv/rq wrappers in exposeMJUtilities.
+      }
     }
+    return baseUtilities;
   }
 
   protected async BuildLocalSimpleAITools(contextUser: UserInfo): Promise<SimpleAITools> {
@@ -3133,8 +3313,10 @@ export class ComponentRunner {
     dataErrors: string[],
     unavailableUtilities: Set<string>,
     dataAccess: DataAccessRecord[],
-    debug: boolean = false
+    debug: boolean = false,
+    target: ComponentTarget = 'displays',
   ): Promise<void> {
+    const isDisplaysTarget = target === 'displays';
     // Row ceilings for this run, resolved once rather than per call.
     const viewCeiling = options.dataCaps?.runViewMaxRows ?? DEFAULT_RUN_VIEW_MAX_ROWS;
     const queryCeiling = options.dataCaps?.runQueryMaxRows ?? DEFAULT_RUN_QUERY_MAX_ROWS;
@@ -3147,7 +3329,7 @@ export class ComponentRunner {
     const serializedContextUser = JSON.parse(JSON.stringify(options.contextUser));
     
     // utilities - favor the one passed in by the caller, or fall back to the local ones
-    const util: ComponentUtilities = options.utilities || await this.buildLocalMJUtilities(options.contextUser);
+    const util: ComponentUtilities = options.utilities || await this.buildLocalMJUtilities(options.contextUser, target);
 
     // Create a lightweight mock metadata object with serializable data
     // This avoids authentication/provider issues in the browser context
@@ -3254,8 +3436,9 @@ export class ComponentRunner {
           }
         }
 
-        // Field-type hints so the page can hand the component Explorer-shaped rows.
-        return WithRowTypeHints(result, util.md?.Entities, params);
+        // Field-type hints so the page can hand the component Explorer-shaped rows (6.3+ only;
+        // Target: 'legacy' preserves 6.2 raw JSON-serialized string dates and plain objects).
+        return isDisplaysTarget ? WithRowTypeHints(result, util.md?.Entities, params) : result;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
 
@@ -3311,7 +3494,9 @@ export class ComponentRunner {
           });
         }
 
-        return results.map((r, i) => WithRowTypeHints(r, util.md?.Entities, params[i]));
+        return isDisplaysTarget
+          ? results.map((r, i) => WithRowTypeHints(r, util.md?.Entities, params[i]))
+          : results;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         const entities = params.map(p => DescribeViewTarget(p)).join(', ');
@@ -3449,14 +3634,215 @@ export class ComponentRunner {
       }
     });
 
-    // The page-side half of Explorer-shaped RunView rows (see row-type-shaping.ts). Injected by
-    // source because it runs in the browser.
-    await page.evaluate(
-      `window.__mjNormalizeRunViewResult = (${CreateRunViewResultNormalizer.toString()})(${JSON.stringify(ROW_TYPE_HINTS_KEY)});`
-    );
+    if (isDisplaysTarget) {
+      await page.exposeFunction('__mjViewsGetView', async (selector: SimpleViewSelector | string) => {
+        if (!util.views?.GetView) return null;
+        try {
+          return await util.views.GetView(selector);
+        } catch (error) {
+          dataErrors.push(`Views GetView error: ${error instanceof Error ? error.message : String(error)}`);
+          return null;
+        }
+      });
+
+      await page.exposeFunction('__mjViewsListViewsForEntity', async (entityName: string) => {
+        if (!util.views?.ListViewsForEntity) return [];
+        try {
+          return await util.views.ListViewsForEntity(entityName);
+        } catch (error) {
+          dataErrors.push(`Views ListViewsForEntity error: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+      });
+
+      await page.exposeFunction('__mjViewsSearchViews', async (queryOrParams: string | SimpleViewSearchParams) => {
+        if (!util.views?.SearchViews) return [];
+        try {
+          return await util.views.SearchViews(queryOrParams);
+        } catch (error) {
+          dataErrors.push(`Views SearchViews error: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+      });
+
+      await page.exposeFunction('__mjViewsExecuteView', async (params: SimpleExecuteViewParams) => {
+        const viewTarget = ResolveViewTarget({
+          EntityName: params?.entityName,
+          UserViewID: params?.viewId,
+          UserViewName: params?.viewName,
+        } as RunViewParams);
+        const maxRows = ResolveDataCapMaxRows(params?.maxRows, viewCeiling);
+        const startedAt = Date.now();
+        const placeholder = StartDataAccessRecord(dataAccess, 'RunView', viewTarget, maxRows, startedAt);
+        try {
+          if (util.views?.ExecuteView) {
+            const execResult = await util.views.ExecuteView({ ...params, maxRows: maxRows.applied });
+            const hintedRunView = WithRowTypeHints(execResult.RunViewResult as RunViewResult, util.md?.Entities, {
+              EntityName: params?.entityName ?? execResult.View?.Entity,
+              ResultType: 'simple',
+            });
+            const record = BuildDataAccessRecord('RunView', viewTarget, execResult.RunViewResult as RunViewResult, maxRows, Date.now() - startedAt);
+            SettleDataAccessRecord(placeholder, record);
+            return { ...execResult, RunViewResult: hintedRunView };
+          }
+          if (util.rv?.RunView && params?.entityName) {
+            const rvParams: RunViewParams = {
+              EntityName: params.entityName,
+              ExtraFilter: params.extraFilter ?? undefined,
+              OrderBy: params.orderBy ?? undefined,
+              Fields: params.fields,
+              UserSearchString: params.userSearchString ?? undefined,
+              MaxRows: maxRows.applied,
+              StartRow: params.startRow,
+              ResultType: 'simple',
+            };
+            const rvResult = await util.rv.RunView(rvParams, options.contextUser);
+            const record = BuildDataAccessRecord('RunView', viewTarget, rvResult, maxRows, Date.now() - startedAt);
+            SettleDataAccessRecord(placeholder, record);
+            const hintedRunView = WithRowTypeHints(rvResult, util.md?.Entities, rvParams);
+            return {
+              View: null,
+              RunViewResult: hintedRunView,
+              TotalRowCount: rvResult.TotalRowCount ?? (rvResult.Results?.length ?? 0),
+              EffectiveFilter: params.draftFilter ?? null,
+            };
+          }
+          unavailableUtilities.add('utilities.views.ExecuteView');
+          SettleDataAccessRecord(placeholder, {
+            kind: 'RunView', ...viewTarget, rowsReturned: 0, capped: false,
+            appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+            durationMs: Date.now() - startedAt, error: 'utilities.views.ExecuteView is not available',
+          });
+          return {
+            View: null,
+            RunViewResult: { Success: false, Results: [], ErrorMessage: 'utilities.views.ExecuteView is not available' },
+            TotalRowCount: 0,
+            EffectiveFilter: null,
+          };
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          SettleDataAccessRecord(placeholder, {
+            kind: 'RunView', ...viewTarget, rowsReturned: 0, capped: false,
+            appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+            durationMs: Date.now() - startedAt, error: errorMessage,
+          });
+          dataErrors.push(`Views ExecuteView error: ${errorMessage}`);
+          return {
+            View: null,
+            RunViewResult: { Success: false, Results: [], ErrorMessage: errorMessage },
+            TotalRowCount: 0,
+            EffectiveFilter: null,
+          };
+        }
+      });
+
+      await page.exposeFunction('__mjQueriesGetQuery', async (selector: SimpleQuerySelector | string) => {
+        if (!util.queries?.GetQuery) return null;
+        try {
+          return await util.queries.GetQuery(selector);
+        } catch (error) {
+          dataErrors.push(`Queries GetQuery error: ${error instanceof Error ? error.message : String(error)}`);
+          return null;
+        }
+      });
+
+      await page.exposeFunction('__mjQueriesListQueries', async (params?: { categoryId?: string; categoryPath?: string; maxResults?: number }) => {
+        if (!util.queries?.ListQueries) return [];
+        try {
+          return await util.queries.ListQueries(params);
+        } catch (error) {
+          dataErrors.push(`Queries ListQueries error: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+      });
+
+      await page.exposeFunction('__mjQueriesSearchQueries', async (queryOrParams: string | SimpleQuerySearchParams) => {
+        if (!util.queries?.SearchQueries) return [];
+        try {
+          return await util.queries.SearchQueries(queryOrParams);
+        } catch (error) {
+          dataErrors.push(`Queries SearchQueries error: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+      });
+
+      await page.exposeFunction('__mjQueriesExecuteQuery', async (params: SimpleExecuteQueryParams) => {
+        const queryIdentifier = ResolveQueryTarget({
+          QueryID: params?.queryId,
+          QueryName: params?.queryName,
+          CategoryPath: params?.categoryPath,
+        } as RunQueryParams);
+        const maxRows = ResolveDataCapMaxRows(params?.maxRows, queryCeiling);
+        const startedAt = Date.now();
+        const placeholder = StartDataAccessRecord(dataAccess, 'RunQuery', queryIdentifier, maxRows, startedAt);
+        try {
+          if (util.queries?.ExecuteQuery) {
+            const execResult = await util.queries.ExecuteQuery({ ...params, maxRows: maxRows.applied });
+            const record = BuildDataAccessRecord('RunQuery', queryIdentifier, execResult.RunQueryResult as RunQueryResult, maxRows, Date.now() - startedAt);
+            SettleDataAccessRecord(placeholder, record);
+            return execResult;
+          }
+          if (util.rq?.RunQuery) {
+            const rqParams: RunQueryParams = {
+              QueryID: params?.queryId,
+              QueryName: params?.queryName,
+              CategoryPath: params?.categoryPath,
+              Parameters: params?.parameters,
+              MaxRows: maxRows.applied,
+              StartRow: params?.startRow,
+              CacheLocal: params?.cacheLocal,
+            };
+            const rqResult = await util.rq.RunQuery(rqParams, options.contextUser);
+            const record = BuildDataAccessRecord('RunQuery', queryIdentifier, rqResult, maxRows, Date.now() - startedAt);
+            SettleDataAccessRecord(placeholder, record);
+            return {
+              Query: null,
+              RunQueryResult: rqResult,
+              Schema: null,
+              DisplayConfiguration: null,
+              TotalRowCount: rqResult.TotalRowCount ?? (rqResult.Results?.length ?? 0),
+            };
+          }
+          unavailableUtilities.add('utilities.queries.ExecuteQuery');
+          SettleDataAccessRecord(placeholder, {
+            kind: 'RunQuery', ...queryIdentifier, rowsReturned: 0, capped: false,
+            appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+            durationMs: Date.now() - startedAt, error: 'utilities.queries.ExecuteQuery is not available',
+          });
+          return {
+            Query: null,
+            RunQueryResult: { Success: false, Results: [], ErrorMessage: 'utilities.queries.ExecuteQuery is not available' },
+            Schema: null,
+            DisplayConfiguration: null,
+            TotalRowCount: 0,
+          };
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          SettleDataAccessRecord(placeholder, {
+            kind: 'RunQuery', ...queryIdentifier, rowsReturned: 0, capped: false,
+            appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+            durationMs: Date.now() - startedAt, error: errorMessage,
+          });
+          dataErrors.push(`Queries ExecuteQuery error: ${errorMessage}`);
+          return {
+            Query: null,
+            RunQueryResult: { Success: false, Results: [], ErrorMessage: errorMessage },
+            Schema: null,
+            DisplayConfiguration: null,
+            TotalRowCount: 0,
+          };
+        }
+      });
+
+      // The page-side half of Explorer-shaped RunView rows (see row-type-shaping.ts). Injected by
+      // source because it runs in the browser. Omitted in Target: 'legacy' to keep 6.2 raw rows.
+      await page.evaluate(
+        `window.__mjNormalizeRunViewResult = (${CreateRunViewResultNormalizer.toString()})(${JSON.stringify(ROW_TYPE_HINTS_KEY)});`
+      );
+    }
 
     // Make them available in utilities with the mock metadata
-    await page.evaluate(() => {
+    await page.evaluate(({ isDisplays }: { isDisplays: boolean }) => {
       // Use the mock metadata for synchronous access
       const mockMd = (window as any).__mjMockMetadata || { Entities: [], CurrentUser: null };
       
@@ -3473,12 +3859,12 @@ export class ComponentRunner {
                              }
                            };
       
-      // Installed by the evaluate above; a missing one leaves rows as the bridge returned them.
+      // Installed by the evaluate above in 'displays' mode; absent in 'legacy' (leaves 6.2 rows untouched).
       const normalizeViewResult: RunViewResultNormalizer =
         (window as Window & { __mjNormalizeRunViewResult?: RunViewResultNormalizer }).__mjNormalizeRunViewResult
         ?? ((_params, result) => result);
 
-      (window as any).__mjUtilities = {
+      const mjUtilities: Record<string, unknown> = {
         md: {
           // Use the mock metadata's Entities directly (synchronous)
           Entities: mockMd.Entities,
@@ -3492,7 +3878,7 @@ export class ComponentRunner {
             await (window as any).__mjGetEntityObject(entityName)
         },
         rv: {
-          // Rows shaped as Explorer returns them: typed dates/numbers, getter-only entity objects.
+          // Rows shaped as Explorer returns them in 'displays' mode; raw JSON in 'legacy' mode.
           RunView: async (params: RowTypeHintParams) =>
             normalizeViewResult(params, await (window as Window & Partial<RunViewBridge>).__mjRunView!(params)),
           RunViews: async (params: RowTypeHintParams[]) => {
@@ -3511,6 +3897,42 @@ export class ComponentRunner {
           VectorService: new VectorService()
         }
       };
+
+      if (isDisplays) {
+        const runtime = (window as any).MJReactRuntime;
+        const viewsTransport = {
+          GetView: async (selector: any) => await (window as any).__mjViewsGetView(selector),
+          ListViewsForEntity: async (entityName: string) => await (window as any).__mjViewsListViewsForEntity(entityName),
+          SearchViews: async (queryOrParams: any) => await (window as any).__mjViewsSearchViews(queryOrParams),
+          ExecuteView: async (params: any) => {
+            const res = await (window as any).__mjViewsExecuteView(params);
+            if (res && res.RunViewResult) {
+              return {
+                ...res,
+                RunViewResult: normalizeViewResult(
+                  { EntityName: params?.entityName ?? res.View?.Entity, ResultType: 'simple' },
+                  res.RunViewResult,
+                ),
+              };
+            }
+            return res;
+          },
+        };
+        const queriesTransport = {
+          GetQuery: async (selector: any) => await (window as any).__mjQueriesGetQuery(selector),
+          ListQueries: async (params?: any) => await (window as any).__mjQueriesListQueries(params),
+          SearchQueries: async (queryOrParams: any) => await (window as any).__mjQueriesSearchQueries(queryOrParams),
+          ExecuteQuery: async (params: any) => await (window as any).__mjQueriesExecuteQuery(params),
+        };
+        mjUtilities['views'] = typeof runtime?.CreateViewingUtilities === 'function'
+          ? runtime.CreateViewingUtilities(viewsTransport, mockMd.CurrentUser)
+          : viewsTransport;
+        mjUtilities['queries'] = typeof runtime?.CreateQueryingUtilities === 'function'
+          ? runtime.CreateQueryingUtilities(queriesTransport)
+          : queriesTransport;
+      }
+
+      (window as any).__mjUtilities = mjUtilities;
       
       // Update or create global Metadata mock (in case it wasn't created earlier)
       if (!(window as any).Metadata) {
@@ -3523,7 +3945,7 @@ export class ComponentRunner {
         (window as any).Metadata.Provider = mockMd; // global-provider-ok: test/demo harness, single-provider context
         // Updated existing Metadata.Provider with mock data
       }
-    });
+    }, { isDisplays: isDisplaysTarget });
 
     // When waitForDataIdle is enabled, wrap data-fetching functions with tracking
     // counters so the harness can detect when all async data calls have completed.
@@ -3553,6 +3975,12 @@ export class ComponentRunner {
         utils.rv.RunView = wrapWithTracking(utils.rv.RunView);
         utils.rv.RunViews = wrapWithTracking(utils.rv.RunViews);
         utils.rq.RunQuery = wrapWithTracking(utils.rq.RunQuery);
+        if (utils.views?.ExecuteView) {
+          utils.views.ExecuteView = wrapWithTracking(utils.views.ExecuteView);
+        }
+        if (utils.queries?.ExecuteQuery) {
+          utils.queries.ExecuteQuery = wrapWithTracking(utils.queries.ExecuteQuery);
+        }
       });
     }
   }

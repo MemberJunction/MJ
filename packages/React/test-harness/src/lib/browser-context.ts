@@ -1,4 +1,5 @@
 import { chromium, Browser, BrowserContext, Page, Route } from 'playwright';
+import type { ComponentTarget } from '@memberjunction/react-linter';
 import { BROWSER_LAUNCH_ARGS, DISABLE_WEBRTC_SCRIPT, NetworkAccessMode, NetworkAllowlist, RedactUrl } from './network-policy';
 import { AllowlistProxy } from './network-proxy';
 
@@ -65,6 +66,13 @@ export interface BrowserContextOptions {
    * that host on any port, and 'host:port' that port only.
    */
   allowedNetworkHosts?: string[];
+
+  /**
+   * Target MJ component contract (`'legacy'` for MJ 6.2 hosts; `'displays'` for MJ 6.3+ hosts).
+   * When `'legacy'` and `networkAccess` is omitted, defaults `networkAccess` to `'unrestricted'`
+   * to preserve MJ 6.2 harness behavior. Defaults to `'displays'`.
+   */
+  Target?: ComponentTarget;
 }
 
 /**
@@ -123,9 +131,14 @@ export class BrowserManager {
     this.network = new NetworkAllowlist(this.options.allowedNetworkHosts ?? []);
   }
 
-  /** True unless the caller turned the network filter off. */
+  /**
+   * True unless network filtering is disabled. Under `Target: 'legacy'`, defaults to `'unrestricted'`
+   * when `networkAccess` is not explicitly specified, preserving MJ 6.2 harness behavior.
+   */
   private get filtersNetwork(): boolean {
-    return this.options.networkAccess !== 'unrestricted';
+    const effectiveMode: NetworkAccessMode =
+      this.options.networkAccess ?? (this.options.Target === 'legacy' ? 'unrestricted' : 'allowlist');
+    return effectiveMode !== 'unrestricted';
   }
 
   /** Let the test page reach the host of each URL (runtime and library CDN URLs). */
