@@ -156,6 +156,14 @@ describe('a key this install does not have', () => {
         expect(IsEncryptionKeyUnavailable(err)).toBe(true);
         expect(String(err)).toContain('Encryption key unavailable — contact administrator');
     });
+
+    it('deduplicates repeated decrypt failures to a single warning log entry within the window', async () => {
+        useKey(fakeSource(false), 'DedupKeySource');
+        for (let i = 0; i < 50; i++) {
+            await expect(EncryptionEngine.Instance.Decrypt(VALUE)).rejects.toThrow('Encryption key unavailable');
+        }
+        expect(LogErrorEx).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('ReportEncryptionKeyUnavailable', () => {

@@ -43,7 +43,7 @@ vi.mock('@memberjunction/communication-engine', async () => {
     };
 });
 
-import { ProcessedMessageServer } from '@memberjunction/communication-engine';
+import { CommunicationEngine, ProcessedMessageServer } from '@memberjunction/communication-engine';
 import { SendSingleMessageAction } from '../custom/communication/send-single-message.action';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -116,7 +116,7 @@ describe('SendSingleMessageAction HTMLBody support (#6761)', () => {
         expect(Complete).toHaveBeenCalledTimes(1);
     });
 
-    it('refuses malformed, unconfigured and over-quota sends before delivery', async () => {
+    it('refuses malformed, disabled-policy and over-quota sends before delivery', async () => {
         expect((await sendTo('a@example.org,')).Success).toBe(false);
         SetMessageSendPolicy(null);
         expect((await sendTo('a@example.org')).Success).toBe(false);
@@ -125,6 +125,25 @@ describe('SendSingleMessageAction HTMLBody support (#6761)', () => {
         expect(result.Success).toBe(false);
         expect(result.Message).not.toContain('a@example.org');
         expect(mockState.sendSingleMessage).not.toHaveBeenCalled();
+    });
+
+    it('supports WhatsApp, Messenger, push channels and standalone default policy without MJServer', async () => {
+        SetMessageSendPolicy(undefined);
+        const sendChannel = (messageType: string, to: string) => new SendSingleMessageAction().Run(makeRunParams([
+            { Name: 'Provider', Type: 'Input', Value: mockState.providerName },
+            { Name: 'MessageType', Type: 'Input', Value: messageType },
+            { Name: 'From', Type: 'Input', Value: 'sender' },
+            { Name: 'To', Type: 'Input', Value: to },
+            { Name: 'Body', Type: 'Input', Value: 'Hello' },
+        ]));
+        CommunicationEngine.Instance.Providers[0].MessageTypes.push(
+            { Name: 'WhatsApp', ID: 'mt-wa' } as never,
+            { Name: 'Messenger', ID: 'mt-msg' } as never,
+            { Name: 'Push', ID: 'mt-push' } as never,
+        );
+        expect((await sendChannel('WhatsApp', 'whatsapp:+14155552671')).Success).toBe(true);
+        expect((await sendChannel('Messenger', 'psid_9876543210')).Success).toBe(true);
+        expect((await sendChannel('Push', 'fcm-device-token-abc123')).Success).toBe(true);
     });
 
     it('passes HTMLBody through to Message.HTMLBody and ProcessedMessageServer.ProcessedHTMLBody', async () => {

@@ -102,17 +102,26 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
   // registration and client selection agree on which names are unambiguous.
   private eligibleProviders(report: boolean): MJAuthenticationProviderEntity[] {
     const rows = this.Providers;
-    const reserved = new Set(this.configuredNames().map(name => this.normalizeName(name)));
+    const configured = new Set(this.configuredNames().map(name => this.normalizeName(name)));
+    const duplicates = new Set<string>();
     const seen = new Set<string>();
     for (const row of rows) {
       const name = this.normalizeName(row.Name);
-      if (seen.has(name)) reserved.add(name);
+      if (seen.has(name)) duplicates.add(name);
       seen.add(name);
     }
     return rows.filter(row => {
       const name = this.normalizeName(row.Name);
-      if (name && !reserved.has(name)) return true;
-      if (report) LogError('[Auth] Skipped a missing, configured or ambiguous metadata provider name.');
+      if (name && !configured.has(name) && !duplicates.has(name)) return true;
+      if (report) {
+        const reason = !name
+          ? 'missing provider name'
+          : configured.has(name)
+            ? 'name is already declared in server configuration'
+            : 'duplicate metadata provider name';
+        const label = row.Name?.trim() || '<unnamed>';
+        LogError(`[Auth] Skipped metadata provider '${label}' (${reason}).`);
+      }
       return false;
     });
   }

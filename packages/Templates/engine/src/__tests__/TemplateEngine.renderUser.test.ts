@@ -177,20 +177,30 @@ describe('TemplateEngineServer — the render user reaches extensions per render
         return engine.RenderTemplate(TEMPLATE as never, CONTENT as never, {}, true, true, { ContextUser: user, autoescape });
     }
 
-    it('allows local interpolation before configuration but refuses scoped or configured users without metadata', async () => {
+    it('renders server-selected templates for widget guests and users without template-table read permission', async () => {
         const local = TemplateEngineServer.Instance;
         local.SetupNunjucks();
-        const content = { ...CONTENT, TemplateText: '{{ name }}' };
+        const content = { ...CONTENT, TemplateText: 'Hello {{ name }}' };
         const run = (user: UserInfo) => local.RenderTemplate(TEMPLATE as MJTemplateEntityExtended,
             content as MJTemplateContentEntity, { name: 'Ada' }, true, true, { ContextUser: user });
         const base = TemplateEngineBase.Instance;
         const previous = Object.getOwnPropertyDescriptor(base, 'ProviderToUse');
         Object.defineProperty(base, 'ProviderToUse', { configurable: true, value: undefined });
         try {
-            expect((await run(ALICE)).Output).toBe('Ada');
-            expect((await run({ ID: 'restricted', IsMagicLinkAnonymous: true } as UserInfo)).Success).toBe(false);
+            expect((await run(ALICE)).Output).toBe('Hello Ada');
+            const widgetGuest = {
+                ID: 'widget-guest',
+                IsMagicLinkAnonymous: true,
+                MagicLinkScope: { ResourceType: 'Agent', ResourceID: 'agent-1' },
+            } as UserInfo;
+            const guestResult = await run(widgetGuest);
+            expect(guestResult.Success).toBe(true);
+            expect(guestResult.Output).toBe('Hello Ada');
+
             await local.Config(false, ALICE);
-            expect((await run(ALICE)).Success).toBe(false);
+            const standardResult = await run(ALICE);
+            expect(standardResult.Success).toBe(true);
+            expect(standardResult.Output).toBe('Hello Ada');
         } finally {
             if (previous) Object.defineProperty(base, 'ProviderToUse', previous);
             else Reflect.deleteProperty(base, 'ProviderToUse');

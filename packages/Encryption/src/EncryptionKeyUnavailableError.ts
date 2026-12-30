@@ -81,7 +81,12 @@ export function ResetEncryptionKeyUnavailableDiagnostic(input: DiagnosticInput):
     }
 }
 
-export function ReportEncryptionKeyUnavailable(input: DiagnosticInput): void {
+export interface EncryptionKeyDiagnosticExtra {
+    readonly Reason?: 'Missing' | 'InvalidLength' | 'SourceError';
+    readonly ErrorClass?: string;
+}
+
+export function ReportEncryptionKeyUnavailable(input: DiagnosticInput, extra?: EncryptionKeyDiagnosticExtra): void {
     const metadata = diagnosticFor(input);
     const id = identity(metadata);
     const now = Date.now();
@@ -96,6 +101,6 @@ export function ReportEncryptionKeyUnavailable(input: DiagnosticInput): void {
     reportedKeys.set(id, now + diagnosticIntervalMs);
     WithoutDiagnosticCapture(() => LogErrorEx({
         message: ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE,
-        category: 'Encryption', severity: 'warning', metadata: { ...metadata }
+        category: 'Encryption', severity: 'warning', metadata: { ...metadata, ...(extra ?? {}) }
     }));
 }

@@ -1,6 +1,6 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, Field, Int } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, ResolvePublicOperationError, LimitsConfigResolver, LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IsClientSafeRefusal, ResolvePublicOperationError, LimitsConfigResolver, LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
@@ -31,7 +31,7 @@ class DirectUsage {
     private unpriced = 0;
     private completed = false;
 
-    public constructor(private readonly reservation: PromptUsageReservation, private readonly modelID: string,
+    public constructor(private readonly reservation: PromptUsageReservation | undefined, private readonly modelID: string,
         private readonly vendorID?: string) {}
 
     public Record(usage?: ModelUsage): void {
@@ -55,6 +55,7 @@ class DirectUsage {
     }
 
     public async Finish(): Promise<void> {
+        if (!this.reservation) return;
         if (!this.completed) return this.reservation.Release();
         await this.reservation.Complete({
             CostUsd: this.cost, TokensUsed: this.tokens, UnpricedUnits: this.unpriced, DurationMs: Date.now() - this.start,
@@ -351,7 +352,7 @@ export class RunAIPromptResolver extends ResolverBase {
                     modelName: result.modelInfo?.modelName ?? result.promptRun?.Model ?? undefined
                 };
             } else {
-                LogError('AI prompt execution failed.');
+                LogError('AI prompt execution failed:', undefined, result.errorMessage || result.promptRun?.ErrorMessage);
                 return {
                     success: false,
                     error: 'AI prompt execution failed.',
@@ -363,7 +364,7 @@ export class RunAIPromptResolver extends ResolverBase {
 
         } catch (error) {
             const executionTime = Date.now() - startTime;
-            LogError('AI prompt execution failed.');
+            LogError('AI prompt execution failed:', undefined, error);
             return {
                 success: false,
                 error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message,
@@ -888,10 +889,11 @@ export class RunAIPromptResolver extends ResolverBase {
             }
             
             // Execute the chat completion
-            const usage = new DirectUsage(await PromptUsagePolicy.Reserve({
-                Kind: 'SimplePrompt', User: currentUser, Provider: provider, ModelID: model.ID,
+            const reservation = userPayload.isSystemUser === true ? undefined : await PromptUsagePolicy.Reserve({
+                Kind: 'SimplePrompt', User: currentUser, Provider: provider, ModelID: model.ID, VendorID: choice.VendorID,
                 InputBytes: Buffer.byteLength(JSON.stringify(chatMessages)), MaxTokens: chatParams.maxOutputTokens,
-            }), model.ID, choice.VendorID);
+            });
+            const usage = new DirectUsage(reservation, model.ID, choice.VendorID);
             let result: Awaited<ReturnType<BaseLLM['ChatCompletion']>>;
             try {
                 result = await llm.ChatCompletion(chatParams);
@@ -906,12 +908,13 @@ export class RunAIPromptResolver extends ResolverBase {
             // Format and return the result
             return this.formatSimpleResult(result, model, executionTime);
             
-        } catch {
+        } catch (error) {
             const executionTime = Date.now() - startTime;
-            LogError('Simple prompt execution failed.');
+            const safeMessage = IsClientSafeRefusal(error) && error instanceof Error ? error.message : 'Simple prompt execution failed.';
+            LogError('Simple prompt execution failed:', undefined, error);
             return {
                 success: false,
-                error: 'Simple prompt execution failed.',
+                error: safeMessage,
                 modelName: 'Unknown',
                 executionTimeMs: executionTime
             };
@@ -982,7 +985,7 @@ export class RunAIPromptResolver extends ResolverBase {
             
             LogStatus(`Using embedding model: ${model.Name}`);
             
-            const embeddings = await this.embedBatch(textToEmbed, model, role, currentUser, provider);
+            const embeddings = await this.embedBatch(textToEmbed, model, role, currentUser, provider, userPayload.isSystemUser === true);
 
             // Get vector dimensions from first successful embedding
             const vectorDimensions = embeddings.find(e => e.length > 0)?.length || 0;
@@ -996,26 +999,28 @@ export class RunAIPromptResolver extends ResolverBase {
                 error: undefined
             };
             
-        } catch {
-            LogError('Embedding generation failed.');
+        } catch (error) {
+            const safeMessage = IsClientSafeRefusal(error) && error instanceof Error ? error.message : 'Embedding generation failed.';
+            LogError('Embedding generation failed:', undefined, error);
             return {
                 embeddings: [],
                 modelName: 'Unknown',
                 vectorDimensions: 0,
-                error: 'Embedding generation failed.'
+                error: safeMessage
             };
         }
     }
     
     private async embedBatch(texts: string[], model: MJAIModelEntityExtended, inputType: 'query' | 'document' | undefined,
-        user: UserInfo, provider: DatabaseProviderBase): Promise<number[][]> {
+        user: UserInfo, provider: DatabaseProviderBase, skipUsageReservation = false): Promise<number[][]> {
         const units = texts.filter(text => text?.trim()).length;
         if (!units) return texts.map(() => []);
         const vendors = (model.ModelVendors ?? []).filter(v => v.DriverClass === model.DriverClass && v.APIName === model.APIName);
         const vendor = vendors.find(v => AIEngine.Instance.IsInferenceProvider(v)) ?? vendors[0];
-        const usage = new DirectUsage(await PromptUsagePolicy.Reserve({
-            Kind: 'Embedding', User: user, Provider: provider, ModelID: model.ID, Units: units,
-        }), model.ID, vendor?.VendorID);
+        const reservation = skipUsageReservation ? undefined : await PromptUsagePolicy.Reserve({
+            Kind: 'Embedding', User: user, Provider: provider, ModelID: model.ID, VendorID: vendor?.VendorID, Units: units,
+        });
+        const usage = new DirectUsage(reservation, model.ID, vendor?.VendorID);
         const embeddings: number[][] = [];
         try {
             for (const text of texts) {

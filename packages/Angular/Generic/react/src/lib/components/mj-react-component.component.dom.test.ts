@@ -156,11 +156,12 @@ describe('MJReactComponent (DOM)', () => {
   });
 
   describe('SandboxMode opt-in (S1S-AC-4)', () => {
-    it('isolates by default and expires approval after a code change', () => {
+    it('defaults to in-realm, isolates when approval-gated, and expires approval after a code change', () => {
       const fixture = TestBed.createComponent(MJReactComponent);
       const host = fixture.componentInstance;
-      expect(host.SandboxMode).toBe('iframe-opaque');
+      expect(host.SandboxMode).toBe('in-realm');
       host.Component = { name: 'Reviewed', code: '() => null' } as ComponentSpec;
+      host.ExecutionApproval = undefined;
       host.SandboxMode = 'in-realm';
       expect(host.SandboxMode).toBe('iframe-opaque');
       host.ExecutionApproval = { Approved: true, AllowInRealm: true };

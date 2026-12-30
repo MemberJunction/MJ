@@ -69,6 +69,25 @@ jobs:
               validate(os.environ['EXPLORER_URL'], os.environ['EXPLORER_HOST'])
           PY
 
+      - name: Verify required principal API keys are configured
+        env:
+          MJ_OWNER_API_KEY: ${{ secrets.MJ_VERIFY_OWNER_API_KEY }}
+          MJ_STANDARD_API_KEY: ${{ secrets.MJ_VERIFY_STANDARD_API_KEY }}
+          MJ_RESTRICTED_API_KEY: ${{ secrets.MJ_VERIFY_RESTRICTED_API_KEY }}
+          MJ_DEVELOPER_API_KEY: ${{ secrets.MJ_VERIFY_DEVELOPER_API_KEY }}
+        run: |
+          missing=""
+          for name in MJ_OWNER_API_KEY MJ_STANDARD_API_KEY MJ_RESTRICTED_API_KEY MJ_DEVELOPER_API_KEY; do
+            eval "val=\$$name"
+            if [ -z "$val" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing required verification API key secrets:$missing" >&2
+            exit 1
+          fi
+
       - name: Run live multi-principal verification harness
         env:
           MJ_API_URL: ${{ inputs.api_url }}

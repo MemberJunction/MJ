@@ -4,7 +4,6 @@ import { ExtensionArgument, Nodes, NunjucksCallback, Parser, TemplateExtensionBa
 import { TemplateEngineServer } from '../TemplateEngine.js';
 import { CurrentRenderScope } from '../TemplateRenderUser.js';
 import { SelectActiveContent } from '../TemplateRenderPolicy.js';
-import { GetTemplateRunRefusal } from '../operations/TemplateRunAuthorization.js';
 
 export type TemplateEmbedConfig = {
     type?: string;
@@ -41,8 +40,6 @@ export class TemplateEmbedExtension extends TemplateExtensionBase {
             const scope = CurrentRenderScope();
             const principal = scope?.Principal;
             if (!principal?.User.ID?.trim()) throw new Error('Template embedding requires a render principal');
-            const refusal = GetTemplateRunRefusal(principal.User, principal.Provider);
-            if (refusal) throw new Error(refusal);
             const [name, keywords] = args;
             if (typeof name !== 'string' || !name.trim() || args.length > 2) throw new Error('Invalid template name or arguments');
             const config = this.parseOptions(args.length === 2 ? keywords : {});

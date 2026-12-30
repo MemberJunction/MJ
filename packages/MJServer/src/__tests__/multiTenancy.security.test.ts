@@ -758,5 +758,14 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(CreateTenantPreSaveHook(makeConfig({ writeProtection: 'off' }))(entity, makeUser())).toContain('tenant context');
       expect(CreateTenantPreSaveHook(makeConfig({ enabled: false }))(entity, undefined)).toBe(true);
     });
+
+    it('allows non-tenant reads of unscoped shared core entities while still refusing tenant-scoped entities', () => {
+      const hook = CreateTenantPreRunViewHook(makeConfig());
+      const coreParams = { EntityName: 'Users', ExtraFilter: '' } as RunViewParams;
+      expect(hook(coreParams, makeUser())).toBe(coreParams);
+
+      const scopedParams = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
+      expect(() => hook(scopedParams, makeUser())).toThrow(/tenant context/);
+    });
   });
 });

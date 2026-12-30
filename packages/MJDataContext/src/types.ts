@@ -1,10 +1,23 @@
-import { BaseEntity, DataObjectRelatedEntityParam, EntityInfo, EntityPermissionType, LogError, Metadata, KeyValuePair, RunQuery, RunView, RunViewParams, UserInfo, CompositeKey, IMetadataProvider } from "@memberjunction/core";
+import { BaseEntity, DataObjectRelatedEntityParam, EntityInfo, EntityPermissionType, LogError, Metadata, KeyValuePair, RunQuery, RunView, RunViewParams, ServerOperationScopeManager, UserInfo, CompositeKey, IMetadataProvider } from "@memberjunction/core";
 import { MJDataContextEntity, MJDataContextItemEntity, MJDataContextItemEntityType, MJUserViewEntityExtended, MJQueryEntityExtended, QueryEngine } from "@memberjunction/core-entities";
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 
 /**
  * Utility class for storing field info from within a DataContextItem object
  */
+function runWithUnboundedRead<T>(fn: () => Promise<T>): Promise<T> {
+    let runner: (<R>(work: () => R) => R) | undefined;
+    try {
+        const mgr = ServerOperationScopeManager?.Instance;
+        if (mgr && typeof mgr.RunWithUnboundedRead === 'function') {
+            runner = (work) => mgr.RunWithUnboundedRead(work);
+        }
+    } catch {
+        // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
+    }
+    return runner ? runner(fn) : fn();
+}
+
 export class DataContextFieldInfo {
     Name!: string;
     Type!: string;
@@ -367,7 +380,9 @@ export class DataContextItem {
             if (this.ViewEntity.AlternateBaseView) {
                 viewParams.AlternateBaseView = this.ViewEntity.AlternateBaseView;
             }
-            const viewResult = await rv.RunView(viewParams, contextUser);
+            const viewResult = await runWithUnboundedRead(() =>
+                rv.RunView(viewParams, contextUser)
+            );
             if (viewResult && viewResult.Success) {
                 this.Data = viewResult.Results;
                 return true;
@@ -397,7 +412,9 @@ export class DataContextItem {
             const e = md.Entities.find((e) => UUIDsEqual(e.ID, this.EntityID));
 
             viewParams.EntityName = e.Name;
-            const viewResult = await rv.RunView(viewParams, contextUser);
+            const viewResult = await runWithUnboundedRead(() =>
+                rv.RunView(viewParams, contextUser)
+            );
             if (viewResult && viewResult.Success) {
                 this.Data = viewResult.Results;
                 return true;
@@ -666,7 +683,9 @@ export class DataContext {
             if (!this.ID)
                 throw new Error(`Data Context ID: ${DataContextID} not found`);
 
-            const result = await rv.RunView<MJDataContextItemEntity>({EntityName: 'MJ: Data Context Items', IgnoreMaxRows: true, ExtraFilter: `DataContextID = '${DataContextID}'`}, contextUser);
+            const result = await runWithUnboundedRead(() =>
+                rv.RunView<MJDataContextItemEntity>({EntityName: 'MJ: Data Context Items', IgnoreMaxRows: true, ExtraFilter: `DataContextID = '${DataContextID}'`}, contextUser)
+            );
             if (!result || !result.Success) 
               throw new Error(`Error running view to retrieve data context items for data context ID: ${DataContextID}`);
             else { 

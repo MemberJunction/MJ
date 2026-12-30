@@ -91,7 +91,7 @@ const userHandlingInfoSchema = z.object({
    * When true (or automatically implied by `inviteOnly: true`), external JWT sign-ins must carry
    * a verified email assertion (`email_verified === true` or Entra ID `xms_edov === true`).
    */
-  requireVerifiedEmail: z.boolean().optional().default(true),
+  requireVerifiedEmail: z.boolean().optional().default(false),
   /**
    * Provider names (`'azure'`) or issuer URLs whose tokens may omit standard OIDC `email_verified`
    * claims under `inviteOnly`/`requireVerifiedEmail` (e.g. Microsoft Entra ID tenants). An explicit
@@ -1640,7 +1640,7 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     CreateUserApplicationRecords: true,
     UserApplications: [],
     inviteOnly: false,
-    requireVerifiedEmail: true,
+    requireVerifiedEmail: false,
     verifiedEmailOptionalProviders: [],
   },
 

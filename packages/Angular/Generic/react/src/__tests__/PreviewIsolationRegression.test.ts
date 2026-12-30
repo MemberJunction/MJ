@@ -35,11 +35,12 @@ function specification() {
 }
 
 describe('Preview isolation', () => {
-    it('mounts an unreviewed preview in an opaque frame with only scripts enabled', () => {
+    it('defaults to in-realm until the iframe runtime ships and mounts an opaque frame when opted in', () => {
         const fixture = previewFixture();
         const host = fixture.componentInstance;
+        expect(host.SandboxMode).toBe('in-realm');
         host.Component = specification();
-        host.SandboxMode = 'in-realm';
+        host.SandboxMode = 'iframe-opaque';
         fixture.detectChanges();
         const frame = host.FrameHost?.GetFrameElement();
         expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
@@ -50,9 +51,8 @@ describe('Preview isolation', () => {
         { Approved: false, AllowInRealm: false },
         { Approved: false, AllowInRealm: true },
         { Approved: true, AllowInRealm: false },
-    ])('keeps generated content isolated with host decision %j', decision => {
+    ])('keeps approval-gated content isolated with host decision %j', decision => {
         const host = preview();
-        expect(host.SandboxMode).toBe('iframe-opaque');
         host.Component = Object.assign(specification(), { generatedByAI: true, ExecutionApproval: approval });
         host.ExecutionApproval = decision;
         host.SandboxMode = 'in-realm';
@@ -77,6 +77,7 @@ describe('Preview isolation', () => {
     it.each([{ name: 'Replacement' }, { version: '1.0.1' }, { code: '() => 1' }])(
         'expires host approval after a specification change %j', change => {
             const host = preview();
+            host.ExecutionApproval = undefined;
             host.SandboxMode = 'in-realm';
             host.Component = specification();
             expect(host.SandboxMode).toBe('iframe-opaque');

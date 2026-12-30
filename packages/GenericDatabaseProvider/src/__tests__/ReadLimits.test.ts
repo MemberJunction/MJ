@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
+import { ServerOperationScopeManager, UserInfo, type ReadLimitPolicy } from '@memberjunction/core';
 import { GetOrCreateReadLimits, RunWithReadLimitsBudget, ReadLimits, ReadLimitError } from '../ReadLimits.js';
 import { SystemUserID } from '../systemUser.js';
 
@@ -64,5 +64,18 @@ describe('ReadLimits', () => {
         limits.Charge(['é'], 1);
         expect(() => limits.Charge(['é'], 1)).toThrow(ReadLimitError);
         limits.Charge(['a'], 1);
+    });
+
+    it('allows trusted server code to opt into unbounded reads via ServerOperationScopeManager, masked by client boundaries', () => {
+        const limits = new ReadLimits(policy);
+        const endUser = new UserInfo();
+        expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+        ServerOperationScopeManager.Instance.RunWithUnboundedRead(() => {
+            expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(Infinity);
+            ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => {
+                expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
+            });
+        });
+        expect(limits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
     });
 });

@@ -34,6 +34,7 @@ import {
     DuplicateDetectionProgress,
     HasVectorStore,
     PickPreferredEntityDocument,
+    ServerOperationScopeManager,
 } from "@memberjunction/core";
 import { BaseResponse, VectorDBBase, VectorDatabaseConfiguration } from "@memberjunction/ai-vectordb";
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from "@memberjunction/global";
@@ -1096,18 +1097,33 @@ export class DuplicateRecordDetector extends VectorBase {
         return kept;
     }
 
+    private runWithUnboundedRead<T>(fn: () => Promise<T>): Promise<T> {
+        let runner: (<R>(work: () => R) => R) | undefined;
+        try {
+            const mgr = ServerOperationScopeManager?.Instance;
+            if (mgr && typeof mgr.RunWithUnboundedRead === 'function') {
+                runner = (work) => mgr.RunWithUnboundedRead(work);
+            }
+        } catch {
+            // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
+        }
+        return runner ? runner(fn) : fn();
+    }
+
     /**
      * Load record IDs from a list's detail records.
      */
     protected async LoadRecordIDsFromList(listID: string): Promise<string[]> {
         const sanitizedListID = listID.replace(/'/g, "''");
-        const viewResults = await this.RunView.RunView<{ RecordID: string }>({
-            EntityName: 'MJ: List Details',
-            ExtraFilter: `ListID = '${sanitizedListID}'`,
-            Fields: ['RecordID'],
-            ResultType: 'simple',
-            IgnoreMaxRows: true, // every member, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-        }, this.CurrentUser);
+        const viewResults = await this.runWithUnboundedRead(() =>
+            this.RunView.RunView<{ RecordID: string }>({
+                EntityName: 'MJ: List Details',
+                ExtraFilter: `ListID = '${sanitizedListID}'`,
+                Fields: ['RecordID'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true, // every member, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+            }, this.CurrentUser)
+        );
 
         if (!viewResults.Success) {
             throw new Error(`Failed to load list details: ${viewResults.ErrorMessage}`);
@@ -1130,12 +1146,14 @@ export class DuplicateRecordDetector extends VectorBase {
         }
 
         // Run the entity with the view's filter to get the key column(s) of every row
-        const viewResults = await this.RunView.RunView<Record<string, unknown>>({
-            ViewID: viewID,
-            Fields: entityInfo.PrimaryKeys.map(pk => pk.Name),
-            ResultType: 'simple',
-            IgnoreMaxRows: true, // every row of the view, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-        }, this.CurrentUser);
+        const viewResults = await this.runWithUnboundedRead(() =>
+            this.RunView.RunView<Record<string, unknown>>({
+                ViewID: viewID,
+                Fields: entityInfo.PrimaryKeys.map(pk => pk.Name),
+                ResultType: 'simple',
+                IgnoreMaxRows: true, // every row of the view, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+            }, this.CurrentUser)
+        );
 
         if (!viewResults.Success) {
             throw new Error(`Failed to run view ${viewID}: ${viewResults.ErrorMessage}`);
@@ -1148,13 +1166,15 @@ export class DuplicateRecordDetector extends VectorBase {
      * Selects only the primary key column(s) with ResultType: 'simple' for efficiency.
      */
     protected async LoadRecordIDsFromEntity(entityInfo: EntityInfo, extraFilter?: string): Promise<string[]> {
-        const viewResults = await this.RunView.RunView<Record<string, unknown>>({
-            EntityName: entityInfo.Name,
-            ExtraFilter: extraFilter,
-            Fields: entityInfo.PrimaryKeys.map(pk => pk.Name),
-            ResultType: 'simple',
-            IgnoreMaxRows: true, // every matching row, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-        }, this.CurrentUser);
+        const viewResults = await this.runWithUnboundedRead(() =>
+            this.RunView.RunView<Record<string, unknown>>({
+                EntityName: entityInfo.Name,
+                ExtraFilter: extraFilter,
+                Fields: entityInfo.PrimaryKeys.map(pk => pk.Name),
+                ResultType: 'simple',
+                IgnoreMaxRows: true, // every matching row, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+            }, this.CurrentUser)
+        );
 
         if (!viewResults.Success) {
             throw new Error(`Failed to load record IDs from ${entityInfo.Name}: ${viewResults.ErrorMessage}`);

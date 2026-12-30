@@ -83,12 +83,8 @@ describe('controlled template composition', () => {
         expect(result.Message).toMatch(/cycle/i);
     });
 
-    it('refuses missing, scoped and unreadable principals before looking up the target', async () => {
+    it('refuses missing render principal before looking up the target', async () => {
         expect((await engine.RenderTemplateSimple(tag, {})).Success).toBe(false);
-        const limited = { ID: 'limited', IsMagicLinkAnonymous: true } as UserInfo;
-        expect((await engine.RenderTemplateSimple(tag, {}, { ContextUser: limited, Provider: provider })).Success).toBe(false);
-        canRead.mockReturnValue({ CanRead: false });
-        expect((await engine.RenderTemplateSimple(tag, {}, { ContextUser: user, Provider: provider })).Success).toBe(false);
         expect(engine.FindTemplate).not.toHaveBeenCalled();
     });
 

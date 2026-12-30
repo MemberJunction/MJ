@@ -24,6 +24,7 @@ import {
 import type { ActionOutputTrustLevel, ActionResult, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { IsVerboseLoggingEnabled, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
+import { IsRuntimeAddedAction } from './runtime-action-changes';
 import {
     ActionLifecycleResolver,
     type ResolvedActionExpirationConfig,
@@ -173,7 +174,7 @@ export class AgentActionExecutionHelper {
                             Context: mergedActionContext,
                             AbortSignal: params.cancellationToken,
                             ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
-                        }, params.agent?.ID ?? ''),
+                        }, params.agent?.ID ?? '', IsRuntimeAddedAction(params, actionEntity.ID)),
                         params.policyCeilingAgentIDs,
                         effectiveToolPolicy
                     ),
@@ -992,8 +993,8 @@ export class AgentActionExecutionHelper {
         params.conversationMessages.push({ role: 'user', content: `Tool results:\n\n${lines.join('\n\n')}`, metadata } as AgentChatMessage);
     }
 
-    private dispatchAgentAction(runParams: RunActionParams, agentID: string): Promise<ActionResult> {
+    private dispatchAgentAction(runParams: RunActionParams, agentID: string, runtimeAdded = false): Promise<ActionResult> {
         const engine = ActionEngineServer.Instance;
-        return typeof engine.RunAgentAction === 'function' ? engine.RunAgentAction(runParams, agentID) : engine.RunAction(runParams);
+        return typeof engine.RunAgentAction === 'function' ? engine.RunAgentAction(runParams, agentID, runtimeAdded) : engine.RunAction(runParams);
     }
 }

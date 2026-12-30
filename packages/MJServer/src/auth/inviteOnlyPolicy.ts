@@ -33,7 +33,7 @@ export function IsInviteOnlyMode(userHandling: Partial<UserHandlingInfo> | undef
 
 /** Returns true when external sign-ins must present a verified email assertion (always true in invite-only mode). */
 export function IsVerifiedEmailRequired(userHandling: Partial<UserHandlingInfo> | undefined): boolean {
-  return userHandling?.inviteOnly === true || userHandling?.requireVerifiedEmail !== false;
+  return userHandling?.inviteOnly === true || userHandling?.requireVerifiedEmail === true;
 }
 
 /**
@@ -157,7 +157,7 @@ export function EvaluateExternalEmailVerification(input: ExternalEmailVerificati
 
   return {
     Allowed: false,
-    Reason: `${prefix} external identity provider token is missing a verified email claim (email_verified: true).`,
+    Reason: `${prefix} external identity provider token is missing a verified email claim (email_verified: true). Set userHandling.verifiedEmailOptionalProviders for providers that omit this claim, or disable userHandling.requireVerifiedEmail.`,
   };
 }
 

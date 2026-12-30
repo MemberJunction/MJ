@@ -12,9 +12,10 @@ const provider = {
     GetEntityObject: async () => ({ ID: 'run', Save: vi.fn().mockResolvedValue(true) }),
 };
 
+const { getSystemUser } = vi.hoisted(() => ({ getSystemUser: vi.fn() }));
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class {},
-    WellKnownUserSource: { Instance: { IsSystemUser: (user: UserInfo) => user === owner } },
+    WellKnownUserSource: { Instance: { IsSystemUser: (user: UserInfo) => user === owner, GetSystemUser: getSystemUser } },
     LogError: vi.fn(),
     RLSSessionContext: {
         Instance: { RunWithUser: <T>(user: UserInfo, callback: () => T) => session.run(user, callback) },
@@ -77,6 +78,30 @@ describe('scheduled job execution identity', () => {
         const run = await engine.ExecuteScheduledJob(job.ID, caller);
         expect(run.Status).toBe(saved ? 'Completed' : 'Failed');
         expect(execute).toHaveBeenCalledTimes(saved ? 1 : 0);
+    });
+
+    it('backfills ownerless jobs by resolving the System user even when StartPolling uses a custom systemUserEmail, and logs an error when System user is missing', async () => {
+        job.OwnerUserID = null;
+        const entity = { ...job, Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true) };
+        const get = vi.spyOn(provider, 'GetEntityObject').mockResolvedValue(entity);
+        const logError = vi.fn();
+        getSystemUser.mockResolvedValueOnce(owner);
+        Object.assign(engine, {
+            Config: async (refresh: boolean) => { if (refresh) job.OwnerUserID = entity.OwnerUserID; },
+            ensureJobChangeSubscription: vi.fn(), ensureCrossProcessJobChangeSubscription: vi.fn(),
+            initializeNextRunTimes: async () => { throw new Error('stop before timer'); }, logError,
+        });
+        await expect(engine.StartPolling(caller)).rejects.toThrow('stop before timer');
+        expect(getSystemUser).toHaveBeenCalledWith(provider);
+        expect(get).toHaveBeenCalledWith('MJ: Scheduled Jobs', owner);
+        expect(entity.OwnerUserID).toBe(owner.ID);
+
+        // When System user cannot be resolved, log an error loudly instead of failing silently
+        job.OwnerUserID = null;
+        getSystemUser.mockResolvedValueOnce(null as unknown as UserInfo);
+        await expect(engine.StartPolling(caller)).rejects.toThrow('stop before timer');
+        expect(logError).toHaveBeenCalledWith(expect.stringContaining('Scheduled jobs backfill skipped'));
+        get.mockRestore();
     });
 
     it('binds the owner for drivers that perform no identity lookup of their own', async () => {

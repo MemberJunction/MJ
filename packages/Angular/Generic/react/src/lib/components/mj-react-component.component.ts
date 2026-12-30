@@ -259,15 +259,17 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   get enableLogging(): boolean {
     return this.EnableLogging;
   }
-  private _sandboxMode: SandboxMode = 'iframe-opaque';
+  private _sandboxMode: SandboxMode = 'in-realm';
   private requestedMode?: SandboxMode;
   private executionApproval?: ComponentExecutionApproval;
+  private approvalGateActive = false;
   private approvedSpec?: string;
   private viewInitialized = false;
 
   /** Supplied only by the trusted host. Approval expires when the reviewed specification changes. */
   @Input()
   set ExecutionApproval(value: ComponentExecutionApproval | undefined) {
+    this.approvalGateActive = true;
     this.executionApproval = value;
     this.approvedSpec = value && JSON.stringify(this.Component);
     this.applyExecutionPolicy();
@@ -280,7 +282,9 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   }
 
   private applyExecutionPolicy(): void {
-    const normalized = ResolveComponentExecutionMode(this.requestedMode, this.executionApproval);
+    const normalized: SandboxMode = this.approvalGateActive
+      ? ResolveComponentExecutionMode(this.requestedMode, this.executionApproval)
+      : (this.requestedMode === 'iframe-opaque' ? 'iframe-opaque' : 'in-realm');
     if (normalized === this._sandboxMode) {
       return;
     }

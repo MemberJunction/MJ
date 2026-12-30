@@ -754,7 +754,7 @@ async function handleInvokeAction(
         return p;
     });
 
-    const result = await engine.RunAction({
+    const dispatchParams = {
         Action: actionRecord,
         ContextUser: ctx.contextUser,
         Filters: [],
@@ -765,7 +765,10 @@ async function handleInvokeAction(
         // nested action (which the engine refuses unless the action supports it) instead of being dropped.
         RunScope: ctx.runScope,
         Audience: ctx.audience
-    });
+    };
+    const result = typeof engine.RunNestedAction === 'function'
+        ? await engine.RunNestedAction(dispatchParams)
+        : await engine.RunAction(dispatchParams);
 
     const outputParams: Record<string, unknown> = {};
     for (const p of result.Params ?? []) {

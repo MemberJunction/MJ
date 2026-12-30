@@ -1,7 +1,7 @@
 import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { ActionEngineBase, type MJActionEntityExtended } from '@memberjunction/actions-base';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import {
   EnsureProviderScopedActionCatalog,
   GetProviderScopedActions,
@@ -589,7 +589,7 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
       };
     }
     try {
-      const res = await ActionEngineServer.Instance.RunAction({
+      const res = await RunAsActionRoot(() => ActionEngineServer.Instance.RunAction({
         Action: action,
         ContextUser: params.User,
         Provider: params.Provider,
@@ -600,7 +600,7 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
           { Name: 'MessageID', Type: 'Input', Value: params.MessageID },
           { Name: 'AccountID', Type: 'Input', Value: params.AccountID },
         ],
-      });
+      }));
       // Astra R13-H11: Only mark PreEffectFailure when ActionEngineServer confirms dispatch never started.
       const resultCode = (res.ResultCode ?? '').trim();
       const preEffectFailure = !res.Success && res.PreDispatchAborted === true;

@@ -39,4 +39,20 @@ describe('template content writes', () => {
         expect(row.Validate().Success).toBe(true);
         expect(await row.Delete()).toBe(true);
     });
+
+    it('honors MJ: Template Contents entity permission metadata for custom roles', async () => {
+        const row = content('User', 'custom-template-editor');
+        row.ProviderToUse.EntityByName = (name: string) =>
+            name === 'MJ: Template Contents'
+                ? { GetUserPermisions: () => ({ CanCreate: true, CanUpdate: true, CanDelete: false }) }
+                : undefined;
+        expect(row.Validate().Success).toBe(true);
+        expect(await row.Delete()).toBe(false);
+
+        row.ProviderToUse.EntityByName = (name: string) =>
+            name === 'MJ: Template Contents'
+                ? { GetUserPermisions: () => ({ CanCreate: false, CanUpdate: false, CanDelete: false }) }
+                : undefined;
+        expect(row.Validate().Success).toBe(false);
+    });
 });

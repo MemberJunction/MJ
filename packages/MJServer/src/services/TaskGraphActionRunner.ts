@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/server
  */
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionParam, ActionRunScopeIsBounded, AUDIENCE_UNSUPPORTED_RESULT_CODE, type ActionRunAudience, type ActionRunScope, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, UNTRUSTED_SENDER_ACTION_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
 import { ActionSupportsAudience, IsActionAllowedDuringUntrustedSenderTurn, MatchAudienceUsers } from '@memberjunction/ai-agents';
@@ -70,7 +70,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
             }
             const audience: ActionRunAudience | undefined = readers.Readers.length > 0 ? { Readers: readers.Readers } : undefined;
 
-            const result = await WithTaskActionDispatch(params.TaskID, () => ActionEngineServer.Instance.RunAction({
+            const result = await RunAsActionRoot(() => WithTaskActionDispatch(params.TaskID, () => ActionEngineServer.Instance.RunAction({
                 Action: action,
                 Provider: params.Provider,
                 ContextUser: params.ContextUser,
@@ -83,7 +83,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 ...(audience ? { Audience: audience } : {}),
                 ...(isStructuralAudience ? { IsStructuralAudience: true } : {}),
                 ...(runScope ? { RunScope: runScope } : {}),
-            }));
+            })));
             const isOutputTainted = this.outputIsUntrusted(action);
 
             const output = this.buildOutput(result.Params, result.Message);

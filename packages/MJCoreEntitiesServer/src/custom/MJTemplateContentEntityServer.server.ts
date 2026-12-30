@@ -5,13 +5,29 @@ import { RunTemplateExtractionPipeline } from "./template-extraction";
 import type { MergedTemplateParameter } from "./template-extraction";
 import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
 
-const WRITE_REFUSAL = 'Template content writes require an Owner, Developer or Agent Administrator.';
+const WRITE_REFUSAL = 'Template content writes require write permission on MJ: Template Contents.';
 
-// The same rule applies to every template, including both sides of a move.
-// Neither the current nor the persisted template owner grants write access.
-export function CanWriteTemplateContent(user: UserInfo | undefined, provider: IMetadataProvider): boolean {
+// Defer to MJ's entity permission metadata on `MJ: Template Contents` so deployments granting
+// write permissions to custom roles work cleanly, while Owners always pass and minimal unit-test
+// providers without EntityByName fall back to canonical Developer / Agent Administrator role checks.
+export function CanWriteTemplateContent(
+    user: UserInfo | undefined,
+    provider: IMetadataProvider,
+    operation?: 'create' | 'update' | 'delete'
+): boolean {
     if (!user?.ID?.trim() || user.IsActive === false) return false;
     if (CallerIsOwner(user)) return true;
+    const entity = typeof provider?.EntityByName === 'function'
+        ? provider.EntityByName('MJ: Template Contents')
+        : undefined;
+    if (entity) {
+        const perms = entity.GetUserPermisions(user);
+        if (!perms) return false;
+        if (operation === 'create') return perms.CanCreate === true;
+        if (operation === 'update') return perms.CanUpdate === true;
+        if (operation === 'delete') return perms.CanDelete === true;
+        return perms.CanCreate === true || perms.CanUpdate === true;
+    }
     const assigned = new UUIDSet((user.UserRoles ?? []).map(role => role.RoleID));
     return (provider?.Roles ?? []).some(role => {
         const name = role.Name?.trim().toLowerCase();
@@ -63,13 +79,17 @@ export function ApplyExtractedTemplateParamUpdates(
 
 @RegisterClass(BaseEntity, 'MJ: Template Contents')
 export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
-    private canWrite(): boolean {
-        return CanWriteTemplateContent(this.ContextCurrentUser, this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase);
+    private canWrite(operation: 'create' | 'update' | 'delete'): boolean {
+        return CanWriteTemplateContent(
+            this.ContextCurrentUser,
+            this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase,
+            operation
+        );
     }
 
     public override Validate(): ValidationResult {
         const result = super.Validate();
-        if (!this.canWrite()) {
+        if (!this.canWrite(this.IsSaved ? 'update' : 'create')) {
             result.Errors.push(new ValidationErrorInfo('ID', WRITE_REFUSAL, this.ID, ValidationErrorType.Failure));
             result.Success = false;
         }
@@ -77,12 +97,13 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        if (!this.canWrite()) return RecordOwnerOnlyRefusal(this, 'delete', WRITE_REFUSAL);
+        if (!this.canWrite('delete')) return RecordOwnerOnlyRefusal(this, 'delete', WRITE_REFUSAL);
         return super.Delete(options);
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        if (!this.canWrite()) return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', WRITE_REFUSAL);
+        const operation = this.IsSaved ? 'update' : 'create';
+        if (!this.canWrite(operation)) return RecordOwnerOnlyRefusal(this, operation, WRITE_REFUSAL);
         const provider = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
 
         // Start a database transaction

@@ -57,6 +57,7 @@ import { contextFunction, CreateReadOnlyProvider, VerifyReadOnlyPools, CreateUni
 import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
 import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
 import { PrepareSubscriptionOperation } from './SubscriptionOperation.js';
@@ -952,6 +953,7 @@ const setupComplete$ = new ReplaySubject(1);
   });
   SetPromptUsagePolicy(usage);
   SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
   CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
     ReportUnavailable(encryptedValue) {
       const { keyId, keyVersion } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
