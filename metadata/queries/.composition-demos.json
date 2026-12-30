@@ -10,7 +10,26 @@
       "QualityRank": 8,
       "ExecutionCostRank": 1,
       "Reusable": true,
-      "UsesTemplate": false
+      "UsesTemplate": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Cards",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Cards",
+            "config": {
+              "layout": "compact",
+              "titleField": "Name",
+              "subtitleField": "Email",
+              "badgeField": "Type",
+              "footerFields": [
+                "CreatedAt"
+              ],
+              "groupByField": "Type",
+              "showQuickActions": false
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -93,8 +112,8 @@
       "ID": "D972EBBA-AEB3-46F2-9ED1-B8986173039C"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:01.688Z",
-      "checksum": "2616e54689f5d68659385befad295f8f930410082a53d06d1859cedbc9b2661c"
+      "lastModified": "2026-12-29T23:38:22.001Z",
+      "checksum": "2c95f32b92ce965a384524e15076bc3696d4a1b010b5034446ff03b50e888e00"
     }
   },
   {
@@ -108,7 +127,24 @@
       "QualityRank": 8,
       "ExecutionCostRank": 2,
       "Reusable": true,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=TagCloud",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=TagCloud",
+            "config": {
+              "sourceMode": "field",
+              "fieldName": "EntityName",
+              "weightField": "ChangeCount",
+              "weightOp": "sum",
+              "maxTags": 40,
+              "minFrequency": 1,
+              "colorScheme": "categorical"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -201,8 +237,8 @@
       "ID": "C3F7F066-789A-42A2-ACFD-2C113B5D2E30"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:01.711Z",
-      "checksum": "d7438cb60d204500857836e9a965e66a7e4799ce116c322669aa6f50f8403bd6"
+      "lastModified": "2026-12-29T23:38:22.029Z",
+      "checksum": "71e0c9d807b53d516b5b8bd05176f959e8117148d1c3188ffbb64785c5e58e57"
     }
   },
   {
@@ -216,7 +252,27 @@
       "QualityRank": 7,
       "ExecutionCostRank": 3,
       "Reusable": false,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "bar",
+              "categoryField": "UserName",
+              "valueField": "RecentChanges",
+              "op": "sum",
+              "sortBy": "value_desc",
+              "topN": 15,
+              "orientation": "horizontal",
+              "showDataLabels": true,
+              "legendPosition": "hidden",
+              "valueFormat": "integer"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -300,8 +356,8 @@
       "ID": "C2162354-AB2F-4244-8659-C5A4E213E9FA"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:01.726Z",
-      "checksum": "6d95a8d2a3add6c8552b3b7ff18fd48717a94591670ec0e8571864a1fa0230df"
+      "lastModified": "2026-12-29T23:38:22.053Z",
+      "checksum": "5a9399fc9bbac3cfe0c540464fae00e30388fa758191798c22fbb22d59c82562"
     }
   }
 ]

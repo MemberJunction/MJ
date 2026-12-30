@@ -17,3 +17,4 @@ export * from './lib/components/erd-composite/erd-composite.component';
 
 // Utilities for MJ entity transformation
 export * from './lib/utils/entity-to-erd-adapter';
+export * from './lib/utils/erd-editable-capture';

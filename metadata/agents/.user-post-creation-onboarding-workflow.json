@@ -1,0 +1,237 @@
+[
+  {
+    "fields": {
+      "Name": "Users: Post-Creation Onboarding Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
+      "Description": "First-class MJ Flow workflow executed after NewUserBase commits a newly created MJ: Users record. Evaluates onboarding policy, conditionally invokes an extensible profile-linking hook (replacing ExampleNewUserSubClass), sends welcome onboarding notices, and finalizes onboarding while keeping AuthN token checks, invite-only domain gates, and atomic core user/role creation strictly compiled.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-user-check"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Evaluate Onboarding Policy",
+            "Description": "Loads non-secret user metadata by UserID, verifies active status, and determines whether external profile linking and welcome notices should run.",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Users: Evaluate Onboarding Policy",
+            "ActionInputMapping": {
+              "UserID": "payload.UserID",
+              "SendWelcomeEmail": "payload.SendWelcomeEmail"
+            },
+            "ActionOutputMapping": {
+              "PolicyEvaluated": "PolicyEvaluated",
+              "PolicyBlocked": "PolicyBlocked",
+              "NeedsProfileLink": "NeedsProfileLink",
+              "ShouldSendWelcome": "ShouldSendWelcome",
+              "IsExternalDomain": "IsExternalDomain"
+            },
+            "Status": "Active",
+            "PositionX": 60,
+            "PositionY": 120,
+            "Width": 230,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "A517560D-F76F-4D82-815C-7788B16E113C"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Link Onboarding Profile&AgentID=@parent:AgentID",
+                  "Condition": "payload.PolicyBlocked !== true && payload.NeedsProfileLink === true",
+                  "Priority": 100,
+                  "Description": "Run the extensible profile-linking step when the user is not yet linked to a person or domain record."
+                },
+                "primaryKey": {
+                  "ID": "D2275274-2919-4B43-88DC-B55CBA54B862"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:16.780Z",
+                  "checksum": "03d6419bd714a4feca6cf9eb5909143f3b1cab010708b26df1564f8fde58e282"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Send Welcome Notice&AgentID=@parent:AgentID",
+                  "Condition": "payload.PolicyBlocked !== true && payload.NeedsProfileLink !== true",
+                  "Priority": 50,
+                  "Description": "Proceed directly to welcome notice delivery when the user already has a linked record."
+                },
+                "primaryKey": {
+                  "ID": "20A45031-A7CC-42D6-B2EE-CD04D162AF05"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:16.786Z",
+                  "checksum": "80ba0f539d7ccdf3ccf82dfdd5ccd0c407bbb84b9d36b69d2a8b4eeee4118d6a"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:16.725Z",
+            "checksum": "61a54ebb01ac4ac90021362764fcac15b6234e6ad835392c60912ab6670b67bb"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Link Onboarding Profile",
+            "Description": "Extensible hook for linking a newly created MJ: Users record to a domain person, member, or employee record (replaces ExampleNewUserSubClass).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Users: Link Onboarding Profile",
+            "ActionInputMapping": {
+              "UserID": "payload.UserID",
+              "LinkedRecordType": "payload.LinkedRecordType",
+              "LinkedEntityID": "payload.LinkedEntityID",
+              "LinkedEntityRecordID": "payload.LinkedEntityRecordID",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "LinkCompleted": "LinkCompleted",
+              "LinkBlocked": "LinkBlocked",
+              "LinkPartialFailure": "LinkPartialFailure",
+              "ProfileLinked": "ProfileLinked"
+            },
+            "Status": "Active",
+            "PositionX": 350,
+            "PositionY": 40,
+            "Width": 230,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "B0D79D07-2ED9-49D1-B926-12C0A2820A2D"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Send Welcome Notice&AgentID=@parent:AgentID",
+                  "Condition": "payload.LinkBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to welcome notice delivery unless profile linking halted on a hard block."
+                },
+                "primaryKey": {
+                  "ID": "E8D3F44F-1116-411E-B792-6F89C2AEA550"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:16.792Z",
+                  "checksum": "9dce3ebb094ace5dd1b0d261f59a93b852fb9c82917fa053696055537cbc951f"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:16.741Z",
+            "checksum": "c207a18d3ace22357b56522043349c098f5b3d70b23ae89c1b4836f47b972bef"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Send Welcome Notice",
+            "Description": "Extensible hook delivering welcome onboarding communications while honoring ShouldSendWelcome and DryRun.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Users: Send Welcome Notice",
+            "ActionInputMapping": {
+              "UserID": "payload.UserID",
+              "ShouldSendWelcome": "payload.ShouldSendWelcome",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "WelcomeCompleted": "WelcomeCompleted",
+              "WelcomeBlocked": "WelcomeBlocked",
+              "WelcomePartialFailure": "WelcomePartialFailure",
+              "WelcomeSent": "WelcomeSent"
+            },
+            "Status": "Active",
+            "PositionX": 640,
+            "PositionY": 120,
+            "Width": 230,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "C91A0368-518E-442F-A3A1-F6442DB04AD7"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize User Onboarding&AgentID=@parent:AgentID",
+                  "Condition": "payload.WelcomeBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to onboarding finalization unless welcome delivery halted on a hard block."
+                },
+                "primaryKey": {
+                  "ID": "CF2390CC-A4FE-4FCA-AF81-93B3C1F04765"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:16.798Z",
+                  "checksum": "d583ee635537c43d1a65b3abe09c572cbe4291c858a8a779eabcb423ccf3e3a1"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:16.757Z",
+            "checksum": "00e35b0a11acd26acd73036e4bc6f47f218624de339cb5d791669cf99f8f3de7"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Finalize User Onboarding",
+            "Description": "Aggregates profile linking and welcome notice outcomes into the final post-creation onboarding summary.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Users: Finalize Onboarding",
+            "ActionInputMapping": {
+              "UserID": "payload.UserID",
+              "LinkPartialFailure": "payload.LinkPartialFailure",
+              "WelcomePartialFailure": "payload.WelcomePartialFailure",
+              "ProfileLinked": "payload.ProfileLinked",
+              "WelcomeSent": "payload.WelcomeSent"
+            },
+            "ActionOutputMapping": {
+              "OnboardingFinalized": "OnboardingFinalized",
+              "OverallSuccess": "OverallSuccess"
+            },
+            "Status": "Active",
+            "PositionX": 930,
+            "PositionY": 120,
+            "Width": 230,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "BC67B67D-0C03-4C43-B16D-E48845EEAF50"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:16.772Z",
+            "checksum": "b0da7490eafafcd1e7f79736dd08a2383bba3410a3a7c44dbdc298885783e299"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "9083EF00-FB83-49AB-B80B-9C7D9F459BD7"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:16.704Z",
+      "checksum": "f86cdeb8ebcd2136b09eb7418548caa41e889bfcbef226281e4e9232a9be6202"
+    }
+  }
+]

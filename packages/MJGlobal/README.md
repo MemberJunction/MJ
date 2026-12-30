@@ -752,6 +752,7 @@ import { FieldTransformEngine } from '@memberjunction/global';
 const e = new FieldTransformEngine();
 e.ExecutePipeline('19.99', {}, [{ Type: 'coerce', Config: { TargetType: 'number' } }]).Value; // 19.99
 e.Evaluate("fields.First + ' ' + fields.Last", undefined, { First: 'Ada', Last: 'Lovelace' });  // 'Ada Lovelace'
+e.GetReferencedFields("fields.First + ' ' + fields['Last']");  // ['First', 'Last'], the fields a record must carry
 ```
 
 **2. `FieldRulesEvaluator` — rules → a per-field diff (no mutation)**

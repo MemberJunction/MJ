@@ -22,6 +22,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogStatus } from '@memberjunction/core';
 import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, MJGlobal } from '@memberjunction/global';
+import { ApplyAgentPIIPolicy } from '../../hooks/PIIAfterActionHook.js';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { LoopAgentType } from '../../agent-types/loop-agent-type';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
@@ -35,15 +36,19 @@ import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveSecondaryProviderPromptIsolation } from '../../learning/CanonLearningPromptUtils';
+import { ExecutePromptWithSecondaryIsolation } from '../../learning/CanonProviderSecondaryTemplate';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
 import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
+import { BuildFailedPromptErrorOutput } from './PromptStepErrorOutput';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -75,13 +80,10 @@ export class AgentPromptExecutionHelper {
         );
 
         const promptParams = new AIPromptParams();
-        promptParams.agentId = params.agent.ID;
-        promptParams.UserID =
-            ResolvePromptRunUserID({
-                UserID: params.userId,
-                AgentRun: ctx.AgentRun,
-                ContextUser: params.contextUser,
-            }) ?? undefined;
+        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID, config);
+        promptParams.UserID = ResolvePromptRunUserID({
+            UserID: params.userId, AgentRun: ctx.AgentRun, ContextUser: params.contextUser,
+        }) ?? undefined;
 
         if (systemPrompt) {
             promptParams.prompt = systemPrompt;
@@ -226,9 +228,8 @@ export class AgentPromptExecutionHelper {
         }
 
         const effectiveModelSelectionMode =
-            typeof AIEngine.Instance.ResolveEffectiveAgentProperties === 'function'
-                ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent).ModelSelectionMode
-                : params.agent.ModelSelectionMode;
+            SafeResolveEffectiveAgentProperties(params.agent, false, params.provider || ctx.ActiveProvider, params.contextUser)?.ModelSelectionMode ??
+            params.agent.ModelSelectionMode;
         if (effectiveModelSelectionMode === 'Agent') {
             promptParams.modelSelectionPrompt = childPrompt;
             ctx.Hooks.LogStatus(`🎯 Agent '${params.agent.Name}' configured to use its own prompt for model selection`, true, params);
@@ -263,12 +264,9 @@ export class AgentPromptExecutionHelper {
             const configResolver =
                 MJGlobal.Instance.ClassFactory.CreateInstance<ScopedPromptConfigResolver>(ScopedPromptConfigResolver) ??
                 new ScopedPromptConfigResolver();
-            ApplyScopedPromptConfig(
-                configResolver,
-                scopedConfigPromptId,
-                ctx.ActionPolicyHelper.ScopedPromptConfigScope(ctx, params),
-                promptParams
-            );
+            const cfgProvider = promptParams.provider;
+            const scopedConfigs = cfgProvider && !IsEngineBoundToProvider(AIEngine.Instance, cfgProvider) ? (GetProviderScopedAIEngine(cfgProvider, params.contextUser).ScopedPromptConfigs ?? []) : undefined;
+            ApplyScopedPromptConfig(configResolver, scopedConfigPromptId, ctx.ActionPolicyHelper.ScopedPromptConfigScope(ctx, params), promptParams, scopedConfigs);
         }
 
         return promptParams;
@@ -327,11 +325,9 @@ export class AgentPromptExecutionHelper {
     }
 
     public async ExecutePrompt(ctx: AgentRunContext, promptParams: AIPromptParams): Promise<AIPromptRunResult> {
-        const newParams = {
-            ...promptParams,
-            attemptJSONRepair: true,
-        };
-        return await ctx.PromptRunner.ExecutePrompt(newParams);
+        const newParams = Object.assign(Object.create(Object.getPrototypeOf(promptParams) as object), promptParams, { attemptJSONRepair: true }) as AIPromptParams;
+        if (!newParams.provider && ctx.ProviderToUse) newParams.provider = ctx.ProviderToUse;
+        return ExecutePromptWithSecondaryIsolation({ Runner: ctx.PromptRunner, Params: newParams, ResolveIsolation: ResolveSecondaryProviderPromptIsolation });
     }
 
     public async DetermineNextStep<P>(
@@ -593,7 +589,7 @@ export class AgentPromptExecutionHelper {
                             : null) ?? ctx.Hooks.SerializePayloadAtEnd(payload);
                 }
 
-                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage);
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage, BuildFailedPromptErrorOutput(promptResult));
 
                 const isFatal = ctx.Hooks.IsFatalPromptError(promptResult);
                 const isContextOverflow = isFatal && promptResult.chatResult?.errorInfo?.errorType === 'ContextLengthExceeded';
@@ -829,9 +825,9 @@ export class AgentPromptExecutionHelper {
 
             const resolved = ctx.PayloadHelper.ResolveTurnPayload(ctx, updatedNextStep, finalPayload, draft);
             finalPayload = resolved.payload;
-            const heldCompletionChange = holdsCompletionChange && !resolved.committedDraft;
-            ctx.PayloadHelper.UpdateHeldCompletionChanges(ctx, initialNextStep, resolved.committedDraft, finalPayload === params.payload);
-            if (heldCompletionChange && currentStepPayloadChangeResult) {
+            const heldCompletionChange = !updatedNextStep.discardHeldCompletionChange && holdsCompletionChange && !resolved.committedDraft;
+            ctx.PayloadHelper.UpdateHeldCompletionChanges(ctx, initialNextStep, resolved.committedDraft || Boolean(updatedNextStep.discardHeldCompletionChange), finalPayload === params.payload);
+            if ((heldCompletionChange || updatedNextStep.discardHeldCompletionChange) && currentStepPayloadChangeResult) {
                 currentStepPayloadChangeResult = {
                     ...currentStepPayloadChangeResult,
                     applied: { additions: 0, updates: 0, deletions: 0 },
@@ -879,6 +875,12 @@ export class AgentPromptExecutionHelper {
                         },
                     }),
             };
+
+            const pGuard = EvaluateContextPayloadGuardrail(ctx, params, finalPayload);
+            if (pGuard.Exceeded) {
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, pGuard.Reason ?? 'Maximum payload size limit exceeded', outputData);
+                return BuildPayloadGuardrailFailureStep(updatedNextStep, pGuard.Reason);
+            }
 
             if (stepEntity && finalPayload) {
                 const canReuseStartPayload =

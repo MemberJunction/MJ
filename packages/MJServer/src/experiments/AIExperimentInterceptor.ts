@@ -54,6 +54,7 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { InstallNodeAsyncAIExperimentContextTracker } from './NodeAsyncAIExperimentContextTracker.js';
+import { AIExperimentScoringService } from '../services/AIExperimentScoringService.js';
 
 /** Hash bucket modulus providing 0.01% routing resolution (basis points 0..9999). */
 const HASH_BUCKET_MODULUS = 10_000;
@@ -450,6 +451,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         }
         try {
             const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
+            let completedSplitTestId: string | null = null;
+            let shouldPublishScores = false;
             await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: AI_EXPERIMENT_COMPLETE_OBSERVATION_OP,
@@ -501,9 +504,65 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     const saved = await obs.Save();
                     if (!saved) {
                         LogError(`ServerAIExperimentInterceptor.CompleteObservation save failed: ${obs.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        return;
+                    }
+                    if (
+                        (obs.Status === 'Completed' || obs.Status === 'Failed') &&
+                        obs.SamplingDisposition !== 'Excluded' &&
+                        obs.SamplingDisposition !== 'Not Sampled' &&
+                        IsValidUUID(obs.SplitTestID)
+                    ) {
+                        completedSplitTestId = obs.SplitTestID;
+                        shouldPublishScores = true;
                     }
                 },
             );
+            if (shouldPublishScores && completedSplitTestId) {
+                try {
+                    // Keep only the durable Pending-row insert on the user-facing request path;
+                    // publish asynchronously so WorkQueue latency never blocks completion.
+                    const enqueued = await AIExperimentScoringService.Instance.EnqueueObservationScores(
+                        provider,
+                        writeUser,
+                        event.ObservationId,
+                        completedSplitTestId,
+                        { RefreshSnapshots: true },
+                    );
+                    if (enqueued.FailedCount > 0) {
+                        LogError(
+                            `ServerAIExperimentInterceptor.CompleteObservation: ${enqueued.FailedCount} score row(s) failed to enqueue for observation '${event.ObservationId}'.`,
+                        );
+                    }
+                    if (enqueued.PendingMessages.length > 0) {
+                        void AIExperimentScoringService.Instance.DispatchScoreMessages(
+                            provider,
+                            writeUser,
+                            enqueued.PendingMessages,
+                            completedSplitTestId,
+                        )
+                            .then((dispatchResult) => {
+                                if (dispatchResult.FailedCount > 0) {
+                                    LogError(
+                                        `ServerAIExperimentInterceptor.CompleteObservation: ${dispatchResult.FailedCount} scoring message(s) failed to publish for observation '${event.ObservationId}' (Pending score rows retained for reconciler sweep).`,
+                                    );
+                                }
+                            })
+                            .catch((pubErr: unknown) => {
+                                LogError(
+                                    `ServerAIExperimentInterceptor.CompleteObservation scoring publish failed: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`,
+                                    undefined,
+                                    pubErr,
+                                );
+                            });
+                    }
+                } catch (enqErr) {
+                    LogError(
+                        `ServerAIExperimentInterceptor.CompleteObservation scoring enqueue failed: ${enqErr instanceof Error ? enqErr.message : String(enqErr)}`,
+                        undefined,
+                        enqErr,
+                    );
+                }
+            }
         } catch (err) {
             LogError(`ServerAIExperimentInterceptor.CompleteObservation failed: ${err instanceof Error ? err.message : String(err)}`, undefined, err);
         }

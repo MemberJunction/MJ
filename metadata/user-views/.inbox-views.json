@@ -1,0 +1,282 @@
+[
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Inbox",
+      "Description": "Active open Unified Inbox threads (RLS-scoped strictly to OwnerUserID = {{UserID}}).",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": true,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Open"
+          },
+          {
+            "field": "IsArchived",
+            "operator": "eq",
+            "value": false
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active' AND IsArchived = 0 AND (Status = 'Open' OR (Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= CURRENT_TIMESTAMP))",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "inbox",
+        "hasSentOnly": false
+      }
+    },
+    "primaryKey": {
+      "ID": "09506CB1-6B10-4C1A-B4DD-D7EEE2E5815F"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.232Z",
+      "checksum": "3f20665998d02666cd03efe8a344d6a316346a423abb827feeb04e79ddb663ef"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Needs Reply",
+      "Description": "Open Unified Inbox threads awaiting a response (NeedsReply = 1).",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Open"
+          },
+          {
+            "field": "IsArchived",
+            "operator": "eq",
+            "value": false
+          },
+          {
+            "field": "NeedsReply",
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active' AND IsArchived = 0 AND NeedsReply = 1 AND (Status = 'Open' OR (Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= CURRENT_TIMESTAMP))",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "needsReply",
+        "hasSentOnly": false
+      }
+    },
+    "primaryKey": {
+      "ID": "F399CF52-9F8D-4F34-8529-E403E4040A67"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.254Z",
+      "checksum": "2a86732d8e86c3f2bdb809327e81aefe2cf6c977980b9ee5954f20af82ad9129"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Starred",
+      "Description": "Starred Unified Inbox threads.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "field": "IsStarred",
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active' AND IsStarred = 1",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "starred",
+        "hasSentOnly": false
+      }
+    },
+    "primaryKey": {
+      "ID": "B2AFF8E1-85B2-4355-BDF8-E15DB159DA51"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.273Z",
+      "checksum": "f367126aae560395995c234abcd88765ebe398eac1904c9ba1a37f1b31a29fbd"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Snoozed",
+      "Description": "Snoozed Unified Inbox threads.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Snoozed"
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active' AND Status = 'Snoozed' AND (SnoozedUntil IS NULL OR SnoozedUntil > CURRENT_TIMESTAMP)",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "snoozed",
+        "hasSentOnly": false
+      }
+    },
+    "primaryKey": {
+      "ID": "B92047C0-E4A9-439C-BD81-5B5321210F00"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.295Z",
+      "checksum": "c820b31d6519098602bcac36c07cfed4ece1ba572e56111f9a79ce399953c668"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Archive",
+      "Description": "Archived Unified Inbox threads.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "field": "Status",
+            "operator": "eq",
+            "value": "Archived"
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active' AND (Status = 'Archived' OR IsArchived = 1)",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "archive",
+        "hasSentOnly": false
+      }
+    },
+    "primaryKey": {
+      "ID": "F95DD624-008D-4350-9729-B753A24F9BA7"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.313Z",
+      "checksum": "fd016651bd9d2846a87158c205b86532b6fc26e17559a1d55846d47f84678fcd"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads",
+      "Name": "Sent",
+      "Description": "Unified Inbox threads containing sent outbound messages.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "DeletionState",
+            "operator": "eq",
+            "value": "Active"
+          }
+        ]
+      },
+      "WhereClause": "DeletionState = 'Active'",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"LastMessageAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "defaultMode": "inbox-native",
+        "inboxStandardView": true,
+        "inboxStandardViewKey": "sent",
+        "hasSentOnly": true
+      }
+    },
+    "primaryKey": {
+      "ID": "4D0FD1BE-A46E-490B-9ED4-0FC54127FD7D"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:27.332Z",
+      "checksum": "8865cfbee4f343e6267ca852812b42dbce2ac04a1098393a02e296b1cc3d726f"
+    }
+  }
+]

@@ -29,7 +29,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import type { MJConversationDetailEntity } from '@memberjunction/core-entities';
-import { CopyScalarsAndArrays, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { CopyScalarsAndArrays, EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordinator';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
@@ -37,6 +37,8 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
+import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
+import { GetProviderScopedAgentTypes, GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../../learning/CanonLearningPromptUtils';
 
 /**
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
@@ -51,6 +53,7 @@ export class AgentRunInitializationHelper {
             getAgentRun: () => ctx.AgentRun,
             agentName: params.agent?.Name ?? undefined,
             workspaceEnabled,
+            cancellationToken: params.cancellationToken,
         });
         if (!workspaceEnabled) {
             ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
@@ -78,6 +81,7 @@ export class AgentRunInitializationHelper {
                 getAgentRun: () => ctx.AgentRun,
                 agentName: params.agent?.Name ?? undefined,
                 workspaceEnabled: false,
+                cancellationToken: params.cancellationToken,
             });
         }
     }
@@ -275,12 +279,10 @@ export class AgentRunInitializationHelper {
         ctx: AgentRunContext,
         agent: MJAIAgentEntityExtended
     ): Promise<AgentConfiguration> {
-        const engine = AIEngine.Instance;
+        const catalog = GetProviderScopedAIEngine(ctx.ProviderToUse, ctx.ExecuteParams?.contextUser);
+        const isSecondary = Boolean(ctx.ProviderToUse && !IsEngineBoundToProvider(AIEngine.Instance, ctx.ProviderToUse));
 
-        const effectiveProps =
-            typeof engine.ResolveEffectiveAgentProperties === 'function'
-                ? engine.ResolveEffectiveAgentProperties(agent)
-                : null;
+        const effectiveProps = ResolveProviderScopedEffectiveAgentProperties(agent, ctx.ProviderToUse, ctx.ExecuteParams?.contextUser);
         const effectiveDriverClass = effectiveProps?.DriverClass ?? agent.DriverClass;
         const effectiveTypeId = effectiveProps?.TypeID ?? agent.TypeID;
 
@@ -290,7 +292,7 @@ export class AgentRunInitializationHelper {
             metadataOptional = true;
         }
 
-        const agentType = engine.AgentTypes.find((at) => UUIDsEqual(at.ID, effectiveTypeId));
+        const agentType = GetProviderScopedAgentTypes(ctx.ProviderToUse, ctx.ExecuteParams?.contextUser).find((at) => UUIDsEqual(at.ID, effectiveTypeId));
         if (!agentType && !metadataOptional) {
             return {
                 success: false,
@@ -301,7 +303,7 @@ export class AgentRunInitializationHelper {
         const agentTypeInstance = await BaseAgentType.GetAgentTypeInstance(agentType);
         const requiresAgentLevelPrompts = agentTypeInstance.RequiresAgentLevelPrompts;
 
-        const systemPrompt = engine.Prompts.find((p) => UUIDsEqual(p.ID, agentType?.SystemPromptID));
+        const systemPrompt = (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, agentType?.SystemPromptID));
 
         if (!systemPrompt) {
             metadataOptional = true;
@@ -316,12 +318,19 @@ export class AgentRunInitializationHelper {
             };
         }
 
-        const childPrompt = agentPrompt ? engine.Prompts.find((p) => UUIDsEqual(p.ID, agentPrompt.PromptID)) : undefined;
+        const childPrompt = agentPrompt ? (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, agentPrompt.PromptID)) : undefined;
 
         if (!childPrompt && !metadataOptional && requiresAgentLevelPrompts) {
             return {
                 success: false,
                 errorMessage: `Child prompt not found for ID: ${agentPrompt?.PromptID}`,
+            };
+        }
+
+        if (childPrompt && isSecondary && childPrompt.Status !== undefined && childPrompt.Status !== 'Active') {
+            return {
+                success: false,
+                errorMessage: `Child prompt '${childPrompt.Name}' is not active on secondary provider (Status: '${childPrompt.Status}')`,
             };
         }
 
@@ -481,7 +490,12 @@ export class AgentRunInitializationHelper {
         agentRun.UserID = params.userId || params.contextUser?.ID || null;
         agentRun.CompanyID = params.companyId || null;
 
-        const effectiveInitProps = SafeResolveEffectiveAgentProperties(params.agent);
+        const effectiveInitProps = SafeResolveEffectiveAgentProperties(
+            params.agent,
+            false,
+            params.provider || ctx.ActiveProvider,
+            params.contextUser,
+        );
         const defaultEffort = effectiveInitProps?.DefaultPromptEffortLevel ?? params.agent.DefaultPromptEffortLevel;
         if (params.effortLevel !== undefined && params.effortLevel !== null) {
             agentRun.EffortLevel = params.effortLevel;
@@ -673,11 +687,18 @@ export class AgentRunInitializationHelper {
             Provider: runProvider,
             ContextUser: params.contextUser,
         });
+        // A run that is not marked started is not owned by this worker, so it must not reach the failure path as ctx.AgentRun.
+        await ctx.CheckpointManager.MarkResumeStarted(restored.AgentRun);
 
         ctx.AgentRun = restored.AgentRun;
         ctx.ResumedCheckpointContext = restored;
         ctx.ActiveBudgets = restored.ExtendedBudgets;
-        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(ctx.TreeBudget, restored.ExtendedBudgets);
+        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(
+            ctx.TreeBudget,
+            restored.ExtendedBudgets,
+            restored.Checkpoint.HumanApproval.BudgetExtension ?? null,
+            baseBudgets
+        );
         if (!params.routineId && restored.Checkpoint.RoutineID) {
             params.routineId = restored.Checkpoint.RoutineID;
         }
@@ -690,6 +711,7 @@ export class AgentRunInitializationHelper {
                 },
             };
         }
+        await HydratePromptRunSummaries(ctx.AgentRun, runProvider, params.contextUser);
         const initialStepStats = ctx.Hooks.CalculateTokenStats();
         ctx.CheckpointStepCostBaseline = initialStepStats.TotalCost;
         ctx.PriorNonStepCostUsd = Math.max(0, restored.PriorCumulativeCostUsd - ctx.CheckpointStepCostBaseline);
@@ -724,7 +746,6 @@ export class AgentRunInitializationHelper {
             ctx.CurrentLateJudgeScope.TreeBudget = ctx.TreeBudget;
             ctx.CurrentLateJudgeScope.LoopExited = false;
         }
-        await ctx.CheckpointManager.MarkResumeStarted(ctx.AgentRun);
         ctx.PromptTurnCount = restored.StartingPromptTurns;
 
         ctx.ScratchpadManager.Clear();
@@ -813,9 +834,10 @@ export class AgentRunInitializationHelper {
         ctx: AgentRunContext,
         params: ExecuteAgentParams
     ): Promise<{ active: boolean; approved: boolean }> {
+        const effectiveProvider = params.provider || ctx.ProviderToUse || ctx.ActiveProvider;
         let effectivePlanProps: ReturnType<typeof SafeResolveEffectiveAgentProperties> = null;
         try {
-            effectivePlanProps = SafeResolveEffectiveAgentProperties(params.agent, true);
+            effectivePlanProps = SafeResolveEffectiveAgentProperties(params.agent, true, effectiveProvider, params.contextUser);
         } catch {
             // Fail closed on unexpected cascade resolution errors: require Plan Mode approval.
             return { active: ctx.Depth === 0, approved: false };
@@ -832,11 +854,11 @@ export class AgentRunInitializationHelper {
             return { active: true, approved: false };
         }
 
-        const rv = new RunView();
+        const rv = effectiveProvider ? RunView.FromMetadataProvider(effectiveProvider) : new RunView();
         const requestResult = await rv.RunView<{ Status: string; OriginatingAgentRunStepID: string | null }>(
             {
                 EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `OriginatingAgentRunID='${params.lastRunId}'`,
+                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(params.lastRunId)}'`,
                 Fields: ['Status', 'OriginatingAgentRunStepID'],
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 1,
@@ -859,7 +881,7 @@ export class AgentRunInitializationHelper {
         const stepResult = await rv.RunView<{ StepType: string }>(
             {
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `ID='${request.OriginatingAgentRunStepID}'`,
+                ExtraFilter: `ID='${EscapeSQLString(request.OriginatingAgentRunStepID)}'`,
                 Fields: ['StepType'],
                 MaxRows: 1,
                 SkipTotalRowCount: true,

@@ -8,6 +8,8 @@ export default mergeConfig(
     resolve: {
       alias: {
         '@memberjunction/ai-agents': path.resolve(__dirname, 'src/index.ts'),
+        // Resolve sibling CorePlus from source so worktree runs never pick up a stale dist/.
+        '@memberjunction/ai-core-plus': path.resolve(__dirname, '../CorePlus/src/index.ts'),
       },
     },
     test: {

@@ -1001,4 +1001,638 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 3 F-6: displays exact registered DriverClassName values (never bundler-mangled *2 names) in Under the Hood on the compiled stamped Side Panel',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f6-driver-names-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: { get: (_k: string[], cb: (v: object) => void) => cb({}), set: () => {}, remove: () => {} },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://www.linkedin.com/in/henri-dubois' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://www.linkedin.com/in/henri-dubois',
+                                Title: 'Henri Dubois - Master Affineur | LinkedIn',
+                                Hostname: 'www.linkedin.com',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Henri Dubois',
+                                OpenGraph: {},
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
+                await page.click('#mj-btn-toggle-settings');
+                await page.click('#mj-switch-under-the-hood');
+                await page.waitForSelector('[data-under-the-hood="true"]', { timeout: 5000 });
+
+                const drawerDriverCodes = await page
+                    .locator('#mj-settings-drawer .mj-mono-code')
+                    .allTextContents();
+                const trimmedDrawerDrivers = drawerDriverCodes.map((s) => s.trim());
+                expect(trimmedDrawerDrivers).toContain(
+                    'LinkedInPersonContextProvider · CompanyWebsiteOrgProvider'
+                );
+                expect(trimmedDrawerDrivers).toContain('SalesDealsFacetProvider');
+                expect(trimmedDrawerDrivers).toContain('EventsRegistrationsFacetProvider');
+                expect(trimmedDrawerDrivers).toContain('InboxCaptureProvider');
+                expect(trimmedDrawerDrivers).toContain('CoachMarkPlaybookProvider');
+                for (const code of trimmedDrawerDrivers) {
+                    expect(code).not.toMatch(/Provider\d+\b/);
+                }
+
+                // Close Connected Apps drawer and verify exact driver class in Overview Under the Hood card
+                await page.click('#mj-btn-toggle-settings');
+                await page.waitForSelector('#mj-overview-tech-inspector .mj-mono-code', { timeout: 5000 });
+                const overviewDriverCodes = (
+                    await page.locator('#mj-overview-tech-inspector .mj-mono-code').allTextContents()
+                ).map((s) => s.trim());
+                expect(overviewDriverCodes).toContain('LinkedInPersonContextProvider');
+                for (const code of overviewDriverCodes) {
+                    expect(code).not.toMatch(/Provider\d+\b/);
+                }
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 5 F-4 & F-8: permission select equals SupportPermissionLevel on first render and company website hero renders exactly one primary CTA',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f4-f8-dom-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: { get: (_k: string[], cb: (v: object) => void) => cb({}), set: () => {}, remove: () => {} },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://fromageriesaintclair.fr/' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://fromageriesaintclair.fr/',
+                                Title: 'Fromagerie Saint-Clair',
+                                Hostname: 'fromageriesaintclair.fr',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Fromagerie Saint-Clair artisan dairy',
+                                OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: {},
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+
+                // F-4: Hero card on a company website MUST have exactly ONE primary CTA (Log Note)
+                const heroPrimaryCount = await page.locator('.mj-hero-card .mj-ext-btn-primary').count();
+                expect(heroPrimaryCount).toBe(1);
+                const heroPrimaryText = (
+                    await page.locator('.mj-hero-card .mj-ext-btn-primary').first().textContent()
+                )?.trim();
+                expect(heroPrimaryText).toBe('Log Note');
+
+                // F-8: Open Connected Apps drawer and verify #mj-select-support-permission matches default SupportPermissionLevel ('ActSupervised'), NOT 'Disabled'
+                await page.click('#mj-btn-toggle-settings');
+                await page.waitForSelector('#mj-select-support-permission', { timeout: 5000 });
+                const permSelectValue = await page.locator('#mj-select-support-permission').inputValue();
+                expect(permSelectValue).toBe('ActSupervised');
+
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 6 F-2: clicking #mj-btn-quick-full-record on a matched LinkedIn person opens routable /resource/record/:entity/:id URL',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f2-full-record-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+
+                const personRecordId = '33333333-3333-4333-8333-333333333333';
+                await page.route(/\/auth\/login-screen(?:\?|$)/, async (route) => {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({}),
+                    });
+                });
+                await page.route(/\/graphql$/, async (route) => {
+                    const postData = route.request().postData() ?? '';
+                    const parsed = JSON.parse(postData || '{}') as {
+                        query?: string;
+                        variables?: { input?: Array<{ EntityName?: string }> };
+                    };
+                    const gql = parsed.query ?? '';
+                    if (gql.includes('__typename')) {
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({ data: { __typename: 'Query' } }),
+                        });
+                        return;
+                    }
+                    if (/\bRunViews\s*\(/.test(gql)) {
+                        const inputs = parsed.variables?.input ?? [];
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({
+                                data: {
+                                    RunViews: inputs.map((inp) => {
+                                        if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 1,
+                                                Results: [
+                                                    {
+                                                        Data: JSON.stringify({
+                                                            ID: 'cm-henri-1',
+                                                            PersonID: personRecordId,
+                                                            Person: 'Henri Dubois',
+                                                            ContactType: 'LinkedIn',
+                                                            Value: 'https://www.linkedin.com/in/henri-dubois',
+                                                        }),
+                                                    },
+                                                ],
+                                            };
+                                        }
+                                        if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 1,
+                                                Results: [
+                                                    {
+                                                        Data: JSON.stringify({
+                                                            ID: personRecordId,
+                                                            DisplayName: 'Henri Dubois',
+                                                        }),
+                                                    },
+                                                ],
+                                            };
+                                        }
+                                        return { Success: true, TotalRowCount: 0, Results: [] };
+                                    }),
+                                },
+                            }),
+                        });
+                        return;
+                    }
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ data: {} }),
+                    });
+                });
+
+                await page.addInitScript(
+                    ({ srvPort }: { srvPort: number }) => {
+                        const w = window as MockTestWindow & { __openedUrls?: string[] };
+                        w.__openedUrls = [];
+                        w.chrome = {
+                            storage: {
+                                local: {
+                                    get: (_k: string[], cb: (v: Record<string, unknown>) => void) =>
+                                        cb({
+                                            mj_ext_auth_session: {
+                                                Provider: 'Portal Handoff',
+                                                IdToken:
+                                                    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDB9.sig',
+                                                UserName: 'Alice',
+                                                Email: 'alice@example.com',
+                                                GraphQLUrl: `http://127.0.0.1:${srvPort}/graphql`,
+                                                ExplorerOrigin: 'https://explorer.example.com',
+                                            },
+                                        }),
+                                    set: () => {},
+                                    remove: () => {},
+                                },
+                                onChanged: { addListener: () => {} },
+                            },
+                            tabs: {
+                                query: async () => [
+                                    { id: 1, active: true, url: 'https://www.linkedin.com/in/henri-dubois' },
+                                ],
+                                sendMessage: async () => ({
+                                    Url: 'https://www.linkedin.com/in/henri-dubois',
+                                    Title: 'Henri Dubois - Master Affineur | LinkedIn',
+                                    Hostname: 'www.linkedin.com',
+                                    ViewportWidth: 1280,
+                                    ViewportHeight: 800,
+                                    InteractiveElements: [],
+                                    VisibleTextExcerpt: 'Henri Dubois',
+                                    OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+                                    SchemaOrgEntities: [],
+                                    MetaTags: {},
+                                    CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+                                    IsAuthOrMfaScreen: false,
+                                    ActiveBackend: 'content-script',
+                                    CapturedAtIso: new Date().toISOString(),
+                                }),
+                                create: async (opts: { url?: string }) => {
+                                    if (opts.url) {
+                                        w.__openedUrls!.push(opts.url);
+                                    }
+                                    return { id: 2, url: opts.url };
+                                },
+                                onActivated: { addListener: () => {} },
+                                onUpdated: { addListener: () => {} },
+                            },
+                            runtime: {
+                                getURL: (p: string) => `chrome-extension://test/${p}`,
+                                onMessage: { addListener: () => {} },
+                            },
+                        };
+                    },
+                    { srvPort: port }
+                );
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+                await page.waitForSelector('#mj-btn-quick-full-record', { timeout: 10000 });
+                await page.waitForFunction(
+                    () => document.body.innerText.includes('Matched on LinkedIn'),
+                    null,
+                    { timeout: 10000 }
+                );
+
+                await page.click('#mj-btn-quick-full-record');
+                await page.waitForFunction(
+                    () =>
+                        ((window as unknown as { __openedUrls?: string[] }).__openedUrls?.length ?? 0) > 0,
+                    null,
+                    { timeout: 5000 }
+                );
+
+                const openedUrls = await page.evaluate(
+                    () => (window as unknown as { __openedUrls?: string[] }).__openedUrls ?? []
+                );
+                const expectedOrigin = (
+                    res.PrimaryResult.BrandProfile.DefaultPortalUrl || 'http://localhost:4201'
+                ).replace(/\/+$/, '');
+                expect(openedUrls).toEqual([
+                    `${expectedOrigin}/resource/record/${encodeURIComponent('MJ_BizApps_Common: People')}/${encodeURIComponent(personRecordId)}`,
+                ]);
+                expect(pageErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 2 F-2 & F-3: hides Share With Team on Overview hero, marks Share With Team unavailable/disabled on Inbox tab, and labels Log Note composer and empty state as private panel notes',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-c2-f2-f3-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) => cb({}),
+                                set: () => {},
+                                remove: () => {},
+                            },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://www.acme.co.za/about' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://www.acme.co.za/about',
+                                Title: 'Acme South Africa',
+                                Hostname: 'www.acme.co.za',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Acme South Africa',
+                                OpenGraph: { 'og:site_name': 'Acme South Africa' },
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: {},
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: {
+                            getURL: (p: string) => `chrome-extension://test/${p}`,
+                            onMessage: { addListener: () => {} },
+                        },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+
+                // F-2: Overview hero card MUST NOT render a dead-end "Share With Team" button
+                const heroText = await page.locator('.mj-hero-card').innerText();
+                expect(heroText).not.toContain('Share With Team');
+                expect(await page.locator('[data-provider-action="inbox-share-team"]').count()).toBe(0);
+
+                // F-3: Log Note composer & Recent Notes disclosure clearly indicate private panel-only notes
+                await page.click('#mj-btn-log-note');
+                await page.waitForSelector('#mj-input-inline-note', { timeout: 5000 });
+                const placeholder = await page.locator('#mj-input-inline-note').getAttribute('placeholder');
+                expect(placeholder?.toLowerCase()).toContain('private note');
+
+                await page.locator('details[data-disclosure="notes"] summary').click();
+                const notesDisclosureText = await page.locator('details[data-disclosure="notes"]').innerText();
+                expect(notesDisclosureText.toLowerCase()).toContain('private to you');
+                expect(notesDisclosureText.toLowerCase()).toContain('only visible in this panel');
+
+                // F-2: Inbox tab marks Share With Team segmented button disabled & Unavailable before click
+                await page.click('button[data-tab="inbox"]');
+                await page.waitForSelector('[data-capture-mode="shared"]', { timeout: 5000 });
+                const sharedBtn = page.locator('[data-capture-mode="shared"]');
+                expect(await sharedBtn.isDisabled()).toBe(true);
+                expect(await sharedBtn.getAttribute('aria-disabled')).toBe('true');
+                expect(await sharedBtn.innerText()).toContain('Unavailable');
+
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 4 F-2: hides Create button and shows neutral Could not confirm status in compiled Side Panel DOM when Stage 1 lookup is truncated',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-c4-f2-trunc-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+
+                await page.route(/\/auth\/login-screen(?:\?|$)/, async (route) => {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({}),
+                    });
+                });
+                const truncatedRows = Array.from({ length: 25 }, (_, i) => ({
+                    Data: JSON.stringify({
+                        ID: `cm-trunc-pw-${i}`,
+                        PersonID: `person-mirror-${i}`,
+                        Person: `Mirror Contact ${i}`,
+                        ContactType: 'LinkedIn',
+                        Value: `https://mirror-${i}.example.com/in/john`,
+                    }),
+                }));
+                await page.route(/\/graphql$/, async (route) => {
+                    const postData = route.request().postData() ?? '';
+                    const parsed = JSON.parse(postData || '{}') as {
+                        query?: string;
+                        variables?: { input?: Array<{ EntityName?: string }> };
+                    };
+                    const gql = parsed.query ?? '';
+                    if (gql.includes('__typename')) {
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({ data: { __typename: 'Query' } }),
+                        });
+                        return;
+                    }
+                    if (/\bRunViews\s*\(/.test(gql)) {
+                        const inputs = parsed.variables?.input ?? [];
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({
+                                data: {
+                                    RunViews: inputs.map((inp) => {
+                                        if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 40,
+                                                Results: truncatedRows,
+                                            };
+                                        }
+                                        return { Success: true, TotalRowCount: 0, Results: [] };
+                                    }),
+                                },
+                            }),
+                        });
+                        return;
+                    }
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ data: {} }),
+                    });
+                });
+
+                await page.addInitScript(
+                    ({ srvPort }: { srvPort: number }) => {
+                        const w = window as MockTestWindow;
+                        w.chrome = {
+                            storage: {
+                                local: {
+                                    get: (_k: string[], cb: (v: Record<string, unknown>) => void) =>
+                                        cb({
+                                            mj_ext_auth_session: {
+                                                Provider: 'Portal Handoff',
+                                                IdToken:
+                                                    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDB9.sig',
+                                                UserName: 'Alice',
+                                                Email: 'alice@example.com',
+                                                GraphQLUrl: `http://127.0.0.1:${srvPort}/graphql`,
+                                                ExplorerOrigin: 'https://explorer.example.com',
+                                            },
+                                        }),
+                                    set: () => {},
+                                    remove: () => {},
+                                },
+                                onChanged: { addListener: () => {} },
+                            },
+                            tabs: {
+                                query: async () => [
+                                    { id: 1, active: true, url: 'https://www.linkedin.com/in/john' },
+                                ],
+                                sendMessage: async () => ({
+                                    Url: 'https://www.linkedin.com/in/john',
+                                    Title: 'John Doe - Staff Engineer | LinkedIn',
+                                    Hostname: 'www.linkedin.com',
+                                    ViewportWidth: 1280,
+                                    ViewportHeight: 800,
+                                    InteractiveElements: [],
+                                    VisibleTextExcerpt: 'John Doe Staff Engineer',
+                                    OpenGraph: { 'og:title': 'John Doe - Staff Engineer | LinkedIn' },
+                                    SchemaOrgEntities: [],
+                                    MetaTags: {},
+                                    CapturedSignals: { PrimaryHeading: 'John Doe' },
+                                    IsAuthOrMfaScreen: false,
+                                    ActiveBackend: 'content-script',
+                                    CapturedAtIso: new Date().toISOString(),
+                                }),
+                                onActivated: { addListener: () => {} },
+                                onUpdated: { addListener: () => {} },
+                            },
+                            runtime: {
+                                getURL: (p: string) => `chrome-extension://test/${p}`,
+                                onMessage: { addListener: () => {} },
+                            },
+                        };
+                    },
+                    { srvPort: port }
+                );
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+                await page.waitForFunction(
+                    () => document.body.innerText.includes('Could not confirm'),
+                    null,
+                    { timeout: 10000 }
+                );
+
+                const heroText = await page.locator('.mj-hero-card').innerText();
+                expect(heroText).toContain('Could not confirm');
+                expect(heroText).not.toContain('Not in ');
+                expect(await page.locator('#mj-btn-create-in-platform').count()).toBe(0);
+                expect(pageErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

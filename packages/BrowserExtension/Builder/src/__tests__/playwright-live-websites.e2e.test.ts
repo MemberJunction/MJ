@@ -232,6 +232,31 @@ async function sendCommandToLiveContentScript<TResult>(
     );
 }
 
+async function waitForLiveContentScriptReady(
+    page: Page,
+    timeoutMs = 15000
+): Promise<{ Installed: boolean; BrandSlug: string }> {
+    const deadline = Date.now() + timeoutMs;
+    let lastError: unknown = null;
+    while (Date.now() < deadline) {
+        try {
+            const res = await sendCommandToLiveContentScript<{
+                Installed?: boolean;
+                BrandSlug?: string;
+            }>(page, 'MJ_EXT_PING');
+            if (res?.Installed) {
+                return { Installed: true, BrandSlug: String(res.BrandSlug ?? '') };
+            }
+        } catch (err) {
+            lastError = err;
+        }
+        await page.waitForTimeout(150);
+    }
+    throw new Error(
+        `Timed out waiting for content script MJ_EXT_PING on "${page.url()}": ${String(lastError)}`
+    );
+}
+
 describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED === '1')(
     'Headless Playwright E2E Proof — Live Wikipedia.org & Amazon.com with MV3 Extension',
     () => {
@@ -319,13 +344,11 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 timeout: 45000,
             });
 
-            // Wait for the MV3 Content Script to mark readiness on document.documentElement
-            await page.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                timeout: 15000,
-            });
-
-            const brandAttr = await page.getAttribute('html', 'data-mj-extension-brand');
-            expect(brandAttr).toBe('mj-copilot');
+            // Wait for the MV3 Content Script via service-worker MJ_EXT_PING without stamping third-party DOM attributes
+            const wikiPing = await waitForLiveContentScriptReady(page, 15000);
+            expect(wikiPing.BrandSlug).toBe('mj-copilot');
+            expect(await page.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
+            expect(await page.getAttribute('html', 'data-mj-extension-brand')).toBeNull();
 
             // 1. Capture live page state & grounded InteractiveElement[] via INTERACTIVITYPROBE
             const state = await sendCommandToLiveContentScript<BrowserPageStateSnapshot>(
@@ -562,22 +585,18 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 timeout: 45000,
             });
 
-            // Wait for the MV3 Content Script to mark readiness on document.documentElement
-            await page.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                timeout: 15000,
-            });
+            // Wait for the MV3 Content Script via service-worker MJ_EXT_PING without stamping third-party DOM attributes
+            const amazonPing = await waitForLiveContentScriptReady(page, 15000);
 
             // Wait for at least one interactive element (link/button/input) on Amazon.com to be visible
             await page.waitForSelector('a[href], input, button', {
                 state: 'visible',
                 timeout: 15000,
             });
-            await page.waitForSelector('html[data-mj-extension-brand="mj-copilot"]', {
-                timeout: 15000,
-            });
 
-            const brandAttr = await page.getAttribute('html', 'data-mj-extension-brand');
-            expect(brandAttr).toBe('mj-copilot');
+            expect(amazonPing.BrandSlug).toBe('mj-copilot');
+            expect(await page.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
+            expect(await page.getAttribute('html', 'data-mj-extension-brand')).toBeNull();
 
             // 1. Capture live Amazon.com page state & grounded InteractiveElement[] via INTERACTIVITYPROBE
             const amazonState = await sendCommandToLiveContentScript<BrowserPageStateSnapshot>(
@@ -892,9 +911,8 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 waitUntil: 'domcontentloaded',
                 timeout: 45000,
             });
-            await hostPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                timeout: 15000,
-            });
+            await waitForLiveContentScriptReady(hostPage, 15000);
+            expect(await hostPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             await hostPage.evaluate(() => {
                 document.documentElement.setAttribute('data-mj-active-conversation-id', 'conv-live-001');
@@ -1138,9 +1156,8 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 timeout: 15000,
             });
 
-            // Side Panel now opens directly on the Agent (chat) tab; switch to This Page (context)
-            // to verify zero-mock behavior before sign-in: honest "Not in MemberJunction" state and zero fake deals/tasks
-            await sidePanelPage.click('[data-tab="context"]');
+            // Switch to Overview tab to verify zero-mock behavior before sign-in: honest "Not in MemberJunction" state and zero fake deals/tasks
+            await sidePanelPage.click('[data-tab="overview"]');
             await sidePanelPage.waitForSelector('#mj-sidepanel-context-view:not(.mj-chat-active)', { timeout: 5000 });
             const preAuthText = await sidePanelPage.innerText('#mj-sidepanel-context-view');
             expect(preAuthText).toContain('Not in MemberJunction');
@@ -1164,7 +1181,13 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
 
             const contextText = await sidePanelPage.innerText('#mj-sidepanel-context-view');
             expect(contextText).toContain('Wikimedia Foundation (Live MJ Record)');
-            expect(contextText).toContain('Elena Vance — VP of Knowledge Systems');
+            // Level 2 Progressive Disclosure: expand the People & Contacts <details> disclosure
+            // before asserting the live CRM contact rows inside.
+            await sidePanelPage
+                .locator('#mj-sidepanel-context-view details summary', { hasText: 'People & Contacts' })
+                .click();
+            const expandedContextText = await sidePanelPage.innerText('#mj-sidepanel-context-view');
+            expect(expandedContextText).toContain('Elena Vance — VP of Knowledge Systems');
 
             // Switch to Agent tab and verify the synced MJExplorer conversation is loaded
             await sidePanelPage.click('[data-tab="chat"]');
@@ -1192,8 +1215,8 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 await sidePanelPage.getAttribute('#mj-extension-sidepanel-root', 'data-app-context-has-instructions')
             ).toBe('true');
 
-            // Switch to Actions tab and verify Open App QuickActions + metadata-driven Playbooks (zero hardcoded playbooks)
-            await sidePanelPage.click('[data-tab="playbooks"]');
+            // Switch to Guide tab and verify Open App QuickActions + metadata-driven Playbooks (zero hardcoded playbooks)
+            await sidePanelPage.click('[data-tab="guide"]');
             await sidePanelPage.waitForSelector('#mj-contextual-actions-card', { timeout: 10000 });
             const actionsTabText = await sidePanelPage.innerText('#mj-sidepanel-context-view');
             expect(actionsTabText).toContain('Draft Renewal Brief');
@@ -1259,9 +1282,8 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
             await linkedInPage.goto('https://www.linkedin.com/in/alex-rivera-example/', {
                 waitUntil: 'networkidle',
             });
-            await linkedInPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                timeout: 10000,
-            });
+            await waitForLiveContentScriptReady(linkedInPage, 10000);
+            expect(await linkedInPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             // Verify the ad iframe is ignored by manifest all_frames:false and content-script.js top-frame guard
             const adFrame = linkedInPage.frames().find((f) => f.url().includes('/tscp-serving/'));
@@ -1356,10 +1378,15 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
             });
             expect(workletCheck.ok).toBe(true);
 
-            // 5. Switch to Actions tab — live Contextual Actions + Grounded Elements + honest empty state (zero hardcoded playbooks)
-            await sidePanelPage.click('[data-tab="playbooks"]');
+            // 5. Switch to Guide tab — live Contextual Actions + Under-the-Hood Grounded Elements + honest empty state (zero hardcoded playbooks)
+            await sidePanelPage.click('[data-tab="guide"]');
             await sidePanelPage.waitForSelector('mj-extension-playbook-stepper', { timeout: 10000 });
             expect(await sidePanelPage.locator('#mj-contextual-actions-card').count()).toBe(1);
+            // Grounded Elements technical card is hidden by default until Level 3 Under the Hood is toggled ON
+            expect(await sidePanelPage.locator('#mj-grounded-elements-card').count()).toBe(0);
+            await sidePanelPage.click('#mj-btn-toggle-settings');
+            await sidePanelPage.click('#mj-switch-under-the-hood');
+            await sidePanelPage.click('#mj-btn-close-settings');
             expect(await sidePanelPage.locator('#mj-grounded-elements-card').count()).toBe(1);
             expect(await sidePanelPage.locator('mj-extension-playbook-stepper').count()).toBe(1);
             expect(await sidePanelPage.locator('mj-extension-playbook-stepper .mj-playbook-empty').count()).toBe(1);
@@ -1389,9 +1416,8 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
             });
 
             await evilPage.goto('https://evil.example/attack', { waitUntil: 'domcontentloaded' });
-            await evilPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
-                timeout: 10000,
-            });
+            await waitForLiveContentScriptReady(evilPage, 10000);
+            expect(await evilPage.getAttribute('html', 'data-mj-extension-content-script')).toBeNull();
 
             // 1. Dispatching mj-ext-command (including MJ_EXT_FORWARD_TO_ACTIVE_TAB -> MJ_CS_GET_MJ_HOST_SESSION)
             // and mj-ext-host-sync from https://evil.example MUST receive ZERO responses and write ZERO storage state!

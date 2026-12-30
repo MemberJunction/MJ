@@ -123,6 +123,24 @@
             "lastModified": "2026-12-10T03:03:44.039Z",
             "checksum": "b58f54d017ff1e6cc60d821d4c87a5d6c3f220bb2004333fecd62c2fdf0f179c"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized ActionableCommand (type='invoke:handler' for OAuth consent/reconnect or type='open:resource' for in-app navigation to Connected Accounts) the agent can surface inline as a 1-click button.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C9D82B7D-F5F7-4D3C-BD41-FB89BBA20123"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:08.421Z",
+            "checksum": "0153142757a67153007578787b1528470ce8a60c3a7983ea4f8c6e8d9b19f634"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -382,6 +400,24 @@
           "sync": {
             "lastModified": "2026-12-10T03:03:44.189Z",
             "checksum": "1907808e18438ed33ac7a7c4c324ab10c63739b4e6c7d13c2325e9c1ec42a945"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized ActionableCommand (type='invoke:handler' for OAuth consent/reconnect or type='open:resource' for in-app navigation to Connected Accounts) the agent can surface inline as a 1-click button.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "05374EBA-D1CF-46B8-AAD1-A61E48FDCC85"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:08.452Z",
+            "checksum": "0153142757a67153007578787b1528470ce8a60c3a7983ea4f8c6e8d9b19f634"
           }
         }
       ],

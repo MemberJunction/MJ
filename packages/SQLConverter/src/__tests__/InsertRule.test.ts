@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { InsertRule } from '../rules/InsertRule.js';
+import { FoldSchemaRegistrationLiterals, InsertRule } from '../rules/InsertRule.js';
 import { CreateConversionContext } from '../rules/types.js';
 
 const rule = new InsertRule();
@@ -441,5 +441,64 @@ describe('InsertRule — V202611271804 JSON_MODIFY / JSON_QUERY / ISJSON backfil
     expect(out).toContain(`'{scope,searchScopeAccess}', to_jsonb('None'::text), true)::text`);
     expect(out).toContain('WHERE a."BaseAgentID" IS NOT NULL');
     expect(out).not.toContain('FROM __mj."AIAgent"');
+  });
+});
+
+describe('InsertRule — mixed-case Open App schema registration folding (#5567 item 6)', () => {
+  it('folds mixed-case Open App schema literals in Entity.SchemaName to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName], [BaseTable]) VALUES ('1111', 'Common: People', '__mj_BizAppsCommon', 'Person'), ('2222', 'Common: Orgs', 'BizAppsCommon', 'Organization');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'bizappscommon'");
+    expect(out).toContain("'Common: People'"); // Name column untouched
+    expect(out).toContain("'Person'"); // BaseTable column untouched
+  });
+
+  it('folds mixed-case Open App schema literals in SchemaInfo.Name to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [Name], [EntityNamePrefix]) VALUES ('1111', '__mj_BizAppsCommon', 'Common: ');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'Common: '");
+  });
+
+  it('folds mixed-case schema literals in SchemaInfo.SchemaName INSERTs and WHERE/IF guards without mutating Entity.Name or unrelated tables (Opus R5 Med #14)', () => {
+    const insertSql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [SchemaName], [EntityNamePrefix]) VALUES ('1111', 'AppData', 'App: ');";
+    const insertOut = convert(insertSql);
+    expect(insertOut).toContain(`VALUES ('1111', 'appdata', 'App: ')`);
+
+    const guardedPg = [
+      `DO $$`,
+      `BEGIN`,
+      `  IF NOT EXISTS (SELECT 1 FROM __mj."SchemaInfo" WHERE "SchemaName" = 'AppData') THEN`,
+      `    INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'AppData');`,
+      `  END IF;`,
+      `END $$;`,
+      `UPDATE __mj."Entity" SET "Description" = 'AppData' WHERE "SchemaName" = 'AppData' AND "Name" = 'AppData Records';`,
+      `SELECT 1 FROM app."CustomTable" WHERE "SchemaName" = 'AppData';`,
+    ].join('\n');
+    const folded = FoldSchemaRegistrationLiterals(guardedPg);
+    expect(folded).toContain(`FROM __mj."SchemaInfo" WHERE "SchemaName" = 'appdata'`);
+    expect(folded).toContain(`INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'appdata')`);
+    expect(folded).toContain(`WHERE "SchemaName" = 'appdata' AND "Name" = 'AppData Records'`);
+    expect(folded).toContain(`SET "Description" = 'AppData'`);
+    // Unrelated table must NOT be rewritten
+    expect(folded).toContain(`FROM app."CustomTable" WHERE "SchemaName" = 'AppData'`);
+  });
+
+  it('preserves __mj, __mj_UDT, and Flyway placeholders untouched', () => {
+    const sql = [
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('1', 'Core', '__mj');",
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('2', 'UDT', '__mj_UDT');",
+      "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [SchemaName]) VALUES ('3', 'Placeholder', '${flyway:defaultSchema}');",
+      "INSERT INTO [${mjSchema}].[SchemaInfo] ([ID], [Name]) VALUES ('4', '${mjSchema}');",
+    ].join('\n');
+    const out = convert(sql);
+    expect(out).toContain("'__mj'");
+    expect(out).toContain("'__mj_UDT'");
+    expect(out).toContain("'${flyway:defaultSchema}'");
+    expect(out).toContain("'${mjSchema}'");
   });
 });

@@ -1,3 +1,8 @@
+import { IsPersonalGraphOwner, IsPersonalUserGraph } from '@memberjunction/core-entities';
+import {
+    EnforcePersonalGraphDirectLoadAsync,
+    ValidatePersonalGraphConceptWriteAsync,
+} from './personalGraphAgentBindingGuard';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     AuthorizationInfo,
@@ -598,6 +603,10 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             return false;
         }
         const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const allowedPersonal = await EnforcePersonalGraphDirectLoadAsync(this, 'MJ: Graph Concepts');
+        if (!allowedPersonal) {
+            return false;
+        }
         return EnforceGraphConceptDirectLoadVisibility(this, this.ContextCurrentUser, provider);
     }
 
@@ -637,6 +646,16 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (!result.Success) {
             return result;
         }
+        const personalConceptErr = await ValidatePersonalGraphConceptWriteAsync(
+            this,
+            this.ProviderToUse,
+            this.IsSaved ? 'update' : 'create',
+        );
+        if (personalConceptErr) {
+            result.Success = false;
+            result.Errors.push(personalConceptErr);
+            return result;
+        }
 
         const stampError = this.evaluateClientApprovalStampError();
         if (stampError) {
@@ -674,6 +693,15 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (IsRedactedConceptEntity(this)) {
             return this.refuseOperation(this.IsSaved ? 'update' : 'create', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
+        // Unconditional Personal Graph owner + agent write-binding check across ALL Save paths (R1-H5).
+        const personalSaveErr = await ValidatePersonalGraphConceptWriteAsync(
+            this,
+            this.ProviderToUse,
+            this.IsSaved ? 'update' : 'create',
+        );
+        if (personalSaveErr) {
+            return this.refuseOperation(this.IsSaved ? 'update' : 'create', personalSaveErr.Message);
         }
         const preSaveSnapshot = this.capturePreSaveSnapshot();
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
@@ -917,6 +945,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (IsRedactedConceptEntity(this)) {
             return this.refuseOperation('delete', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
+        // Unconditional Personal Graph owner + agent write-binding check on Delete BEFORE Owner shortcuts (R1-H5).
+        const personalDelErr = await ValidatePersonalGraphConceptWriteAsync(this, this.ProviderToUse, 'delete');
+        if (personalDelErr) {
+            return this.refuseOperation('delete', personalDelErr.Message);
         }
         const refusal = await this.CheckDeleteRefusalAsync();
         if (refusal) {

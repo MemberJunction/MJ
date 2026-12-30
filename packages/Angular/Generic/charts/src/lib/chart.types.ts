@@ -1,3 +1,5 @@
+import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
+
 /**
  * Public types for @memberjunction/ng-charts.
  *
@@ -7,8 +9,7 @@
 
 /**
  * A design-token color reference: `var(--token-name)`.
- * Any other value (hex, named color, a bare `--token`) is logged once and
- * replaced by the series' default `var(--mj-viz-N)`.
+ * The shared chart controller falls back to its semantic palette for invalid tokens.
  */
 export type ChartColor = string;
 
@@ -17,6 +18,8 @@ export interface ChartSeries {
     Name: string;
     /** Aligned index-for-index with `Categories`. `null`, `NaN` and `±Infinity` are missing values; how each chart draws them is in the README's Data rules table. */
     Values: ReadonlyArray<number | null>;
+    /** Format this measure independently when units differ across a shared axis. */
+    ValueFormatter?: ChartValueFormatter;
     Color?: ChartColor;
 }
 
@@ -102,4 +105,60 @@ export interface ScatterChartTrendline {
 export interface ScatterChartPointEvent {
     PointIndex: number;
     Point: ScatterChartPoint;
+}
+
+/** Cancelable event fired BEFORE a chart datum/segment/slice is activated. Set `Cancel = true` to veto. */
+export class BeforeChartPointSelectEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource | null> {
+    constructor(
+        public readonly SeriesIndex: number,
+        public readonly PointIndex: number,
+        public readonly ChartKind: string,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/** Event fired AFTER a non-canceled chart datum/segment/slice activation completes. */
+export class AfterChartPointSelectEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
+    constructor(
+        public readonly SeriesIndex: number,
+        public readonly PointIndex: number,
+        public readonly ChartKind: string,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/** Cancelable event fired BEFORE an interactive legend click toggles a series. Set `Cancel = true` to veto. */
+export class BeforeChartSeriesToggleEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource | null> {
+    constructor(
+        public readonly SeriesName: string,
+        public readonly SeriesIndex: number,
+        public readonly NextVisible: boolean,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/** Event fired AFTER a non-canceled legend series toggle completes. */
+export class AfterChartSeriesToggleEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
+    constructor(
+        public readonly SeriesName: string,
+        public readonly SeriesIndex: number,
+        public readonly Visible: boolean,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/** Serializable chart display state for `GetState()` / `ApplyState()`. */
+export interface ChartViewState {
+    HiddenSeries: string[];
+    ShowLegend: boolean;
+    ShowDataLabels: boolean;
+    ShowTooltip: boolean;
 }

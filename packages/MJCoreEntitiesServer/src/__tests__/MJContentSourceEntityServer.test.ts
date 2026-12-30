@@ -239,8 +239,21 @@ describe('MJContentSourceEntityServer — Finding 657 authority overlay guard', 
     const ORDINARY = new UserInfo(undefined, { ID: '11111111-1111-4657-8657-000000000003', Name: 'Ordinary', Email: 'user@test.local', Type: 'User', IsActive: true, UserRoles: [] });
     const MOCK_PROVIDER = {
         ProviderType: 'Database',
-        EntityByName: (name: string) => (name === 'MJ: Graph Permissions' ? { ID: 'e-gp', Name: name } : undefined),
-        RunView: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }),
+        EntityByName: (name: string) =>
+            name === 'MJ: Graph Permissions' || name === 'MJ: Graphs' ? { ID: `e-${name}`, Name: name } : undefined,
+        RunView: async (params?: { EntityName?: string; ExtraFilter?: string }) => {
+            if (params?.EntityName === 'MJ: Graphs') {
+                const m = /ID\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+                const gid = m ? m[1] : GRAPH_A;
+                return {
+                    Success: true,
+                    Results: [{ ID: gid, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        },
     } as unknown as IMetadataProvider;
 
     afterEach(() => {

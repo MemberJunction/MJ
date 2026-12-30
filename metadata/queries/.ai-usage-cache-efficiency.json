@@ -11,7 +11,49 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": [
+                "ModelID"
+              ],
+              "columnFields": [
+                "CostCurrency"
+              ],
+              "values": [
+                {
+                  "field": "EstimatedSavings",
+                  "op": "sum",
+                  "label": "Est. Savings",
+                  "format": "currency",
+                  "currencyCode": "USD",
+                  "decimals": 2
+                },
+                {
+                  "field": "TokensCacheRead",
+                  "op": "sum",
+                  "label": "Cache Read Tokens",
+                  "format": "compact"
+                },
+                {
+                  "field": "CacheReadShare",
+                  "op": "avg",
+                  "label": "Cache Share",
+                  "format": "percent",
+                  "decimals": 1
+                }
+              ],
+              "showGrandTotals": true,
+              "showSubtotals": false,
+              "cellVisualization": "databars"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -202,8 +244,8 @@
       "ID": "55178AC9-75F8-47A3-9F89-152F0811A16C"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:01.560Z",
-      "checksum": "fd9ebcc3914fdcb12b2c115a057aef9612a3661683907af8c94a55501b0b1f27"
+      "lastModified": "2026-12-29T23:38:21.860Z",
+      "checksum": "6d82d75e451e4593c56d9ca1a17f45b61b32d54379ddf3d35ebdc13c9b86c725"
     }
   }
 ]

@@ -51,6 +51,7 @@ interface AgentNotePreviewRow {
         relatedEntity: 'MJ: AI Agent Search Scopes',
         relatedJoinField: 'AgentID',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({

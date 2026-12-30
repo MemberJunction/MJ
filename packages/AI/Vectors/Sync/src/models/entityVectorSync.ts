@@ -159,6 +159,20 @@ export class EntityVectorSyncer extends VectorBase {
       throw new Error('Templates used by Entity Documents should only have one associated Template Content record.');
     }
 
+    if (EntityVectorSyncer.INBOX_ZERO_PROSE_ENTITIES.has(entity.Name.trim().toLowerCase())) {
+      const refusal = `Refusing generic EntityVectorSyncer embedding for "${entity.Name}": private Inbox records MUST route through InboxSemanticSearchService with mandatory non-'Off' PII redaction, zero-prose vector metadata, and native owner/account pre-filtering (R1-H15).`;
+      LogError(refusal);
+      return {
+        success: false,
+        status: 'Failed',
+        errorMessage: refusal,
+        totalRecords: 0,
+        processedRecords: 0,
+        errorCount: 1,
+        elapsedMs: new Date().getTime() - startTime,
+      };
+    }
+
     this.ValidateTemplateContextParamAlignment(template);
 
     // Pipeline tuning: explicit params override config, config overrides defaults
@@ -413,6 +427,7 @@ export class EntityVectorSyncer extends VectorBase {
     TemplateEngineServer.Instance.SetupNunjucks();
     const validEntries: { text: string; record: Record<string, unknown> }[] = [];
 
+    let blankOutputCount = 0;
     for (const entityData of batch) {
       // No pre-validation — entity records commonly have null fields (e.g. Bio, State)
       // and the Nunjucks templates handle missing data gracefully via {% if Field %} conditionals.
@@ -421,12 +436,22 @@ export class EntityVectorSyncer extends VectorBase {
         template, templateContent, entityData, true, true, { ContextUser: contextUser }
       );
       if (result.Success) {
-        validEntries.push({ text: result.Output, record: entityData });
+        if (result.Output && result.Output.trim().length > 0) {
+          validEntries.push({ text: result.Output, record: entityData });
+        } else {
+          blankOutputCount++;
+        }
       } else {
         const recordID = String(entityData.__mj_recordID ?? entityData.ID ?? 'unknown');
         LogError(`Error rendering template for record ${recordID}`, undefined, result.Message);
         renderErrors.push({ RecordID: recordID, Message: result.Message });
       }
+    }
+
+    if (blankOutputCount > 0) {
+      LogStatus(
+        `EntityVectorSyncer: skipped ${blankOutputCount} record(s) whose rendered template "${template.Name}" produced empty text.`
+      );
     }
 
     if (validEntries.length === 0) {
@@ -687,6 +712,27 @@ export class EntityVectorSyncer extends VectorBase {
   private static readonly UNSTORABLE_TYPES = new Set(['varbinary', 'image', 'binary', 'timestamp', 'rowversion']);
 
   /**
+   * Multi-user Inbox entities whose shared vector index metadata is restricted strictly to
+   * non-sensitive routing keys (zero Subject, BodyPlainText, Snippet, or Sender prose).
+   */
+  private static readonly INBOX_ZERO_PROSE_ENTITIES = new Set([
+    'mj: inbox messages',
+    'mj: inbox threads',
+  ]);
+  private static readonly INBOX_ALLOWED_ROUTING_METADATA_FIELDS = new Set([
+    'id',
+    'threadid',
+    'accountid',
+    'owneruserid',
+    'receivedat',
+    'sentat',
+    'lastmessageat',
+    'direction',
+    'sourcechannelkind',
+    'deletionstate',
+  ]);
+
+  /**
    * Get fields to include in vector metadata for display in search results.
    * Respects EntityDocumentConfiguration.metadata.fieldStrategy and per-field overrides.
    *
@@ -705,7 +751,19 @@ export class EntityVectorSyncer extends VectorBase {
    * refused with a logged warning.
    */
   private getDisplayFields(entityInfo: EntityInfo | undefined, metadataConfig?: EntityDocumentMetadataConfig): EntityFieldInfo[] {
-    const configured = this.getConfiguredDisplayFields(entityInfo, metadataConfig);
+    let configured = this.getConfiguredDisplayFields(entityInfo, metadataConfig);
+    const entityLower = entityInfo?.Name?.trim().toLowerCase() ?? '';
+    if (EntityVectorSyncer.INBOX_ZERO_PROSE_ENTITIES.has(entityLower)) {
+      configured = configured.filter(f => {
+        if (EntityVectorSyncer.INBOX_ALLOWED_ROUTING_METADATA_FIELDS.has(f.Name.toLowerCase())) {
+          return true;
+        }
+        if (metadataConfig?.fields?.[f.Name]?.included === true) {
+          LogError(`Field "${f.Name}" of "${entityInfo?.Name}" contains private Inbox content and cannot be stored in shared vector metadata — ignoring its explicit inclusion`);
+        }
+        return false;
+      });
+    }
     const restricted = GetIndexRestrictedFieldNames(entityInfo);
     if (restricted.size === 0) return configured;
     return configured.filter(f => {

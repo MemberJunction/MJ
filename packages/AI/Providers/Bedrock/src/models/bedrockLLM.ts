@@ -70,14 +70,162 @@ export interface BedrockFormattedMessage {
   content: string | BedrockContentBlock[];
 }
 
+export type BedrockAnthropicThinkingParam =
+  | { type: 'adaptive' }
+  | { type: 'enabled'; budget_tokens: number };
+
+export interface BedrockAnthropicOutputConfig {
+  effort: 'low' | 'medium' | 'high' | 'max';
+}
+
 export interface BedrockAnthropicRequestBody {
   anthropic_version: string;
   max_tokens: number;
   messages: BedrockFormattedMessage[];
   system?: BedrockContentBlock[];
-  temperature: number;
-  top_p: number;
+  temperature?: number;
+  top_p?: number;
   stop_sequences?: string[];
+  thinking?: BedrockAnthropicThinkingParam;
+  output_config?: BedrockAnthropicOutputConfig;
+}
+
+type BedrockAnthropicEffort = BedrockAnthropicOutputConfig['effort'];
+
+const BEDROCK_ANTHROPIC_EFFORTS: readonly BedrockAnthropicEffort[] = ['low', 'medium', 'high', 'max'];
+const DEFAULT_BEDROCK_BUDGET_TOKENS = 31000; // Default budget_tokens when effortLevel is set on budget-form Claude models without reasoningBudgetTokens
+const MIN_BEDROCK_BUDGET_TOKENS = 1024; // Anthropic/Bedrock minimum budget_tokens for extended thinking
+const BEDROCK_BUDGET_MAX_TOKENS_BUFFER = 1000; // Buffer ensuring max_tokens strictly exceeds budget_tokens per Anthropic/Bedrock contract
+const BEDROCK_EFFORT_LOW_MAX = 33; // Shared MJ 1-100 band ceiling for low effort (matches OpenAI/Anthropic/Groq)
+const BEDROCK_EFFORT_MEDIUM_MAX = 66; // Shared MJ 1-100 band ceiling for medium effort (matches OpenAI/Anthropic/Groq)
+
+/**
+ * Extracts Claude major/minor version from a Bedrock model ID, handling direct (`anthropic.*`)
+ * and cross-region inference profile (`us.anthropic.*`, `eu.anthropic.*`, `ap.anthropic.*`, `global.anthropic.*`) prefixes.
+ */
+function parseBedrockClaudeVersion(modelId: string): { major: number; minor: number } | undefined {
+  const normalized = modelId
+    .toLowerCase()
+    .replace(/^(?:(?:us|eu|ap|global)\.)?anthropic\./, '')
+    .replace(/^claude-/, '');
+  const tokens = normalized.split('-').filter(t => !/^\d{8}$/.test(t));
+  const numeric = tokens.filter(t => /^\d+$/.test(t)).map(t => Number.parseInt(t, 10));
+  if (numeric.length === 0) {
+    return undefined;
+  }
+  return { major: numeric[0], minor: numeric[1] ?? 0 };
+}
+
+/** Matches Anthropic's `UsesAdaptiveThinking` cutoff: Claude 4.6+ and 5.x take adaptive + `output_config.effort`. */
+function usesBedrockAdaptiveThinking(modelId: string): boolean {
+  const version = parseBedrockClaudeVersion(modelId);
+  if (!version) {
+    return false;
+  }
+  return version.major >= 5 || (version.major === 4 && version.minor >= 6);
+}
+
+/** Matches Anthropic's `RejectsSamplingParams` cutoff: Claude 4.7+, 5.x, and Mythos Preview reject non-default sampling params. */
+function rejectsBedrockSamplingParams(modelId: string): boolean {
+  if (modelId.toLowerCase().includes('mythos-preview')) {
+    return true;
+  }
+  const version = parseBedrockClaudeVersion(modelId);
+  if (!version) {
+    return false;
+  }
+  return version.major >= 5 || (version.major === 4 && version.minor >= 7);
+}
+
+/** Maps MJ `effortLevel` to Anthropic `output_config.effort`, returning `undefined` for `'none'`. */
+function mapEffortToBedrockAnthropicEffort(effortLevel: string): BedrockAnthropicEffort | undefined {
+  const numValue = Number.parseInt(effortLevel, 10);
+  if (Number.isNaN(numValue)) {
+    const raw = effortLevel.trim().toLowerCase();
+    const level = raw === 'xhigh' ? 'max' : raw;
+    if (level === 'none') {
+      return undefined;
+    }
+    if ((BEDROCK_ANTHROPIC_EFFORTS as readonly string[]).includes(level)) {
+      return level as BedrockAnthropicEffort;
+    }
+    throw new Error(`Invalid effortLevel: ${effortLevel} (expected 1-100, 'none', or one of ${BEDROCK_ANTHROPIC_EFFORTS.join(', ')})`);
+  }
+  if (numValue <= BEDROCK_EFFORT_LOW_MAX) {
+    return 'low';
+  }
+  if (numValue <= BEDROCK_EFFORT_MEDIUM_MAX) {
+    return 'medium';
+  }
+  return 'high';
+}
+
+/** Resolves `thinking`, `output_config`, and a valid `max_tokens` for Claude on Bedrock. */
+function resolveBedrockAnthropicThinking(
+  params: ChatParams,
+  baseMaxTokens: number
+): { thinking?: BedrockAnthropicThinkingParam; outputConfig?: BedrockAnthropicOutputConfig; maxTokens: number } {
+  if (!params.effortLevel) {
+    return { maxTokens: baseMaxTokens };
+  }
+  if (usesBedrockAdaptiveThinking(params.model)) {
+    const effort = mapEffortToBedrockAnthropicEffort(params.effortLevel);
+    if (!effort) {
+      return { maxTokens: baseMaxTokens };
+    }
+    return {
+      thinking: { type: 'adaptive' },
+      outputConfig: { effort },
+      maxTokens: baseMaxTokens
+    };
+  }
+  if (params.effortLevel.trim().toLowerCase() === 'none') {
+    return { maxTokens: baseMaxTokens };
+  }
+  let budgetTokens: number | undefined;
+  if (params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null) {
+    budgetTokens = DEFAULT_BEDROCK_BUDGET_TOKENS;
+  } else if (params.reasoningBudgetTokens >= MIN_BEDROCK_BUDGET_TOKENS) {
+    budgetTokens = params.reasoningBudgetTokens;
+  }
+  if (budgetTokens === undefined) {
+    return { maxTokens: baseMaxTokens };
+  }
+  const minMaxTokens = budgetTokens + BEDROCK_BUDGET_MAX_TOKENS_BUFFER;
+  return {
+    thinking: { type: 'enabled', budget_tokens: budgetTokens },
+    maxTokens: baseMaxTokens <= budgetTokens ? minMaxTokens : baseMaxTokens
+  };
+}
+
+interface BedrockResponseContentBlock {
+  type?: string;
+  text?: string;
+  thinking?: string;
+}
+
+/** Extracts concatenated text and thinking segments from an Anthropic-on-Bedrock `content` block array. */
+function extractBedrockAnthropicContent(blocks: unknown): { text: string; thinking: string | undefined } {
+  if (!Array.isArray(blocks)) {
+    return { text: '', thinking: undefined };
+  }
+  const textParts: string[] = [];
+  const thinkingParts: string[] = [];
+  for (const rawBlock of blocks) {
+    const block = rawBlock as BedrockResponseContentBlock | null | undefined;
+    if (!block || typeof block !== 'object') {
+      continue;
+    }
+    if (block.type === 'thinking' && typeof block.thinking === 'string') {
+      thinkingParts.push(block.thinking);
+    } else if (typeof block.text === 'string' && (block.type === undefined || block.type === 'text')) {
+      textParts.push(block.text);
+    }
+  }
+  return {
+    text: textParts.join(''),
+    thinking: thinkingParts.length > 0 ? thinkingParts.join('\n\n') : undefined
+  };
 }
 
 /**
@@ -107,6 +255,7 @@ export class BedrockLLM extends BaseLLM {
   // and `handleStreamingChatCompletion` replaces `usage` whenever a chunk reports one. Cleared in
   // `resetStreamingState()` before and after each stream (called from BaseLLM's finally block).
   private _streamingThinkingTokens: number | undefined = undefined;
+  private _streamingThinking: string = '';
 
   constructor(apiKey: string, region: string = 'us-east-1') {
     super(apiKey);
@@ -356,18 +505,41 @@ export class BedrockLLM extends BaseLLM {
       cachingEnabled
     );
 
-    // Append assistant prefill if specified — Claude on Bedrock supports this natively
-    if (params.assistantPrefill) {
+    // Resolve Claude thinking / output_config and ensure max_tokens > budget_tokens for budget-form models
+    const baseMaxTokens = params.maxOutputTokens || 1024;
+    const { thinking, outputConfig, maxTokens } = resolveBedrockAnthropicThinking(params, baseMaxTokens);
+
+    // Append assistant prefill only when permitted — Anthropic rejects prefill whenever thinking is
+    // enabled or on adaptive-thinking models (Claude 4.6+, 5.x).
+    const canPrefill = Boolean(params.assistantPrefill) && !thinking && !usesBedrockAdaptiveThinking(modelId);
+    if (canPrefill && params.assistantPrefill) {
       claudeMessages.push({ role: 'assistant', content: params.assistantPrefill });
     }
 
     const requestBody: BedrockAnthropicRequestBody = {
       anthropic_version: "bedrock-2023-05-31",
-      max_tokens: params.maxOutputTokens || 1024,
-      messages: claudeMessages,
-      temperature: params.temperature ?? 0.7, // `??`, not `||`: a configured 0 is sent as 0 (F-FP-13)
-      top_p: 0.9
+      max_tokens: maxTokens,
+      messages: claudeMessages
     };
+
+    // Gate sampling parameters using the same rules as AnthropicLLM (`ResolveSamplingParams`).
+    const alwaysRejectsSampling = rejectsBedrockSamplingParams(modelId);
+    const thinkingOn = thinking !== undefined;
+    const restrictedSampling = alwaysRejectsSampling || thinkingOn;
+    const requestedTemperature = params.temperature ?? 0.7; // `??`, not `||`: a configured 0 is sent as 0 (F-FP-13)
+    if (!restrictedSampling || params.temperature === 1) {
+      requestBody.temperature = requestedTemperature;
+    }
+    if (!alwaysRejectsSampling && !thinkingOn) {
+      requestBody.top_p = 0.9;
+    }
+
+    if (thinking) {
+      requestBody.thinking = thinking;
+    }
+    if (outputConfig) {
+      requestBody.output_config = outputConfig;
+    }
 
     if (systemMsgs.length > 0) {
       requestBody.system = this.formatSystemMessagesWithCaching(systemMsgs, cachingEnabled);
@@ -434,7 +606,14 @@ export class BedrockLLM extends BaseLLM {
         };
         // Note: Meta Llama models on Bedrock don't support stop sequences in the request body
       } else {
+        if (params.effortLevel) {
+          console.warn(`BedrockLLM: effortLevel='${params.effortLevel}' is not supported for unimplemented Bedrock model '${modelId}'.`);
+        }
         throw new Error(`Unsupported model provider for Bedrock: ${modelId}`);
+      }
+
+      if (params.effortLevel && !this.isAnthropicModel(modelId)) {
+        console.warn(`BedrockLLM: effortLevel='${params.effortLevel}' is not supported for Bedrock model '${modelId}' and will be ignored.`);
       }
 
       // Invoke the model
@@ -452,6 +631,7 @@ export class BedrockLLM extends BaseLLM {
       // Parse response body based on model provider.
       // cacheReadTokens / cacheWriteTokens default to 0; only Anthropic-on-Bedrock reports caching.
       let content = '';
+      let thinkingContent: string | undefined;
       let tokenUsage: {
         promptTokens: number;
         completionTokens: number;
@@ -464,7 +644,9 @@ export class BedrockLLM extends BaseLLM {
       let rawStopReason: string | undefined;
 
       if (this.isAnthropicModel(modelId)) {
-        content = responseBody.content?.[0]?.text || '';
+        const extracted = extractBedrockAnthropicContent(responseBody.content);
+        content = extracted.text;
+        thinkingContent = extracted.thinking;
         rawStopReason = responseBody.stop_reason;
         const rawThinkingTokens = readAnthropicThinkingTokens(responseBody.usage as AnthropicUsageWithDetails | undefined);
         // Anthropic-style usage: input_tokens EXCLUDES cached tokens, so it is already the net-new
@@ -519,7 +701,8 @@ export class BedrockLLM extends BaseLLM {
       const choices: ChatResultChoice[] = [{
         message: {
           role: ChatMessageRole.assistant,
-          content: content
+          content: content,
+          ...(thinkingContent !== undefined ? { thinking: thinkingContent } : {})
         },
         finish_reason: NormalizeFinishReason(rawStopReason),
         index: 0
@@ -573,6 +756,7 @@ export class BedrockLLM extends BaseLLM {
   protected override resetStreamingState(): void {
     super.resetStreamingState();
     this._streamingThinkingTokens = undefined;
+    this._streamingThinking = '';
   }
 
   /**
@@ -627,7 +811,14 @@ export class BedrockLLM extends BaseLLM {
       };
       // Note: Meta Llama models on Bedrock don't support stop sequences in the request body
     } else {
+      if (params.effortLevel) {
+        console.warn(`BedrockLLM: effortLevel='${params.effortLevel}' is not supported for unimplemented Bedrock model '${modelId}'.`);
+      }
       throw new Error(`Unsupported model provider for Bedrock: ${modelId}`);
+    }
+
+    if (params.effortLevel && !this.isAnthropicModel(modelId)) {
+      console.warn(`BedrockLLM: effortLevel='${params.effortLevel}' is not supported for Bedrock model '${modelId}' and will be ignored.`);
     }
 
     // Invoke the model with streaming
@@ -665,14 +856,20 @@ export class BedrockLLM extends BaseLLM {
       
       if (chunkData.completion) {
         content = chunkData.completion;
+      } else if (chunkData.delta?.type === 'thinking_delta' && typeof chunkData.delta.thinking === 'string') {
+        this._streamingThinking += chunkData.delta.thinking;
       } else if (chunkData.delta?.text) {
         content = chunkData.delta.text;
       } else if (chunkData.outputText) {
         content = chunkData.outputText;
       } else if (chunkData.generation) {
         content = chunkData.generation;
-      } else if (chunkData.content?.[0]?.text) {
-        content = chunkData.content[0].text;
+      } else if (Array.isArray(chunkData.content)) {
+        const extracted = extractBedrockAnthropicContent(chunkData.content);
+        content = extracted.text;
+        if (extracted.thinking) {
+          this._streamingThinking += extracted.thinking;
+        }
       }
       
       // Check for finish reason and token usage
@@ -730,7 +927,8 @@ export class BedrockLLM extends BaseLLM {
       choices: [{
         message: {
           role: ChatMessageRole.assistant,
-          content: accumulatedContent ? accumulatedContent : ''
+          content: accumulatedContent ? accumulatedContent : '',
+          ...(this._streamingThinking.length > 0 ? { thinking: this._streamingThinking } : {})
         },
         finish_reason: NormalizeFinishReason(lastChunk?.finishReason),
         index: 0

@@ -1,0 +1,59 @@
+[
+  {
+    "fields": {
+      "Name": "CoreInboxSnapshot",
+      "DisplayName": "Core Inbox Snapshot",
+      "Description": "Built-in promotion sink storing immutable redacted Shared Snapshot records directly in MJ: Inbox Entity Links.",
+      "DriverClass": "CoreInboxSnapshot",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "B383B071-4DFF-4725-A319-360DDEA49044"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.537Z",
+      "checksum": "d81aad4a74d0a84a80560b0fd9233a12e86f07dd08ca44c2e97150e1ea843354"
+    }
+  },
+  {
+    "fields": {
+      "Name": "BizAppsActivity",
+      "DisplayName": "BizApps Activity Timeline",
+      "Description": "Promotion sink bridging immutable redacted snapshots into BizApps activity timelines when installed (inactive until BizApps Activity package overrides the driver).",
+      "DriverClass": "BizAppsActivity",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": false
+    },
+    "primaryKey": {
+      "ID": "A0663718-0337-4AB7-A908-962404285BCA"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.654Z",
+      "checksum": "07a01d942dcbb351154235928b886001495935a345dff74353f4efef3992fb10"
+    }
+  },
+  {
+    "fields": {
+      "Name": "BizAppsCollaboration",
+      "DisplayName": "BizApps Collaboration Space",
+      "Description": "Promotion sink posting immutable redacted snapshots into BizApps collaboration spaces when installed (inactive until BizApps Collaboration package overrides the driver).",
+      "DriverClass": "BizAppsCollaboration",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": false
+    },
+    "primaryKey": {
+      "ID": "AD352825-4D9A-4785-A1F4-08011F1AE768"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.661Z",
+      "checksum": "c708ec10dc9a1be210ce0e96592eacdf0fd4c1694407aa5fdca32457e33f8d40"
+    }
+  }
+]

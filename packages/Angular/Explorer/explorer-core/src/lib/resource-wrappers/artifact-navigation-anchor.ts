@@ -61,6 +61,122 @@ function parseSlideRegionAnchorKey(anchorKey: string): { slideId?: string; eleme
   return { slideId: anchorKey };
 }
 
+function parseFiniteNonNegativeInt(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function parseNormalizedUnitFloat(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function parseTimelineRangeAnchorKey(anchorKey: string): {
+  beatId?: string;
+  lineId?: string;
+  startOffsetTicks?: number;
+  endOffsetTicks?: number;
+} {
+  if (anchorKey.startsWith('{')) {
+    try {
+      const obj = JSON.parse(anchorKey) as Record<string, unknown>;
+      const beatId = typeof obj['BeatID'] === 'string' ? obj['BeatID'].trim() : undefined;
+      const lineId = typeof obj['LineID'] === 'string' ? obj['LineID'].trim() : undefined;
+      const start =
+        typeof obj['StartOffsetTicks'] === 'number' && Number.isFinite(obj['StartOffsetTicks']) && obj['StartOffsetTicks'] >= 0
+          ? Math.floor(obj['StartOffsetTicks'])
+          : undefined;
+      const endRaw =
+        typeof obj['EndOffsetTicks'] === 'number' && Number.isFinite(obj['EndOffsetTicks']) && obj['EndOffsetTicks'] >= 0
+          ? Math.floor(obj['EndOffsetTicks'])
+          : undefined;
+      const end = endRaw !== undefined && start !== undefined ? Math.max(start, endRaw) : endRaw;
+      return {
+        beatId: beatId || undefined,
+        lineId: lineId || undefined,
+        startOffsetTicks: start,
+        endOffsetTicks: end,
+      };
+    } catch {
+      // Fall back to delimited parsing below
+    }
+  }
+
+  const parts = anchorKey.split(':').map((p) => p.trim());
+  const beatId = parts[0] || undefined;
+  if (parts.length === 1) {
+    return { beatId };
+  }
+
+  const spanPart = parts[parts.length - 1];
+  const lineId = parts.length >= 3 && parts[1] ? parts[1] : undefined;
+  const dashIdx = spanPart.indexOf('-');
+  if (dashIdx >= 0) {
+    const start = parseFiniteNonNegativeInt(spanPart.slice(0, dashIdx));
+    const endRaw = parseFiniteNonNegativeInt(spanPart.slice(dashIdx + 1));
+    const end = endRaw !== undefined && start !== undefined ? Math.max(start, endRaw) : endRaw;
+    return { beatId, lineId, startOffsetTicks: start, endOffsetTicks: end };
+  }
+
+  const singleOffset = parseFiniteNonNegativeInt(spanPart);
+  if (singleOffset !== undefined) {
+    return { beatId, lineId, startOffsetTicks: singleOffset, endOffsetTicks: singleOffset };
+  }
+  return { beatId, lineId: spanPart || undefined };
+}
+
+function parseImageRegionAnchorKey(anchorKey: string): {
+  variantId?: string;
+  renditionId?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+} {
+  if (anchorKey.startsWith('{')) {
+    try {
+      const obj = JSON.parse(anchorKey) as Record<string, unknown>;
+      const variantId = typeof obj['VariantID'] === 'string' ? obj['VariantID'].trim() : undefined;
+      const renditionId = typeof obj['RenditionID'] === 'string' ? obj['RenditionID'].trim() : undefined;
+      const readUnit = (v: unknown): number | undefined =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : undefined;
+      return {
+        variantId: variantId || undefined,
+        renditionId: renditionId || undefined,
+        x: readUnit(obj['X']),
+        y: readUnit(obj['Y']),
+        width: readUnit(obj['Width']),
+        height: readUnit(obj['Height']),
+      };
+    } catch {
+      // Fall back to delimited parsing below
+    }
+  }
+
+  const colonIdx = anchorKey.indexOf(':');
+  if (colonIdx <= 0) {
+    return { variantId: anchorKey };
+  }
+  const variantId = anchorKey.slice(0, colonIdx).trim() || undefined;
+  const nums = anchorKey.slice(colonIdx + 1).split(',').map((s) => parseNormalizedUnitFloat(s.trim()));
+  return {
+    variantId,
+    x: nums[0],
+    y: nums[1],
+    width: nums[2],
+    height: nums[3],
+  };
+}
+
 function applyTypedAnchorKey(
   anchor: ArtifactCommentNavigationAnchor,
   anchorType: string,
@@ -92,6 +208,46 @@ function applyTypedAnchorKey(
       }
       break;
     }
+    case 'timelinerange': {
+      anchor.AnchorType = 'TimelineRange';
+      const parsed = parseTimelineRangeAnchorKey(anchorKey);
+      if (!anchor.BeatID && parsed.beatId) {
+        anchor.BeatID = parsed.beatId;
+      }
+      if (!anchor.LineID && parsed.lineId) {
+        anchor.LineID = parsed.lineId;
+      }
+      if (anchor.StartOffsetTicks === undefined && parsed.startOffsetTicks !== undefined) {
+        anchor.StartOffsetTicks = parsed.startOffsetTicks;
+      }
+      if (anchor.EndOffsetTicks === undefined && parsed.endOffsetTicks !== undefined) {
+        anchor.EndOffsetTicks = parsed.endOffsetTicks;
+      }
+      break;
+    }
+    case 'imageregion': {
+      anchor.AnchorType = 'ImageRegion';
+      const parsed = parseImageRegionAnchorKey(anchorKey);
+      if (!anchor.VariantID && parsed.variantId) {
+        anchor.VariantID = parsed.variantId;
+      }
+      if (!anchor.RenditionID && parsed.renditionId) {
+        anchor.RenditionID = parsed.renditionId;
+      }
+      if (anchor.RegionX === undefined && parsed.x !== undefined) {
+        anchor.RegionX = parsed.x;
+      }
+      if (anchor.RegionY === undefined && parsed.y !== undefined) {
+        anchor.RegionY = parsed.y;
+      }
+      if (anchor.RegionWidth === undefined && parsed.width !== undefined) {
+        anchor.RegionWidth = parsed.width;
+      }
+      if (anchor.RegionHeight === undefined && parsed.height !== undefined) {
+        anchor.RegionHeight = parsed.height;
+      }
+      break;
+    }
     default:
       break;
   }
@@ -118,6 +274,16 @@ export function BuildArtifactNavigationAnchor(
   const slideId = readTrimmedParam(params, 'slideId');
   const elementId = readTrimmedParam(params, 'elementId');
   const rawSlideNumber = readTrimmedParam(params, 'slideNumber');
+  const beatId = readTrimmedParam(params, 'beatId');
+  const lineId = readTrimmedParam(params, 'lineId');
+  const startOffsetTicks = parseFiniteNonNegativeInt(readTrimmedParam(params, 'startOffsetTicks'));
+  const endOffsetTicks = parseFiniteNonNegativeInt(readTrimmedParam(params, 'endOffsetTicks'));
+  const variantId = readTrimmedParam(params, 'variantId');
+  const renditionId = readTrimmedParam(params, 'renditionId');
+  const regionX = parseNormalizedUnitFloat(readTrimmedParam(params, 'regionX'));
+  const regionY = parseNormalizedUnitFloat(readTrimmedParam(params, 'regionY'));
+  const regionWidth = parseNormalizedUnitFloat(readTrimmedParam(params, 'regionWidth'));
+  const regionHeight = parseNormalizedUnitFloat(readTrimmedParam(params, 'regionHeight'));
 
   if (blockId) { anchor.BlockID = blockId; hasField = true; }
   if (heading) { anchor.Heading = heading; hasField = true; }
@@ -125,6 +291,21 @@ export function BuildArtifactNavigationAnchor(
   if (range) { anchor.Range = range; hasField = true; }
   if (slideId) { anchor.SlideID = slideId; hasField = true; }
   if (elementId) { anchor.ElementID = elementId; hasField = true; }
+  if (beatId) { anchor.BeatID = beatId; anchor.AnchorType = 'TimelineRange'; hasField = true; }
+  if (lineId) { anchor.LineID = lineId; anchor.AnchorType = 'TimelineRange'; hasField = true; }
+  if (startOffsetTicks !== undefined) { anchor.StartOffsetTicks = startOffsetTicks; anchor.AnchorType = 'TimelineRange'; hasField = true; }
+  if (endOffsetTicks !== undefined) {
+    anchor.EndOffsetTicks =
+      startOffsetTicks !== undefined ? Math.max(startOffsetTicks, endOffsetTicks) : endOffsetTicks;
+    anchor.AnchorType = 'TimelineRange';
+    hasField = true;
+  }
+  if (variantId) { anchor.VariantID = variantId; anchor.AnchorType = 'ImageRegion'; hasField = true; }
+  if (renditionId) { anchor.RenditionID = renditionId; anchor.AnchorType = 'ImageRegion'; hasField = true; }
+  if (regionX !== undefined) { anchor.RegionX = regionX; anchor.AnchorType = 'ImageRegion'; hasField = true; }
+  if (regionY !== undefined) { anchor.RegionY = regionY; anchor.AnchorType = 'ImageRegion'; hasField = true; }
+  if (regionWidth !== undefined) { anchor.RegionWidth = regionWidth; anchor.AnchorType = 'ImageRegion'; hasField = true; }
+  if (regionHeight !== undefined) { anchor.RegionHeight = regionHeight; anchor.AnchorType = 'ImageRegion'; hasField = true; }
   if (rawSlideNumber) {
     const parsedSlideNumber = Number.parseInt(rawSlideNumber, 10);
     if (Number.isFinite(parsedSlideNumber) && parsedSlideNumber > 0) {
@@ -163,6 +344,7 @@ export function ArtifactNavigationAnchorsEqual(
   if (a === b) return true;
   if (!a || !b) return false;
   return (
+    a.AnchorType === b.AnchorType &&
     a.Sheet === b.Sheet &&
     a.Range === b.Range &&
     a.SlideNumber === b.SlideNumber &&
@@ -170,6 +352,16 @@ export function ArtifactNavigationAnchorsEqual(
     a.ElementID === b.ElementID &&
     a.Heading === b.Heading &&
     a.BlockID === b.BlockID &&
+    a.BeatID === b.BeatID &&
+    a.LineID === b.LineID &&
+    a.StartOffsetTicks === b.StartOffsetTicks &&
+    a.EndOffsetTicks === b.EndOffsetTicks &&
+    a.VariantID === b.VariantID &&
+    a.RenditionID === b.RenditionID &&
+    a.RegionX === b.RegionX &&
+    a.RegionY === b.RegionY &&
+    a.RegionWidth === b.RegionWidth &&
+    a.RegionHeight === b.RegionHeight &&
     a.HighlightMs === b.HighlightMs &&
     a.OpenComments === b.OpenComments &&
     a.ConversationID === b.ConversationID &&

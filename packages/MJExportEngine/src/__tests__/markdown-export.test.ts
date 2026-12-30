@@ -56,7 +56,7 @@ describe('CleanMarkdownForExport', () => {
         } as never;
 
         const markdown = ['# Report', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block)].join('\n');
-        const cleaned = CleanMarkdownForExport(markdown, { ContextUser: viewer, Provider: provider });
+        const cleaned = CleanMarkdownForExport(markdown, { ContextUser: viewer, VerifyFrozenSnapshot: () => true, Provider: provider });
 
         expect(cleaned).toContain('Ana');
         expect(cleaned).not.toContain('TOP-SECRET-42');
@@ -88,15 +88,14 @@ describe('CleanMarkdownForExport', () => {
         const emptyProvider = { Entities: [], EntityByName: () => undefined } as never;
 
         const markdown = ['# Report', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block)].join('\n');
-        const cleaned = CleanMarkdownForExport(markdown, { ContextUser: viewer, Provider: emptyProvider });
+        const cleaned = CleanMarkdownForExport(markdown, { ContextUser: viewer, VerifyFrozenSnapshot: () => true, Provider: emptyProvider });
 
         expect(cleaned).not.toContain('Ana');
         expect(cleaned).not.toContain('TOP-SECRET-42');
         expect(cleaned).not.toContain('SecretCode');
         const parsed = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(cleaned);
         const blockSeg = parsed.find((s) => s.Type === 'mj-block');
-        expect(blockSeg?.BlockSpec?.FrozenSnapshot?.Columns).toEqual([]);
-        expect(blockSeg?.BlockSpec?.FrozenSnapshot?.Rows).toEqual([]);
-        expect(blockSeg?.BlockSpec?.FrozenSnapshot?.TotalRowCount).toBe(0);
+        expect(blockSeg?.BlockSpec?.FrozenSnapshot).toBeUndefined();
+        expect(cleaned).toContain('Access denied');
     });
 });

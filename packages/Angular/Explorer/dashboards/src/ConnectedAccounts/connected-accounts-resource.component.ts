@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
+import type { InboxAccountLite, InboxChannelTypeLite } from '@memberjunction/connected-accounts-core';
 import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
@@ -7,6 +8,11 @@ import {
     MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    ConnectedAccountsClientService,
+    type ConnectDialogPostConnectSaveEvent,
+} from '@memberjunction/ng-connected-accounts';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import type { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
 import type {
@@ -36,9 +42,7 @@ import {
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
     type MyAccountsStatusFilter,
-    ParseBindingAllowedScopes,
     ParseUrlOriginSafe,
-    SerializeBindingAllowedScopes,
 } from './connected-accounts-helpers';
 import {
     type AdminConnectorCategoryGroup,
@@ -90,13 +94,16 @@ export interface PendingWorkSurfaceDisable {
 })
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.connectedAccounts.prefs.v1';
+    private static readonly SUCCESS_TOAST_DURATION_MS = 3500; // Auto-hide duration for Explorer shell success toasts
+    private static readonly ERROR_TOAST_DURATION_MS = 6000; // Auto-hide duration for Explorer shell action error toasts
 
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly connectedAccountsClient = inject(ConnectedAccountsClientService);
     private cleanupOAuthPopup: (() => void) | null = null;
+    private loadSequence = 0;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
-    public SuccessMessage: string | null = null;
 
     public ActiveTab: ConnectedAccountsTab = 'accounts';
     public SearchText = '';
@@ -109,6 +116,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
     public WorkSurfaceTypes: MJWorkSurfaceTypeEntity[] = [];
     public WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[] = [];
+    public InboxChannelTypes: InboxChannelTypeLite[] = [];
+    public InboxAccounts: InboxAccountLite[] = [];
     public MyAccountsResult: MyConnectedAccountsResult = {
         Items: [],
         AllCount: 0,
@@ -201,11 +210,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public get AdminReadyCount(): number {
-        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && t.Configured).length;
+        return this.AccountTypes.filter(
+            (t) => t.Status === 'Active' && t.EnabledForOrg && t.PolicyAllowed !== false && t.Configured
+        ).length;
     }
 
     public get AdminNeedsSetupCount(): number {
-        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && !t.Configured).length;
+        return this.AccountTypes.filter(
+            (t) => t.Status === 'Active' && t.EnabledForOrg && (t.PolicyAllowed === false || !t.Configured)
+        ).length;
     }
 
     public get ConnectedAccountCount(): number {
@@ -251,13 +264,19 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         super.ngOnDestroy();
     }
 
-    public async LoadData(): Promise<void> {
-        this.IsLoading = true;
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
+    public async LoadData(background = false): Promise<void> {
+        const seq = ++this.loadSequence;
+        if (!background) {
+            this.IsLoading = true;
+            this.ErrorMessage = null;
+            this.cdr.markForCheck();
+        }
 
         try {
             const loaded = await LoadConnectedAccountsDashboardData(this.ProviderToUse);
+            if (seq !== this.loadSequence) {
+                return;
+            }
             this.AccountTypes = loaded.AccountTypes;
             this.ConnectedAccounts = loaded.ConnectedAccounts;
             this.AccountBindings = loaded.AccountBindings;
@@ -265,6 +284,11 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.ApplicationTargets = loaded.ApplicationTargets;
             this.WorkSurfaceTypes = loaded.WorkSurfaceTypes;
             this.WorkSurfacePreferences = loaded.WorkSurfacePreferences;
+            this.InboxChannelTypes = loaded.InboxChannelTypes;
+            this.InboxAccounts = loaded.InboxAccounts;
+            if (loaded.ProviderCatalogError) {
+                this.ErrorMessage = loaded.ProviderCatalogError;
+            }
 
             // Fail closed: ensure unauthorized callers can never land on the Admin tab
             if (!this.CanManageOrgConnectors && this.ActiveTab === 'admin') {
@@ -277,10 +301,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.recomputeViewModels();
             this.publishAgentContext();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            if (seq === this.loadSequence) {
+                this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            }
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSequence) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -445,6 +473,48 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         }
     }
 
+    public async OnWizardSavePostConnectBindings(event: ConnectDialogPostConnectSaveEvent): Promise<void> {
+        if (this.WizardIsBusy) {
+            return;
+        }
+        this.WizardIsBusy = true;
+        this.WizardErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            const result = await this.connectedAccountsClient.SavePostConnectBindings(
+                this.ProviderToUse,
+                event.Account,
+                event.Submission,
+                this.AccountBindings
+            );
+            if (!result.Success) {
+                this.WizardErrorMessage = result.ErrorMessage || 'Failed to save access settings.';
+                this.WizardIsBusy = false;
+                this.cdr.markForCheck();
+                return;
+            }
+            const summaryParts: string[] = [];
+            if (result.EnabledChannelNames.length > 0) {
+                summaryParts.push(`enabled ${result.EnabledChannelNames.join(' & ')} in Unified Inbox`);
+            }
+            if (result.UpdatedAppBindingCount > 0 || result.UpdatedAgentBindingCount > 0) {
+                summaryParts.push('saved access bindings');
+            }
+            this.notifySuccess(
+                summaryParts.length > 0
+                    ? `Connected account ready — ${summaryParts.join(' and ')}.`
+                    : 'Connected account settings saved.'
+            );
+            this.CloseConnectWizard();
+            await this.LoadData(true);
+        } catch (error) {
+            this.WizardErrorMessage = error instanceof Error ? error.message : String(error);
+            this.WizardIsBusy = false;
+            this.cdr.markForCheck();
+        }
+    }
+
     public OnWizardOpenFullBindings(event: {
         Type: ConnectedAccountTypeCatalogItem;
         Account: MJUserConnectedAccountEntity;
@@ -490,8 +560,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         const typeCode = item.Type?.Code || item.Account.Type || '';
         const typeName = item.TypeName;
         if (!typeCode) {
-            this.ErrorMessage = `Cannot disconnect ${typeName}: account type metadata is missing.`;
-            this.cdr.markForCheck();
+            this.notifyError(`Cannot disconnect ${typeName}: account type metadata is missing.`);
             return;
         }
         await this.runBusyAction(`disconnect:${item.Account.ID}`, async () => {
@@ -500,7 +569,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 throw new Error(`API connection is unavailable to disconnect ${typeName} securely.`);
             }
             await DisconnectConnectedAccount(conn, typeCode, typeName, item.Account.ID);
-            this.SuccessMessage = `Disconnected ${typeName} account and purged stored credentials.`;
+            this.notifySuccess(`Disconnected ${typeName} account and purged stored credentials.`);
             await this.LoadData();
         });
     }
@@ -514,11 +583,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             return;
         }
         const previousEnabled = type.EnabledForOrg;
+        const previousPolicyAllowed = type.PolicyAllowed;
+        const previousPolicyBlockedReason = type.PolicyBlockedReason;
         type.EnabledForOrg = nextEnabled;
-        type.Available = nextEnabled && type.Configured;
+        if (nextEnabled) {
+            type.PolicyAllowed = true;
+            type.PolicyBlockedReason = null;
+        }
+        type.Available = nextEnabled && type.PolicyAllowed !== false && type.Configured;
         this.BusyKeys = new Set(this.BusyKeys).add(key);
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.recomputeViewModels();
         this.cdr.markForCheck();
 
@@ -528,13 +601,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 throw new Error('API connection is unavailable.');
             }
             const confirmed = await SetConnectedAccountOrgEnabled(conn, type.Code, type.Name, nextEnabled);
-            this.SuccessMessage = `${type.Name} ${confirmed ? 'enabled' : 'disabled'} for your organization.`;
+            this.notifySuccess(`${type.Name} ${confirmed ? 'enabled' : 'disabled'} for your organization.`);
             await this.LoadData();
         } catch (error) {
             type.EnabledForOrg = previousEnabled;
-            type.Available = previousEnabled && type.Configured;
+            type.PolicyAllowed = previousPolicyAllowed;
+            type.PolicyBlockedReason = previousPolicyBlockedReason;
+            type.Available = previousEnabled && type.PolicyAllowed !== false && type.Configured;
             this.recomputeViewModels();
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.clearBusyKey(key);
             this.cdr.markForCheck();
@@ -560,66 +635,12 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
-    public async OnDrawerToggleTargetBinding(event: {
-        Account: MJUserConnectedAccountEntity;
-        Target: ConnectedAccountBindingTargetOption;
-    }): Promise<void> {
-        await this.runBusyAction(`bind:${event.Account.ID}:${event.Target.RecordID}`, async () => {
-            await ToggleAccountTargetBindingRecord(
-                this.ProviderToUse,
-                this.AccountBindings,
-                event.Account,
-                event.Target
-            );
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingEnabled(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`toggle:${binding.ID}`, async () => {
-            binding.IsEnabled = !binding.IsEnabled;
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to update binding status.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingScope(event: {
-        Binding: MJUserConnectedAccountBindingEntity;
-        Scope: string;
-    }): Promise<void> {
-        await this.runBusyAction(`scope:${event.Binding.ID}`, async () => {
-            const set = new Set(ParseBindingAllowedScopes(event.Binding.AllowedScopesJSON));
-            if (set.has(event.Scope)) {
-                set.delete(event.Scope);
-            } else {
-                set.add(event.Scope);
-            }
-            event.Binding.AllowedScopesJSON = SerializeBindingAllowedScopes(Array.from(set), false);
-            const saved = await event.Binding.Save();
-            if (!saved) {
-                throw new Error(event.Binding.LatestResult?.CompleteMessage || 'Failed to update allowed scopes.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerResetBindingScopes(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`scope:${binding.ID}`, async () => {
-            binding.AllowedScopesJSON = SerializeBindingAllowedScopes([], true);
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to reset allowed scopes.');
-            }
-            await this.LoadData();
-        });
+    public async OnDrawerBindingsCommitted(): Promise<void> {
+        await this.LoadData(true);
     }
 
     public DismissBanner(): void {
         this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.cdr.markForCheck();
     }
 
@@ -715,7 +736,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 IsEnabled: isEnabled,
                 IncludeDirectMessages: includeDirectMessages,
             });
-            this.SuccessMessage = successMessage;
+            this.notifySuccess(successMessage);
             await this.LoadData();
         });
     }
@@ -727,14 +748,12 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         const nextBusy = new Set(this.BusyKeys);
         nextBusy.add(key);
         this.BusyKeys = nextBusy;
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.cdr.markForCheck();
 
         try {
             await fn();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.clearBusyKey(key);
             this.cdr.markForCheck();
@@ -764,9 +783,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         if (fromWizard) {
             this.WizardIsBusy = true;
             this.WizardErrorMessage = null;
-        } else {
-            this.ErrorMessage = null;
-            this.SuccessMessage = null;
         }
         this.cdr.markForCheck();
 
@@ -870,7 +886,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.transitionWizardToBindAgents(type, connectedAccountId, externalEmail);
             return;
         }
-        this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+        this.notifySuccess(`${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`);
         this.cdr.markForCheck();
     }
 
@@ -900,7 +916,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardStep = 'bind-agents';
         } else {
             this.WizardVisible = false;
-            this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+            this.notifySuccess(`${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`);
         }
         this.cdr.markForCheck();
     }
@@ -910,9 +926,25 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardIsBusy = false;
             this.WizardErrorMessage = message;
         } else {
-            this.ErrorMessage = message;
+            this.notifyError(message);
         }
         this.cdr.markForCheck();
+    }
+
+    private notifySuccess(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'success',
+            ConnectedAccountsResourceComponent.SUCCESS_TOAST_DURATION_MS
+        );
+    }
+
+    private notifyError(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'error',
+            ConnectedAccountsResourceComponent.ERROR_TOAST_DURATION_MS
+        );
     }
 
     private clearBusyKey(key: string): void {

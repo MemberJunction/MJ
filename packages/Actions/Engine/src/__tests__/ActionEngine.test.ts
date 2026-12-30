@@ -79,52 +79,44 @@ const { mockClassFactory } = vi.hoisted(() => ({
         GetRegistration: vi.fn().mockReturnValue(null),
     },
 }));
-vi.mock('@memberjunction/global', async (importOriginal) => ({
-    // Real MJLruCache (used by the entity-action script cache) + KeyedSerialTaskQueue (backs the real
-    // BaseEntitySaveQueue that ActionEngine's action-log queue now uses) — pulled from the actual module.
-    MJLruCache: (await importOriginal<typeof import('@memberjunction/global')>()).MJLruCache,
-    KeyedSerialTaskQueue: (await importOriginal<typeof import('@memberjunction/global')>()).KeyedSerialTaskQueue,
-    // Real RequiresSubclass decorator — imported transitively through the ActionEngine
-    // module graph; the mocked module must re-export it or the suite fails to load.
-    RequiresSubclass: (await importOriginal<typeof import('@memberjunction/global')>()).RequiresSubclass,
-    // Same story for OptionalKeyedSpecialization (baseEntity.ts marks EntityField with it, B47).
-    OptionalKeyedSpecialization: (await importOriginal<typeof import('@memberjunction/global')>()).OptionalKeyedSpecialization,
-    // Real UUIDSet — actions-base's audience helpers (ActionAudienceReaders) dedupe readers with it.
-    UUIDSet: (await importOriginal<typeof import('@memberjunction/global')>()).UUIDSet,
-    IsBrowser: (await importOriginal<typeof import('@memberjunction/global')>()).IsBrowser,
-    MJGlobal: {
-        Instance: {
-            ClassFactory: mockClassFactory,
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        MJGlobal: {
+            Instance: {
+                ClassFactory: mockClassFactory,
+            },
         },
-    },
-    SafeJSONParse: vi.fn((str: string) => {
-        try {
-            return JSON.parse(str);
-        } catch {
-            return null;
-        }
-    }),
-    RegisterClass: () => (target: Function) => target,
-    // No-op decorator factory — some classes in the ActionEngine module graph declare
-    // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
-    RequiresSubclass: () => (target: Function) => target,
-    // Case-insensitive UUID equality. Used by ActionEngineServer when
-    // matching action result codes and by EntityActionInvocation*.MapParams.
-    UUIDsEqual: (a: unknown, b: unknown): boolean =>
-        typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
-    NormalizeUUID: (value: unknown): string =>
-        typeof value === 'string' ? value.toLowerCase() : String(value),
-    IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
-    // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
-    // which is pulled in as part of the ActionEngine module graph even though
-    // the existing tests don't exercise Runtime actions directly.
-    BaseSingleton: class BaseSingletonMock<T> {
-        protected constructor() {}
-        protected static getInstance<U>(this: new () => U): U {
-            return new this();
-        }
-    },
-}));
+        SafeJSONParse: vi.fn((str: string) => {
+            try {
+                return JSON.parse(str);
+            } catch {
+                return null;
+            }
+        }),
+        RegisterClass: () => (target: Function) => target,
+        // No-op decorator factory — some classes in the ActionEngine module graph declare
+        // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
+        RequiresSubclass: () => (target: Function) => target,
+        // Case-insensitive UUID equality. Used by ActionEngineServer when
+        // matching action result codes and by EntityActionInvocation*.MapParams.
+        UUIDsEqual: (a: unknown, b: unknown): boolean =>
+            typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
+        NormalizeUUID: (value: unknown): string =>
+            typeof value === 'string' ? value.toLowerCase() : String(value),
+        IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
+        // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
+        // which is pulled in as part of the ActionEngine module graph even though
+        // the existing tests don't exercise Runtime actions directly.
+        BaseSingleton: class BaseSingletonMock<T> {
+            protected constructor() {}
+            protected static getInstance<U>(this: new () => U): U {
+                return new this();
+            }
+        },
+    };
+});
 
 // Mock @memberjunction/actions-base
 vi.mock('@memberjunction/actions-base', async (importOriginal) => {
@@ -283,7 +275,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -304,7 +296,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -322,7 +314,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -345,7 +337,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -372,7 +364,7 @@ describe('ActionEngineServer', () => {
             const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -398,7 +390,7 @@ describe('ActionEngineServer', () => {
             const defer = vi.fn().mockResolvedValue({ Success: true, ResultCode: 'SUBMITTED', Message: 'submitted' });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -416,7 +408,7 @@ describe('ActionEngineServer', () => {
         const reader = { ID: 'reader-2', Name: 'Reader', UserRoles: [] };
         type GateParams = Record<string, unknown> & { Audience?: { Readers: Array<Record<string, unknown>> } };
         const paramsFor = (audience: unknown, extra: Record<string, unknown> = {}): GateParams => ({
-            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom' },
+            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom', Status: 'Active' },
             ContextUser: caller,
             Filters: [],
             Params: [],
@@ -454,7 +446,7 @@ describe('ActionEngineServer', () => {
 
         it('refuses a runtime-defined action outright, without asking the class factory', async () => {
             const params = paramsFor({ Readers: [reader] });
-            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Code: 'return 1;' };
+            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Status: 'Active', Code: 'return 1;' };
             const runtimeSpy = vi.spyOn(engine as never, 'RunRuntimeAction' as never);
 
             const result = await run(params);
@@ -1191,7 +1183,7 @@ describe('ActionEngineServer', () => {
             };
         }
         const params = (skip: boolean) => ({
-            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
             ContextUser: { ID: 'user-1', Name: 'Test' },
             Filters: [],
             Params: [],
@@ -1469,6 +1461,7 @@ describe('ActionEngineServer', () => {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
                     DriverClass: 'TestDriver',
+                    Status: 'Active',
                     MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
                 },
                 ContextUser: { ID: 'user-1', Name: 'Test' },

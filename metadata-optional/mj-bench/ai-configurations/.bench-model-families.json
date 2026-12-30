@@ -1,0 +1,326 @@
+[
+  {
+    "fields": {
+      "Name": "Family: Google Gemini",
+      "Description": "Opt-in MJ Bench Model Family preset restricting execution to Google Gemini family models (Gemini 2.5 Pro, Gemini 2.5 Flash, Gemini 4 Carbon, Gemini 4 Neon).",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": [
+              "Google",
+              "Vertex AI",
+              "OpenRouter"
+            ],
+            "Description": "Preferred vendors for Google Gemini model family benchmarking."
+          },
+          "primaryKey": {
+            "ID": "6112A8AA-719F-405D-AAC0-DF9F333D7A6F"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Strict",
+            "Description": "Prefer Google/Vertex AI providers strictly restricting model selection to this vendor family."
+          },
+          "primaryKey": {
+            "ID": "5F8C912E-A49B-4427-97C3-61FE72E22C00"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "family-google-gemini",
+            "Description": "Canonical MJ Bench config slug for Google Gemini model family."
+          },
+          "primaryKey": {
+            "ID": "8BAFF386-00D1-44B9-B5DB-BE5B7016DCAD"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ConfigKind",
+            "Type": "string",
+            "Value": "model-family",
+            "Description": "Marks this preset as a model-family benchmark configuration."
+          },
+          "primaryKey": {
+            "ID": "AC592FAA-F47A-4F3D-B7BE-FC1B632E2344"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Vendor",
+            "Type": "string",
+            "Value": "Google",
+            "Description": "Primary AI vendor for this model-family configuration."
+          },
+          "primaryKey": {
+            "ID": "3D6238E8-3D07-4A8E-A68F-A2338CF33234"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ModelFamily",
+            "Type": "string",
+            "Value": "Gemini",
+            "Description": "Model family identifier for MJ Bench grouping and filtering."
+          },
+          "primaryKey": {
+            "ID": "B55A7DB8-35E6-4C8E-B2B5-46976A8202D2"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": [
+              "Gemini 2.5 Pro",
+              "Gemini 2.5 Flash",
+              "Gemini 4 Carbon",
+              "Gemini 4 Neon"
+            ],
+            "Description": "Ordered primary Google Gemini model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "DEC2B26D-780F-406D-B889-084089A02957"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1CFA2968-877C-40FB-93A3-59C3F2E8ABD6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Family: Anthropic Claude",
+      "Description": "Opt-in MJ Bench Model Family preset restricting execution to Anthropic Claude family models (Claude Opus 4.6, Claude Sonnet 4.6, Claude Opus 5.5, Claude Sonnet 5.5).",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": [
+              "Anthropic",
+              "Amazon Bedrock",
+              "OpenRouter"
+            ],
+            "Description": "Preferred vendors for Anthropic Claude model family benchmarking."
+          },
+          "primaryKey": {
+            "ID": "459401E3-6542-4481-A3AB-C63BF7E61A9A"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Strict",
+            "Description": "Prefer Anthropic/Bedrock providers strictly restricting model selection to this vendor family."
+          },
+          "primaryKey": {
+            "ID": "C919CED2-0178-4800-ABA0-70691CF2694E"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "family-anthropic-claude",
+            "Description": "Canonical MJ Bench config slug for Anthropic Claude model family."
+          },
+          "primaryKey": {
+            "ID": "EAE3B025-9C55-40E5-BCB8-BF73BFACBB1C"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ConfigKind",
+            "Type": "string",
+            "Value": "model-family",
+            "Description": "Marks this preset as a model-family benchmark configuration."
+          },
+          "primaryKey": {
+            "ID": "867769A3-F6C8-481B-BD5B-FFB4C5EF4A4F"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Vendor",
+            "Type": "string",
+            "Value": "Anthropic",
+            "Description": "Primary AI vendor for this model-family configuration."
+          },
+          "primaryKey": {
+            "ID": "8E1488B4-3EC3-4D93-B149-AEA93E433A24"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ModelFamily",
+            "Type": "string",
+            "Value": "Claude",
+            "Description": "Model family identifier for MJ Bench grouping and filtering."
+          },
+          "primaryKey": {
+            "ID": "8CFE0D63-7011-439B-BC76-8344696D45A0"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": [
+              "Claude Opus 4.6",
+              "Claude Sonnet 4.6",
+              "Claude Opus 5.5",
+              "Claude Sonnet 5.5"
+            ],
+            "Description": "Ordered primary Anthropic Claude model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "5D2C8CA6-7027-4E0B-9E6F-834BCC59B285"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C64DE335-3E11-4152-B802-606FAC5330CE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Family: OpenAI",
+      "Description": "Opt-in MJ Bench Model Family preset restricting execution to OpenAI GPT family models (GPT 5.4, GPT 5.4-mini, GPT-6.3 Astra, GPT-6.2 Sol).",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": [
+              "OpenAI",
+              "Azure",
+              "OpenRouter"
+            ],
+            "Description": "Preferred vendors for OpenAI GPT model family benchmarking."
+          },
+          "primaryKey": {
+            "ID": "0E49128E-AED5-4F4C-ADAA-86B9F6D6F945"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Strict",
+            "Description": "Prefer OpenAI/Azure providers strictly restricting model selection to this vendor family."
+          },
+          "primaryKey": {
+            "ID": "29B078A0-9D47-4497-B2F4-F80949F26E4D"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "family-openai",
+            "Description": "Canonical MJ Bench config slug for OpenAI GPT model family."
+          },
+          "primaryKey": {
+            "ID": "71688D57-3E43-4585-B824-1E335A28FC25"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ConfigKind",
+            "Type": "string",
+            "Value": "model-family",
+            "Description": "Marks this preset as a model-family benchmark configuration."
+          },
+          "primaryKey": {
+            "ID": "F61D1BBB-14EB-4BB8-A396-409C56799FBF"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Vendor",
+            "Type": "string",
+            "Value": "OpenAI",
+            "Description": "Primary AI vendor for this model-family configuration."
+          },
+          "primaryKey": {
+            "ID": "2BBFA854-7047-48E6-B4B7-0EDFB887C44C"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.ModelFamily",
+            "Type": "string",
+            "Value": "GPT",
+            "Description": "Model family identifier for MJ Bench grouping and filtering."
+          },
+          "primaryKey": {
+            "ID": "4BDED3D0-37D0-432B-BCD2-656DF94AC8A2"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": [
+              "GPT 5.4",
+              "GPT 5.4-mini",
+              "GPT-6.3 Astra",
+              "GPT-6.2 Sol"
+            ],
+            "Description": "Ordered primary OpenAI GPT model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "35D68649-7590-4331-AE8F-B45E5B19E500"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "0065BBCB-53FC-4DDD-A49F-46DE06D3DDAC"
+    }
+  }
+]

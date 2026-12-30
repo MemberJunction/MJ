@@ -1,4 +1,4 @@
-import { GetSignedUrlConfig, Storage } from '@google-cloud/storage';
+import { GetSignedUrlConfig, Storage, StorageOptions } from '@google-cloud/storage';
 import { RegisterClass } from '@memberjunction/global';
 import env from 'env-var';
 import mime from 'mime-types';
@@ -16,6 +16,16 @@ import {
   StorageProviderConfig,
 } from '../generic/FileStorageBase';
 import { GetProviderConfig } from '../config';
+
+/**
+ * Configuration interface for Google Cloud Storage.
+ */
+interface GoogleCloudStorageConfig extends StorageProviderConfig {
+  keyJSON?: string | StorageOptions['credentials'];
+  keyFilename?: string;
+  projectID?: string;
+  defaultBucket?: string;
+}
 
 /**
  * Google Cloud Storage implementation of the FileStorageBase interface.
@@ -51,44 +61,43 @@ export class GoogleFileStorage extends FileStorageBase {
   /** The GCS bucket name */
   private _bucket: string;
 
-  /** The Google Cloud Storage client instance */
-  private _client: Storage;
+  /** The Google Cloud Storage client instance, created once credentials are available */
+  private _client: Storage | undefined;
 
   /**
    * Creates a new instance of GoogleFileStorage.
    *
-   * Initializes the connection to Google Cloud Storage using environment variables.
-   * Throws an error if any required environment variables are missing.
+   * Credentials are OPTIONAL at construction time. Simple deployments supply them via
+   * environment variables (`STORAGE_GOOGLE_*`) or `mj.config.cjs`, while enterprise/multi-tenant
+   * deployments pass database-stored credentials later via {@link initialize}.
    */
   constructor() {
     super();
 
-    // Try to get config from centralized configuration
+    // Try to get optional defaults from centralized configuration, falling back to env vars
+    // WITHOUT `.required()` so DB-configured storage accounts can be instantiated before
+    // `initialize(config)` supplies their credentials.
     const config = GetProviderConfig('googleCloud');
+    this._bucket =
+      config?.defaultBucket ||
+      env.get('STORAGE_GOOGLE_BUCKET_NAME').asString() ||
+      env.get('STORAGE_GOOGLE_CLOUD_DEFAULT_BUCKET').asString() ||
+      '';
 
-    // Handle credentials from config or env vars
-    let credentials;
-    if (config?.keyJSON) {
-      // If keyJSON is a string, parse it
-      credentials = typeof config.keyJSON === 'string' ? JSON.parse(config.keyJSON) : config.keyJSON;
-    } else if (config?.keyFilename) {
-      // If keyFilename is provided, use it
-      this._client = new Storage({ keyFilename: config.keyFilename });
-      this._bucket = config?.defaultBucket || env.get('STORAGE_GOOGLE_BUCKET_NAME').required().asString();
-      return;
-    } else {
-      // Fall back to env vars
-      credentials = env.get('STORAGE_GOOGLE_KEY_JSON').required().asJsonObject();
+    const projectId = config?.projectID || env.get('STORAGE_GOOGLE_CLOUD_PROJECT_ID').asString();
+    const keyFilename = config?.keyFilename || env.get('STORAGE_GOOGLE_CLOUD_KEY_FILENAME').asString();
+    const rawKeyJSON = config?.keyJSON || env.get('STORAGE_GOOGLE_KEY_JSON').asString();
+
+    if (rawKeyJSON) {
+      const credentials = this._parseCredentials(rawKeyJSON);
+      this._client = this._createClient(credentials, projectId);
+    } else if (keyFilename) {
+      const storageOptions: StorageOptions = { keyFilename };
+      if (projectId) {
+        storageOptions.projectId = projectId;
+      }
+      this._client = new Storage(storageOptions);
     }
-
-    // Initialize with credentials
-    const storageOptions: { credentials?: object; projectId?: string } = { credentials };
-    if (config?.projectID) {
-      storageOptions.projectId = config.projectID;
-    }
-
-    this._client = new Storage(storageOptions);
-    this._bucket = config?.defaultBucket || env.get('STORAGE_GOOGLE_BUCKET_NAME').required().asString();
   }
 
   /**
@@ -113,38 +122,76 @@ export class GoogleFileStorage extends FileStorageBase {
    *
    * @param config - Optional. Omit to use env vars, provide to override with database creds.
    */
-  public async initialize(config?: StorageProviderConfig): Promise<void> {
+  public async initialize(config?: GoogleCloudStorageConfig): Promise<void> {
     await super.initialize(config);
 
     if (!config) {
-      return; // Constructor already handled config from env/file
+      return; // Constructor already handled optional defaults from env/file
     }
 
-    // Override with provided values
-    const gcsConfig = config as any;
-    let credentials;
-
-    if (gcsConfig.keyJSON) {
-      credentials = typeof gcsConfig.keyJSON === 'string' ? JSON.parse(gcsConfig.keyJSON) : gcsConfig.keyJSON;
-    } else if (gcsConfig.keyFilename) {
-      this._client = new Storage({ keyFilename: gcsConfig.keyFilename });
-      if (gcsConfig.defaultBucket) {
-        this._bucket = gcsConfig.defaultBucket;
-      }
-      return;
+    if (config.defaultBucket) {
+      this._bucket = config.defaultBucket;
     }
 
-    if (credentials) {
-      const storageOptions: { credentials?: object; projectId?: string } = { credentials };
-      if (gcsConfig.projectID) {
-        storageOptions.projectId = gcsConfig.projectID;
+    if (config.keyJSON) {
+      const credentials = this._parseCredentials(config.keyJSON);
+      this._client = this._createClient(credentials, config.projectID);
+    } else if (config.keyFilename) {
+      const storageOptions: StorageOptions = { keyFilename: config.keyFilename };
+      if (config.projectID) {
+        storageOptions.projectId = config.projectID;
       }
       this._client = new Storage(storageOptions);
     }
 
-    if (gcsConfig.defaultBucket) {
-      this._bucket = gcsConfig.defaultBucket;
+    const hasAnyGcsConfig = Boolean(config.keyJSON || config.keyFilename || config.projectID || config.defaultBucket);
+    if (hasAnyGcsConfig && (!this._client || !this._bucket)) {
+      throw this._buildNotConfiguredError();
     }
+  }
+
+  /**
+   * Parses service-account credentials supplied as either a JSON string or an object.
+   */
+  private _parseCredentials(rawKeyJSON: string | StorageOptions['credentials']): StorageOptions['credentials'] {
+    return typeof rawKeyJSON === 'string'
+      ? (JSON.parse(rawKeyJSON) as StorageOptions['credentials'])
+      : rawKeyJSON;
+  }
+
+  /**
+   * Builds a Google Cloud Storage client from parsed credentials and an optional project ID.
+   */
+  private _createClient(credentials: StorageOptions['credentials'], projectId?: string): Storage {
+    const storageOptions: StorageOptions = { credentials };
+    if (projectId) {
+      storageOptions.projectId = projectId;
+    }
+    return new Storage(storageOptions);
+  }
+
+  /**
+   * Creates an actionable error describing which Google Cloud Storage settings are missing.
+   */
+  private _buildNotConfiguredError(): Error {
+    const missing: string[] = [];
+    if (!this._client) missing.push('credentials (keyJSON / keyFilename / STORAGE_GOOGLE_KEY_JSON)');
+    if (!this._bucket) missing.push('defaultBucket (STORAGE_GOOGLE_BUCKET_NAME)');
+    const detail = missing.length > 0 ? ` Missing: ${missing.join(', ')}.` : '';
+    return new Error(
+      `Google Cloud Storage provider is not configured.${detail} ` +
+        `Call initialize(config) with valid GCS credentials and defaultBucket or set the STORAGE_GOOGLE_* environment variables.`
+    );
+  }
+
+  /**
+   * Returns the configured GCS client or throws an actionable configuration error.
+   */
+  private _requireClient(): Storage {
+    if (!this._client || !this._bucket) {
+      throw this._buildNotConfiguredError();
+    }
+    return this._client;
   }
 
   /**
@@ -240,7 +287,8 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async CreatePreAuthUploadUrl(objectName: string): Promise<CreatePreAuthUploadUrlPayload> {
-    const file = this._client.bucket(this._bucket).file(objectName);
+    const client = this._requireClient();
+    const file = client.bucket(this._bucket).file(objectName);
     const options = {
       version: 'v4',
       action: 'write',
@@ -273,7 +321,8 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async CreatePreAuthDownloadUrl(objectName: string): Promise<string> {
-    const file = this._client.bucket(this._bucket).file(objectName);
+    const client = this._requireClient();
+    const file = client.bucket(this._bucket).file(objectName);
     const options = {
       version: 'v4',
       action: 'read',
@@ -312,8 +361,9 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async MoveObject(oldObjectName: string, newObjectName: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
-      const response = await this._client.bucket(this._bucket).file(oldObjectName).rename(newObjectName);
+      const response = await client.bucket(this._bucket).file(oldObjectName).rename(newObjectName);
       return true;
     } catch (e) {
       console.error('Error renaming file in Google storage', { oldObjectName, newObjectName, bucket: this._bucket });
@@ -345,8 +395,9 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async DeleteObject(objectName: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
-      await this._client.bucket(this._bucket).file(objectName).delete({ ignoreNotFound: true });
+      await client.bucket(this._bucket).file(objectName).delete({ ignoreNotFound: true });
       return true; // ignoreNotFound ensures this returns true even if the file doesn't exist
     } catch (e) {
       console.error('Error deleting object from Google storage', { file: objectName, bucket: this._bucket });
@@ -387,13 +438,14 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async ListObjects(prefix: string, delimiter = '/'): Promise<StorageListResult> {
+    const client = this._requireClient();
     try {
       const options = {
         prefix: prefix,
         delimiter: delimiter,
       };
 
-      const [files, , apiResponse] = await this._client.bucket(this._bucket).getFiles(options);
+      const [files, , apiResponse] = await client.bucket(this._bucket).getFiles(options);
 
       const objects: StorageObjectMetadata[] = [];
       let prefixes: string[] = [];
@@ -459,11 +511,12 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async CreateDirectory(directoryPath: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
       directoryPath = this._normalizeDirectoryPath(directoryPath);
 
       // GCS doesn't have real directories, so we create a zero-byte file with the directory name
-      const file = this._client.bucket(this._bucket).file(directoryPath);
+      const file = client.bucket(this._bucket).file(directoryPath);
       await file.save('', {
         metadata: {
           contentType: 'application/x-directory',
@@ -499,6 +552,7 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async DeleteDirectory(directoryPath: string, recursive = false): Promise<boolean> {
+    const client = this._requireClient();
     try {
       directoryPath = this._normalizeDirectoryPath(directoryPath);
 
@@ -512,7 +566,7 @@ export class GoogleFileStorage extends FileStorageBase {
         prefix: directoryPath,
       };
 
-      const [files] = await this._client.bucket(this._bucket).getFiles(options);
+      const [files] = await client.bucket(this._bucket).getFiles(options);
 
       // Delete all files concurrently
       const deletePromises = files.map((file) => file.delete());
@@ -559,11 +613,13 @@ export class GoogleFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For GCS, objectId and fullPath are the same (both are the object name/path)
     const objectName = params.objectId || params.fullPath!;
 
     try {
-      const file = this._client.bucket(this._bucket).file(objectName);
+      const file = client.bucket(this._bucket).file(objectName);
       const [metadata] = await file.getMetadata();
 
       const pathParts = objectName.split('/');
@@ -621,11 +677,13 @@ export class GoogleFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For GCS, objectId and fullPath are the same (both are the object name/path)
     const objectName = params.objectId || params.fullPath!;
 
     try {
-      const file = this._client.bucket(this._bucket).file(objectName);
+      const file = client.bucket(this._bucket).file(objectName);
       const [bufferContent] = await file.download();
       return bufferContent;
     } catch (e) {
@@ -671,6 +729,8 @@ export class GoogleFileStorage extends FileStorageBase {
       throw new Error('Either objectId or fullPath must be provided');
     }
 
+    const client = this._requireClient();
+
     // For GCS, objectId and fullPath are the same (both are the object name/path)
     const objectName = params.objectId || params.fullPath!;
 
@@ -680,7 +740,7 @@ export class GoogleFileStorage extends FileStorageBase {
       const metadata = await this.GetObjectMetadata({ fullPath: objectName });
       const total = metadata.size;
 
-      const file = this._client.bucket(this._bucket).file(objectName);
+      const file = client.bucket(this._bucket).file(objectName);
       const streamOptions = params.Range ? { start: params.Range.Start, end: params.Range.End } : undefined;
       const stream = file.createReadStream(streamOptions);
 
@@ -738,8 +798,9 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async PutObject(objectName: string, data: Buffer, contentType?: string, metadata?: Record<string, string>): Promise<boolean> {
+    const client = this._requireClient();
     try {
-      const file = this._client.bucket(this._bucket).file(objectName);
+      const file = client.bucket(this._bucket).file(objectName);
 
       // Determine content type based on file extension if not provided
       const effectiveContentType = contentType || mime.lookup(objectName) || 'application/octet-stream';
@@ -785,9 +846,10 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async CopyObject(sourceObjectName: string, destinationObjectName: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
-      const sourceFile = this._client.bucket(this._bucket).file(sourceObjectName);
-      const destinationFile = this._client.bucket(this._bucket).file(destinationObjectName);
+      const sourceFile = client.bucket(this._bucket).file(sourceObjectName);
+      const destinationFile = client.bucket(this._bucket).file(destinationObjectName);
 
       await sourceFile.copy(destinationFile);
       return true;
@@ -826,8 +888,9 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async ObjectExists(objectName: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
-      const file = this._client.bucket(this._bucket).file(objectName);
+      const file = client.bucket(this._bucket).file(objectName);
       const [exists] = await file.exists();
       return exists;
     } catch (e) {
@@ -862,6 +925,7 @@ export class GoogleFileStorage extends FileStorageBase {
    * ```
    */
   public async DirectoryExists(directoryPath: string): Promise<boolean> {
+    const client = this._requireClient();
     try {
       directoryPath = this._normalizeDirectoryPath(directoryPath);
 
@@ -877,7 +941,7 @@ export class GoogleFileStorage extends FileStorageBase {
         maxResults: 1,
       };
 
-      const [files] = await this._client.bucket(this._bucket).getFiles(options);
+      const [files] = await client.bucket(this._bucket).getFiles(options);
       return files.length > 0;
     } catch (e) {
       console.error('Error checking if directory exists in Google storage', { directoryPath, bucket: this._bucket });

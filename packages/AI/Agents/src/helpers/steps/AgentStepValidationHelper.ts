@@ -108,7 +108,8 @@ export class AgentStepValidationHelper {
         const needNativeTurn = Boolean(original.nativeTurn && !candidate.nativeTurn);
         const needPayloadCall = Boolean(original.payloadToolCallId && !candidate.payloadToolCallId);
         const needStepCall = Boolean(original.stepToolCall && !candidate.stepToolCall);
-        if (!needNativeTurn && !needPayloadCall && !needStepCall) {
+        const needDiscardHeld = Boolean(original.discardHeldCompletionChange && !candidate.discardHeldCompletionChange);
+        if (!needNativeTurn && !needPayloadCall && !needStepCall && !needDiscardHeld) {
             return candidate;
         }
         return {
@@ -116,6 +117,7 @@ export class AgentStepValidationHelper {
             ...(needNativeTurn ? { nativeTurn: original.nativeTurn } : {}),
             ...(needPayloadCall ? { payloadToolCallId: original.payloadToolCallId } : {}),
             ...(needStepCall ? { stepToolCall: original.stepToolCall } : {}),
+            ...(needDiscardHeld ? { discardHeldCompletionChange: original.discardHeldCompletionChange } : {}),
         };
     }
 
@@ -172,7 +174,9 @@ export class AgentStepValidationHelper {
         const effectiveChatOption =
             chatHandlingOption !== undefined
                 ? chatHandlingOption
-                : (SafeResolveEffectiveAgentProperties(params.agent)?.ChatHandlingOption ?? params.agent.ChatHandlingOption);
+                : ctx.OpenSubAgentConsults.size > 0
+                  ? 'Consult'
+                  : (SafeResolveEffectiveAgentProperties(params.agent)?.ChatHandlingOption ?? params.agent.ChatHandlingOption);
         const effectiveOption = effectiveChatOption;
 
         if (effectiveOption) {
@@ -230,7 +234,9 @@ export class AgentStepValidationHelper {
             if (
                 promptResult.errorMessage.includes('No suitable model found') ||
                 promptResult.errorMessage.includes('No credentials found') ||
-                promptResult.errorMessage.includes('No valid API credentials')
+                promptResult.errorMessage.includes('No valid API credentials') ||
+                promptResult.errorMessage.includes('No BaseLLM providers are registered in this process') ||
+                promptResult.errorMessage.includes('nonStreamingChatCompletion is not a function')
             ) {
                 return true;
             }

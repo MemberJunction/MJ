@@ -255,6 +255,83 @@ export class SVGUtils {
     }
 
     /**
+     * Fits an SVG's `viewBox`, `width`, and `height` to the laid-out content bounds with padding
+     * and optional top title headroom so nodes and labels are never clipped or overlapped.
+     */
+    static FitViewBox(
+        svg: SVGElement,
+        bounds: { minX: number; minY: number; maxX: number; maxY: number },
+        options?: {
+            padding?: number;
+            title?: string;
+            font?: { family: string; size: number };
+            titleColor?: string;
+            minWidth?: number;
+            minHeight?: number;
+        }
+    ): { x: number; y: number; width: number; height: number } {
+        const pad = options?.padding ?? 36;
+        const title = options?.title?.trim() || '';
+        const titleHeadroom = title ? 40 : 0;
+
+        const hasFiniteBounds =
+            Number.isFinite(bounds.minX) &&
+            Number.isFinite(bounds.minY) &&
+            Number.isFinite(bounds.maxX) &&
+            Number.isFinite(bounds.maxY) &&
+            bounds.maxX >= bounds.minX &&
+            bounds.maxY >= bounds.minY;
+
+        let x = hasFiniteBounds ? Math.floor(bounds.minX - pad) : 0;
+        let y = hasFiniteBounds ? Math.floor(bounds.minY - pad - titleHeadroom) : 0;
+        let width = hasFiniteBounds ? Math.ceil(bounds.maxX - bounds.minX + pad * 2) : (options?.minWidth ?? 400);
+        let height = hasFiniteBounds
+            ? Math.ceil(bounds.maxY - bounds.minY + pad * 2 + titleHeadroom)
+            : (options?.minHeight ?? 300);
+
+        if (options?.minWidth && width < options.minWidth) {
+            const extra = (options.minWidth - width) / 2;
+            x = Math.floor(x - extra);
+            width = options.minWidth;
+        }
+        if (options?.minHeight && height < options.minHeight) {
+            const extra = (options.minHeight - height) / 2;
+            y = Math.floor(y - extra);
+            height = options.minHeight;
+        }
+
+        width = Math.max(100, width);
+        height = Math.max(100, height);
+
+        if (!svg.getAttribute('width')) {
+            svg.setAttribute('width', String(width));
+        }
+        if (!svg.getAttribute('height')) {
+            svg.setAttribute('height', String(height));
+        }
+        svg.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
+
+        if (title) {
+            const doc = svg.ownerDocument;
+            const ns = svg.namespaceURI!;
+            const text = doc.createElementNS(ns, 'text');
+            text.setAttribute('x', String(x + width / 2));
+            text.setAttribute('y', String(y + 26));
+            text.setAttribute('text-anchor', 'middle');
+            text.setAttribute('font-family', options?.font?.family || 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Arial, sans-serif');
+            text.setAttribute('font-size', String((options?.font?.size ?? 14) + 4));
+            text.setAttribute('font-weight', 'bold');
+            if (options?.titleColor) {
+                text.setAttribute('fill', options.titleColor);
+            }
+            text.textContent = title;
+            svg.appendChild(text);
+        }
+
+        return { x, y, width, height };
+    }
+
+    /**
      * Creates a <defs> element if it doesn't exist in SVG
      *
      * @param svg - SVG element
@@ -462,8 +539,12 @@ export class SVGUtils {
     }
 
     /**
-     * Generates self-contained pan/zoom script for SVG
-     * No external dependencies - fully embedded JavaScript
+     * Generates self-contained pan/zoom script for SVG.
+     * No external dependencies - fully embedded JavaScript.
+     *
+     * Note: {@link SanitizeSVG} strips `<script>` elements by design. Actions that
+     * pass output through `SanitizeSVG` should use {@link AddPanZoomMetadata} instead
+     * so host-side viewers can provide pan/zoom safely without inline scripts.
      *
      * @param containerId - ID of the SVG group to apply transform to
      * @param minScale - Minimum zoom level (default: 0.5)
@@ -663,91 +744,76 @@ ${this.GeneratePanZoomScriptBody(containerId, minScale, maxScale, showControls)}
     }
 
     /**
-     * Generates interactive tooltip script for SVG elements
-     * Elements must have data-tooltip attribute
+     * Attaches script-free pan/zoom metadata attributes to the root `<svg>` element so
+     * host-side viewers can provide pan/zoom without embedding `<script>` elements that
+     * {@link SanitizeSVG} strips by design.
      *
-     * @param svg - SVG element to add tooltip to
+     * @param svg - Root SVG element to annotate
+     * @param options - Pan/zoom contract options for host-side viewers
+     * @returns Warning message describing why inline scripts are not embedded
+     */
+    static AddPanZoomMetadata(
+        svg: SVGElement,
+        options: {
+            containerId?: string;
+            minScale?: number;
+            maxScale?: number;
+            showControls?: boolean;
+        } = {}
+    ): string {
+        const containerId = options.containerId ?? 'pan-zoom-container';
+        const minScale = options.minScale ?? 0.5;
+        const maxScale = options.maxScale ?? 3;
+        const showControls = options.showControls ?? false;
+
+        svg.setAttribute('data-pan-zoom', 'true');
+        svg.setAttribute('data-pan-zoom-container', containerId);
+        svg.setAttribute('data-pan-zoom-min-scale', String(minScale));
+        svg.setAttribute('data-pan-zoom-max-scale', String(maxScale));
+        if (showControls) {
+            svg.setAttribute('data-zoom-controls', 'true');
+            return (
+                'EnablePanZoom and ShowZoomControls do not embed inline scripts or buttons because ' +
+                'SVG sanitization strips <script> elements. The SVG includes data-pan-zoom and ' +
+                'data-zoom-controls metadata for host-side viewers.'
+            );
+        }
+
+        return (
+            'EnablePanZoom does not embed inline scripts because SVG sanitization strips <script> ' +
+            'elements. The SVG includes data-pan-zoom metadata for host-side pan/zoom viewers.'
+        );
+    }
+
+    /**
+     * Adds script-free tooltip support to SVG elements carrying `data-tooltip`.
+     * Inserts a native SVG `<title>` child inside each matching element (unless one already
+     * exists) so browsers render accessible hover tooltips even after {@link SanitizeSVG}
+     * strips inline `<script>` elements, while preserving `data-tooltip` for host-side viewers.
+     *
+     * @param svg - SVG element to enhance
      * @param doc - Document to create elements in
-     * @returns Script tag with tooltip implementation
      */
     static AddTooltipSupport(svg: SVGElement, doc: Document): void {
-        const ns = svg.namespaceURI!;
+        const ns = svg.namespaceURI;
+        const tooltipTargets = svg.querySelectorAll('[data-tooltip]');
 
-        // Create tooltip text element
-        const tooltip = doc.createElementNS(ns, 'text');
-        tooltip.setAttribute('id', 'mj-tooltip');
-        tooltip.setAttribute('visibility', 'hidden');
-        tooltip.setAttribute('pointer-events', 'none');
-        tooltip.setAttribute('font-size', '12');
-        tooltip.setAttribute('font-family', 'sans-serif');
-        tooltip.setAttribute('fill', '#000');
+        tooltipTargets.forEach((el) => {
+            const content = el.getAttribute('data-tooltip')?.trim();
+            if (!content) {
+                return;
+            }
+            const hasDirectTitle = Array.from(el.children).some(
+                (child) => child.tagName.toLowerCase() === 'title'
+            );
+            if (hasDirectTitle) {
+                return;
+            }
 
-        // Add background rect for better readability
-        const tooltipBg = doc.createElementNS(ns, 'rect');
-        tooltipBg.setAttribute('id', 'mj-tooltip-bg');
-        tooltipBg.setAttribute('visibility', 'hidden');
-        tooltipBg.setAttribute('pointer-events', 'none');
-        tooltipBg.setAttribute('fill', '#fff');
-        tooltipBg.setAttribute('stroke', '#333');
-        tooltipBg.setAttribute('stroke-width', '1');
-        tooltipBg.setAttribute('rx', '3');
-        tooltipBg.setAttribute('opacity', '0.95');
-
-        svg.appendChild(tooltipBg);
-        svg.appendChild(tooltip);
-
-        // Add script for tooltip behavior
-        const script = doc.createElementNS(ns, 'script');
-        script.setAttribute('type', 'text/javascript');
-        script.textContent = `
-(function() {
-    const svg = document.currentScript.closest('svg');
-    const tooltip = svg.getElementById('mj-tooltip');
-    const tooltipBg = svg.getElementById('mj-tooltip-bg');
-
-    svg.querySelectorAll('[data-tooltip]').forEach(function(el) {
-        el.addEventListener('mouseenter', function(e) {
-            const content = this.getAttribute('data-tooltip');
-            const rect = svg.getBoundingClientRect();
-            const x = e.clientX - rect.left + 10;
-            const y = e.clientY - rect.top - 10;
-
-            tooltip.textContent = content;
-            tooltip.setAttribute('x', x);
-            tooltip.setAttribute('y', y);
-            tooltip.setAttribute('visibility', 'visible');
-
-            // Size background to text
-            const bbox = tooltip.getBBox();
-            tooltipBg.setAttribute('x', bbox.x - 4);
-            tooltipBg.setAttribute('y', bbox.y - 2);
-            tooltipBg.setAttribute('width', bbox.width + 8);
-            tooltipBg.setAttribute('height', bbox.height + 4);
-            tooltipBg.setAttribute('visibility', 'visible');
+            const titleEl = doc.createElementNS(ns, 'title');
+            titleEl.textContent = content;
+            el.insertBefore(titleEl, el.firstChild);
         });
-
-        el.addEventListener('mouseleave', function() {
-            tooltip.setAttribute('visibility', 'hidden');
-            tooltipBg.setAttribute('visibility', 'hidden');
-        });
-
-        el.addEventListener('mousemove', function(e) {
-            const rect = svg.getBoundingClientRect();
-            const x = e.clientX - rect.left + 10;
-            const y = e.clientY - rect.top - 10;
-
-            tooltip.setAttribute('x', x);
-            tooltip.setAttribute('y', y);
-
-            const bbox = tooltip.getBBox();
-            tooltipBg.setAttribute('x', bbox.x - 4);
-            tooltipBg.setAttribute('y', bbox.y - 2);
-        });
-    });
-})();
-        `;
-
-        svg.appendChild(script);
     }
 
     /** @deprecated Use {@link AddTooltipSupport}. */

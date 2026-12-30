@@ -192,6 +192,8 @@ export class AssemblyAIRealtimeClient extends BaseRealtimeClient {
      * leaves `'speaking'` (no emission) until the result reply's first output re-asserts it.
      */
     private currentState: RealtimeClientState = 'closed';
+    /** Rejects an in-flight Connect (open or ready phase); null outside Connect. */
+    private failPendingConnect: ((error: Error) => void) | null = null;
 
     // ── Context-note prompt tracking ───────────────────────────────────────────
     /** The server-authored base system prompt (from the SessionConfig pact). */
@@ -247,60 +249,84 @@ export class AssemblyAIRealtimeClient extends BaseRealtimeClient {
             failOpen?.(error);
             failReady?.(error);
         };
+        this.failPendingConnect = failConnect;
 
         this.connectUrl = `${ASSEMBLYAI_AGENT_WS_URL}?token=${encodeURIComponent(config.EphemeralToken)}`;
         this.providerSessionId = null;
         this.resumeAttempted = false;
-        const socket = this.createSocket(this.connectUrl);
-        this.socket = socket;
-        socket.onopen = () => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = true;
-            openSocket?.();
-        };
-        socket.onmessage = (data) => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.handleSocketMessage(data);
-        };
-        socket.onerror = (message) => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = false;
-            failConnect(new Error(message));
-            if (!this.IsReconnecting) {
-                this.handleSocketError(message);
-            }
-        };
-        socket.onclose = () => {
-            if (this.socket !== socket) {
-                return;
-            }
-            this.socketOpen = false;
-            failConnect(new Error('AssemblyAI agent socket closed during connect'));
-            if (!this.IsReconnecting) {
-                this.handleSocketClose();
-            }
-        };
+        let socket: IAssemblyAIClientSocket;
+        try {
+            socket = this.createSocket(this.connectUrl);
+            this.socket = socket;
+            socket.onopen = () => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = true;
+                openSocket?.();
+            };
+            socket.onmessage = (data) => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.handleSocketMessage(data);
+            };
+            socket.onerror = (message) => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = false;
+                failConnect(new Error(message));
+                if (!this.IsReconnecting) {
+                    this.handleSocketError(message);
+                }
+            };
+            socket.onclose = () => {
+                if (this.socket !== socket) {
+                    return;
+                }
+                this.socketOpen = false;
+                failConnect(new Error('AssemblyAI agent socket closed during connect'));
+                if (!this.IsReconnecting) {
+                    this.handleSocketClose();
+                }
+            };
 
-        await opened;
-        this.setState('connected');
-        // The server-authored session config (the SessionConfig pact) is applied via the
-        // FIRST frame — prompt and tool authority stay server-side (obligation #8).
-        this.sendFrame({ type: 'session.update', session: sessionObject });
+            await opened;
+            if (this.closedByConsumer || this.socket !== socket) {
+                throw new Error('AssemblyAI disconnected during connect');
+            }
+            this.setState('connected');
+            // The server-authored session config (the SessionConfig pact) is applied via the
+            // FIRST frame — prompt and tool authority stay server-side (obligation #8).
+            this.sendFrame({ type: 'session.update', session: sessionObject });
 
-        await ready;
-        this.playback = this.createPlayback(ASSEMBLYAI_PCM_SAMPLE_RATE);
+            await ready;
+        } finally {
+            if (this.failPendingConnect === failConnect) {
+                this.failPendingConnect = null;
+            }
+            if (this.onSessionReady === confirmReady) {
+                this.onSessionReady = null;
+            }
+        }
+        if (this.closedByConsumer || this.socket !== socket) {
+            return;
+        }
+        const playback = this.createPlayback(ASSEMBLYAI_PCM_SAMPLE_RATE);
+        this.playback = playback;
         // The agent voice plays through Web Audio only; publish it so a host recorder can mix
         // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio).
-        this.publishRemoteMediaStream(this.playback.GetOutputStream?.() ?? null);
-        this.micCapture = await this.createMicCapture(micStream, ASSEMBLYAI_PCM_SAMPLE_RATE, (base64Pcm16) =>
+        this.publishRemoteMediaStream(playback.GetOutputStream?.() ?? null);
+        const capture = await this.createMicCapture(micStream, ASSEMBLYAI_PCM_SAMPLE_RATE, (base64Pcm16) =>
             this.sendMicChunk(base64Pcm16)
         );
+        // Disconnect clears the playback; a session.resume reattach replaces the socket but keeps it.
+        if (this.playback !== playback) {
+            capture.Stop();
+            return;
+        }
+        this.micCapture = capture;
         // Audio-activity capability (base obligation #9): agent side taps the playout
         // engine's master gain; user side meters the mic stream. Null-safe — test fakes /
         // no-WebAudio environments simply leave the session un-metered.
@@ -319,6 +345,8 @@ export class AssemblyAIRealtimeClient extends BaseRealtimeClient {
     public async Disconnect(): Promise<void> {
         this.closedByConsumer = true;
         this.socketOpen = false;
+        this.failPendingConnect?.(new Error('AssemblyAI disconnected during connect'));
+        this.failPendingConnect = null;
         this.DisposeReconnectTimers();
         this.activeConfig = null;
         this.closeAudioMeters();

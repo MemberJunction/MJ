@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DomSanitizer } from '@angular/platform-browser';
-import type { CompositeFilterDescriptor, RelatedFilterDescriptor } from '@memberjunction/core';
+import type { CompositeFilterDescriptor, RelatedFilterDescriptor } from '../lib/types/filter-protocol';
 import { FilterBuilderComponent } from '../lib/filter-builder/filter-builder.component';
 import { FilterGroupComponent } from '../lib/filter-group/filter-group.component';
 import { FilterRuleComponent } from '../lib/filter-rule/filter-rule.component';

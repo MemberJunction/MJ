@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Governance.ArtifactApprovalWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Governance: Query and Action Code Approval Workflow",
+      "Comments": "Global default MJ Flow workflow orchestrating security/performance pre-review and non-author approval routing for pending MJ: Queries and generated/runtime MJ: Actions. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Compiled MJQueryEntityServer ('Queries: Approve' authorization + definition fingerprinting) and MJActionEntityServer (code approval state machine + anti-self-approval guard) remain enforced regardless of workflow configuration."
+    },
+    "primaryKey": {
+      "ID": "C5C03C28-1637-428E-8F37-F89F55556CF3"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.291Z",
+      "checksum": "eeb0411a55bc6c0f86b1e000c729ff2c40d6de06930c9f58ce53d3e43d57db67"
+    }
+  }
+]

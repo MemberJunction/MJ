@@ -35,6 +35,7 @@ export const DEFAULT_MAX_PROVISIONAL_EXTENSIONS = 2;
 export interface ProvisionalExtensionTarget {
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
+    readonly AppliedNoteID?: string | null;
     readonly ExcludeProposalID?: string | null;
 }
 
@@ -82,12 +83,15 @@ export async function CountStoredProvisionalExtensions(
 ): Promise<number> {
     const conceptId = target.AppliedGraphConceptID?.trim() || null;
     const edgeId = target.AppliedGraphEdgeID?.trim() || null;
-    if (!conceptId && !edgeId) {
+    const noteId = target.AppliedNoteID?.trim() || null;
+    if (!conceptId && !edgeId && !noteId) {
         return 0;
     }
     const targetClause = conceptId
         ? `[AppliedGraphConceptID] = '${EscapeSQLString(conceptId)}'`
-        : `[AppliedGraphEdgeID] = '${EscapeSQLString(edgeId!)}'`;
+        : edgeId
+          ? `[AppliedGraphEdgeID] = '${EscapeSQLString(edgeId)}'`
+          : `[AppliedNoteID] = '${EscapeSQLString(noteId!)}'`;
     const excludeClause = target.ExcludeProposalID?.trim()
         ? ` AND [ID] <> '${EscapeSQLString(target.ExcludeProposalID.trim())}'`
         : '';
@@ -119,21 +123,24 @@ export async function CountStoredProvisionalExtensions(
     if (!res.Success) {
         throw new Error(
             `CountStoredProvisionalExtensions failed querying prior extensions for ` +
-                `${conceptId ? `concept '${conceptId}'` : `edge '${edgeId}'`}: ${res.ErrorMessage ?? 'unknown error'}`,
+                `${conceptId ? `concept '${conceptId}'` : edgeId ? `edge '${edgeId}'` : `note '${noteId}'`}: ${res.ErrorMessage ?? 'unknown error'}`,
         );
     }
     return (res.Results ?? []).length;
 }
 
-/** Canonical normalized key identifying a Provisional concept or edge target (`c:<uuid>` or `e:<uuid>`). */
+/** Canonical normalized key identifying a Provisional concept, edge, or note target (`c:<uuid>`, `e:<uuid>`, or `n:<uuid>`). */
 export function BuildProvisionalTargetKey(
     conceptId: string | null | undefined,
     edgeId: string | null | undefined,
+    noteId?: string | null | undefined,
 ): string | null {
     const c = conceptId?.trim();
     if (c) return `c:${NormalizeUUID(c)}`;
     const e = edgeId?.trim();
     if (e) return `e:${NormalizeUUID(e)}`;
+    const n = noteId?.trim();
+    if (n) return `n:${NormalizeUUID(n)}`;
     return null;
 }
 
@@ -165,7 +172,14 @@ export async function CountStoredProvisionalExtensionsBatch(
                 .filter((id) => id.length > 0),
         ),
     );
-    if (conceptIds.length === 0 && edgeIds.length === 0) {
+    const noteIds = Array.from(
+        new UUIDSet(
+            targets
+                .map((t) => t.AppliedNoteID?.trim() ?? '')
+                .filter((id) => id.length > 0),
+        ),
+    );
+    if (conceptIds.length === 0 && edgeIds.length === 0 && noteIds.length === 0) {
         return counts;
     }
     const excludeSet = new UUIDSet(
@@ -175,7 +189,7 @@ export async function CountStoredProvisionalExtensionsBatch(
     );
     const rv = RunView.FromMetadataProvider(provider);
     const runColumnChunks = async (
-        col: 'AppliedGraphConceptID' | 'AppliedGraphEdgeID',
+        col: 'AppliedGraphConceptID' | 'AppliedGraphEdgeID' | 'AppliedNoteID',
         ids: readonly string[],
     ): Promise<void> => {
         for (let i = 0; i < ids.length; i += PROVISIONAL_COUNT_CHUNK_SIZE) {
@@ -189,10 +203,10 @@ export async function CountStoredProvisionalExtensionsBatch(
                     userId: contextUser.ID,
                 },
                 () =>
-                    rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>>(
+                    rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID' | 'AppliedNoteID'>>(
                         {
                             EntityName: PROPOSAL_LEDGER_ENTITY,
-                            Fields: ['ID', 'AppliedGraphConceptID', 'AppliedGraphEdgeID'],
+                            Fields: ['ID', 'AppliedGraphConceptID', 'AppliedGraphEdgeID', 'AppliedNoteID'],
                             ExtraFilter:
                                 `[ProposalType] = '${EscapeSQLString(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)}' ` +
                                 `AND [Status] = 'Applied' AND [ReviewByDate] IS NOT NULL ` +
@@ -211,7 +225,7 @@ export async function CountStoredProvisionalExtensionsBatch(
             }
             for (const row of res.Results ?? []) {
                 if (row.ID && excludeSet.Has(row.ID)) continue;
-                const key = BuildProvisionalTargetKey(row.AppliedGraphConceptID, row.AppliedGraphEdgeID);
+                const key = BuildProvisionalTargetKey(row.AppliedGraphConceptID, row.AppliedGraphEdgeID, row.AppliedNoteID);
                 if (key) {
                     counts.set(key, (counts.get(key) ?? 0) + 1);
                 }
@@ -220,6 +234,7 @@ export async function CountStoredProvisionalExtensionsBatch(
     };
     await runColumnChunks('AppliedGraphConceptID', conceptIds);
     await runColumnChunks('AppliedGraphEdgeID', edgeIds);
+    await runColumnChunks('AppliedNoteID', noteIds);
     return counts;
 }
 

@@ -350,7 +350,7 @@ jobs:
             # seeded data (e.g. prompt/template content that legitimately shows __mj.* SQL examples)
             # doesn't trip the guard. T-SQL escapes a quote by doubling it (''); slurp mode handles
             # multi-line literals. Genuine schema refs in executable DDL/DML live outside strings.
-            stripped=$(perl -0777 -pe "s/'(?:''|[^'])*'//gs" "$file")
+            stripped=$(perl -0777 -pe "s/'[^']*(?:''[^']*)*'//gs" "$file")
             if printf '%s' "$stripped" | grep -qP "__mj[^_]"; then
               echo "::error file=$file::Migration script contains a reference to a hard-coded \`__mj\` schema"
               exit 1

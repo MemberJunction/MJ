@@ -228,15 +228,15 @@
     "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
       "Name": "canon.learning.dreamingEnabled",
-      "Value": "false",
-      "Comments": "Enables offline CanonDreamingCycleService recombination cycles over distant note pairs and failed run clusters (ships OFF by default). Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit/disabled: RunCycle exits immediately with Executed=false and writes no cycles or proposals when 'false'."
+      "Value": "true",
+      "Comments": "Enables offline CanonDreamingCycleService recombination cycles over distant note pairs and failed run clusters (smart ON by default with stage-level $0 no-op guards when zero D61-eligible uncovered samples remain under V4 watermark/window checkpoints or fewer than 2 distinct credentialed LLM models exist for D33 separation, bounded by canon.learning.maxDreamCycleCostUSD). Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit/disabled: RunCycle exits immediately with Executed=false and writes no cycles or proposals when 'false' or when a $0 no-op guard triggers."
     },
     "primaryKey": {
       "ID": "77ADD27A-923C-4061-849E-CF932BD89B20"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:05:00.579Z",
-      "checksum": "d9a0941089280c9be2553e5024a739b529834e1f48c888294fe1b7acf5855fd0"
+      "lastModified": "2026-12-29T23:38:25.138Z",
+      "checksum": "ffcd5482399b2a3308003b6e198be965a58974289e89f8bb0a8d90204c794b44"
     }
   },
   {
@@ -244,14 +244,14 @@
       "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
       "Name": "canon.learning.maxDreamCycleCostUSD",
       "Value": "1.0",
-      "Comments": "Hard positive USD spend ceiling per dreaming cycle in CanonDreamingCycleService (checked before each model call; also fails closed on missing/unknown model cost). Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: stops before starting the next call, sets StoppedAtCostCap=true, and records the stop in CapsHit and AgentSummary (an already-started call may overshoot by one call)."
+      "Comments": "Hard non-negative USD spend ceiling shared across Step 1 Dreaming and Step 2 Proposal AI Review in the unified Agent Learning Canon Cycle workflow (and standalone CanonDreamingCycleService; checked before each model call, fails closed on missing/unknown model cost; setting to '0' cleanly skips paid model calls at $0). Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: stops before starting the next call, sets StoppedAtCostCap=true, and records the stop in CapsHit and AgentSummary (an already-started call may overshoot by one call)."
     },
     "primaryKey": {
       "ID": "4E57F7D5-63D7-41ED-B754-CEE8DF3DFDAA"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:05:00.588Z",
-      "checksum": "fd77ee3580bb06082f6b0f600946c99b4f6bb2bab1e472410096c596a3b9dd90"
+      "lastModified": "2026-12-29T23:38:25.151Z",
+      "checksum": "fcffb9a9c81e93f36f75f774cf03ad9d1a3d401f02c599dc4741bc88b931f1f5"
     }
   },
   {

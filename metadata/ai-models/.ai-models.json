@@ -10920,7 +10920,7 @@
   {
     "fields": {
       "Name": "Codestral 2508",
-      "Description": "Mistral's code generation model released July 2025. State-of-the-art performance for code completion, generation, and analysis across 80+ programming languages with enhanced understanding of complex codebases. RETIREMENT PENDING 2026-12-31: Mistral deprecated Codestral 25.08 (`codestral-2508` and the `codestral-latest` alias) on 2026-11-30 and retires it on the Mistral API on 2026-12-31, with no named successor (Devstral 2 is the nearest Mistral coding model in this catalog). The Mistral route is `Deprecated` until then; after 2026-12-31 it goes `Inactive` and its cost row `Expired` with that `EndedAt`. Source: https://docs.mistral.ai/models/codestral-25-08 and https://docs.mistral.ai/getting-started/models/models_overview/",
+      "Description": "Mistral's code generation model released July 2025. State-of-the-art performance for code completion, generation, and analysis across 80+ programming languages with enhanced understanding of complex codebases. RETIRED ON THE MISTRAL API 2026-12-31: Mistral deprecated Codestral 25.08 (`codestral-2508` and the `codestral-latest` alias) on 2026-11-30 and retires it on the Mistral API on 2026-12-31, with no named successor (Devstral 2 is the nearest Mistral coding model in this catalog). The Mistral route is `Inactive` and its cost row `Expired` with `EndedAt` 2026-12-31 (applied 2026-12-29 against the published retirement date). The OpenRouter route stays `Active` pending confirmation that OpenRouter's pass-through also ends. Source: https://docs.mistral.ai/models/codestral-25-08 and https://docs.mistral.ai/getting-started/models/models_overview/",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 14,
       "IsActive": true,
@@ -10985,7 +10985,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Mistral AI",
             "Priority": 100,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "MistralLLM",
             "APIName": "codestral-latest",
             "MaxInputTokens": 256000,
@@ -11004,8 +11004,8 @@
             "ID": "B27050EF-659C-4AEC-AEEA-60BF84B6763A"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:26:51.047Z",
-            "checksum": "39eafbcfd6f10de4d529b532114d215420b34db69d655cbc8c0748846ae61d8b"
+            "lastModified": "2026-12-29T23:36:55.308Z",
+            "checksum": "a00d2bfc03b0298c52ccde13af4e281fb6ee93ce2bebe0ea7279789b376f3161"
           }
         }
       ],
@@ -11039,14 +11039,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Mistral AI",
             "StartedAt": "2026-01-08T14:56:22.020Z",
-            "Status": "Active",
+            "EndedAt": "2026-12-31T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 0.9,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Codestral 2508 pricing on Mistral as of August 2025",
+            "Comments": "Codestral 2508 pricing on Mistral as of August 2025. EXPIRED 2026-12-31: Mistral deprecated Codestral 25.08 (`codestral-2508` / `codestral-latest`) on 2026-11-30 and retires it on the Mistral API on 2026-12-31. Row preserved for historical pricing lookups. Source: https://docs.mistral.ai/models/codestral-25-08",
             "CacheReadPricePerUnit": 0.03,
             "CacheWritePricePerUnit": null
           },
@@ -11054,8 +11055,8 @@
             "ID": "6BC32706-CA3A-4F04-9B85-FC28AA9ADED0"
           },
           "sync": {
-            "lastModified": "2026-06-05T02:25:06.490Z",
-            "checksum": "45613204c3d6ad66eed4710aa18ac786a205c24f544474c11b9a0db864e4b7f6"
+            "lastModified": "2026-12-29T23:36:55.334Z",
+            "checksum": "536ff4d93ee8c72dce2d225700cbd851b7ca57ba32e45b92702025086bc68b71"
           }
         }
       ]
@@ -11064,8 +11065,8 @@
       "ID": "EEBC4377-20B3-4114-8665-CEFD2C1AA6B5"
     },
     "sync": {
-      "lastModified": "2026-12-17T18:26:50.507Z",
-      "checksum": "cf7ca800946ebd85cdd8e1e86941729a1b198d07fd1ab61a86f298e440d8ed0a"
+      "lastModified": "2026-12-29T23:36:54.416Z",
+      "checksum": "78e4ddb259a06d0181e6b63ed29a3b71516f194c59e823dcd333383e16b06af7"
     }
   },
   {

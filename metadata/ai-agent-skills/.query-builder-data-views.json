@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Query Builder",
+      "SkillID": "@lookup:MJ: AI Skills.ID=68CDA7DB-FEFA-4652-AACC-FA1B3DD13B14",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A9990E80-8B2F-41DF-8DC6-A36B28B6E379"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:18.010Z",
+      "checksum": "4ad83398875bf4a5384c1257ac9cef8de513191df5d4108f41c7359dae77bc9d"
+    }
+  }
+]

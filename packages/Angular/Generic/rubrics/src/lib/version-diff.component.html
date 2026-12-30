@@ -1,6 +1,6 @@
 <section class="author" aria-label="Version diff">
   <div class="card cockpit">
-    <span class="eyebrow">Rubric version diff</span>
+    <span class="eyebrow">{{ Base ? 'Rubric version diff' : 'Rubric version' }}</span>
     <h2>{{ Heading }}</h2>
     @if (Bump) {
       <span class="pill-major"><i class="fa-solid fa-triangle-exclamation"></i> {{ Bump }} → {{ NextVersion }}</span>

@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "daf61544",
-  "RecordedAt": "2026-12-03T16:50:38.965Z",
+  "RecordedAt": "2026-12-26T23:16:32.843Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I need to open the application switcher dropdown next to the logo to switch to the 'Actions' application.",
+      "Instruction": "There is a Welcome tour modal blocking the interface. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to find and switch to the 'Actions' application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open, and 'Actions' is listed as element [27]. I will click it to switch to the Actions application.",
+      "Instruction": "The application switcher modal is open, and 'Actions' is listed as interactive element [35]. I will click it to switch to the Actions application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Actions",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[23]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[30]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 811,
-            "XMax": 778,
-            "YMax": 890
+            "XMin": 788,
+            "YMin": 1002,
+            "XMax": 1063,
+            "YMax": 1081
           }
         }
       },
@@ -68,7 +91,7 @@
       }
     },
     {
-      "Instruction": "The Actions Overview page has loaded with all KPI metric cards visible (Total Actions, Total Executions, Categories, AI Generated). Next, I will click the 'AI Generated' metric card [16] to verify tha",
+      "Instruction": "The Actions Overview page has loaded and all KPI metric cards are visible with real data (Total Actions: 749 with '747 active · 0 pending', Total Executions: 46, Categories: 56, AI Generated: 2). Now ",
       "UrlBefore": "http://localhost:4200/app/actions/Overview",
       "Action": {
         "Method": "click",
@@ -90,18 +113,21 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Overview?type=Generated"
       }
     },
     {
-      "Instruction": "Clicking 'AI Generated' worked: the 'Filters' button now displays a badge with '1'. Next, I will click the 'Total Actions' metric card [13] to clear the filters and verify the badge disappears.",
-      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Instruction": "The 'AI Generated' metric card click worked — the 'Filters' button now shows the active-filter count badge (1). Now I will click the 'Total Actions' metric card [14] to clear the filters and verify th",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview?type=Generated",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Total Actions: 667",
+          "Name": "Total Actions: 749",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-actions-overview[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-surface[1]/div[1]/mj-stat-tile[1]",
           "BoundingBox": {
             "XMin": 24,
@@ -114,6 +140,9 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview?type=Generated"
+      },
+      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/actions/Overview"
       }
     }

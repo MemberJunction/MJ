@@ -41,6 +41,7 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
     @Input() Visible = false;
     @Output() VisibleChange = new EventEmitter<boolean>();
     @Output() Created = new EventEmitter<APIKeyCreateResult>();
+    @Output() NavigateToScopes = new EventEmitter<void>();
     @Output() Closed = new EventEmitter<void>();
 
     // Form fields
@@ -348,6 +349,15 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
     /** @deprecated Use {@link CopyKey}. */
     public async copyKey(): Promise<void> {
       return this.CopyKey();
+    }
+
+    /**
+     * Close the dialog and ask the host to navigate to the Scopes tab
+     * so scopes can be created before generating a key.
+     */
+    public OpenScopesTab(): void {
+        this.close();
+        this.NavigateToScopes.emit();
     }
 
     /**

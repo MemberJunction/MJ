@@ -4,8 +4,9 @@
  * visitor receives contains only their own arm (no flash of original content, no leaked arms).
  * @module @memberjunction/public-pages-core
  */
+import { BlockRegistry } from './block-registry.js';
 import { ClonePageJson, MergePageJsonObjects } from './json.js';
-import type { IPageBlock, IPageSpec } from './types.js';
+import type { IPageBlock, IPageSpec, PageSpecDiagnostic } from './types.js';
 
 /** Result of {@link ApplyVariantOverrides}. */
 export interface AppliedVariantSpec {
@@ -17,6 +18,8 @@ export interface AppliedVariantSpec {
     Title: string | null;
     /** Variant meta description override, when present. */
     MetaDescription: string | null;
+    /** Diagnostics for callers that apply variants without validating the authored spec first. */
+    Diagnostics?: PageSpecDiagnostic[];
 }
 
 function cloneBlocks(blocks: IPageBlock[]): IPageBlock[] {
@@ -29,17 +32,21 @@ function cloneBlocks(blocks: IPageBlock[]): IPageBlock[] {
     });
 }
 
-function patchBlocks(blocks: IPageBlock[], hidden: Set<string>, props: Record<string, IPageBlock['Props']>): void {
+function patchBlocks(blocks: IPageBlock[], hidden: Set<string>, props: Record<string, IPageBlock['Props']>,
+    registry: BlockRegistry, diagnostics: PageSpecDiagnostic[]): void {
     for (const block of blocks) {
         if (hidden.has(block.ID)) {
             block.Hidden = true;
         }
-        const override = props[block.ID];
-        if (override) {
+        const override = Object.hasOwn(props, block.ID) ? props[block.ID] : undefined;
+        if (override !== undefined && registry.ResolveType(block.Type) === 'artifact-embed') {
+            diagnostics.push({ Severity: 'error', Code: 'ARTIFACT_EMBED_OVERRIDE_FORBIDDEN',
+                Path: 'BlockPropOverrides.' + block.ID, Message: 'Replace the entire artifact block.' });
+        } else if (override) {
             block.Props = MergePageJsonObjects(block.Props, override);
         }
         if (block.Children) {
-            patchBlocks(block.Children, hidden, props);
+            patchBlocks(block.Children, hidden, props, registry, diagnostics);
         }
     }
 }
@@ -49,7 +56,7 @@ function patchBlocks(blocks: IPageBlock[], hidden: Set<string>, props: Record<st
  * `HiddenBlockIDs` hides blocks, then `BlockPropOverrides` shallow-merge onto block props.
  * Unknown or empty keys return the control layout.
  */
-export function ApplyVariantOverrides(spec: IPageSpec, variantKey: string | null | undefined): AppliedVariantSpec {
+export function ApplyVariantOverrides(spec: IPageSpec, variantKey: string | null | undefined, registry = BlockRegistry.Default): AppliedVariantSpec {
     const override = variantKey && spec.VariantOverrides ? spec.VariantOverrides[variantKey] : undefined;
     const base: IPageSpec = { SchemaVersion: spec.SchemaVersion, Blocks: cloneBlocks(spec.Blocks) };
     if (spec.Layout !== undefined) base.Layout = spec.Layout;
@@ -61,9 +68,11 @@ export function ApplyVariantOverrides(spec: IPageSpec, variantKey: string | null
     if (Array.isArray(override.ReplaceBlocks) && override.ReplaceBlocks.length > 0) {
         base.Blocks = cloneBlocks(override.ReplaceBlocks);
     }
-    patchBlocks(base.Blocks, new Set(override.HiddenBlockIDs ?? []), override.BlockPropOverrides ?? {});
+    const diagnostics: PageSpecDiagnostic[] = [];
+    patchBlocks(base.Blocks, new Set(override.HiddenBlockIDs ?? []), override.BlockPropOverrides ?? {}, registry, diagnostics);
     return {
         Spec: base,
+        ...(diagnostics.length ? { Diagnostics: diagnostics } : {}),
         AppliedVariantKey: variantKey,
         Title: override.Title ?? null,
         MetaDescription: override.MetaDescription ?? null,

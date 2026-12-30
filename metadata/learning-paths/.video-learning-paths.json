@@ -1,10 +1,10 @@
 [
   {
     "fields": {
-      "Name": "Video Studio Mastery",
+      "Name": "Media Studio Mastery",
       "PathKey": "video.mastery",
-      "Description": "Master brand identity setup with Brand Kits, reusable Video Archetypes, storyboard composition, and cloud video rendering in Video Studio.",
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "Description": "Master brand identity setup with Brand Kits, reusable Scene Archetypes, storyboard composition, and cloud media rendering in Media Studio.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "Status": "Active",
       "Configuration": {
         "AllowSkipOptional": true,
@@ -49,8 +49,8 @@
       ]
     },
     "sync": {
-      "lastModified": "2026-12-22T19:06:22.114Z",
-      "checksum": "1f4fb2b6e01d81b2a745a2a1eb04cb0654f49a6c408e52a43c0c3e8cfd9d8a34"
+      "lastModified": "2026-12-29T23:38:26.766Z",
+      "checksum": "d5e0a04bb93b67d812bffc49113798461e157dfcfaf71d6f4b36babd6b95102c"
     }
   }
 ]

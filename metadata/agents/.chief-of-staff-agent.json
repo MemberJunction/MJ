@@ -28,7 +28,8 @@
         "includeScratchpadDocs": true,
         "includeMessageExpansionDocs": true,
         "enableTaskGraphs": true,
-        "enableHandoff": true
+        "enableHandoff": true,
+        "enableBindingRequests": true
       },
       "RerankerConfiguration": {
         "enabled": true,
@@ -174,7 +175,7 @@
             "Verse",
             "Alloy"
           ],
-          "onboardingGreeting": "Hi! Before we dive in, let's make your Chief of Staff truly yours — pick a name (like Pepper, Atlas, or Cato), a voice and personality vibe, and any standing instructions you want me to remember.",
+          "onboardingGreeting": "Hi! Before we dive in, let's make your Chief of Staff truly yours \u2014 pick a name (like Pepper, Atlas, or Cato), a voice and personality vibe, and any standing instructions you want me to remember.",
           "personalityPresets": [
             {
               "label": "Direct & Witty",
@@ -184,7 +185,7 @@
             {
               "label": "Touch Sarcastic & Funny",
               "tone": "Direct, playful, a touch sarcastic and genuinely funny",
-              "speakingStyle": "Candid banter with dry wit and clever quips — cuts straight to the point while keeping things fun"
+              "speakingStyle": "Candid banter with dry wit and clever quips \u2014 cuts straight to the point while keeping things fun"
             },
             {
               "label": "Crisp Executive",
@@ -991,8 +992,8 @@
       "ID": "C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:04:40.226Z",
-      "checksum": "a3e2f8616604951796b375a4095303afd0899a321185ff4495a39215f07790c9"
+      "lastModified": "2026-12-29T23:38:13.448Z",
+      "checksum": "aa2dc614bbe9122c5aec3a3251275e1454dc97e306b7c124016bff776eb47034"
     }
   }
 ]

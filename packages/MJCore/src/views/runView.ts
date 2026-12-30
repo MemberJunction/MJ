@@ -1,6 +1,7 @@
 import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
+import { MarkClientSafeRefusal } from '../generic/entityInfo';
 import { BaseEntity } from '../generic/baseEntity';
 import { PlatformSQL, IsPlatformSQL } from '../generic/platformSQL';
 import { CompositeKey } from '../generic/compositeKey';
@@ -40,6 +41,7 @@ export class AfterKeyNotSupportedError extends Error {
     ) {
         super(message);
         this.name = 'AfterKeyNotSupportedError';
+        MarkClientSafeRefusal(this);
     }
 }
 
@@ -311,6 +313,7 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'PreserveAllCiphertext',
     'ReadOnlyColumnarResult',
 ];
 
@@ -743,6 +746,15 @@ export class RunViewParams {
      * store ciphertext at rest).
      */
     PreserveRestrictedApiCiphertext?: boolean;
+
+    /**
+     * Server-only flag used by privileged key-rotation workflows (`RotateEncryptionKeyAction`).
+     *
+     * When `true`, database providers leave ALL `Encrypt = true` fields in their raw stored
+     * ciphertext form instead of decrypting them during `PostProcessRows`. Stripped from
+     * client-supplied REST bodies via {@link SERVER_ONLY_RUN_VIEW_PARAMS}.
+     */
+    PreserveAllCiphertext?: boolean;
 
     /** Server transport only. The columnar encoder accepts immutable results,
      * including Date-normalized copies. Does not bypass projection or read hooks. */

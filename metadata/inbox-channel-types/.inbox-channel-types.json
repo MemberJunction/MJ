@@ -1,0 +1,267 @@
+[
+  {
+    "fields": {
+      "Name": "OutlookGraph",
+      "DisplayName": "Outlook",
+      "Description": "First-party Microsoft Outlook mail and calendar channel via delegated Microsoft Graph OAuth.",
+      "DriverClass": "OutlookGraph",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=microsoft365",
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": true
+        },
+        "SupportsDraftSync": true,
+        "SupportsAttachments": true,
+        "SupportsCalendar": true,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": false,
+        "PushTransport": "Webhook",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 180,
+        "DeletionSemantics": "ProbeConfirmed",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true
+      },
+      "Icon": "fa-solid fa-envelope",
+      "BrandToken": "--mj-inbox-channel-outlook",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 180,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "2DBE890C-D677-4B0A-932A-80651EA6A669"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.297Z",
+      "checksum": "7e2723966308abcbde11e43fe4103e79f956a23527551435cfca680e8a610c8d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GmailOAuth",
+      "DisplayName": "Gmail",
+      "Description": "First-party Gmail mail channel via delegated Google OAuth (Gmail REST API v1 with incremental historyId sync, bidirectional labels/read/archive/star, and X-MJ-Thread-ID outbound correlation headers).",
+      "DriverClass": "GmailOAuth",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=google",
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": true
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": false,
+        "PushTransport": "PubSub",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 180,
+        "DeletionSemantics": "ProbeConfirmed",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsSourceTags": true,
+        "SupportsSourceCorrelationMetadata": false
+      },
+      "Icon": "fa-solid fa-envelope",
+      "BrandToken": "--mj-inbox-channel-gmail",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 180,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C260BFB6-136E-483A-AB12-48CEDFC22B3F"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.315Z",
+      "checksum": "b9d6ef12f7386c57297f1ed9e05e434282de082e8ef0a386c78d801c1e322a5b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "TeamsDelegatedChat",
+      "DisplayName": "Teams",
+      "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API via /me/chats; never app-only export).",
+      "DriverClass": "TeamsDelegatedChat",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=microsoft365",
+      "CapabilitiesJSON": {
+        "Shape": "Conversation",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Chat",
+          "ToSource": "Unverified",
+          "FromSource": "Poll"
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": true,
+        "PushTransport": "Webhook",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
+      },
+      "Icon": "fa-solid fa-comments",
+      "BrandToken": "--mj-inbox-channel-teams",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "3719E1D3-EAC8-4D2A-8CB9-39402A31A119"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.328Z",
+      "checksum": "fe0e1822a8f91ce6524873402115a359581a679918ea4df0677f789441672ef5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJCollaboration",
+      "DisplayName": "MJ Collaboration",
+      "Description": "Native MemberJunction collaboration spaces and direct conversations (zero OAuth, zero body cache).",
+      "DriverClass": "MJCollaboration",
+      "Category": "First Party",
+      "AuthMode": "Native MJ Auth",
+      "UserConnectedAccountTypeID": null,
+      "CapabilitiesJSON": {
+        "Shape": "Conversation",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Cursor",
+          "Bidirectional": true,
+          "CanRewind": true
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": true,
+        "EditableMessages": true,
+        "PushTransport": "Native",
+        "CachePolicy": "NoCache",
+        "MaxCacheDays": 0,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
+      },
+      "Icon": "fa-solid fa-users",
+      "BrandToken": "--mj-brand-primary",
+      "DefaultRetentionDays": 0,
+      "MaxCacheDays": 0,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "93979ACB-FC63-4752-B0D1-AD6F7D168D34"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.348Z",
+      "checksum": "ea84cba988cb506fa90b0e139629299125dae3b03ee066f60a24e4c9607cbf07"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SharedMailbox",
+      "DisplayName": "Shared Mailbox",
+      "Description": "RBAC-scoped shared organizational mailbox (e.g., members@, events@, info@) via org-scoped OAuth credentials. Inactive until org-scoped Graph credentials are configured.",
+      "DriverClass": "SharedMailbox",
+      "Category": "First Party",
+      "AuthMode": "OAuth Org Scoped",
+      "UserConnectedAccountTypeID": null,
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": true
+        },
+        "SupportsDraftSync": true,
+        "SupportsAttachments": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": true,
+        "EditableMessages": false,
+        "PushTransport": "Webhook",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 180,
+        "DeletionSemantics": "ProbeConfirmed",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true
+      },
+      "Icon": "fa-solid fa-inbox",
+      "BrandToken": "--mj-inbox-channel-shared",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 180,
+      "IsActive": false
+    },
+    "primaryKey": {
+      "ID": "7AC96437-FC3A-4E71-BB4D-4BD54705E3D5"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.592Z",
+      "checksum": "f48d7d4184ff2cb5ed06e54533e70cb47a888906f427b7a0f027a48a4f93e0f8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "LocalJsonMultiSource",
+      "DisplayName": "Local Multi-Source Fixture",
+      "Description": "Deterministic local database/JSON multi-source adapter for offline testing, demos, and dogfood verification.",
+      "DriverClass": "LocalJsonMultiSource",
+      "Category": "Custom",
+      "AuthMode": "Local Fixture",
+      "UserConnectedAccountTypeID": null,
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": true
+        },
+        "SupportsDraftSync": true,
+        "SupportsAttachments": true,
+        "SupportsCalendar": true,
+        "SupportsSharedMailbox": true,
+        "EditableMessages": true,
+        "PushTransport": "Native",
+        "CachePolicy": "NoCache",
+        "MaxCacheDays": 0,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
+      },
+      "Icon": "fa-solid fa-database",
+      "BrandToken": "--mj-text-secondary",
+      "DefaultRetentionDays": 0,
+      "MaxCacheDays": 0,
+      "IsActive": false
+    },
+    "primaryKey": {
+      "ID": "875090E4-1967-4288-8771-2B341C1E7A20"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.373Z",
+      "checksum": "2ffadf0fefa71684995c7e0ba7269753ebfea2b3e86982391fca92023a4189bf"
+    }
+  }
+]

@@ -495,3 +495,39 @@ describe('Ciphertext at rest for an external entity projected for its caller', (
         expect(stored[0]).not.toHaveProperty('InternalNote');
     });
 });
+
+describe('PreserveAllCiphertext for privileged key rotation (C1)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        decryptMock.mockImplementation(async (val: string) => {
+            if (val === CIPHERTEXT_RESTRICTED) return PLAINTEXT_RESTRICTED;
+            if (val === CIPHERTEXT_ALLOWED) return PLAINTEXT_ALLOWED;
+            return val;
+        });
+    });
+
+    it('leaves BOTH AllowDecryptInAPI=true and AllowDecryptInAPI=false fields as raw ciphertext when PreserveAllCiphertext is true', async () => {
+        const external = buildFieldSecuredExternalEntity();
+        const provider = new ExternalProjectionTestProvider();
+        provider.SeedEntities([external]);
+        const caller = buildTestUser();
+
+        const rows = await (provider as unknown as {
+            PostProcessRows: (
+                rows: Record<string, unknown>[],
+                entityInfo: EntityInfo,
+                user: UserInfo,
+                options?: { preserveRestrictedApiCiphertext?: boolean; preserveAllCiphertext?: boolean }
+            ) => Promise<Record<string, unknown>[]>;
+        }).PostProcessRows(
+            [{ ID: 'row-1', SecretKey: CIPHERTEXT_RESTRICTED, ReadableToken: CIPHERTEXT_ALLOWED }],
+            external,
+            caller,
+            { preserveAllCiphertext: true }
+        );
+
+        expect(rows[0].SecretKey).toBe(CIPHERTEXT_RESTRICTED);
+        expect(rows[0].ReadableToken).toBe(CIPHERTEXT_ALLOWED);
+        expect(decryptMock).not.toHaveBeenCalled();
+    });
+});

@@ -7,9 +7,10 @@
  */
 
 import { MJGlobal } from '@memberjunction/global';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { AIEngine } from '@memberjunction/aiengine';
 import { BaseAgent } from './base-agent';
+import { ResolveProviderScopedEffectiveAgentProperties } from './learning/CanonLearningPromptUtils';
 
 /**
  * Creates the {@link BaseAgent} instance that runs `agent` (#4112): the subclass registered under the
@@ -30,12 +31,18 @@ import { BaseAgent } from './base-agent';
  * @throws When `DriverClass` is set and no `BaseAgent` subclass is registered under it.
  */
 export async function CreateAgentInstance(
-    agent: Pick<MJAIAgentEntityExtended, 'Name' | 'DriverClass'> & Partial<Pick<MJAIAgentEntityExtended, 'ID' | 'BaseAgentID'>>
+    agent: Pick<MJAIAgentEntityExtended, 'Name' | 'DriverClass'> & Partial<Pick<MJAIAgentEntityExtended, 'ID' | 'BaseAgentID' | 'TypeID'>>,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
 ): Promise<BaseAgent> {
     let driverClass = agent.DriverClass?.trim() || undefined;
-    if (!driverClass && agent.BaseAgentID && agent.ID && typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function') {
-        const effective = AIEngine.Instance.ResolveEffectiveAgentProperties(agent as MJAIAgentEntityExtended);
-        driverClass = effective.DriverClass?.trim() || undefined;
+    if (!driverClass && agent.BaseAgentID && agent.ID) {
+        const effective = ResolveProviderScopedEffectiveAgentProperties(
+            { ID: agent.ID, BaseAgentID: agent.BaseAgentID, TypeID: agent.TypeID ?? '', DriverClass: agent.DriverClass },
+            provider,
+            contextUser,
+        );
+        driverClass = effective?.DriverClass?.trim() || undefined;
     }
     if (!driverClass) {
         return new BaseAgent();

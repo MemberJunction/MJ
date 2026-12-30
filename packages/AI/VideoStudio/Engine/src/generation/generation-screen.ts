@@ -14,6 +14,7 @@ import { AIImageGenerationRunner, AIVideoRunner } from '@memberjunction/ai-promp
 import { AIEngine } from '@memberjunction/aiengine';
 import { UUIDsEqual } from '@memberjunction/global';
 import type {
+    VideoAsset,
     VideoAssetGenerationRequest,
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
@@ -270,37 +271,48 @@ export function EstimateLoadedGenerationCallCost(
 }
 
 /**
+ * Computes the effective spend attributable to a single generated {@link VideoAsset}: uses its
+ * explicit recorded `Generation.Cost` when present, or falls back to
+ * {@link EstimateLoadedGenerationCallCost} for unpriced `Provenance: 'Generated'` Image/Video
+ * assets so spend-cap enforcement, replacement, and regeneration all share one canonical formula
+ * (R12-H4).
+ */
+export function ResolveEffectiveAssetGenerationCost(asset: VideoAsset | undefined): number {
+    if (!asset) {
+        return 0;
+    }
+    const cost = asset.Generation?.Cost;
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+        return cost;
+    }
+    if (asset.Provenance === 'Generated' && (asset.Kind === 'Image' || asset.Kind === 'Video')) {
+        const legacyDuration = (asset as { DurationSeconds?: number }).DurationSeconds;
+        const rawDuration =
+            typeof asset.Generation?.DurationSeconds === 'number'
+                ? asset.Generation.DurationSeconds
+                : legacyDuration;
+        const durationSeconds =
+            asset.Kind === 'Video'
+                ? typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
+                    ? rawDuration
+                    : DEFAULT_GENERATED_VIDEO_DURATION_SECONDS
+                : 1;
+        return EstimateLoadedGenerationCallCost(asset.Kind, durationSeconds);
+    }
+    return 0;
+}
+
+/**
  * Sums recorded `Generation.Cost` across all generated assets in `spec.Assets.Approved`.
  * When a `Provenance: 'Generated'` asset in `Approved` has no recorded `Generation.Cost`,
  * re-estimates its cost from its `Kind` and `DurationSeconds` via
- * {@link EstimateLoadedGenerationCallCost} without mutating `Generation.Cost` (`VS-GEN-6`).
+ * {@link ResolveEffectiveAssetGenerationCost} without mutating `Generation.Cost` (`VS-GEN-6`).
  */
 export function SumRecordedGenerationCost(spec: Partial<VideoGenerationSpec>): number {
     const approved = Array.isArray(spec.Assets?.Approved) ? spec.Assets.Approved : [];
     let total = 0;
     for (const asset of approved) {
-        if (!asset) {
-            continue;
-        }
-        const cost = asset.Generation?.Cost;
-        if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
-            total += cost;
-            continue;
-        }
-        if (asset.Provenance === 'Generated' && (asset.Kind === 'Image' || asset.Kind === 'Video')) {
-            const legacyDuration = (asset as { DurationSeconds?: number }).DurationSeconds;
-            const rawDuration =
-                typeof asset.Generation?.DurationSeconds === 'number'
-                    ? asset.Generation.DurationSeconds
-                    : legacyDuration;
-            const durationSeconds =
-                asset.Kind === 'Video'
-                    ? typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
-                        ? rawDuration
-                        : DEFAULT_GENERATED_VIDEO_DURATION_SECONDS
-                    : 1;
-            total += EstimateLoadedGenerationCallCost(asset.Kind, durationSeconds);
-        }
+        total += ResolveEffectiveAssetGenerationCost(asset);
     }
     const requests = Array.isArray(spec.Assets?.Generate) ? spec.Assets.Generate : [];
     for (const request of requests) {

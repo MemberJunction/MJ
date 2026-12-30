@@ -358,6 +358,7 @@ describe('EntitySearchProvider.Search — an entity that did not answer is repor
             .filter(line => line.includes('PARTIAL RESULTS'));
         expect(partialLines).toHaveLength(1);
         expect(partialLines[0]).toContain('3 of 4 entities did not answer');
+        expect(partialLines[0]).not.toContain('alpha');
     });
 
     it('a throwing host hook cannot fail the search it is reporting on', async () => {

@@ -1,0 +1,273 @@
+[
+  {
+    "fields": {
+      "Name": "Auth: Connected Account Expiry and Remediation Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
+      "Description": "First-class MJ Flow workflow monitoring MJ: User Connected Accounts for upcoming OAuth token expiry, errors, and revocations. Attempts compiled server-side silent OAuth refresh without exposing token plaintext to workflow payloads or logs, routes unresolved or failed refreshes to an extensible owner reconnect-nudge hook, and finalizes outcomes.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-plug-circle-check"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Scan Expiring Connected Accounts",
+            "Description": "Scans non-secret MJ: User Connected Accounts and enabled bindings under ContextUser to count refreshable vs remediation-required accounts.",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Auth: Scan Expiring Connected Accounts",
+            "ActionInputMapping": {
+              "ExpiryWindowHours": "payload.ExpiryWindowHours",
+              "BoundOnly": "payload.BoundOnly"
+            },
+            "ActionOutputMapping": {
+              "ScanCompleted": "ScanCompleted",
+              "ScanBlocked": "ScanBlocked",
+              "ScannedAccountCount": "ScannedAccountCount",
+              "RefreshableCount": "RefreshableCount",
+              "UnresolvedAccountCount": "UnresolvedAccountCount",
+              "BoundAccountCount": "BoundAccountCount"
+            },
+            "Status": "Active",
+            "PositionX": 60,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "F4F6D535-F517-4F5D-8A21-F5E386215B3B"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Attempt Silent OAuth Refresh&AgentID=@parent:AgentID",
+                  "Condition": "payload.ScanBlocked !== true && payload.RefreshableCount > 0",
+                  "Priority": 100,
+                  "Description": "Attempt compiled server-side silent OAuth refresh for expiring or expired accounts."
+                },
+                "primaryKey": {
+                  "ID": "F0C4F90D-A089-4781-921D-6492E6EB01F9"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.977Z",
+                  "checksum": "e40eb39e711e9ad7784646294930fec2cb8f71805bc2daac9f20a378ca852957"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Notify Owners and Remediate&AgentID=@parent:AgentID",
+                  "Condition": "payload.ScanBlocked !== true && payload.RefreshableCount <= 0 && payload.UnresolvedAccountCount > 0",
+                  "Priority": 75,
+                  "Description": "Proceed directly to owner reconnect nudges when accounts are in Error or Revoked state."
+                },
+                "primaryKey": {
+                  "ID": "721258D8-1A26-4AAE-B054-490705A9274D"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.984Z",
+                  "checksum": "6d1e5818df40e7cd2f17ed211acbcc01e0244ef4335789aeed89e9e17ab155b8"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Connected Account Health Check&AgentID=@parent:AgentID",
+                  "Condition": "payload.ScanBlocked !== true && payload.RefreshableCount <= 0 && payload.UnresolvedAccountCount <= 0",
+                  "Priority": 50,
+                  "Description": "Finalize immediately when all connected accounts are healthy."
+                },
+                "primaryKey": {
+                  "ID": "D127D2E7-3F8A-4955-8646-78CD363986B9"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.993Z",
+                  "checksum": "fbbce51f4b2fe1637b857543b491cb792aaf19bc620e423287a6f461ec475ffe"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:13.911Z",
+            "checksum": "b2428db25b73e2fa143e77844c55b9cb7416903a535ad706038c8e3988e757ea"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Attempt Silent OAuth Refresh",
+            "Description": "Invokes compiled server-side OAuth silent refresh callback per expiring account; failed refreshes increment UnresolvedAccountCount for owner nudges.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Auth: Attempt Silent OAuth Refresh",
+            "ActionInputMapping": {
+              "ExpiryWindowHours": "payload.ExpiryWindowHours",
+              "BoundOnly": "payload.BoundOnly",
+              "UnresolvedAccountCount": "payload.UnresolvedAccountCount",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "RefreshCompleted": "RefreshCompleted",
+              "RefreshBlocked": "RefreshBlocked",
+              "RefreshPartialFailure": "RefreshPartialFailure",
+              "RefreshedCount": "RefreshedCount",
+              "FailedRefreshCount": "FailedRefreshCount",
+              "UnresolvedAccountCount": "UnresolvedAccountCount"
+            },
+            "Status": "Active",
+            "PositionX": 360,
+            "PositionY": 40,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "702B4F60-8015-403E-B9A0-FF20A1CA7B43"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Notify Owners and Remediate&AgentID=@parent:AgentID",
+                  "Condition": "payload.RefreshBlocked !== true && payload.UnresolvedAccountCount > 0",
+                  "Priority": 100,
+                  "Description": "Route failed silent refreshes and errored/revoked accounts to owner reconnect nudges."
+                },
+                "primaryKey": {
+                  "ID": "98DA8C9B-4F25-4D51-8E5C-C169209DECEA"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:13.999Z",
+                  "checksum": "60d0db92da7ea5cba7a6b70263a0cc9383e00320346ebe0d4afa932737c347b6"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Connected Account Health Check&AgentID=@parent:AgentID",
+                  "Condition": "payload.RefreshBlocked !== true && payload.UnresolvedAccountCount <= 0",
+                  "Priority": 50,
+                  "Description": "Finalize immediately when every expiring account silently refreshed."
+                },
+                "primaryKey": {
+                  "ID": "7AF02D73-3562-4CFC-A81D-63C90BAA9E49"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.006Z",
+                  "checksum": "2acfc1ecdcb24336fb5b2d0003e63762f318c2ec00daf6aa636fce3762d6345a"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:13.930Z",
+            "checksum": "fb6ed4908a9c8d520654dbbaf40746e3c092fd0d551f901615a09ea01ee423de"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Notify Owners and Remediate",
+            "Description": "Extensible owner reconnect-nudge and grace-period binding pause hook (override via priority-2 subclass or swap in Studio for Email/Slack + Wait 72h).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Auth: Notify Connected Account Owners",
+            "ActionInputMapping": {
+              "ExpiryWindowHours": "payload.ExpiryWindowHours",
+              "BoundOnly": "payload.BoundOnly",
+              "UnresolvedAccountCount": "payload.UnresolvedAccountCount",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "RemediationCompleted": "RemediationCompleted",
+              "RemediationBlocked": "RemediationBlocked",
+              "RemediationPartialFailure": "RemediationPartialFailure",
+              "NudgedOwnerCount": "NudgedOwnerCount",
+              "PausedBindingCount": "PausedBindingCount"
+            },
+            "Status": "Active",
+            "PositionX": 670,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "DD0B8562-79A0-4C08-90D2-89B608CC5EF3"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Connected Account Health Check&AgentID=@parent:AgentID",
+                  "Condition": "payload.RemediationBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Finalize connected account health check after owner nudges complete."
+                },
+                "primaryKey": {
+                  "ID": "1A6A425B-F1FA-4A33-92BF-14738F55860D"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.013Z",
+                  "checksum": "a5800deef6bd2c576729ed0fd9bb77c0d9596fd04d6420c839837a6a6ad12bd7"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:13.947Z",
+            "checksum": "5a30ced353f31281f7840b9f65bb32371566594a5c3511188c76339df9779ec9"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Finalize Connected Account Health Check",
+            "Description": "Aggregates silent refreshes, failed refreshes, owner reconnect nudges, and paused bindings into the final health check summary.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Auth: Finalize Connected Account Health Check",
+            "ActionInputMapping": {
+              "RefreshedCount": "payload.RefreshedCount",
+              "FailedRefreshCount": "payload.FailedRefreshCount",
+              "NudgedOwnerCount": "payload.NudgedOwnerCount",
+              "PausedBindingCount": "payload.PausedBindingCount",
+              "RemediationPartialFailure": "payload.RemediationPartialFailure"
+            },
+            "ActionOutputMapping": {
+              "HealthCheckFinalized": "HealthCheckFinalized",
+              "OverallSuccess": "OverallSuccess"
+            },
+            "Status": "Active",
+            "PositionX": 970,
+            "PositionY": 140,
+            "Width": 250,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "2821AB1B-F68F-4C16-9A9C-AA7390E5ABC1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:13.964Z",
+            "checksum": "4e71633ef2b2094761043b6b1dad088dbe608fb62b1ffed104d54d83431e52f1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "8B22C644-B55C-4E0F-A119-34E7654266CC"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:13.888Z",
+      "checksum": "48e0963285f061011449054032ae22cf9e137bbc8808adb9628f000f23f79c4f"
+    }
+  }
+]

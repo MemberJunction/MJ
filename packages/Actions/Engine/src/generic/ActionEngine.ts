@@ -1,9 +1,9 @@
 import { ActionProgressPolicy, StartProgressDeadline } from './ObjectiveProgressPolicy';
-import { OpenProgressWindow, CloseProgressWindow, RunWithProgress } from './ActionProgress';
-import { BaseEntitySaveQueue, LogError, LogErrorEx, LogStatus, Metadata, UserInfo, IMetadataProvider, DatabaseProviderBase } from "@memberjunction/core";
+import { BindProgressWindowParams, OpenProgressWindow, CloseProgressWindow, RunWithProgress } from './ActionProgress';
+import { BaseEntitySaveQueue, LogError, LogErrorEx, LogStatus, Metadata, RunView, type RunViewParams, UserInfo, IMetadataProvider, DatabaseProviderBase } from "@memberjunction/core";
 import { MJActionEntity, MJActionExecutionLogEntity, MJActionEntity_IRuntimeActionConfiguration, MJActionCategoryEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
-import { BaseSingleton, MJGlobal, MJLruCache, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
-import { BaseAction } from "./BaseAction";
+import { BaseSingleton, EscapeSQLString, MJGlobal, MJLruCache, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
+import { BaseAction, BindActionLaunchBoundary, ClearActionLaunchBoundary } from "./BaseAction";
 import { BaseActionFilter } from "./BaseActionFilter";
 import {
     ActionEngineBase,
@@ -295,6 +295,15 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    private readonly _logQueue = new BaseEntitySaveQueue({ saveReturnMode: 'datestamps_only', detachFromTransaction: true });
    /** Per-run cache of resolved BaseAction instances so CheckAudience, ValidateInputs, and RunClassBasedAction share one instance. */
    private readonly _actionInstanceCache = new WeakMap<RunActionParams, BaseAction | null>();
+   /** Maps a per-driver shallow execution copy (`driverParams`) back to its owning `params` key so instance caching stays single-shot (Astra R14-H10). */
+   private readonly _driverParamsOwner = new WeakMap<RunActionParams, RunActionParams>();
+   /** Per-run cache of provider-scoped `MJ: Action Params` definitions for secondary-provider log redaction (Astra R9-H3). */
+   private readonly _resolvedParamDefsCache = new WeakMap<RunActionParams, { readonly Resolved: boolean; readonly Defs: MJActionParamEntity[] }>();
+   /**
+    * Per-run chained AbortSignal + dispatch tracker shared between RunActionWithTimeout and InternalRunAction
+    * without altering InternalRunAction's protected 2-argument signature (Astra R13-H11).
+    */
+   private readonly _activeExecutionContexts = new WeakMap<RunActionParams, { readonly Signal: AbortSignal; readonly ExecState: { Dispatched: boolean } }>();
 
    /**
     * Engine-default timeout applied to any action whose
@@ -309,26 +318,76 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
 
    public async RunAction(params: RunActionParams): Promise<ActionResult> {
       try {
+         // Astra R11-H7 / R13-M14 / Opus R12-M7: Require strict Status === 'Active' (refusing
+         // missing, null, empty, Pending, or Disabled status values) before validation, filters,
+         // or executors, and log every refusal.
+         if (!params.Action || params.Action.Status !== 'Active') {
+            const actionName = params.Action?.Name ?? 'unknown';
+            const statusLabel = params.Action?.Status ?? 'missing';
+            const msg = `Action '${actionName}' is not Active (Status: '${statusLabel}').`;
+            LogErrorEx({
+               message: `ActionEngineServer.RunAction refused execution: ${msg}`,
+               severity: 'warning',
+               category: 'ActionEngine',
+            });
+            return {
+               Success: false,
+               Message: msg,
+               ResultCode: 'ACTION_NOT_ACTIVE',
+               PreDispatchAborted: true,
+               LogEntry: null,
+               Params: params.Params,
+               RunParams: params
+            };
+         }
+         const buildPreDispatchAbortResult = (): ActionResult => ({
+            Success: false,
+            Message:
+               typeof params.AbortSignal?.reason === 'string'
+                  ? params.AbortSignal.reason
+                  : `Action '${params.Action.Name}' was aborted before dispatch`,
+            ResultCode: ENGINE_RESULT_CODES.Aborted,
+            PreDispatchAborted: true,
+            LogEntry: null,
+            Params: params.Params,
+            RunParams: params,
+            Result: undefined
+         });
+         if (params.AbortSignal?.aborted) {
+            return buildPreDispatchAbortResult();
+         }
          // An audience the run cannot honour refuses it before anything else — no validation, no filters, no log
          // row: the action never runs. Otherwise the audience is normalized for the action (see CheckAudience).
          const audienceRefusal = this.CheckAudience(params);
          if (audienceRefusal) {
+            audienceRefusal.PreDispatchAborted = true;
             return audienceRefusal;
          }
          const scopeRefusal = this.EnforceServerBoundScope(params);
          if (scopeRefusal) {
+            scopeRefusal.PreDispatchAborted = true;
             return scopeRefusal;
+         }
+         // Resolve provider-scoped ActionParam definitions BEFORE snapshotting inputs when running
+         // against a secondary database provider whose redaction rules may differ from ActionEngineBase.Instance (Astra R9-H3).
+         await this.ResolveProviderScopedParamDefinitions(params);
+         if (params.AbortSignal?.aborted) {
+            return buildPreDispatchAbortResult();
          }
          // Snapshot the inputs BEFORE anything can run — see SnapshotInputParams. Threaded down every
          // path (validation failure, filter refusal, timeout, normal run) so all four write the same
          // as-called values into ActionExecutionLog.Params.
          const inputSnapshot = this.SnapshotInputParams(params);
          const validInputs: boolean = await this.ValidateInputs(params);
+         if (params.AbortSignal?.aborted) {
+            return buildPreDispatchAbortResult();
+         }
          if(!validInputs){
             const result: ActionResult = {
                Success: false,
                Message: "Input validation failed. This is a failure condition.",
                ResultCode: ENGINE_RESULT_CODES.InputValidationFailed,
+               PreDispatchAborted: true,
                LogEntry: null,
                Params: params.Params,
                RunParams: params
@@ -342,6 +401,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          }
 
          const filtersPassed: boolean = await this.RunFilters(params);
+         if (params.AbortSignal?.aborted) {
+            return buildPreDispatchAbortResult();
+         }
          if(!filtersPassed){
             // filters indicated we should NOT run this action
             const result: ActionResult = {
@@ -368,6 +430,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          return await this.RunActionWithTimeout(params, inputSnapshot);
       } finally {
          this._actionInstanceCache.delete(params);
+         this._resolvedParamDefsCache.delete(params);
       }
    }
 
@@ -423,6 +486,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       params.AbortSignal = controller.signal;
 
       let rejectOnAbort: (() => void) | undefined;
+      const execState = { Dispatched: false };
+      const runCtx = { Signal: controller.signal, ExecState: execState };
+      this._activeExecutionContexts.set(params, runCtx);
       try {
          const timeoutPromise = new Promise<ActionResult>((_resolve, reject) => {
             rejectOnAbort = () => reject(new Error(String(controller.signal.reason ?? 'aborted')));
@@ -431,7 +497,10 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
 
          try {
             if (controller.signal.aborted) throw new Error('Upstream abort');
-            return await Promise.race([this.InternalRunAction(params, inputSnapshot), timeoutPromise]);
+            return await Promise.race([
+               this.InternalRunAction(params, inputSnapshot),
+               timeoutPromise
+            ]);
          } catch (err) {
             // Timeout or upstream abort. `Result` is left undefined (no action declares these codes as
             // metadata rows); `ResultCode` carries TIMEOUT or ABORTED as text so the log row says why (#4690).
@@ -444,6 +513,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
                   Success: false,
                   Message: message,
                   ResultCode: timedOut ? ENGINE_RESULT_CODES.Timeout : ENGINE_RESULT_CODES.Aborted,
+                  PreDispatchAborted: !execState.Dispatched,
                   LogEntry: null,
                   Params: params.Params,
                   RunParams: params,
@@ -458,6 +528,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             throw err;
          }
       } finally {
+         if (this._activeExecutionContexts.get(params) === runCtx) {
+            this._activeExecutionContexts.delete(params);
+         }
          if (rejectOnAbort) controller.signal.removeEventListener('abort', rejectOnAbort);
          CloseProgressWindow(controller.signal);
          deadline.Stop();
@@ -606,13 +679,54 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       }
    }
 
-   protected async InternalRunAction(params: RunActionParams, inputSnapshot?: string): Promise<ActionResult> {
+   protected async InternalRunAction(
+      params: RunActionParams,
+      inputSnapshot?: string
+   ): Promise<ActionResult> {
+      // Astra R13-H11: Capture the chained timeout+caller signal synchronously before the first
+      // await so it survives RunActionWithTimeout's finally cleanup, and recheck before every
+      // awaited boundary so a cancelled or timed-out run NEVER invokes DeferExecution or the driver.
+      const runCtx = this._activeExecutionContexts.get(params);
+      const effectiveSignal = runCtx?.Signal ?? params.AbortSignal;
+      const execState = runCtx?.ExecState;
+      const isAborted = (): boolean => Boolean(effectiveSignal?.aborted || params.AbortSignal?.aborted);
+      const makePreDispatchAbort = (): ActionResult => ({
+         RunParams: params,
+         Success: false,
+         ResultCode: ENGINE_RESULT_CODES.Aborted,
+         PreDispatchAborted: true,
+         Message:
+            typeof effectiveSignal?.reason === 'string'
+               ? effectiveSignal.reason
+               : `Action '${params.Action.Name}' was aborted before dispatch`,
+         LogEntry: undefined,
+         Params: params.Params,
+         Result: undefined
+      });
+      if (isAborted()) {
+         return makePreDispatchAbort();
+      }
       const loggingMode = this.ResolveLoggingMode(params);
       let logEntry: MJActionExecutionLogEntity | undefined;
       if(!params.SkipActionLog && loggingMode !== 'None'){
          // Under 'FailuresOnly' the row is built but the 'started' INSERT is withheld: if the run
          // succeeds nothing is ever written, and if it fails EndActionLog's force-persist inserts it.
          logEntry = await this.StartActionLog(params, loggingMode === 'All', inputSnapshot);
+         if (isAborted()) {
+            return makePreDispatchAbort();
+         }
+         if (loggingMode === 'All') {
+            params.ActionExecutionLogID = logEntry.ID;
+            const queuedLogEntry = logEntry;
+            params.AwaitActionExecutionLog = async (): Promise<string | null> => {
+               await this._logQueue.Settled(queuedLogEntry);
+               return queuedLogEntry.IsSaved && queuedLogEntry.LatestResult?.Success !== false
+                  ? queuedLogEntry.ID
+                  : null;
+            };
+         } else {
+            params.AwaitActionExecutionLog = async (): Promise<string | null> => null;
+         }
       }
 
       try {
@@ -622,14 +736,55 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          // A deferral takes the place of execution, never of the gates above it — validation and
          // filters have already run by the time control reaches here. A deferral that returns null
          // declined, so the action runs normally.
-         const deferred: ActionResultSimple | null = params.DeferExecution
-            ? await params.DeferExecution(params)
-            : null;
-         const rawSimpleResult: ActionResultSimple = deferred ?? (
-            params.Action.Type === 'Runtime'
-               ? await this.RunRuntimeAction(params)
-               : await this.RunClassBasedAction(params)
-         );
+         if (isAborted()) {
+            return makePreDispatchAbort();
+         }
+         // Astra R14-H10: Give the driver / deferral its own shallow execution copy whose
+         // AbortSignal stays permanently bound to controller.signal for its full lifetime, even
+         // after RunActionWithTimeout's finally restores caller params.AbortSignal on timeout.
+         const driverParams: RunActionParams = effectiveSignal
+            ? { ...params, AbortSignal: effectiveSignal }
+            : params;
+         if (driverParams !== params) {
+            this._driverParamsOwner.set(driverParams, params);
+            if (effectiveSignal) {
+               BindProgressWindowParams(effectiveSignal, params, driverParams);
+            }
+         }
+         let deferred: ActionResultSimple | null = null;
+         if (params.DeferExecution) {
+            if (execState) execState.Dispatched = true;
+            deferred = await params.DeferExecution(driverParams);
+         }
+         if (deferred === null && isAborted()) {
+            return makePreDispatchAbort();
+         }
+         let rawSimpleResult: ActionResultSimple;
+         if (deferred !== null) {
+            rawSimpleResult = deferred;
+         } else if (params.Action.Type === 'Runtime') {
+            if (execState) execState.Dispatched = true;
+            rawSimpleResult = await this.RunRuntimeAction(driverParams);
+         } else {
+            const actionInstance = this.GetOrCreateActionInstance(driverParams);
+            if (actionInstance?.DeclaresExplicitLaunchBoundary) {
+               // Astra R15-M24: Keep execState.Dispatched=false during pre-launch resolution until
+               // the trusted wrapper action calls MarkLaunchStarted() right before launching effects.
+               if (execState) {
+                  BindActionLaunchBoundary(driverParams, () => {
+                     execState.Dispatched = true;
+                  });
+               }
+               try {
+                  rawSimpleResult = await this.RunClassBasedAction(driverParams);
+               } finally {
+                  ClearActionLaunchBoundary(driverParams);
+               }
+            } else {
+               if (execState) execState.Dispatched = true;
+               rawSimpleResult = await this.RunClassBasedAction(driverParams);
+            }
+         }
          const simpleResult = this.ApplyReceiptOnlyChatReturnShaping(params, rawSimpleResult);
 
          const resultCodeEntity: MJActionResultCodeEntity | undefined =
@@ -637,10 +792,13 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
                ? this.base.GetResultCode(params.Action.ID, simpleResult.ResultCode)
                : this.ActionResultCodes.find(r => UUIDsEqual(r.ActionID, params.Action.ID) &&
                                                   r.ResultCode.trim().toLowerCase() === simpleResult.ResultCode.trim().toLowerCase());
+         const trustedPreDispatchAborted =
+            !simpleResult.Success && simpleResult.PreDispatchAborted === true && !execState?.Dispatched;
          const result: ActionResult = {
             RunParams: params,
             Success: simpleResult.Success,
             ResultCode: simpleResult.ResultCode,
+            ...(trustedPreDispatchAborted ? { PreDispatchAborted: true } : {}),
             Message: simpleResult.Message,
             AIDirectives: simpleResult.AIDirectives,
             ErrorRecovery: simpleResult.ErrorRecovery,
@@ -704,11 +862,12 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * avoiding duplicate `ClassFactory.CreateInstance` calls across `CheckAudience`, `ValidateInputs`, and `RunClassBasedAction`.
     */
    protected GetOrCreateActionInstance(params: RunActionParams): BaseAction | null {
-      if (this._actionInstanceCache.has(params)) {
-         return this._actionInstanceCache.get(params) ?? null;
+      const cacheKey = this._driverParamsOwner.get(params) ?? params;
+      if (this._actionInstanceCache.has(cacheKey)) {
+         return this._actionInstanceCache.get(cacheKey) ?? null;
       }
       const instance = this.CreateActionInstance(params);
-      this._actionInstanceCache.set(params, instance);
+      this._actionInstanceCache.set(cacheKey, instance);
       return instance;
    }
 
@@ -1057,7 +1216,8 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       if (params.SkipActionLog || this.ResolveLoggingMode(params) === 'None' || !params.Params || params.Params.length === 0) {
          return '[]';
       }
-      return RedactParamsToJSON(this.ProjectParamsForLog(params.Params, params), this.ParamDefinitionsFor(params), params.Provenance?.EntityActionParams);
+      const projected = this.ProjectParamsForLog(params.Params, params);
+      return RedactParamsToJSON(projected, this.ParamDefinitionsFor(params, projected), params.Provenance?.EntityActionParams);
    }
 
    /**
@@ -1077,13 +1237,81 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       return ProjectActionParamValuesForUser(values, params.ContextUser ?? this.ContextUser, params.Provider);
    }
 
+   /** Returns true when `this.base` (`ActionEngineBase.Instance`) is bound to `provider`. */
+   private isBaseEngineBoundToProvider(provider: IMetadataProvider | undefined): boolean {
+      if (!provider) return true;
+      const bound = (this.base as { readonly ProviderToUse?: IMetadataProvider | null } | undefined)?.ProviderToUse ?? null;
+      if (!bound) {
+         return !provider.InstanceConnectionString?.trim();
+      }
+      if (bound === provider) return true;
+      const boundConn = bound.InstanceConnectionString?.trim();
+      const reqConn = provider.InstanceConnectionString?.trim();
+      return Boolean(boundConn && reqConn && boundConn === reqConn);
+   }
+
+   /**
+    * Resolves `MJ: Action Params` from `params.Provider` when logging on a secondary provider
+    * whose redaction flags (`LogValue = false`) cannot safely be read from the primary singleton.
+    * Marks `{ Resolved: false }` on query error so logging fails closed by redacting all values.
+    */
+   protected async ResolveProviderScopedParamDefinitions(params: RunActionParams): Promise<void> {
+      if (!params.Action || params.SkipActionLog || this.ResolveLoggingMode(params) === 'None') {
+         return;
+      }
+      if (!params.Provider || this.isBaseEngineBoundToProvider(params.Provider)) {
+         return;
+      }
+      const rvParams: RunViewParams = {
+         EntityName: 'MJ: Action Params',
+         ExtraFilter: `ActionID = '${EscapeSQLString(params.Action.ID)}'`,
+         ResultType: 'simple',
+         IgnoreMaxRows: true,
+         SkipTotalRowCount: true,
+      };
+      const contextUser = params.ContextUser ?? this.ContextUser;
+      try {
+         const providerRv = params.Provider as unknown as {
+            RunView?: <T>(p: RunViewParams, u?: UserInfo) => Promise<{ Success: boolean; Results?: T[] }>;
+         };
+         const res =
+            typeof RunView?.FromMetadataProvider === 'function'
+               ? await RunView.FromMetadataProvider(params.Provider).RunView<MJActionParamEntity>(rvParams, contextUser)
+               : typeof providerRv.RunView === 'function'
+                 ? await providerRv.RunView<MJActionParamEntity>(rvParams, contextUser)
+                 : null;
+         if (res?.Success && Array.isArray(res.Results)) {
+            this._resolvedParamDefsCache.set(params, { Resolved: true, Defs: res.Results });
+            return;
+         }
+      } catch {
+         // Fall through to fail-closed redaction below.
+      }
+      this._resolvedParamDefsCache.set(params, { Resolved: false, Defs: [] });
+   }
+
+   private buildFailClosedParamDefs(actionId: string, values: ActionParam[] | null | undefined): MJActionParamEntity[] {
+      if (!values || values.length === 0) return [];
+      return values.map(
+         (v) => ({ ActionID: actionId, Name: v.Name, LogValue: false }) as MJActionParamEntity,
+      );
+   }
+
    /**
     * The `ActionParam` definition rows for the action being run — the source of each parameter's
-    * `LogValue` flag. Read from the shared ActionEngineBase cache rather than off `params.Action`,
-    * which is typed as the plain entity and carries no params collection.
+    * `LogValue` flag. Uses provider-scoped definitions when executing on a secondary provider
+    * (failing closed to redact all values if definitions could not be resolved) and otherwise reads
+    * from the shared ActionEngineBase cache.
     */
-   protected ParamDefinitionsFor(params: RunActionParams): MJActionParamEntity[] {
+   protected ParamDefinitionsFor(params: RunActionParams, runtimeValues?: ActionParam[] | null): MJActionParamEntity[] {
       if (!params.Action) return [];
+      if (params.Provider && !this.isBaseEngineBoundToProvider(params.Provider)) {
+         const cached = this._resolvedParamDefsCache.get(params);
+         if (cached?.Resolved) {
+            return cached.Defs;
+         }
+         return this.buildFailClosedParamDefs(params.Action.ID, runtimeValues ?? params.Params);
+      }
       if (typeof this.base?.GetParamsByActionID === 'function' && this.ActionParams === this.base.ActionParams) {
          return this.base.GetParamsByActionID(params.Action.ID);
       }
@@ -1160,9 +1388,10 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       // RunAction and is deliberately never overwritten, so a run's inputs stay recoverable even though
       // the action mutated the array they arrived in.
       // Projected for the run's user first, so a full-width row an action returned is never persisted.
+      const projectedFinal = this.ProjectParamsForLog(result.Params ?? params.Params, params);
       const finalParams = RedactParamsToJSON(
-         this.ProjectParamsForLog(result.Params ?? params.Params, params),
-         this.ParamDefinitionsFor(params),
+         projectedFinal,
+         this.ParamDefinitionsFor(params, projectedFinal),
          params.Provenance?.EntityActionParams
       );
       // The action's own code when it matches none of its metadata result codes (`Result` is then undefined),

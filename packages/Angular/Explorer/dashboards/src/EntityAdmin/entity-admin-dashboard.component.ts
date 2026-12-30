@@ -6,7 +6,9 @@ import { EntityInfo, CompositeKey, Metadata } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 
-import { ERDCompositeComponent, ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
+import { ERDCompositeComponent, ERDCompositeState, type SaveAsEditableDiagramRequestEvent } from '@memberjunction/ng-entity-relationship-diagram';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ResourceData, MJUserSettingEntity, UserInfoEngine } from '@memberjunction/core-entities';
 
 import {
@@ -49,6 +51,7 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   }
 
   public isLoading = false;
+  public IsSavingEditableDiagram = false;
   public IsRefreshingERD = false;
 
   /** @deprecated Use {@link IsRefreshingERD}. */
@@ -547,5 +550,30 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     // Open the entity's dynamic record view (read-only navigation — no edit, no create).
     this.navigationService.OpenDynamicView(match.Name);
     return { Success: true };
+  }
+
+  /** Opens the Save-as-Editable-Diagram modal inside the ERD composite. */
+  public OpenSaveAsEditableDiagram(): void {
+    this.ErdComposite?.OpenSaveAsEditableDiagramModal();
+  }
+
+  /** Creates an independent Library Diagram artifact and opens it in a new tab without altering this admin view. */
+  public async OnSaveAsEditableDiagram(event: SaveAsEditableDiagramRequestEvent): Promise<void> {
+    if (this.IsSavingEditableDiagram) return;
+    this.IsSavingEditableDiagram = true;
+    try {
+      const created = await CreateEditableDiagramArtifactInLibrary({
+        Title: event.Title,
+        Document: event.Document,
+        Provider: this.ProviderToUse,
+        CurrentUser: this.ProviderToUse.CurrentUser,
+      });
+      this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+      MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+    } finally {
+      this.IsSavingEditableDiagram = false;
+    }
   }
 }

@@ -28,6 +28,7 @@ import {
 } from '@memberjunction/core-entities';
 import { D62_CONFLICT_EVALUATION_FAILED_WARNING, EvaluateSaveTimeInstanceConstraintConflicts } from './AgentConstraintConflictService';
 import {
+    AgentConfigurationHasLegacyField,
     AGENT_ACCEPTS_SKILLS_RANK,
     AGENT_ARTIFACT_CREATION_MODE_RANK,
     AGENT_FINAL_VALIDATION_MODE_RANK,
@@ -72,6 +73,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { ValidateJsonAgainstSchemaLite } from './json-schema-lite';
+import { IsStatedByMetadataPush } from './seededMetadataPush';
 
 /**
  * Canonical `MJ: Authorizations` capability name granting full administrative authority over
@@ -3487,17 +3489,30 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         return true;
     }
 
+    /** The stored `Configuration` when this save replaces it, else null. */
+    private configurationReplacedByThisSave(): IAgentConfiguration | null {
+        const field = this.GetFieldByName('Configuration');
+        return field?.Dirty === true && typeof field.OldValue === 'string' ? ParseAgentConfiguration(field.OldValue) : null;
+    }
+
     private collectDirtyLegacyConfigFields(isCreate: boolean): Set<keyof LegacyAIAgentConfigColumns> {
         const dirtyLegacyFields = new Set<keyof LegacyAIAgentConfigColumns>();
         const legacyValues = this.buildLegacyConfigValues();
         const keys = Object.keys(legacyValues) as Array<keyof LegacyAIAgentConfigColumns>;
+        const replacedConfig = isCreate ? null : this.configurationReplacedByThisSave();
         for (const key of keys) {
             const field = this.GetFieldByName(key);
             if (!field) {
                 continue;
             }
             if (!isCreate) {
-                if (field.Dirty === true) {
+                // A metadata file that states both a legacy column and a Configuration without that column's
+                // key means the column's value, not "clear it". Read as a removal, each push would reset the
+                // columns the previous push had set, and the next push would set them again (#8322).
+                const statedByPush =
+                    IsStatedByMetadataPush(this, key) &&
+                    AgentConfigurationHasLegacyField(replacedConfig, key, legacyValues[key]);
+                if (field.Dirty === true || statedByPush) {
                     dirtyLegacyFields.add(key);
                 }
             } else if (

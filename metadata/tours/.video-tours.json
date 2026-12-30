@@ -4,7 +4,7 @@
       "Name": "Brand Kits & Reusable Scene Archetypes",
       "TourKey": "video.brand-kits",
       "Description": "Establish brand palettes, typography, logos, and intros/outros with Brand Kits, and standardize narrative pacing with parameterized Video Archetypes.",
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RunInAuthenticatedHosts": true,
       "Status": "Draft",
       "EstimatedMinutes": 3,
@@ -13,11 +13,11 @@
       "AllowAgentActions": false,
       "Goal": {
         "Type": "Navigation",
-        "Application": "Video Studio",
-        "Description": "User reviews Brand Kits and reusable Video Archetypes in Video Studio."
+        "Application": "Media Studio",
+        "Description": "User reviews Brand Kits and reusable Scene Archetypes in Media Studio."
       },
       "StartLocation": {
-        "Application": "Video Studio"
+        "Application": "Media Studio"
       }
     },
     "primaryKey": {
@@ -41,7 +41,7 @@
             "Placement": "Center",
             "Mode": "Show",
             "Prepare": {
-              "ApplicationName": "Video Studio",
+              "ApplicationName": "Media Studio",
               "DriverClass": "VideoStudioBrandKitsResource"
             },
             "Completion": {
@@ -54,8 +54,8 @@
             "ID": "C33D581C-62B8-4F23-8DCB-27CA7F3FA28F"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:06:20.691Z",
-            "checksum": "534c6751e069f61eeb41c259e2a0510fabdf0ee0934ce960f42672c0a061750f"
+            "lastModified": "2026-12-29T23:38:26.349Z",
+            "checksum": "3a44ab2927f202a7021061f90dbc867434533464a8fc3a13a70b458bcd085de3"
           }
         },
         {
@@ -155,8 +155,8 @@
       ]
     },
     "sync": {
-      "lastModified": "2026-12-22T19:06:20.665Z",
-      "checksum": "9872d52fdc50107bb850f22dc724907f91033d6ae02695bbd456016351a52804"
+      "lastModified": "2026-12-29T23:38:26.306Z",
+      "checksum": "e79cfaea8310d63fe8e7ece426fecb0aaa6506879902e74014f69e35fb9997dd"
     }
   },
   {
@@ -164,7 +164,7 @@
       "Name": "Video Storyboards & Render Pipeline",
       "TourKey": "video.productions-render",
       "Description": "Compose production briefs and storyboards, bind saved-query data and brand assets, and inspect versioned cloud render outputs.",
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RunInAuthenticatedHosts": true,
       "Status": "Draft",
       "EstimatedMinutes": 3,
@@ -173,11 +173,11 @@
       "AllowAgentActions": false,
       "Goal": {
         "Type": "Navigation",
-        "Application": "Video Studio",
+        "Application": "Media Studio",
         "Description": "User explores the Productions gallery, Production Brief composer, and render output viewer."
       },
       "StartLocation": {
-        "Application": "Video Studio"
+        "Application": "Media Studio"
       }
     },
     "primaryKey": {
@@ -192,7 +192,7 @@
             "Sequence": 1,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
             "Title": "From Brief to Rendered Video",
-            "Body": "Video Studio guides productions from an initial topic brief through beat-by-beat storyboard composition, data and asset binding, and cloud video rendering.",
+            "Body": "Media Studio guides productions from an initial topic brief through beat-by-beat storyboard composition, data and asset binding, and cloud media rendering.",
             "Configuration": {
               "Variant": "welcome",
               "PrimaryButtonText": "Explore Productions",
@@ -201,7 +201,7 @@
             "Placement": "Center",
             "Mode": "Show",
             "Prepare": {
-              "ApplicationName": "Video Studio",
+              "ApplicationName": "Media Studio",
               "DriverClass": "VideoStudioProductionsResource"
             },
             "Completion": {
@@ -214,8 +214,8 @@
             "ID": "6F8A47C9-73AA-432C-A152-642667ED259D"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:06:20.746Z",
-            "checksum": "e0e74992e71d06527abce063c44a6b527f8bdae9504d33c7063e19c755fc8fd6"
+            "lastModified": "2026-12-29T23:38:26.367Z",
+            "checksum": "f2a0a5de8cc2b45d308ba836e67c142f97b6c1358199515db6cceddf2b5d8160"
           }
         },
         {
@@ -225,7 +225,7 @@
             "Sequence": 2,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
             "Title": "Starting a Production & Scene Timing",
-            "Body": "Click New production to open the Video Studio drawer, pick an archetype, target aspect ratios, duration bounds, voiceover/captions, and a Brand Kit.",
+            "Body": "Click New production to open the Media Studio drawer, pick an archetype, target aspect ratios, duration bounds, voiceover/captions, and a Brand Kit.",
             "Configuration": {
               "ShowProgress": true
             },
@@ -245,8 +245,8 @@
             "ID": "8E2929EC-6A7A-4036-A42C-8A6AF8FA75CD"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:06:20.759Z",
-            "checksum": "ea6e59064404fdfac32d3c613c58d1e78b8e59ffac67812a6330aa81d39b1298"
+            "lastModified": "2026-12-29T23:38:26.381Z",
+            "checksum": "412b0f068a0bf49dc12070f8572ae1487b04ca55a89496732d10437b5b6cdb8c"
           }
         },
         {
@@ -317,7 +317,7 @@
             "TourID": "@parent:ID",
             "TriggerType": "FirstVisit",
             "Configuration": {
-              "Application": "Video Studio"
+              "Application": "Media Studio"
             },
             "Delivery": "Offer",
             "CooldownDays": 30,
@@ -328,15 +328,15 @@
             "ID": "B556E301-C9FA-4B0E-9699-1563B3C86B92"
           },
           "sync": {
-            "lastModified": "2026-12-22T19:06:20.792Z",
-            "checksum": "ae66bc73c640223292626fe30cd98ea25088308650787652db58d60c3d823e1a"
+            "lastModified": "2026-12-29T23:38:26.406Z",
+            "checksum": "b52368c9f2cdb0502e483feb3cbb32eb4f43251309b0c2f8383fb34474146dd5"
           }
         }
       ]
     },
     "sync": {
-      "lastModified": "2026-12-22T19:06:20.677Z",
-      "checksum": "ce35a5d737390b7d09be615a42080e73011c5593592201f5bbc54e1d81d97dd9"
+      "lastModified": "2026-12-29T23:38:26.314Z",
+      "checksum": "3d9dce76c5395a234087a2b0d508f87a2919de2bab9469c33bfafab2b65480d1"
     }
   }
 ]

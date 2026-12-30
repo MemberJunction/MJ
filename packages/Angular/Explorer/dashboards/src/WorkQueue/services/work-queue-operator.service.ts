@@ -15,7 +15,7 @@ import type { WorkQueuePartitionCondition } from '../work-queue-agent-context';
  * caller's provider so the dashboard stays multi-provider safe; a failed operation throws an Error carrying the
  * ResultCode (FORBIDDEN, EXECUTION_ERROR, …) and the server's message.
  */
-@Injectable()
+@Injectable({ providedIn: 'root' })
 export class WorkQueueOperatorService {
     public GetStats(provider: IMetadataProvider, subscriptionName?: string): Promise<WorkQueueGetSubscriptionStatsOutput> {
         return this.run(new WorkQueueGetSubscriptionStatsOperation().Execute({ subscriptionName }, { provider }), 'WorkQueue.GetSubscriptionStats');

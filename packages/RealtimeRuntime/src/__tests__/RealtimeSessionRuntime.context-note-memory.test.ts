@@ -5,11 +5,58 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { RealtimeContextNoteOptions } from '@memberjunction/ai';
 import {
+    BaseRealtimeChannelClient,
     RealtimeSessionRuntime,
     type IRealtimeMediaHost,
+    type RealtimeInitialContextNote,
     type StartRealtimeClientSessionResult,
 } from '../index';
+import type { JSONObject } from '@memberjunction/ai';
 import { FormChannel, makeChannelContext } from './channel-test-helpers';
+
+class FakeMediaChannel extends BaseRealtimeChannelClient {
+    public get ChannelName(): string {
+        return 'Media';
+    }
+    public override GetDescriptor() {
+        return {
+            Key: 'Media',
+            Version: '2.0.0',
+            DisplayName: 'Media',
+            Instructions: 'Shows media items.',
+            Nouns: [],
+            Verbs: [],
+            DisplayPolicy: 'open-on-start' as const,
+            DefaultAvailability: 'all-sessions' as const,
+            MaxExposure: 'state' as const,
+        };
+    }
+    public override GetState(): JSONObject {
+        return {};
+    }
+}
+
+class FakeOnDemandCrmChannel extends BaseRealtimeChannelClient {
+    public get ChannelName(): string {
+        return 'CRM';
+    }
+    public override GetDescriptor() {
+        return {
+            Key: 'CRM',
+            Version: '2.0.0',
+            DisplayName: 'CRM',
+            Instructions: 'CRM side panel.',
+            Nouns: [],
+            Verbs: [],
+            DisplayPolicy: 'on-demand' as const,
+            DefaultAvailability: 'all-sessions' as const,
+            MaxExposure: 'state' as const,
+        };
+    }
+    public override GetState(): JSONObject {
+        return {};
+    }
+}
 
 @RegisterClass(BaseRealtimeClient, 'memory-options-fake-provider')
 class MemoryOptionsFakeClient extends BaseRealtimeClient {
@@ -59,6 +106,8 @@ class Host implements IRealtimeMediaHost {
 class SimpleMintProvider {
     public readonly sessionId = 'transport-mem';
     public Entities: unknown[] = [{ Name: 'MJ: AI Agent Channels' }];
+    public InitialContextNotes: RealtimeInitialContextNote[] | null | undefined = undefined;
+    public ClientPolicyJson: string | null | undefined = undefined;
 
     public async ExecuteGQL(query: string): Promise<unknown> {
         if (query.includes('mutation StartRealtimeClientSession')) {
@@ -73,6 +122,8 @@ class SimpleMintProvider {
                 ModelName: 'Fake',
                 NarrationInstructionsTemplate: null,
                 PriorChannelStatesJson: null,
+                ...(this.ClientPolicyJson !== undefined ? { ClientPolicyJson: this.ClientPolicyJson } : {}),
+                ...(this.InitialContextNotes !== undefined ? { InitialContextNotes: this.InitialContextNotes } : {}),
             };
             return { StartRealtimeClientSession: result };
         }
@@ -192,5 +243,143 @@ describe('RealtimeSessionRuntime & BaseRealtimeChannelClient context-note memory
         expect(postWithdrawSeedTexts.some((t) => t.includes('exposure_changed'))).toBe(true);
 
         channel.Dispose();
+    });
+
+    it('delivers structured InitialContextNotes with StateKey, Ephemeral, and MemoryText verbatim once connected without resending (F-4)', async () => {
+        const mediaNote: RealtimeInitialContextNote = {
+            ChannelName: 'Media',
+            Text: '[media-library] 1. "Demo Slide" (image) fileId: file-1',
+            IsServerOnly: false,
+            StateKey: 'agent-media-kit',
+        };
+        const crmNote: RealtimeInitialContextNote = {
+            ChannelName: 'CRM',
+            Text: '[crm] delta summary',
+            IsServerOnly: false,
+            StateKey: 'crm-account-context',
+            MemoryText: '[crm] full account context snapshot',
+        };
+        const ephemeralNote: RealtimeInitialContextNote = {
+            ChannelName: 'ServerAlert',
+            Text: '[alert] one-shot startup tip',
+            IsServerOnly: true,
+            Ephemeral: true,
+        };
+        const durableServerNote: RealtimeInitialContextNote = {
+            ChannelName: 'ServerSummary',
+            Text: '[summary] durable server note',
+            IsServerOnly: true,
+        };
+
+        // 1. Deferred listening: Connect resolves while still 'connecting'; notes wait until 'listening' arrives.
+        // Mount Media (open-on-start) and CRM (on-demand / advertised) as host channels.
+        MemoryOptionsFakeClient.ListenOnConnect = false;
+        const provider = new SimpleMintProvider();
+        provider.InitialContextNotes = [
+            mediaNote,
+            { ChannelName: 'Media', Text: '   ', IsServerOnly: false },
+            crmNote,
+            ephemeralNote,
+            durableServerNote,
+        ];
+        const runtime = new RealtimeSessionRuntime(new Host());
+        runtime.Provider = provider as unknown as IMetadataProvider;
+
+        const hostChannels = [
+            { Create: () => new FakeMediaChannel() },
+            { Create: () => new FakeOnDemandCrmChannel() },
+        ];
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+            HostChannels: hostChannels,
+        });
+        expect(MemoryOptionsFakeClient.RecordedCalls).toHaveLength(0);
+
+        MemoryOptionsFakeClient.Instance!.EmitState('listening');
+        // Filter out the [channels] catalog note so we assert strictly on the initial context notes.
+        const deliveredInitial = MemoryOptionsFakeClient.RecordedCalls.filter((c) => c.Options?.StateKey !== 'channel-catalog');
+        expect(deliveredInitial).toEqual([
+            { Text: mediaNote.Text, Options: { StateKey: 'agent-media-kit' } },
+            { Text: crmNote.Text, Options: { StateKey: 'crm-account-context', MemoryText: crmNote.MemoryText } },
+            { Text: ephemeralNote.Text, Options: { Ephemeral: true } },
+            { Text: durableServerNote.Text, Options: undefined },
+        ]);
+
+        // Verify reconnect memory semantics:
+        // - Keyed custom channel note stored MemoryText under its StateKey and can be replaced by a later update.
+        const memory = MemoryOptionsFakeClient.Instance!.ConversationMemory;
+        expect(memory.GetKeyedState('agent-media-kit')).toBe(mediaNote.Text);
+        expect(memory.GetKeyedState('crm-account-context')).toBe(crmNote.MemoryText);
+        runtime.SendContextNote('[crm] updated snapshot', { StateKey: 'crm-account-context' });
+        expect(memory.GetKeyedState('crm-account-context')).toBe('[crm] updated snapshot');
+        // - Ephemeral note was NOT stored in reconnect memory; durable server note WAS stored.
+        const seedTexts = memory.Seed().Entries.map((e) => e.Text);
+        expect(seedTexts).not.toContain(ephemeralNote.Text);
+        expect(seedTexts).toContain(durableServerNote.Text);
+
+        // Subsequent state transitions must NOT resend initial context notes.
+        const callsBeforeTransitions = MemoryOptionsFakeClient.RecordedCalls.length;
+        MemoryOptionsFakeClient.Instance!.EmitState('speaking');
+        MemoryOptionsFakeClient.Instance!.EmitState('listening');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toHaveLength(callsBeforeTransitions);
+        await runtime.EndRealtimeSession();
+
+        // 2. Immediate listening: Connect reports 'listening' before resolving, notes flush right away.
+        MemoryOptionsFakeClient.RecordedCalls = [];
+        MemoryOptionsFakeClient.ListenOnConnect = true;
+        provider.InitialContextNotes = [mediaNote];
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+            HostChannels: [{ Create: () => new FakeMediaChannel() }],
+        });
+        const immediateDelivered = MemoryOptionsFakeClient.RecordedCalls.filter((c) => c.Options?.StateKey !== 'channel-catalog');
+        expect(immediateDelivered).toEqual([
+            { Text: mediaNote.Text, Options: { StateKey: 'agent-media-kit' } },
+        ]);
+        await runtime.EndRealtimeSession();
+
+        // 3. Teardown before 'listening' clears pending notes so they never leak into a later session.
+        MemoryOptionsFakeClient.RecordedCalls = [];
+        MemoryOptionsFakeClient.ListenOnConnect = false;
+        provider.InitialContextNotes = [durableServerNote];
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        await runtime.EndRealtimeSession();
+
+        MemoryOptionsFakeClient.ListenOnConnect = true;
+        provider.InitialContextNotes = null;
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toEqual([]);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('drops client-surface InitialContextNotes when that channel is neither active nor advertised (narrow/mobile defense-in-depth, F-1)', async () => {
+        MemoryOptionsFakeClient.ListenOnConnect = true;
+        const provider = new SimpleMintProvider();
+        provider.InitialContextNotes = [
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Desktop Only" (pdf) fileId: f-1 [PRELOAD]',
+                IsServerOnly: false,
+                StateKey: 'agent-media-kit',
+            },
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] server-only note still delivered',
+                IsServerOnly: true,
+            },
+        ];
+        const runtime = new RealtimeSessionRuntime(new Host());
+        runtime.Provider = provider as unknown as IMetadataProvider;
+
+        // ChannelFilter omits Media (simulating narrow/mobile viewport).
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+            HostChannels: [{ Create: () => new FakeMediaChannel() }],
+            ChannelFilter: (plugin) => plugin.ChannelName !== 'Media',
+            ChannelFilterReason: 'Requires a wider desktop view.',
+        });
+
+        const deliveredInitial = MemoryOptionsFakeClient.RecordedCalls.filter((c) => c.Options?.StateKey !== 'channel-catalog');
+        expect(deliveredInitial).toEqual([
+            { Text: '[insights] server-only note still delivered', Options: undefined },
+        ]);
+        await runtime.EndRealtimeSession();
     });
 });

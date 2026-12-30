@@ -660,6 +660,33 @@ describe('the lease lives on the database clock, never this process\'s (claim-cl
 });
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
+// Giving back a claim that never ran
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('ReleaseUnstartedClaim', () => {
+    let store: TaskClaimStore;
+    beforeEach(() => { store = new TaskClaimStore('instance-1', 300); });
+
+    it('expires this instance\'s own claim, then releases that one task', async () => {
+        const { provider, calls } = recordingProvider(1, [{ ID: PARENT }]);
+        expect(await store.ReleaseUnstartedClaim(provider, PARENT, USER)).toBe(true);
+        expect(callTo(calls, 'spTaskGraphHeartbeat').values).toEqual([PARENT, 'instance-1', -1]);
+        expect(callTo(calls, 'spTaskGraphReleaseExpiredClaims').values).toEqual([JSON.stringify([PARENT])]);
+    });
+
+    it('releases nothing when this instance no longer holds the claim', async () => {
+        const { provider, calls } = recordingProvider(0);
+        expect(await store.ReleaseUnstartedClaim(provider, PARENT, USER)).toBe(false);
+        expect(calls.some((c) => JSON.stringify(c).includes('spTaskGraphReleaseExpiredClaims'))).toBe(false);
+    });
+
+    it('returns false when the database refuses the write', async () => {
+        expect(await store.ReleaseUnstartedClaim(deniedProvider(), PARENT, USER)).toBe(false);
+        expect(store.LastWriteFailed).toBe(true);
+    });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
 // A refused write is not a lost race (#4575)
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -690,6 +717,61 @@ describe('a write that never ran reports itself as a failure, not as a lost race
         await store.TryClaim(deniedProvider(), PARENT, USER);
         const { provider } = recordingProvider(0);
         expect(await store.TryClaim(provider, PARENT, USER)).toBe(false);
+        expect(store.LastWriteFailed).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(0);
+    });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// HeartbeatWithOutcome — distinguish extended vs lost vs transient SQL error (Opus Round 5 High #4)
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('HeartbeatWithOutcome — separates genuine claim loss from transient SQL errors', () => {
+    let store: TaskClaimStore;
+    beforeEach(() => { store = new TaskClaimStore('instance-1', 300); });
+
+    it('returns "extended" when spTaskGraphHeartbeat updates 1 row, and Heartbeat() stays true', async () => {
+        const { provider, calls } = recordingProvider(1);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('extended');
+        expect(callTo(calls, 'spTaskGraphHeartbeat').values).toEqual([PARENT, 'instance-1', 300]);
+        expect(store.LastWriteFailed).toBe(false);
+        expect(await store.Heartbeat(provider, PARENT, USER)).toBe(true);
+    });
+
+    it('returns "lost" when spTaskGraphHeartbeat updates 0 rows (or returns empty rows), and Heartbeat() returns false without flagging LastWriteFailed', async () => {
+        const { provider } = recordingProvider(0);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('lost');
+        expect(store.LastWriteFailed).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(0);
+        expect(await store.Heartbeat(provider, PARENT, USER)).toBe(false);
+
+        const emptyProvider = {
+            MJCoreSchemaName: '__mj',
+            PlatformKey: 'sqlserver',
+            QuoteIdentifier: (id: string) => `[${id}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            Dialect: new SQLServerDialect(),
+            ExecuteSQL: async () => [],
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        expect(await store.HeartbeatWithOutcome(emptyProvider, PARENT, USER)).toBe('lost');
+        expect(store.LastWriteFailed).toBe(false);
+    });
+
+    it('returns "error" when spTaskGraphHeartbeat throws a SQL error, records failure state, and recovers on subsequent renewal', async () => {
+        const denied = deniedProvider();
+        expect(await store.HeartbeatWithOutcome(denied, PARENT, USER)).toBe('error');
+        expect(store.LastWriteFailed).toBe(true);
+        expect(store.LastWriteError).toContain('spTaskGraphHeartbeat');
+        expect(store.ConsecutiveWriteFailures).toBe(1);
+
+        // Backward-compatible Heartbeat() returns false on transient error too
+        expect(await store.Heartbeat(denied, PARENT, USER)).toBe(false);
+        expect(store.ConsecutiveWriteFailures).toBe(2);
+
+        // Next successful call returns 'extended' and resets failure state
+        const { provider } = recordingProvider(1);
+        expect(await store.HeartbeatWithOutcome(provider, PARENT, USER)).toBe('extended');
         expect(store.LastWriteFailed).toBe(false);
         expect(store.ConsecutiveWriteFailures).toBe(0);
     });

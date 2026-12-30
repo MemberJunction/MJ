@@ -68,7 +68,7 @@
   {
     "fields": {
       "Name": "Content Pipeline — Extract",
-      "Description": "Fetches each pending Content Item and reads its text, opening a session first when its source needs one. An artifact that is not text keeps its bytes as an MJ File and routes to the multi-modal path instead.",
+      "Description": "Fetches each pending Content Item and reads its text, opening a session first when its source needs one, then runs ScrubPII to apply any RedactionModeID configured on the item's Content Source or Content Type (passing through untouched when no mode is set). An artifact that is not text keeps its bytes as an MJ File and routes to the multi-modal path instead.",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items",
       "Status": "Active",
       "WorkType": "Pipeline Stage",
@@ -83,7 +83,8 @@
       "MaxConcurrency": 4,
       "Configuration": {
         "Stages": [
-          "Extract"
+          "Extract",
+          "ScrubPII"
         ],
         "Options": {
           "Tuning": {
@@ -98,8 +99,8 @@
       "ID": "95A91363-74BB-4532-A109-4E6F45EEC100"
     },
     "sync": {
-      "lastModified": "2026-11-16T14:55:30.735Z",
-      "checksum": "a34dd8bbd8805e1051442f544fe70095e9d70c821810480aa868661d4eb19ecb"
+      "lastModified": "2026-12-29T23:38:46.648Z",
+      "checksum": "bd991fd2385d22ea1c7dc6271984bdde2063b339ac4c9fc94ca73ceec8aea7e4"
     }
   },
   {

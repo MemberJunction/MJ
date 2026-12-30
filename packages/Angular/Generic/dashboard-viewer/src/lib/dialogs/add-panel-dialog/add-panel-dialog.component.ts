@@ -13,7 +13,12 @@ import {
 } from '@angular/core';
 import { MJGlobal } from '@memberjunction/global';
 import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import type { ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { BaseConfigPanel, ConfigPanelResult } from '../../config-panels/base-config-panel';
+import { QueryConfigPanelComponent } from '../../config-panels/query-config-panel.component';
+import { ViewConfigPanelComponent } from '../../config-panels/view-config-panel.component';
+import type { PanelConfig } from '../../models/dashboard-types';
 import type { DashboardPartDialogResult } from '../part-dialog/dashboard-part-dialog.component';
 
 /** @deprecated Use {@link DashboardPartDialogResult}. */
@@ -39,7 +44,7 @@ type DialogStep = 'select-type' | 'configure';
     templateUrl: './add-panel-dialog.component.html',
     styleUrls: ['./add-panel-dialog.component.css']
 })
-export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
+export class AddPanelDialogComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
     // ========================================
     // Inputs
     // ========================================
@@ -167,6 +172,9 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
     /** Reference to dynamically created config panel */
     private configPanelRef: ComponentRef<BaseConfigPanel> | null = null;
 
+    /** Pending view/query preset chosen from the quick hybrid picker on step 1. */
+    private pendingPickerSelection: ViewQueryPickerSelectionEvent | null = null;
+
     /** Whether the view has been initialized */
     private viewInitialized = false;
 
@@ -189,7 +197,9 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
     // Constructor
     // ========================================
 
-    constructor(private readonly cdr: ChangeDetectorRef) {}
+    constructor(private readonly cdr: ChangeDetectorRef) {
+        super();
+    }
 
     // ========================================
     // Lifecycle
@@ -217,8 +227,26 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
         this.CanAddPart = false;
         this.loadError = null;
         this.IsLoadingPanel = false;
+        this.pendingPickerSelection = null;
         this.destroyConfigPanel();
         this.cdr.detectChanges();
+    }
+
+    /**
+     * Quick-jump handler for `<mj-view-query-picker>` on step 1: selects the matching
+     * `View` or `Query` part type and pre-populates the config panel once mounted.
+     */
+    public OnQuickPickerSelected(event: ViewQueryPickerSelectionEvent): void {
+        if (!event) {
+            return;
+        }
+        const targetTypeName = event.Kind === 'view' ? 'View' : 'Query';
+        const matchingType = this.PartTypes.find((pt) => pt.Name === targetTypeName);
+        if (!matchingType) {
+            return;
+        }
+        this.pendingPickerSelection = event;
+        this.OnPartTypeSelect(matchingType);
     }
 
     /** @deprecated Use {@link Reset}. */
@@ -254,6 +282,7 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
         this.CurrentResult = null;
         this.CanAddPart = false;
         this.loadError = null;
+        this.pendingPickerSelection = null;
         this.destroyConfigPanel();
         this.cdr.detectChanges();
     }
@@ -403,18 +432,24 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
             this.ConfigPanelContainer.clear();
             this.configPanelRef = this.ConfigPanelContainer.createComponent<BaseConfigPanel>(componentClass);
 
-            // Set inputs on the component
+            // Set inputs on the component (thread Provider for permission-aware pickers)
             const panel = this.configPanelRef.instance;
+            panel.Provider = this.Provider;
             panel.partType = this.SelectedPartType;
             panel.panel = null; // New panel, not editing
+            const picked = this.pendingPickerSelection;
+            this.pendingPickerSelection = null;
             panel.config = null; // Start with defaults
 
-            // Subscribe to config changes
+            // Subscribe to config changes BEFORE applying quick-pick so CanAddPart/title stay in sync
             panel.configChanged.subscribe((result: ConfigPanelResult) => {
                 this.OnConfigChanged(result);
             });
 
             this.IsLoadingPanel = false;
+            if (picked) {
+                this.applyPickerSelectionToPanel(panel, picked);
+            }
             this.cdr.detectChanges();
 
         } catch (error) {
@@ -423,6 +458,42 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
             this.CanAddPart = true; // Allow adding with default config
             this.cdr.detectChanges();
         }
+    }
+
+    /**
+     * Applies a quick-picked View or Query through the loaded config panel so name,
+     * title, validation state, and `configChanged` update consistently.
+     */
+    private applyPickerSelectionToPanel(panel: BaseConfigPanel, picked: ViewQueryPickerSelectionEvent): void {
+        if (picked.Kind === 'view' && panel instanceof ViewConfigPanelComponent) {
+            panel.OnPickerViewSelected(picked);
+            return;
+        }
+        if (picked.Kind === 'query' && panel instanceof QueryConfigPanelComponent) {
+            panel.OnPickerQuerySelected(picked);
+            return;
+        }
+        panel.config = this.buildFallbackPanelConfig(picked);
+        this.OnConfigChanged(panel.getResult());
+    }
+
+    /**
+     * Builds a fallback panel config when a custom panel class is registered in place of
+     * `ViewConfigPanelComponent` or `QueryConfigPanelComponent`.
+     */
+    private buildFallbackPanelConfig(picked: ViewQueryPickerSelectionEvent): PanelConfig {
+        if (picked.Kind === 'view') {
+            return {
+                type: 'View',
+                viewId: picked.Id,
+                entityName: picked.EntityName || undefined,
+            };
+        }
+        return {
+            type: 'Query',
+            queryId: picked.Id,
+            queryName: picked.Name,
+        };
     }
 
     /**

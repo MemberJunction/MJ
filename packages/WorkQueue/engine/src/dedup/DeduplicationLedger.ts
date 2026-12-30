@@ -45,6 +45,12 @@ export class DeduplicationLedger {
         throw new Error(`Deduplication reservation for key '${key}' was not resolved after ${RESERVE_ATTEMPTS} attempts`);
     }
 
+    /** MessageID of the Confirmed, unexpired row for this key, or null. Reads only: it never takes the key. */
+    public async FindConfirmedOwner(topicID: string, key: string): Promise<string | null> {
+        const owner = await this.readOwner(topicID, key);
+        return owner?.Status === 'Confirmed' ? NormalizeUUID(owner.MessageID) : null;
+    }
+
     public async Confirm(topicID: string, key: string, messageID: string, ttlSeconds: number): Promise<boolean> {
         const count = await ExecuteWrite(this.executor, this.sql.ConfirmDeduplication(topicID, key, messageID, ttlSeconds), this.contextUser);
         return count === 1;

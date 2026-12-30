@@ -10,7 +10,7 @@ explicitly.
 | File | Purpose |
 |------|---------|
 | `playwright.config.ts` | Playwright Test config (loads repo `.env` via dotenv; ports/profile via `PW_*` env). |
-| `fixtures.ts` | Launches a **persistent browser context** bound to the signed-in `.playwright-cli/profile` so specs start authenticated. |
+| `fixtures.ts` | Launches a **persistent browser context** bound to the signed-in `.playwright-cli/profile` so specs start authenticated, and fails tests on uncaught runtime `pageerror` events (opt-out via `test.use({ allowPageErrors: true })`). |
 | `tsconfig.json` | Standalone TS config used for `tsc --noEmit` validation. |
 | `specs/*.spec.ts` | The specs. |
 
@@ -74,6 +74,10 @@ npx playwright test --config e2e/playwright.config.ts --list
   its in-app-notification bell and linked Agent-run record, then delete the
   routine through the UI (cleanup is guaranteed via try/finally). Budget ~8
   minutes for the live test.
+- **`specs/attached-view-refresh.spec.ts`** — attached-view change detection
+  probe: switches a Predictive Studio section with a click, then goes Back and
+  Forward (popstate → `OnQueryParamsChanged`, no template event) and asserts
+  the dashboard's DOM follows each time.
 - **`specs/omnibar.spec.ts`** — Unified Command Palette (omnibar):
   Ctrl/Cmd+K opens the centered palette over the shell; plain text runs the
   cross-source global search (grouped rows + "See all results" opens the
@@ -101,10 +105,14 @@ npx playwright test --config e2e/playwright.config.ts --list
 ## CI wiring
 
 `.github/workflows/release-test.yml` runs `omnibar.spec.ts` + `chat-drafts.spec.ts`
-nightly (and on dispatch with `run_e2e`) when the `E2E_PW_PROFILE_B64` secret — a
-base64'd tar.gz of a primed signed-in `.playwright-cli/profile` — is configured,
-along with the matching `E2E_TENANT_ID`/`E2E_WEB_CLIENT_ID` auth secrets. Without
-the secrets the job's steps are skipped and it finishes **green with a prominent
-`::warning`** in the run summary — it never fails the release, and never silently
-claims to have validated the UI. The live `user-routines` spec and
-`predictive-studio` (needs its metadata synced) remain local-only.
+nightly once armed via repository variable `E2E_ENABLED=true` (and on manual
+dispatch with `run_e2e=true`) using `E2E_PW_PROFILE_B64` (a base64'd
+tar.gz of a primed signed-in `.playwright-cli/profile`) along with the matching
+`E2E_TENANT_ID`/`E2E_WEB_CLIENT_ID` auth secrets. Unconfigured nightlies show
+as skipped (rather than false-green or perpetually red); once armed (or
+explicitly dispatched with `run_e2e=true`), the job fails loudly (`::error::`,
+exit 1) if any required secret is missing. The `e2e` job never runs on
+`workflow_call` from `publish.yml` (so missing secrets never block npm releases).
+`a11y.spec.ts` (pending initial live-Explorer debt baselining), the live
+`user-routines` spec, and `predictive-studio` (needs its metadata synced) remain
+local-only.

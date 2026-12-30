@@ -1,0 +1,54 @@
+[
+  {
+    "fields": {
+      "Name": "DeterministicT0",
+      "Description": "Built-in $0 deterministic entity self-linker using keyed HMAC-SHA-256 TextQuoteAnchors with live principal RLS/FLS verification.",
+      "DriverClass": "DeterministicT0",
+      "Priority": 100,
+      "IsEnabled": true,
+      "ConfigurationJSON": {
+        "RequireLiveReadAccess": true,
+        "DefaultConfidence": 0.9,
+        "MinTokenLength": 3,
+        "Targets": [
+          {
+            "EntityName": "MJ: Users",
+            "DisplayField": "Name",
+            "CodeField": "Email"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "CDAC2EB0-2902-42BA-9E94-3D1D16977232"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.621Z",
+      "checksum": "6cfb31d4a207b9aaaca85dc42ba7b27babfbb79da596ff0bf289470e19899f14"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SemanticSpan",
+      "Description": "Principal-scoped mention resolution via Universal Search, Decision verification and keyed TextQuoteAnchors.",
+      "DriverClass": "SemanticSpan",
+      "Priority": 200,
+      "IsEnabled": true,
+      "ConfigurationJSON": {
+        "ExtractionMode": "DecisionSelection",
+        "MaxPhrasesPerMessage": 6,
+        "MaxCandidatesPerPhrase": 3,
+        "RequireLiveReadAccess": true,
+        "IncludeStorage": true,
+        "IncludeGovernedConcepts": true
+      }
+    },
+    "primaryKey": {
+      "ID": "F47A5166-58E5-4C70-9510-3BF4D9F9EB26"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:46.435Z",
+      "checksum": "47fe0112be0ae40c5937ebf7d9f8ee6e822e9fcb24d83cd5892e508e89c93d04"
+    }
+  }
+]

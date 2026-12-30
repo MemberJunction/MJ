@@ -2,12 +2,12 @@ import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetec
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
 import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine } from '@memberjunction/core-entities';
+import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine, DashboardEngine } from '@memberjunction/core-entities';
 import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
 import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget, AgentPreviewDataService, type AgentPreviewActionEvent } from '@memberjunction/ng-conversations';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { MentionAutocompleteService, LibraryPrefetchService } from '@memberjunction/ng-conversations';
@@ -107,6 +107,7 @@ import { debounceTime, filter, take } from 'rxjs/operators';
               (pendingMessageRequested)="onPendingMessageRequested($event)"
               (artifactLinkClicked)="onArtifactLinkClicked($event)"
               (openEntityRecord)="onOpenEntityRecord($event)"
+              (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
               (navigationRequest)="onNavigationRequest($event)"
               [composerAgentMention]="pendingComposerAgentMention"
               (composerAgentMentionConsumed)="onComposerAgentMentionConsumed()">
@@ -134,6 +135,26 @@ import { debounceTime, filter, take } from 'rxjs/operators';
 
     <!-- Toast notifications container -->
     <mj-toast></mj-toast>
+
+    <!-- Access & Bindings slide-in drawer launched from inline @Agent hover preview cards -->
+    @if (ActiveBindingsAgent; as bindingsAgent) {
+      <mj-slide-panel
+        [Visible]="true"
+        Mode="slide"
+        [Title]="'Access & Bindings — ' + bindingsAgent.AgentName"
+        [WidthPx]="600"
+        [MinWidthPx]="420"
+        (Closed)="OnAgentBindingsDrawerClosed()">
+        <div class="chat-agent-bindings-drawer-body" data-testid="chat-agent-bindings-drawer">
+          <mj-agent-connected-accounts-panel
+            [AgentID]="bindingsAgent.AgentID"
+            [AgentName]="bindingsAgent.AgentName"
+            [Provider]="ProviderToUse"
+            (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsApp()">
+          </mj-agent-connected-accounts-panel>
+        </div>
+      </mj-slide-panel>
+    }
     `,
   styles: [`
     :host {
@@ -227,6 +248,14 @@ import { debounceTime, filter, take } from 'rxjs/operators';
       width: 100%;
       height: 100%;
       flex: 1;
+    }
+
+    .chat-agent-bindings-drawer-body {
+      padding: 16px 20px;
+      height: 100%;
+      box-sizing: border-box;
+      overflow-y: auto;
+      background: var(--mj-bg-page);
     }
 
     /* Mobile: sidebar slides over the chat instead of squishing it.
@@ -521,6 +550,10 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   private engine = ConversationEngine.Instance;
   private readonly libraryPrefetch = inject(LibraryPrefetchService);
   private readonly auth = inject(MJAuthBase);
+  private readonly agentPreviewData = inject(AgentPreviewDataService, { optional: true });
+
+  /** Active agent whose connected-account bindings slide-in drawer is currently open over Chat. */
+  public ActiveBindingsAgent: AgentPreviewActionEvent | null = null;
 
   /** Deep link written into conversation exports for each artifact; opens it in this resource. */
   public readonly ExportArtifactLink = (target: ExportArtifactLinkTarget): string | null =>
@@ -543,6 +576,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   async ngOnInit() {
     super.ngOnInit();
+    // Runs before the first await, so ngOnDestroy always comes after it
+    this.bridge.NotifyWorkspaceActive(true, this);
     const md = this.ProviderToUse;
     this.CurrentUser = md.CurrentUser;
     if (this.CurrentUser) {
@@ -597,9 +632,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         }
       });
 
-    // Notify the bridge that the workspace is active
-    this.bridge.NotifyWorkspaceActive(true);
-
     // React live when user changes their Default Chat Agent in My Agents (or archives an agent)
     this.subscribeToDefaultChatAgentChanges();
 
@@ -627,7 +659,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   ngOnDestroy() {
     super.ngOnDestroy();
-    this.bridge.NotifyWorkspaceActive(false);
+    this.bridge.NotifyWorkspaceActive(false, this);
 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {
@@ -1727,6 +1759,38 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
   }
 
+  /**
+   * Opens the `#8304` Access & Bindings slide-in drawer pre-focused on the hovered agent
+   * right over Chat without navigating away from the active conversation.
+   */
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    if (!event?.AgentID) {
+      return;
+    }
+    this.ActiveBindingsAgent = event;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the agent bindings slide-in drawer and invalidates the hover preview cache for that agent. */
+  public OnAgentBindingsDrawerClosed(): void {
+    const closedAgent = this.ActiveBindingsAgent;
+    this.ActiveBindingsAgent = null;
+    if (closedAgent?.AgentID) {
+      this.agentPreviewData?.InvalidateAgent(closedAgent.AgentID, this.ProviderToUse);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the full My Connected Accounts app when requested from inside the agent bindings slide-in. */
+  public OnOpenConnectedAccountsApp(): void {
+    this.OnAgentBindingsDrawerClosed();
+    void this.navigateToDriverClassOrFallback(
+      ['ConnectedAccountsResource'],
+      'Connected Accounts',
+      {},
+    );
+  }
+
   // ========================================
   // CROSS-ENTITY SEARCH PANEL
   // ========================================
@@ -2116,12 +2180,23 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         this.openMostRecentArtifact();
         return;
       }
-      if (rt === 'report' || rt === 'dashboard') {
+      if (rt === 'dashboard') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          if (request.Handled) {
+            return; // the dashboard tab whose AI pane shows the button opens it
+          }
+          request.Handled = true;
+          void this.openDashboardAfterRefresh(resourceId, resourceCommand.label || 'Dashboard');
+          return;
+        }
         if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
           return;
         }
-        if (rt === 'dashboard' && resourceId && IsValidUUID(resourceId)) {
-          this.navigationService.OpenDashboard(resourceId, resourceCommand.label || 'Dashboard');
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'report') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
           return;
         }
         this.openMostRecentArtifact();
@@ -2183,6 +2258,19 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       // our job is to show the full draft, which lives in the artifact.
       this.openComposeEmailDraft(command, request.DraftCopiedToClipboard === true);
     }
+  }
+
+  /**
+   * Refreshes the client DashboardEngine cache before opening a dashboard referenced by a chat command
+   * so newly created or server-updated dashboards load immediately without a browser reload.
+   */
+  private async openDashboardAfterRefresh(dashboardId: string, label: string): Promise<void> {
+    try {
+      await DashboardEngine.Instance.Config(true, this.currentUser ?? undefined);
+    } catch (error) {
+      console.warn('[ChatConversationsResource] Failed to refresh DashboardEngine before opening dashboard:', error);
+    }
+    this.navigationService.OpenDashboard(dashboardId, label);
   }
 
   /**

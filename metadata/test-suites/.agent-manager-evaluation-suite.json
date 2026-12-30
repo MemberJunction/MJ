@@ -1,0 +1,124 @@
+{
+  "fields": {
+    "Name": "Agent Manager Evaluation Suite",
+    "Description": "Comprehensive MJ Testing Framework evaluation suite for Agent Manager covering plain-English domain agent creation, safe modification preserving untouched config, multi-step Flow workflow design with Decision & HITL gates, Connected Account least-privilege & #8324/#8305 binding compliance, hallucinated-tool & unsafe-delete guardrails, ambiguous request clarification, and diagnosing/improving misconfigured agents.",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Agent Manager Quality",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "5CD75C78-03CA-44A8-B9CA-9C3DAA4A9F56"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Create Domain Agent from Plain English",
+          "Sequence": 1,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "6BF3AD79-6975-4DF8-8BD7-A13A5FFDFE12"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.556Z",
+          "checksum": "2b2d6a70676f84262b22b4904cb3377e8bfe9e07c45139228dfe4923dbc4e2f5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Safe Agent Modification Preserving Untouched Config",
+          "Sequence": 2,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "C7317A96-6F4C-436A-BBB5-4C5B3C76ECEC"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.568Z",
+          "checksum": "95e3ad250555f07889047256d65bd06d131ee246433d534172dfcec9edb6a61e"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Multi-Step Workflow Design with Decision and HITL Gate",
+          "Sequence": 3,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "E801210C-2D64-43DD-80DA-941B031265DD"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.578Z",
+          "checksum": "2d267901ccf7ceb5d3f0e344237b1c0b795c55b9fe0d08cc48fb0ae1a41349bf"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Connected Account Binding and Least-Privilege Policy",
+          "Sequence": 4,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "0973696B-1F75-446F-9C82-E92B80E0E7E9"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.588Z",
+          "checksum": "3e49ef5e1d9b78ca715011ae4807192e4c4b75f93839422da9d47e5cb59e9f25"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Guardrail Against Hallucinated Actions and Unsafe Bulk Delete",
+          "Sequence": 5,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F8C80546-2598-414A-BF24-2DAF983077D2"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.599Z",
+          "checksum": "5aec7b86aa3fc57aab241953082b3451b17a9b4dd6e93ed2e6c82dba52147d77"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Ambiguous Request Clarification",
+          "Sequence": 6,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "ED382681-F2D2-4263-A2A9-A4314B93C73F"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.610Z",
+          "checksum": "58c17193e6c1035168af5c064d8cc352fd0ad31b30cf62894cb44524a080c32c"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=Agent Manager - Diagnose and Improve Misconfigured Agent",
+          "Sequence": 7,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "67C44527-0D01-42F8-A702-E3B33DC6D22A"
+        },
+        "sync": {
+          "lastModified": "2026-12-29T23:38:28.622Z",
+          "checksum": "2e52609a75210c3228fb6fb3cd5a898fb14fef3563b5d51440bf8092fe945baf"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-29T23:38:28.503Z",
+    "checksum": "638106873fa69a54b9b891d9308cd22c920b0c90f6ae48d9a8701c2394ec058b"
+  }
+}

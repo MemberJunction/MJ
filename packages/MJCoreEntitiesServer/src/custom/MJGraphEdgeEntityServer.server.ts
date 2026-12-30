@@ -1,4 +1,8 @@
 import {
+    EnforcePersonalGraphDirectLoadAsync,
+    ValidatePersonalGraphEdgeBoundaryAsync,
+} from './personalGraphAgentBindingGuard';
+import {
     AuthorizationInfo,
     BaseEntity,
     BaseEntityResult,
@@ -501,6 +505,10 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             return false;
         }
         const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const allowedPersonal = await EnforcePersonalGraphDirectLoadAsync(this, 'MJ: Graph Edges');
+        if (!allowedPersonal) {
+            return false;
+        }
         return EnforceGraphEdgeContradictionDirectLoadVisibility(this, this.ContextCurrentUser, provider);
     }
 
@@ -561,6 +569,15 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const txVarError = this.evaluateEdgeTxVarPolicyError(provider);
         if (txVarError) {
             errors.push(txVarError);
+        }
+        const personalBoundaryError = await ValidatePersonalGraphEdgeBoundaryAsync(
+            this,
+            provider,
+            this.IsSaved ? 'update' : 'create',
+            edgeType,
+        );
+        if (personalBoundaryError) {
+            errors.push(personalBoundaryError);
         }
 
         const approvalInput: GraphEdgeApprovalInput = {
@@ -707,6 +724,16 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', txVarError.Message);
             }
             const edgeType = this.resolveEdgeType(this.EdgeTypeID);
+            this.canonicalizeUndirectedEndpoints(edgeType);
+            const personalBoundaryError = await ValidatePersonalGraphEdgeBoundaryAsync(
+                this,
+                provider,
+                this.IsSaved ? 'update' : 'create',
+                edgeType,
+            );
+            if (personalBoundaryError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', personalBoundaryError.Message);
+            }
             const approvalInput: GraphEdgeApprovalInput = {
                 IsSaved: this.IsSaved,
                 Origin: this.Origin,
@@ -790,6 +817,12 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const storedStatus = this.previousStatus() ?? this.Status;
         const inRetractionScope = IsInGraphPipelineRetractionScope(this.ContextCurrentUser);
         const storedGraphId = ResolveStoredGraphId(this);
+        if (graphProvider) {
+            const personalDelErr = await ValidatePersonalGraphEdgeBoundaryAsync(this, graphProvider, 'delete');
+            if (personalDelErr) {
+                return this.refuseOperation('delete', personalDelErr.Message);
+            }
+        }
 
         let refusal: string | null = null;
         if (storedStatus !== 'Approved' && storedStatus !== 'Provisional') {
@@ -1236,6 +1269,11 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (!edgeTypeId) {
             return undefined;
         }
-        return GraphEngine.Instance.EdgeTypes.find((et) => UUIDsEqual(et.ID, edgeTypeId));
+        const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        const edgeTypes =
+            typeof GraphEngine.Instance.GetGraphMetadataForProvider === 'function'
+                ? GraphEngine.Instance.GetGraphMetadataForProvider(provider).EdgeTypes
+                : (GraphEngine.Instance.EdgeTypes ?? []);
+        return edgeTypes.find((et) => UUIDsEqual(et.ID, edgeTypeId));
     }
 }

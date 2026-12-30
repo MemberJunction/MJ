@@ -23,7 +23,8 @@
     "@memberjunction/actions": "6.3.0-edge.7",
     "@memberjunction/generic-database-provider": "6.3.0-edge.7",
     "@memberjunction/tours-runtime": "6.3.0-edge.7",
-    "@memberjunction/graph": "6.3.0-edge.7"
+    "@memberjunction/graph": "6.3.0-edge.7",
+    "uuid": "^13.0.1"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

@@ -371,6 +371,8 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 ID: GRAPH_ID,
                 Name: 'MJ Canon',
                 Status: 'Active',
+                ScopeEntityID: null,
+                ScopeRecordID: null,
             } as unknown as MJGraphEntity;
 
             const arrConcept: MJGraphConceptEntity = {
@@ -409,6 +411,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
+            vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([graph]);
             vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(conceptsById);
             vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([arrConcept, hiddenConcept]);
             vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([
@@ -607,7 +610,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 },
             } as unknown as IMetadataProvider;
 
-            const graph: MJGraphEntity = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const graph: MJGraphEntity = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             const piiPolicyConcept: MJGraphConceptEntity = {
                 ID: POLICY_CONCEPT_ID,
                 GraphID: GRAPH_ID,
@@ -629,6 +632,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
+            vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([graph]);
             vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(conceptsById);
             vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([piiPolicyConcept]);
             vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
@@ -854,6 +858,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Findings 485 & 504: single host flag defaults OFF, honors Knowledge Hub setting and env override, and explicitOverride is opt-OUT only', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
             expect(await IsCanonContextResolverEnabled()).toBe(false);
             // Finding 504: explicitOverride=true MUST NEVER force ON when host flag is OFF!
@@ -922,9 +927,9 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Findings 488, 489, 491, 495: enforces Use permission, bounds maxTerms, hidden-only gap alerts with withheld GraphID, and requires both contradiction sides visible', async () => {
-            const graphA = { ID: GRAPH_ID, Name: 'Graph A', Status: 'Active' } as unknown as MJGraphEntity;
+            const graphA = { ID: GRAPH_ID, Name: 'Graph A', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             const graphBId = '11111111-2222-4333-8444-555555555555';
-            const graphB = { ID: graphBId, Name: 'Graph B', Status: 'Active' } as unknown as MJGraphEntity;
+            const graphB = { ID: graphBId, Name: 'Graph B', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             const auditRows: Array<Record<string, unknown>> = [];
             const conceptEntity = {
                 ID: CONCEPT_ENTITY_ID, Name: 'MJ: Graph Concepts',
@@ -1389,7 +1394,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 },
             } as unknown as IMetadataProvider;
 
-            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             const keptConcept = { ID: ARR_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Kept Concept', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', AuthorityTierID: 'tier-hi' } as unknown as MJGraphConceptEntity;
             const droppedConcept = { ID: PROV_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Dropped Concept', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: null, AuthorityTierID: null } as unknown as MJGraphConceptEntity;
             const hiddenConcept = { ID: HIDDEN_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Secret Withheld Concept', ConceptType: 'Policy', Status: 'Approved', ApprovalMode: null } as unknown as MJGraphConceptEntity;
@@ -1533,7 +1538,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
             } as unknown as IMetadataProvider;
 
-            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([mjCanonGraph]);
             vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
@@ -1668,7 +1673,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 },
             } as unknown as IMetadataProvider;
 
-            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
             vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
@@ -1749,7 +1754,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
         it('Findings 575 & 576: absent metadata provider emits one LogWarning and fails closed cleanly without throwing, and GraphEngine.ProviderToUse fallback is honored', async () => {
             const reader = makeUser('55555555-4444-4555-8555-555555555555', 'Providerless Reader');
-            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             const entitiesEntityId = '99999999-0000-4000-8000-000000000001';
             const ordersEntityId = '99999999-0000-4000-8000-000000000010';
             const customersEntityId = '99999999-0000-4000-8000-000000000011';
@@ -1893,7 +1898,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
             } as unknown as IMetadataProvider;
 
-            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null } as unknown as MJGraphEntity;
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([mjCanonGraph]);
             vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
@@ -2005,6 +2010,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
         it('Finding 1173 & 1174: telemetry helpers log when provider is missing and rate=1.0 emits a no-control-arm warning', async () => {
             const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             try {
                 const noProvUser = makeUser('99999999-0000-4000-8000-000000000098', 'NoProvTelemetry');
@@ -2042,6 +2048,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Finding 597: persists D34 random-holdout withholdings with WithholdReason/DecisionClass/Rate/Seed, uses per-call seed when run/session IDs absent, and honors configured rates > 0.5 without silent clamping', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
@@ -2186,6 +2193,8 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         });
 
         it('Finding 597: generates a fresh per-call UUID holdout seed when AgentRunID and AgentSessionID are omitted', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(ApplicationSettingEngine.Instance);
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
             getSettingSpy.mockImplementation((key) => {
@@ -2229,9 +2238,9 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             CanonGraphEngine.Instance.RegisterSemanticSearchProvider(null);
             const seedProvider = {
                 EntityByName: (name: string) =>
-                    name === 'MJ: Graph Concepts'
+                    name === 'MJ: Graph Concepts' || name === 'MJ: Application Settings'
                         ? {
-                              ID: CONCEPT_ENTITY_ID,
+                              ID: name === 'MJ: Graph Concepts' ? CONCEPT_ENTITY_ID : 'ent-app-settings',
                               Name: name,
                               Fields: [],
                               IsFieldReadableByUser: () => true,

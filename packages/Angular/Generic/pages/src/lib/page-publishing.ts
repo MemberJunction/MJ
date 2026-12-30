@@ -58,6 +58,7 @@ import { IMetadataProvider, RunInEntityTransaction, RunView, RunViewResult, User
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BlockRegistry, IsPageJsonArray, IsPageJsonObject, ParseAndSanitizePageSpec, ParsePageJson, PageJsonValue } from '@memberjunction/public-pages-core';
+import { PageArtifactBlockIDs, PageArtifactCapture } from './page-artifact-capture';
 
 /** Key under `MJ: Page Versions.Configuration.Custom` that stages a split test until publish. */
 export const PENDING_SPLIT_TEST_CONFIG_KEY = 'PendingSplitTestID';
@@ -138,6 +139,8 @@ export interface PublishPageVersionOptions {
     PublishLock?: PagePublishLock;
     /** Block registry (with any external `MJ: Page Widget Types`) used to validate/sanitize the spec. */
     Registry?: BlockRegistry;
+    /** Workspace capture for the exact reviewed draft. Standalone callers capture automatically. */
+    ArtifactCapture?: PageArtifactCapture;
 }
 
 /** The slice of a `BaseEntity` the publisher saves through. */
@@ -672,7 +675,17 @@ export async function PublishPageVersionDirect(
 ): Promise<PagePublishResult> {
     const lock = options.PublishLock ?? WithPagePublishLock;
     try {
-        return await lock(pageID, () => publishUnderLock(provider, user, pageID, pageVersionID, options));
+        const first = await lock(pageID, () => publishUnderLock(provider, user, pageID, pageVersionID, options));
+        if ('Success' in first) return first;
+        // A same-process server capture takes the very same page lock. Release it while capturing,
+        // then re-read and compare the exact saved draft under lock before making any writes.
+        const capture = await PageArtifactCapture.ForDraft(provider, user, pageID, pageVersionID, first.SpecJSON, options.Registry);
+        if (!capture) return fail('The draft changed. Review it again.', [], PUBLISH_STALE_CODE);
+        return await lock(pageID, async () => {
+            const target = await reloadFreshTarget(provider, pageID, pageVersionID, first);
+            if ('Stale' in target) return fail(target.Stale, [], PUBLISH_STALE_CODE);
+            return pinAndPublish(provider, user, target, options);
+        });
     } catch (err) {
         return fail(`Publishing failed: ${errorText(err instanceof Error ? err : String(err))}`);
     }
@@ -732,7 +745,7 @@ export async function WithPagePublishLock<T>(pageID: string, work: () => Promise
 }
 
 /** The publish itself, run while holding the page's publish lock. */
-async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pageID: string, pageVersionID: string, options: PublishPageVersionOptions): Promise<PagePublishResult> {
+async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pageID: string, pageVersionID: string, options: PublishPageVersionOptions): Promise<PagePublishResult | InitialPublishState> {
     const initial = await loadPublishTarget(provider, pageID, pageVersionID);
     if (typeof initial === 'string') {
         return fail(initial);
@@ -741,6 +754,19 @@ async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pag
     if (!initialSpec.Validation.Valid || !initialSpec.Spec) {
         return fail(`Fix ${initialSpec.Validation.Errors.length} validation error(s) before publishing.`);
     }
+    if (options.ArtifactCapture) {
+        if (!options.ArtifactCapture.Matches(provider, pageID, pageVersionID, user, initial.Version.SpecJSON)) {
+            return fail('The reviewed draft changed. Review it again.', [], PUBLISH_STALE_CODE);
+        }
+    } else if (PageArtifactBlockIDs(initialSpec.Spec).length) {
+        return captureInitialState(initial);
+    }
+    return pinAndPublish(provider, user, initial, options);
+}
+
+/** Reached under lock only after validation and any required artifact capture. */
+async function pinAndPublish(provider: IMetadataProvider, user: UserInfo, initial: PublishTarget, options: PublishPageVersionOptions): Promise<PagePublishResult> {
+    const pageVersionID = initial.Version.ID;
     // Captured now: the pin resolver awaits, and the entities it was read into may be shared/refreshed.
     const captured = captureInitialState(initial);
     const pin = await (options.BrandKitPinResolver ?? ResolveBrandKitPinForPage)(initial.Page, provider, user);

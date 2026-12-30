@@ -15,7 +15,7 @@
 import { LogError, LogStatus, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentRunEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentEntityExtended, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessageRole } from '@memberjunction/ai';
@@ -26,6 +26,12 @@ import { TaskGraphEnvelopeRunParams } from './TaskGraphAgentRunner.js';
 
 /** How many per-task lines a posted summary shows before collapsing the rest into a count. */
 const MAX_LISTED_TASKS = 20;
+
+/** Longest part of the original user request sent to the reinvoked agent; it is a reminder of the goal, not the full history. */
+const MAX_REQUEST_CHARS = 1500;
+
+/** The columns read to find the user request behind a graph. */
+type RequestMessageRow = Pick<MJConversationDetailEntity, 'ID' | 'ParentID' | 'Role' | 'Sequence' | 'Message'>;
 
 /**
  * Delivers a finished graph's outcome — as a conversation message, or by starting the submitting
@@ -66,6 +72,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
      * undelivered and re-notifying on every later sweep.
      */
     public async PostMessage(params: TaskContinuationParams): Promise<void> {
+        let provider: IMetadataProvider | null = null;
         try {
             if (!params.ConversationDetailID) {
                 // A graph submitted headlessly — a schedule, an entity-change trigger, an API call —
@@ -74,13 +81,27 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 return;
             }
 
-            const provider = await this.providerFactory.CreateProvider();
+            provider = await this.providerFactory.CreateProvider();
             // Written as the person who submitted the graph, marked as the server's: the conversation detail gate lets
             // only a marked server write create or update an agent's reply, and only in a conversation its user owns or
-            // holds an Edit grant on. Not as the conversation's owner: `TaskGraph.Submit` takes any conversation detail
-            // ID, so writing as the owner would let anyone who can submit a graph post into a conversation they can't reach.
-            const writer = this.resolveSubmitter(params.SubmittedByUserID);
-            const origin = await this.resolveOrigin(params.ConversationDetailID, provider, writer.ID);
+            // holds an Edit grant on. When the security envelope carries caller tenant or API-key scope, construct the
+            // per-delivery scoped clone and refuse delivery if the required identity cannot be resolved (H5).
+            const writerResolution = this.resolveDeliveryUser(params, provider);
+            if ('Refusal' in writerResolution) {
+                LogError(
+                    `[TaskGraphContinuationDeliverer] Refusing scoped delivery for "${params.WorkflowName}": ` +
+                    `${writerResolution.Refusal}`
+                );
+                return;
+            }
+            const writer = writerResolution.User;
+            const origin = await this.resolveOrigin(
+                params.ConversationDetailID,
+                provider,
+                writer,
+                writerResolution.IsEnvelopeScoped,
+                true,
+            );
             if (!origin) {
                 LogError(
                     `[TaskGraphContinuationDeliverer] Conversation detail ${params.ConversationDetailID} could not be loaded — ` +
@@ -89,7 +110,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 return;
             }
 
-            const enrichedParams = await this.enrichTasksWithOutputs(params, provider);
+            const enrichedParams = await this.enrichTasksWithOutputs(params, provider, writer);
             const renderedOutcome = this.renderMessage(enrichedParams);
 
             if (origin.IsLatest) {
@@ -147,6 +168,14 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             );
         } catch (e) {
             LogError(`[TaskGraphContinuationDeliverer] Posting the outcome of "${params.WorkflowName}" threw`, undefined, e);
+        } finally {
+            if (provider) {
+                try {
+                    await this.providerFactory.ReleaseProvider?.(provider);
+                } catch {
+                    // Best-effort cleanup
+                }
+            }
         }
     }
 
@@ -161,6 +190,17 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
      * means there is budget left, and stamping the depth is what keeps that true for the next hop.
      */
     public async Reinvoke(params: TaskContinuationParams): Promise<void> {
+        let provider: IMetadataProvider | null = null;
+        const releaseCurrentProvider = async (): Promise<void> => {
+            if (!provider) return;
+            const leased = provider;
+            provider = null;
+            try {
+                await this.providerFactory.ReleaseProvider?.(leased);
+            } catch {
+                // Best-effort cleanup
+            }
+        };
         try {
             if (!params.SubmittedByAgentRunID) {
                 // Nothing to restart. A graph with no submitting run came from a schedule or a
@@ -170,10 +210,27 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 return;
             }
 
-            const provider = await this.providerFactory.CreateProvider();
-            const priorRun = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', this.contextUser);
+            provider = await this.providerFactory.CreateProvider();
+            // If the envelope carries caller tenant or API-key scope, fail closed before touching
+            // tenant-scoped entities when the required scoped identity cannot be resolved (H5).
+            const scopedDeliveryCheck = this.requiresCallerScopedUser(params)
+                ? this.resolveDeliveryUser(params, provider)
+                : null;
+            if (scopedDeliveryCheck && 'Refusal' in scopedDeliveryCheck) {
+                LogError(
+                    `[TaskGraphContinuationDeliverer] Refusing scoped reinvoke for "${params.WorkflowName}": ` +
+                    `${scopedDeliveryCheck.Refusal}`
+                );
+                return;
+            }
+            const metadataReadUser = scopedDeliveryCheck && 'User' in scopedDeliveryCheck
+                ? scopedDeliveryCheck.User
+                : this.contextUser;
+
+            const priorRun = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', metadataReadUser);
             if (!(await priorRun.Load(params.SubmittedByAgentRunID))) {
                 LogError(`[TaskGraphContinuationDeliverer] Submitting run ${params.SubmittedByAgentRunID} could not be loaded — posting "${params.WorkflowName}" instead.`);
+                await releaseCurrentProvider();
                 await this.PostMessage(params);
                 return;
             }
@@ -186,7 +243,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             const visitedRunIDs = new Set<string>([initialRunId]);
             while (targetRun.ParentRunID && !visitedRunIDs.has(targetRun.ParentRunID.toLowerCase()) && visitedRunIDs.size < 10) {
                 visitedRunIDs.add(targetRun.ParentRunID.toLowerCase());
-                const parentRun = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', this.contextUser);
+                const parentRun = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', metadataReadUser);
                 if (await parentRun.Load(targetRun.ParentRunID)) {
                     targetRun = parentRun;
                 } else {
@@ -194,9 +251,10 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 }
             }
 
-            const agent = await provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', this.contextUser);
+            const agent = await provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', metadataReadUser);
             if (!(await agent.Load(targetRun.AgentID))) {
                 LogError(`[TaskGraphContinuationDeliverer] Agent ${targetRun.AgentID} could not be loaded — posting "${params.WorkflowName}" instead.`);
+                await releaseCurrentProvider();
                 await this.PostMessage(params);
                 return;
             }
@@ -206,6 +264,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             const envelopeTurn = await this.envelopeTurn(params, provider);
             if ('Refusal' in envelopeTurn) {
                 LogError(`[TaskGraphContinuationDeliverer] Not reinvoking for "${params.WorkflowName}": ${envelopeTurn.Refusal} Posting instead.`);
+                await releaseCurrentProvider();
                 await this.PostMessage(params);
                 return;
             }
@@ -213,8 +272,15 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             // Run on the fork of the message that started the graph, as PostMessage posts into it:
             // RunAgent derives the conversation from the detail, but not the fork.
             const runUserId = envelopeTurn.User?.ID || targetRun.UserID || priorRun.UserID || params.SubmittedByUserID;
+            const originUser = envelopeTurn.User ?? this.resolveActingUser(runUserId);
             const origin = params.ConversationDetailID
-                ? await this.resolveOrigin(params.ConversationDetailID, provider, runUserId)
+                ? await this.resolveOrigin(
+                    params.ConversationDetailID,
+                    provider,
+                    originUser,
+                    Boolean(envelopeTurn.User),
+                    Boolean(runUserId),
+                )
                 : null;
             const ownerUserId = runUserId || origin?.OwnerUserID || this.contextUser.ID;
             const actingUser = envelopeTurn.User ?? this.resolveActingUser(ownerUserId);
@@ -254,8 +320,14 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                     ? replyDetail.ID
                     : (params.ConversationDetailID ?? undefined));
 
-            const enrichedParams = await this.enrichTasksWithOutputs(params, provider);
+            const enrichedParams = await this.enrichTasksWithOutputs(params, provider, actingUser);
             const renderedContinuationMessage = this.renderMessage(enrichedParams);
+            const originalUserRequest = origin?.ConversationID
+                ? await this.lookupOriginalUserRequest(origin.OriginDetail, provider, actingUser)
+                : null;
+            const requestContextSection = originalUserRequest
+                ? `Original user request:\n${originalUserRequest}\n\n`
+                : '';
 
             const runner = new AgentRunner(provider);
             const result = await runner.RunAgent({
@@ -264,8 +336,8 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 conversationMessages: [{
                     role: ChatMessageRole.user,
                     content:
-                        `${renderedContinuationMessage}\n\n` +
-                        `Please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
+                        `${requestContextSection}${renderedContinuationMessage}\n\n` +
+                        `If your workflow requires follow-up actions using the created artifacts, queries, or views above (such as creating or updating a dashboard), execute those follow-up actions now before giving your final response. Otherwise, please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
                 }],
                 // Prevent the continuation synthesis turn from auto-hydrating an unrelated artifact
                 // or prior scratch payload into payload, while still recording LastRunID lineage.
@@ -363,11 +435,16 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             // The marker has been claimed by the time this runs, so nothing will look at the graph
             // again: the work finished, and the only record of it is a server log line.
             LogError(`[TaskGraphContinuationDeliverer] Reinvoking for "${params.WorkflowName}" threw — posting instead`, undefined, e);
+            // Release the current provider BEFORE invoking PostMessage() so a single-lease pool
+            // cannot deadlock waiting for the failed reinvoke's provider to be returned.
+            await releaseCurrentProvider();
             try {
                 await this.PostMessage(params);
             } catch (fallbackError) {
                 LogError(`[TaskGraphContinuationDeliverer] The fallback post for "${params.WorkflowName}" also failed`, undefined, fallbackError);
             }
+        } finally {
+            await releaseCurrentProvider();
         }
     }
 
@@ -386,6 +463,9 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         if (!env) {
             return { RunParams: {} };
         }
+        if (env.CallerTenantContext && (!env.CallerTenantContext.TenantID || !env.CallerTenantContext.TenantID.trim())) {
+            return { Refusal: 'the graph carries CallerTenantContext without a valid TenantID.' };
+        }
         const submitter = params.SubmittedByUserID ? this.findCachedUser(params.SubmittedByUserID) : undefined;
         if (!submitter) {
             return { Refusal: 'the graph carries security constraints and the user who submitted it could not be resolved.' };
@@ -393,6 +473,38 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         // The caller's tenant AND API-key scope go on a per-turn clone, never the shared cached user.
         const user = ExecutionUserForEnvelope(submitter, env, provider);
         return { User: user, RunParams: await TaskGraphEnvelopeRunParams(env, user) };
+    }
+
+    /** True when the graph's envelope carries caller tenant or API-key scope that must be preserved on every read/write. */
+    private requiresCallerScopedUser(params: TaskContinuationParams): boolean {
+        return Boolean(params.SecurityEnvelope?.CallerTenantContext || params.SecurityEnvelope?.CallerAPIKeyScope);
+    }
+
+    /**
+     * Resolves the execution user for continuation delivery. When the graph carries caller tenant
+     * or API-key scope, returns a per-delivery clone carrying that scope — and refuses rather than
+     * falling back to `this.contextUser` (which may hold admin roles that bypass tenant filters)
+     * when the submitter or tenant identity cannot be resolved (H5).
+     */
+    private resolveDeliveryUser(
+        params: TaskContinuationParams,
+        provider: IMetadataProvider,
+    ): { User: UserInfo; IsEnvelopeScoped: boolean } | { Refusal: string } {
+        const env = params.SecurityEnvelope;
+        if (!this.requiresCallerScopedUser(params)) {
+            return { User: this.resolveSubmitter(params.SubmittedByUserID), IsEnvelopeScoped: false };
+        }
+        if (env?.CallerTenantContext && (!env.CallerTenantContext.TenantID || !env.CallerTenantContext.TenantID.trim())) {
+            return { Refusal: 'the graph carries CallerTenantContext without a valid TenantID.' };
+        }
+        const submitter = params.SubmittedByUserID ? this.findCachedUser(params.SubmittedByUserID) : undefined;
+        if (!submitter) {
+            return { Refusal: 'the graph carries caller tenant or API-key scope and the submitting user could not be resolved.' };
+        }
+        return {
+            User: ExecutionUserForEnvelope(submitter, env, provider),
+            IsEnvelopeScoped: true,
+        };
     }
 
     /** The cached `UserInfo` with this ID, or undefined. */
@@ -478,7 +590,9 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     private async resolveOrigin(
         conversationDetailID: string,
         provider: IMetadataProvider,
-        fallbackOwnerUserId?: string | null,
+        executionUser: UserInfo,
+        isEnvelopeScoped: boolean = false,
+        hasExplicitUser: boolean = true,
     ): Promise<{
         ConversationID: string;
         BranchID: string | null;
@@ -486,22 +600,23 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         OriginDetail: MJConversationDetailEntityExtended;
         IsLatest: boolean;
     } | null> {
-        const initialUser = this.resolveActingUser(fallbackOwnerUserId);
-        let detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', initialUser);
+        let effectiveUser = executionUser;
+        let detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', effectiveUser);
         if (!(await detail.Load(conversationDetailID))) {
             return null;
         }
-        let ownerUserId = fallbackOwnerUserId || detail.UserID || null;
+        let ownerUserId = (hasExplicitUser ? executionUser.ID : null) || detail.UserID || null;
         if (!ownerUserId && detail.ConversationID) {
-            ownerUserId = await this.lookupConversationOwnerId(detail.ConversationID, provider);
+            ownerUserId = await this.lookupConversationOwnerId(detail.ConversationID, provider, effectiveUser);
         }
-        const resolvedOwnerUserId = ownerUserId || this.contextUser.ID;
-        if (!fallbackOwnerUserId && !UUIDsEqual(resolvedOwnerUserId, initialUser.ID)) {
+        const resolvedOwnerUserId = ownerUserId || effectiveUser.ID || this.contextUser.ID;
+        if (!isEnvelopeScoped && !hasExplicitUser && !UUIDsEqual(resolvedOwnerUserId, effectiveUser.ID)) {
             const ownerUser = this.resolveActingUser(resolvedOwnerUserId);
-            if (!UUIDsEqual(ownerUser.ID, initialUser.ID)) {
+            if (!UUIDsEqual(ownerUser.ID, effectiveUser.ID)) {
                 const reloaded = await provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', ownerUser);
                 if (await reloaded.Load(conversationDetailID)) {
                     detail = reloaded;
+                    effectiveUser = ownerUser;
                 }
             }
         }
@@ -512,7 +627,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         }
         const branchId = detail.BranchID ?? null;
         const isLatest = detail.ConversationID
-            ? await this.isLatestConversationMessage(detail.ConversationID, branchId, conversationDetailID, provider)
+            ? await this.isLatestConversationMessage(detail.ConversationID, branchId, conversationDetailID, provider, effectiveUser)
             : false;
         return {
             ConversationID: detail.ConversationID,
@@ -532,11 +647,12 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         branchId: string | null,
         originDetailId: string,
         provider: IMetadataProvider,
+        contextUser: UserInfo,
     ): Promise<boolean> {
         try {
-            const safeConvId = conversationId.replace(/'/g, "''");
+            const safeConvId = EscapeSQLString(conversationId);
             const branchPredicate = branchId
-                ? `BranchID='${branchId.replace(/'/g, "''")}'`
+                ? `BranchID='${EscapeSQLString(branchId)}'`
                 : `BranchID IS NULL`;
             const rv = RunView.FromMetadataProvider(provider);
             const res = await rv.RunView<{ ID: string }>(
@@ -550,7 +666,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                     ResultType: 'simple',
                     BypassCache: true,
                 },
-                this.contextUser,
+                contextUser,
             );
             if (res.Success && res.Results && res.Results.length > 0 && res.Results[0].ID) {
                 return UUIDsEqual(res.Results[0].ID, originDetailId);
@@ -593,15 +709,77 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     }
 
     /**
+     * The text of the user message that started the graph: the nearest user message up the origin's
+     * reply chain, or else the last user message before that chain on the same branch.
+     */
+    private async lookupOriginalUserRequest(
+        origin: MJConversationDetailEntityExtended,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<string | null> {
+        try {
+            const visible = `ConversationID='${EscapeSQLString(origin.ConversationID)}' AND (HiddenToUser = 0 OR HiddenToUser IS NULL)`;
+            const visited = new UUIDSet([origin.ID]);
+            let sequence = origin.Sequence;
+            let parentId = origin.ParentID;
+            while (parentId && !visited.Has(parentId)) {
+                visited.Add(parentId);
+                const parent = await this.findMessage(`${visible} AND ID='${EscapeSQLString(parentId)}'`, provider, contextUser);
+                if (!parent) break;
+                if (parent.Role?.trim().toLowerCase() === 'user') return this.requestText(parent);
+                sequence = parent.Sequence;
+                parentId = parent.ParentID;
+            }
+            if (!Number.isInteger(sequence)) return null;
+            const branch = origin.BranchID ? `BranchID='${EscapeSQLString(origin.BranchID)}'` : 'BranchID IS NULL';
+            const last = await this.findMessage(`${visible} AND ${branch} AND Role='User' AND Sequence <= ${sequence}`, provider, contextUser);
+            return last ? this.requestText(last) : null;
+        } catch {
+            // Optional context lookup; proceed without it on lightweight providers.
+            return null;
+        }
+    }
+
+    /** The last conversation message that matches the filter. */
+    private async findMessage(
+        filter: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<RequestMessageRow | null> {
+        const res = await RunView.FromMetadataProvider(provider).RunView<RequestMessageRow>(
+            {
+                EntityName: 'MJ: Conversation Details',
+                ExtraFilter: filter,
+                Fields: ['ID', 'ParentID', 'Role', 'Sequence', 'Message'],
+                OrderBy: 'Sequence DESC, __mj_CreatedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        return res.Success ? (res.Results?.[0] ?? null) : null;
+    }
+
+    /** The message text, shortened to {@link MAX_REQUEST_CHARS}; null when it is empty. */
+    private requestText(row: RequestMessageRow): string | null {
+        const text = row.Message?.trim();
+        if (!text) return null;
+        return text.length > MAX_REQUEST_CHARS ? `${text.slice(0, MAX_REQUEST_CHARS)}…` : text;
+    }
+
+    /**
      * Looks up the conversation owner's `UserID` from `MJ: Conversations` when the originating
      * `MJ: Conversation Details` row is an AI message (`detail.UserID === null`).
      */
     private async lookupConversationOwnerId(
         conversationId: string,
         provider: IMetadataProvider,
+        contextUser: UserInfo,
     ): Promise<string | null> {
         try {
-            const safeId = conversationId.replace(/'/g, "''");
+            const safeId = EscapeSQLString(conversationId);
             const rv = RunView.FromMetadataProvider(provider);
             const res = await rv.RunView<{ ID: string; UserID: string }>(
                 {
@@ -610,7 +788,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                     Fields: ['ID', 'UserID'],
                     ResultType: 'simple',
                 },
-                this.contextUser,
+                contextUser,
             );
             if (res.Success && res.Results && res.Results.length > 0 && res.Results[0].UserID) {
                 return res.Results[0].UserID;
@@ -650,12 +828,13 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     private async enrichTasksWithOutputs(
         params: TaskContinuationParams,
         provider: IMetadataProvider,
+        contextUser: UserInfo,
     ): Promise<TaskContinuationParams> {
         if (!params.ParentTaskID || params.Tasks.length === 0) {
             return params;
         }
         try {
-            const safeParentId = params.ParentTaskID.replace(/'/g, "''");
+            const safeParentId = EscapeSQLString(params.ParentTaskID);
             const rv = RunView.FromMetadataProvider(provider);
             const res = await rv.RunView<{ ID: string; Name: string; OutputPayload: string | null }>(
                 {
@@ -665,7 +844,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                     ResultType: 'simple',
                     BypassCache: true,
                 },
-                this.contextUser,
+                contextUser,
             );
             const outputById = new Map<string, string>();
             const nameById = new Map<string, string>();
@@ -686,7 +865,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 }
             }
 
-            const skippedReasonById = await this.resolveSkippedTaskReasons(params, rv, nameById);
+            const skippedReasonById = await this.resolveSkippedTaskReasons(params, rv, nameById, contextUser);
             if (outputById.size === 0 && skippedReasonById.size === 0) {
                 return params;
             }
@@ -727,6 +906,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         params: TaskContinuationParams,
         rv: RunView,
         nameById: Map<string, string>,
+        contextUser: UserInfo,
     ): Promise<Map<string, string>> {
         const reasons = new Map<string, string>();
         const skippedTasks = params.Tasks.filter((t) => t.Status === 'Skipped' && Boolean(t.TaskID));
@@ -735,7 +915,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         }
         try {
             const quotedIds = skippedTasks
-                .map((t) => `'${t.TaskID.replace(/'/g, "''")}'`)
+                .map((t) => `'${EscapeSQLString(t.TaskID)}'`)
                 .join(',');
             const depRes = await rv.RunView<{
                 TaskID: string;
@@ -749,7 +929,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                     ResultType: 'simple',
                     BypassCache: true,
                 },
-                this.contextUser,
+                contextUser,
             );
             const statusById = new Map<string, string>();
             for (const t of params.Tasks) {
@@ -847,6 +1027,37 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 if (typeof titleText === 'string' && titleText.trim()) {
                     sections.push(`Title: ${titleText.trim()}`);
                 }
+
+                // Surface concrete resource identifiers (artifacts, queries, user views) for downstream follow-up actions
+                if (Array.isArray(parsed.createdArtifacts) && parsed.createdArtifacts.length > 0) {
+                    const artifactLines = parsed.createdArtifacts
+                        .filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null && typeof (a as Record<string, unknown>).artifactId === 'string')
+                        .map((a) => {
+                            const parts = [`artifactId=${a.artifactId}`];
+                            if (typeof a.versionNumber === 'number') parts.push(`version=${a.versionNumber}`);
+                            if (typeof a.name === 'string' && a.name.trim()) parts.push(`name="${a.name.trim()}"`);
+                            if (typeof a.typeName === 'string' && a.typeName.trim()) parts.push(`type=${a.typeName.trim()}`);
+                            return parts.join(', ');
+                        });
+                    if (artifactLines.length > 0) {
+                        sections.push(`Created Artifacts: ${artifactLines.join(' | ')}`);
+                    }
+                }
+                const refIds: string[] = [];
+                if (typeof parsed.artifactId === 'string' && parsed.artifactId.trim()) {
+                    refIds.push(`artifactId=${parsed.artifactId.trim()}`);
+                }
+                const queryIdVal = parsed.queryId ?? parsed.savedQueryId ?? parsed.QueryID;
+                if (typeof queryIdVal === 'string' && queryIdVal.trim()) {
+                    refIds.push(`queryId=${queryIdVal.trim()}`);
+                }
+                const viewIdVal = parsed.userViewId ?? parsed.viewId ?? parsed.ViewID;
+                if (typeof viewIdVal === 'string' && viewIdVal.trim()) {
+                    refIds.push(`userViewId=${viewIdVal.trim()}`);
+                }
+                if (refIds.length > 0) {
+                    sections.push(`Resource IDs: ${refIds.join(', ')}`);
+                }
                 if (typeof parsed.message === 'string' && parsed.message.trim()) {
                     sections.push(parsed.message.trim());
                 }
@@ -896,12 +1107,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                         sections.push(`Report Summary: ${report.description.trim()}`);
                     }
                     if (typeof report.html === 'string' && report.html.trim()) {
-                        const plainReportText = report.html
-                            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-                            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-                            .replace(/<[^>]+>/g, ' ')
-                            .replace(/\s+/g, ' ')
-                            .trim();
+                        const plainReportText = stripHtmlToPlainTextLinear(report.html);
                         if (plainReportText) {
                             sections.push(`Report Excerpt: ${plainReportText.slice(0, 1000)}`);
                         }
@@ -972,4 +1178,124 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             default: return '•';
         }
     }
+}
+
+const SKIPPED_RAW_TEXT_TAGS = ['script', 'style'] as const;
+
+function isWhitespace(ch: string): boolean {
+    return /\s/.test(ch);
+}
+
+function isTagNameTerminator(ch: string): boolean {
+    return ch === '>' || ch === '/' || isWhitespace(ch);
+}
+
+function asciiLowerCharCode(code: number): number {
+    return code >= 65 && code <= 90 ? code + 32 : code; // ASCII 'A'..'Z' -> 'a'..'z'
+}
+
+function matchesAsciiTagPrefix(html: string, index: number, lowerTagName: string): boolean {
+    if (index + lowerTagName.length > html.length) {
+        return false;
+    }
+    for (let j = 0; j < lowerTagName.length; j++) {
+        if (asciiLowerCharCode(html.charCodeAt(index + j)) !== lowerTagName.charCodeAt(j)) {
+            return false;
+        }
+    }
+    const after = index + lowerTagName.length;
+    return after >= html.length || isTagNameTerminator(html[after]);
+}
+
+function findOpeningTagClose(html: string, from: number): number {
+    let quote: string | null = null;
+    for (let i = from; i < html.length; i++) {
+        const ch = html[i];
+        if (quote !== null) {
+            if (ch === quote) {
+                quote = null;
+            }
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function findRawTextElementEnd(html: string, contentStart: number, lowerTagName: string): number {
+    let searchFrom = contentStart;
+    while (searchFrom < html.length) {
+        const ltIndex = html.indexOf('<', searchFrom);
+        if (ltIndex === -1) {
+            return html.length;
+        }
+        if (html[ltIndex + 1] === '/' && matchesAsciiTagPrefix(html, ltIndex + 2, lowerTagName)) {
+            const closeEnd = html.indexOf('>', ltIndex + 2 + lowerTagName.length);
+            return closeEnd === -1 ? html.length : closeEnd + 1;
+        }
+        searchFrom = ltIndex + 1;
+    }
+    return html.length;
+}
+
+function matchRawTextTag(html: string, ltIndex: number): string | null {
+    for (const tagName of SKIPPED_RAW_TEXT_TAGS) {
+        if (matchesAsciiTagPrefix(html, ltIndex + 1, tagName)) {
+            return tagName;
+        }
+    }
+    return null;
+}
+
+function skipHtmlConstruct(html: string, ltIndex: number): number {
+    if (html.startsWith('<!--', ltIndex)) {
+        const closeIndex = html.indexOf('-->', ltIndex + 4);
+        return closeIndex === -1 ? html.length : closeIndex + 3;
+    }
+    const rawTag = matchRawTextTag(html, ltIndex);
+    if (rawTag !== null) {
+        const openEnd = findOpeningTagClose(html, ltIndex + 1 + rawTag.length);
+        return openEnd === -1 ? html.length : findRawTextElementEnd(html, openEnd + 1, rawTag);
+    }
+    const tagEnd = findOpeningTagClose(html, ltIndex + 1);
+    return tagEnd === -1 ? html.length : tagEnd + 1;
+}
+
+/**
+ * Converts HTML report content into single-line plain text in a single linear pass (`O(n)`)
+ * without backtracking regexes. Strips `<script>` and `<style>` blocks (including their bodies),
+ * HTML comments, and all remaining tags, while collapsing whitespace.
+ */
+function stripHtmlToPlainTextLinear(html: string): string {
+    const out: string[] = [];
+    let pendingSpace = false;
+    let i = 0;
+
+    while (i < html.length) {
+        const ch = html[i];
+        if (ch === '<') {
+            i = skipHtmlConstruct(html, i);
+            if (out.length > 0) {
+                pendingSpace = true;
+            }
+            continue;
+        }
+        if (isWhitespace(ch)) {
+            if (out.length > 0) {
+                pendingSpace = true;
+            }
+            i++;
+            continue;
+        }
+        if (pendingSpace) {
+            out.push(' ');
+            pendingSpace = false;
+        }
+        out.push(ch);
+        i++;
+    }
+
+    return out.join('');
 }

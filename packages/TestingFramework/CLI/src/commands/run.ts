@@ -13,7 +13,9 @@ import { InitializeMJProvider, CloseMJProvider, GetContextUser } from '../lib/mj
 import { ParseVariableFlags, GetTestVariablesSchema } from '../utils/variable-parser';
 import { LoadOraclesModule } from '../utils/oracle-module-loader';
 import { LoadCheckModules } from '../utils/check-module-loader';
-import { installInstrumentedCacheFirst } from '@memberjunction/testing-integration';
+import { installInstrumentedCacheFirst, FormatSkipGateReport } from '@memberjunction/testing-integration';
+import { EvaluateSuiteSkipGate } from './suite-skip-gate';
+import { FlushAndExit } from '../utils/flush-and-exit';
 import { LookupRubricOverride } from './rubric-cli';
 
 /**
@@ -192,17 +194,19 @@ export class RunCommand {
             this.spinner.stop();
 
             // Handle both single result and array of results (RepeatCount > 1)
+            const results = Array.isArray(result) ? result : [result];
+            let allPassed = true;
             if (Array.isArray(result)) {
                 // Multiple iterations - display summary and all results
                 console.log(OutputFormatter.formatInfo(`Ran ${result.length} iterations`));
 
-                let allPassed = true;
                 for (const iterationResult of result) {
                     const output = OutputFormatter.formatTestResult(iterationResult, format);
                     console.log(output);
 
                     // 'Skipped' is not a failure — the run visibly didn't execute, which the
-                    // formatter already surfaces; only hard failures flip the exit code.
+                    // formatter already surfaces; only hard failures (or the skip gate below)
+                    // flip the exit code.
                     if (iterationResult.status !== 'Passed' && iterationResult.status !== 'Skipped') {
                         allPassed = false;
                     }
@@ -212,12 +216,6 @@ export class RunCommand {
                 if (flags.output) {
                     OutputFormatter.writeToFile(JSON.stringify(result, null, 2), flags.output);
                 }
-
-                // Clean up resources
-                await CloseMJProvider();
-
-                // Exit with appropriate code (pass only if all iterations passed)
-                process.exit(allPassed ? 0 : 1);
             } else {
                 // Single result
                 const output = OutputFormatter.formatTestResult(result, format);
@@ -226,12 +224,26 @@ export class RunCommand {
                 // Write to file if requested
                 OutputFormatter.writeToFile(output, flags.output);
 
-                // Clean up resources
-                await CloseMJProvider();
-
-                // Exit with appropriate code ('Skipped' is visible-but-not-failing)
-                process.exit(result.status === 'Passed' || result.status === 'Skipped' ? 0 : 1);
+                // 'Skipped' is visible-but-not-failing on its own; the skip gate below rejects
+                // any disallowed skip (e.g. MJAPI unreachable).
+                allPassed = result.status === 'Passed' || result.status === 'Skipped';
             }
+
+            // Skip gate: a skipped integration check verified nothing, so a skip that is not on the
+            // allowlist fails the run, as does a bundle that skipped every check and a registered
+            // check that produced no result. Allowed skips are listed so they stay visible.
+            const skipGate = EvaluateSuiteSkipGate({ testResults: results }, engine.Tests ?? []);
+            const skipGateOutput = FormatSkipGateReport(skipGate);
+            if (skipGateOutput) {
+                console.log(skipGateOutput);
+            }
+
+            // Clean up resources
+            await CloseMJProvider();
+
+            // Exit with appropriate code (non-zero if any test failed or the skip gate failed),
+            // after the result above has reached a piped stdout in full
+            await FlushAndExit(allPassed && skipGate.Passed ? 0 : 1);
 
         } catch (error) {
             this.spinner.fail();

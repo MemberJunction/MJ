@@ -26,8 +26,8 @@ import {
     MJUserEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { UserCache } from '@memberjunction/generic-database-provider';
 import {
+    ComputeTourVersionID,
     LoadToursServer,
     TourPublisherService,
     ToursClaimGuestRunsServerOperation,
@@ -96,7 +96,7 @@ function assertToursEntitiesPresent(ctx: IntegrationCheckContext): void {
     }
 }
 
-function wrapAsUiRoleUser(ctx: IntegrationCheckContext, baseUser: UserInfo, uiRole: RoleInfo): UserInfo {
+function wrapAsUiRoleUser(ctx: IntegrationCheckContext, baseUser: MJUserEntity, uiRole: RoleInfo): UserInfo {
     return new UserInfo(ctx.Provider, {
         ID: baseUser.ID,
         Name: baseUser.Name,
@@ -109,6 +109,26 @@ function wrapAsUiRoleUser(ctx: IntegrationCheckContext, baseUser: UserInfo, uiRo
     });
 }
 
+/** Saves a temporary user, which Teardown deletes. */
+async function createFixtureUser(ctx: IntegrationCheckContext, label: string): Promise<MJUserEntity> {
+    const user = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+    user.NewRecord();
+    user.Name = `Guided Tours Test User ${label} ${state.Suffix}`;
+    user.FirstName = 'GuidedTours';
+    user.LastName = `${label} ${state.Suffix}`;
+    user.Email = `guided-tours-it-${label.toLowerCase()}-${state.Suffix}@integration.test`;
+    user.Type = 'User';
+    user.IsActive = true;
+    const saved = await user.Save();
+    Assert(saved, `Failed creating fixture user ${label}: ${user.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    state.CreatedUserIds.push(user.ID);
+    return user;
+}
+
+/**
+ * Two UI-role callers with users of their own. Users found in `UserCache` can't be borrowed: another
+ * bundle may have deleted one since the cache loaded, and saving a `TourRun` for it then breaks its foreign key.
+ */
 async function ensureTwoUiPrincipals(ctx: IntegrationCheckContext): Promise<{ UserA: UserInfo; UserB: UserInfo }> {
     if (state.UserA && state.UserB) {
         return { UserA: state.UserA, UserB: state.UserB };
@@ -119,36 +139,8 @@ async function ensureTwoUiPrincipals(ctx: IntegrationCheckContext): Promise<{ Us
         'Expected seeded UI role in metadata provider.',
     );
 
-    const existingUsers = UserCache.Instance.Users.filter((u) => u.IsActive && !u.IsMagicLinkAnonymous);
-    let baseA = existingUsers[0] ?? ctx.User;
-    let baseB = existingUsers.find((u) => !UUIDsEqual(u.ID, baseA.ID));
-
-    if (!baseB) {
-        const createdUser = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
-        createdUser.NewRecord();
-        createdUser.Name = `Guided Tours Test User ${state.Suffix}`;
-        createdUser.FirstName = 'GuidedTours';
-        createdUser.LastName = state.Suffix;
-        createdUser.Email = `guided-tours-it-${state.Suffix}@integration.test`;
-        createdUser.Type = 'User';
-        createdUser.IsActive = true;
-        const saved = await createdUser.Save();
-        Assert(saved, `Failed creating fixture user B: ${createdUser.LatestResult?.CompleteMessage ?? 'unknown'}`);
-        state.CreatedUserIds.push(createdUser.ID);
-        baseB = new UserInfo(ctx.Provider, {
-            ID: createdUser.ID,
-            Name: createdUser.Name,
-            Email: createdUser.Email,
-            FirstName: createdUser.FirstName,
-            LastName: createdUser.LastName,
-            Type: 'User',
-            IsActive: true,
-            UserRoles: [{ UserID: createdUser.ID, RoleID: uiRole.ID, RoleName: uiRole.Name }],
-        });
-    }
-
-    state.UserA = wrapAsUiRoleUser(ctx, baseA, uiRole);
-    state.UserB = wrapAsUiRoleUser(ctx, baseB, uiRole);
+    state.UserA = wrapAsUiRoleUser(ctx, await createFixtureUser(ctx, 'A'), uiRole);
+    state.UserB = wrapAsUiRoleUser(ctx, await createFixtureUser(ctx, 'B'), uiRole);
     return { UserA: state.UserA, UserB: state.UserB };
 }
 
@@ -359,6 +351,10 @@ export const GuidedToursChecks: NamedCheck[] = [
             Assert(pub1.Success && Boolean(pub1.TourVersionId), `v1 publish failed: ${pub1.ErrorMessage ?? 'unknown'}`);
             AssertEqual(pub1.VersionNumber, 1, 'First snapshot should be VersionNumber 1.');
             AssertEqual(pub1.UnchangedSnapshot, false, 'First snapshot should not be marked unchanged.');
+            Assert(
+                UUIDsEqual(pub1.TourVersionId ?? '', ComputeTourVersionID(tour.ID, 1)),
+                'v1 must have the ID that every database gives to version 1 of this tour.',
+            );
             state.Version1Id = pub1.TourVersionId;
 
             // Identical re-publish must be idempotent

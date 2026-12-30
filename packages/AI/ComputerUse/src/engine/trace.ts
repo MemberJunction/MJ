@@ -42,12 +42,26 @@ export const UUID_TOKEN = '{uuid}';
  */
 const ENCODED_UUID_TOKEN_RE = /%7Buuid%7D/gi;
 
+// Epoch seconds have ten digits and milliseconds have thirteen. Match a whole
+// draft key only, preserving ordinary slugs, query names and short serial numbers.
+function normalizeDraftKey(value: string): string {
+    return /^new-\d{10,}$/.test(value) || value === 'new-%7Bepoch%7D' ? 'new-{epoch}' : value;
+}
+
+function normalizeDraftPath(path: string): string {
+    return path.split('/').map(normalizeDraftKey).join('/');
+}
+
 /**
- * Normalize a URL for stable trace keying / comparison. Returns the input
- * (trimmed) unchanged when it can't be parsed as a URL — a best-effort that
- * never throws.
+ * Normalize a URL for stable trace keying and comparison, including ID
+ * placeholders in path fragments when a full URL is unavailable.
  */
 export function NormalizeTraceUrl(url: string, volatileParams: string[] = []): string {
+    return normalizeUrl(url, volatileParams, true);
+}
+
+/** Navigation actions must retain their concrete draft key. Only comparisons use the token. */
+function normalizeUrl(url: string, volatileParams: string[], forComparison: boolean): string {
     const raw = (url ?? '').trim();
     if (!raw) {
         return '';
@@ -57,9 +71,14 @@ export function NormalizeTraceUrl(url: string, volatileParams: string[] = []): s
     try {
         parsed = new URL(raw);
     } catch {
-        // Not an absolute URL — normalize UUIDs in the raw string at least, so a
-        // path-only pattern (e.g. '/app/record/<uuid>') still keys stably.
-        return raw.replace(UUID_RE, () => UUID_TOKEN);
+        // Preserve fragment containment semantics without inventing an origin.
+        const fragment = raw.replace(UUID_RE, () => UUID_TOKEN);
+        if (!forComparison) return fragment;
+        const queryStart = fragment.indexOf('?');
+        if (queryStart < 0) return normalizeDraftPath(fragment);
+        const query = fragment.slice(queryStart).replace(/([?&][^&=]+=)([^&]*)/g,
+            (_match, key: string, value: string) => key + normalizeDraftKey(value));
+        return normalizeDraftPath(fragment.slice(0, queryStart)) + query;
     }
 
     const volatile = new Set(volatileParams.map(p => p.toLowerCase()));
@@ -73,7 +92,8 @@ export function NormalizeTraceUrl(url: string, volatileParams: string[] = []): s
     const params: [string, string][] = [];
     parsed.searchParams.forEach((value, name) => {
         if (!volatile.has(name.toLowerCase())) {
-            params.push([name, value.replace(UUID_RE, () => UUID_TOKEN)]);
+            const stable = forComparison ? normalizeDraftKey(value) : value;
+            params.push([name, stable.replace(UUID_RE, () => UUID_TOKEN)]);
         }
     });
     params.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -83,7 +103,7 @@ export function NormalizeTraceUrl(url: string, volatileParams: string[] = []): s
         ? '?' + params.map(([n, v]) => `${encodeQueryPart(n)}=${encodeQueryPart(v)}`).join('&')
         : '';
     // Hash fragment is intentionally dropped.
-    return `${parsed.origin}${path}${query}`;
+    return `${parsed.origin}${forComparison ? normalizeDraftPath(path) : path}${query}`;
 }
 
 /** @deprecated Use {@link NormalizeTraceUrl}. */
@@ -652,6 +672,14 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
             if (!DROPPED_TYPES.has(action.Type) && !(action.Type in RECORDABLE_METHODS)) {
                 return { recordable: false, reason: `step ${step.StepNumber} used non-replayable action ${action.Type}` };
             }
+            // A successful indexed click still needs a selector in the snapshot
+            // the controller saw. The same index may refer to a new page now.
+            if (action.Type === 'ClickElement' && !step.InteractiveElements.find(el => el.Index === action.Index)?.Selector) {
+                return {
+                    recordable: false,
+                    reason: `step ${step.StepNumber} used ClickElement index ${action.Index} without a pre-action selector`,
+                };
+            }
             // A coordinate click we cannot tie back to an element records a target
             // with neither a selector to act on nor a role/name to heal from. Such a
             // step diverges on every future run, so the whole trace is worthless —
@@ -762,18 +790,29 @@ function resolveRecordedClickElement(
     hitSelector?: string,
     groundedElement?: InteractiveElement
 ): InteractiveElement | undefined {
-    const resolved = ResolveClickedElement(action, elements, hitSelector);
+    // The adapter ignores coordinates when given an explicit selector.
+    // A direct DOM hit also identifies the control even without a usable box.
+    if (action.Selector) {
+        return elements.find(el => el.Selector === action.Selector);
+    }
+    if (hitSelector) {
+        const exact = elements.find(el => el.Selector === hitSelector);
+        if (exact) {
+            return exact;
+        }
+    }
+    // Keep the hit-test constraint on every fallback so an obscured element
+    // behind a popover cannot become the replay target.
+    const candidates = elements.filter(el => el.Selector && (!hitSelector || holdsSelector(el.Selector, hitSelector)));
+    const resolved = ResolveClickedElement(action, candidates);
     if (resolved) {
         return resolved;
     }
-    if (hitSelector) {
-        return undefined;
-    }
-    if (groundedElement?.Selector) {
+    if (groundedElement?.Selector && (!hitSelector || holdsSelector(groundedElement.Selector, hitSelector))) {
         return groundedElement;
     }
     if (!action.BoundingBox && (action.X > 0 || action.Y > 0)) {
-        return ResolveElementAtPoint(action.X, action.Y, elements);
+        return ResolveElementAtPoint(action.X, action.Y, candidates);
     }
     return undefined;
 }
@@ -919,7 +958,7 @@ function mapAction(
             ta.Key = [...combineModifiers(held, action.Modifiers), action.Key].join('+');
             break;
         case 'Navigate':
-            ta.Url = tokenize(NormalizeTraceUrl(action.Url, volatile), variableValues);
+            ta.Url = tokenize(normalizeUrl(action.Url, volatile, false), variableValues);
             break;
         case 'Scroll':
             ta.DeltaX = action.DeltaX;

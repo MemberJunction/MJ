@@ -21,7 +21,7 @@
     ],
     "fields": {
       "Name": "Execute Agent",
-      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns the AgentRunID, final payload, and full AgentResult. Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
+      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns AgentRunID, final payload, and full AgentResult; when PersistArtifacts is true (default false), also persists and returns created artifacts (ArtifactID, ArtifactVersionNumber, CreatedArtifacts). Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
       "DriverClass": "Execute Agent",
       "Type": "Custom",
       "Status": "Active",
@@ -216,6 +216,78 @@
             "lastModified": "2026-08-05T18:34:35.617Z",
             "checksum": "4ac37cad6c4945d1f6d084cda8dbf4d057af0c1992e04c091983b254661a3469"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistArtifacts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, saves the payload and file artifacts that the invoked agent produced and returns ArtifactID, ArtifactVersionNumber, and CreatedArtifacts. Default false: nothing is saved.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "39909077-26CF-44FE-9A1B-BAD564F8777C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:10.741Z",
+            "checksum": "58bf8b8103f2587e72945b9fb5e9cbd0897fda1e3110e299a9cb2fc01334428b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary MJ: Artifacts UUID created or updated by the executed agent, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAC49896-F67D-448F-9FA0-0424A294F741"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:10.753Z",
+            "checksum": "23e9ef4758328b8468bacb4c96e26cedc79a21bf33b7e15210e9c09966ce2807"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactVersionNumber",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Version number of the primary created artifact, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8BA09FB7-C855-4E2B-87F6-D6FF3CAA4ADE"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:10.763Z",
+            "checksum": "98a350cb5194d8f5176a21fd7aac829de3740c91a19157c7a6578b229cea3ac1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedArtifacts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of artifacts created or updated during the agent run ({ artifactId, versionId, versionNumber, name, typeName }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAF0F7E8-B05B-4723-AB51-56CD0305FAB5"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:10.773Z",
+            "checksum": "c319be5369fe6e59381c72cb600e3f81c93d3587404978641b5e10dc0c012051"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -345,8 +417,8 @@
       "ID": "C277927C-DD97-48C9-B411-E897E519F62C"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:29.226Z",
-      "checksum": "ea75878068280a1b5f9193c74eb9a1bf2d10bacedacde814ab1af67f74635925"
+      "lastModified": "2026-12-29T23:37:10.709Z",
+      "checksum": "d8660d735c6b8d4d4ed11da7aa187b17598327ff75a0eea1cc744dda8c900f59"
     }
   }
 ]

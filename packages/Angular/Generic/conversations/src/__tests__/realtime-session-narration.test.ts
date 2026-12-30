@@ -810,9 +810,9 @@ describe('RealtimeSessionService — delegation lifecycle (thinking state, resul
   });
 
   it('TRUE BARGE-IN cancels pending narration (user took the floor) but leaves delegations in flight', () => {
-    // capture the OnInterruption handler through the real wiring path
+    // capture the OnInterruption handler through the real wiring path, on the session's current client
     let interrupt: (() => void) | null = null;
-    const wiringClient = {
+    h.i.wireClientHandlers(Object.assign(h.client, {
       OnStateChange: () => undefined,
       OnTranscript: () => undefined,
       OnToolCall: () => undefined,
@@ -821,8 +821,7 @@ describe('RealtimeSessionService — delegation lifecycle (thinking state, resul
       OnRemoteVideo: () => undefined,
       OnUserSpeechStart: () => undefined,
       OnInterruption: (handler: () => void) => { interrupt = handler; }
-    };
-    h.i.wireClientHandlers(wiringClient);
+    }));
     expect(interrupt).not.toBeNull();
 
     void beginDelegation(h, 'c1');

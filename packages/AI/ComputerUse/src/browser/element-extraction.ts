@@ -21,6 +21,7 @@ import { InteractiveElement } from '../types/browser.js';
 import { TraceTarget } from '../types/trace.js';
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { IsBlockedByDismissableOverlay, DismissOverlay } from './overlay-dismiss.js';
+import { PlaywrightSelector } from './selector-resolution.js';
 import { ResolveClickPosition } from './click-point.js';
 import {
     ELEMENTATPOINTPROBE,
@@ -143,7 +144,7 @@ export async function ExtractElementAtPoint(
 
 /** Resolve an element's locator (its stored `xpath=` selector). */
 function locatorFor(page: Page, element: InteractiveElement) {
-    return page.locator(element.Selector).first();
+    return page.locator(PlaywrightSelector(element.Selector)).first();
 }
 
 /**
@@ -210,7 +211,7 @@ async function actOnElement(
         if (!healedSelector) {
             throw error;
         }
-        await act(page.locator(healedSelector).first(), Math.max(actionTimeoutMs - preciseMs, preciseMs));
+        await act(page.locator(PlaywrightSelector(healedSelector)).first(), Math.max(actionTimeoutMs - preciseMs, preciseMs));
     }
 }
 

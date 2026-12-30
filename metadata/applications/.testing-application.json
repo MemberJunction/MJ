@@ -11,7 +11,7 @@
         "Label": "Overview",
         "Icon": "fa-solid fa-gauge-high",
         "ResourceType": "Custom",
-        "DriverClass": "TestingDashboardTabResource",
+        "DriverClass": "TestingDashboard",
         "isDefault": true
       },
       {
@@ -29,6 +29,13 @@
         "isDefault": false
       },
       {
+        "Label": "Benchmarks",
+        "Icon": "fa-solid fa-ranking-star",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingBenchmarksResource",
+        "isDefault": false
+      },
+      {
         "Label": "Analytics",
         "Icon": "fa-solid fa-chart-bar",
         "ResourceType": "Custom",
@@ -36,10 +43,17 @@
         "isDefault": false
       },
       {
-        "Label": "Review",
-        "Icon": "fa-solid fa-clipboard-check",
+        "Label": "Review & Judges",
+        "Icon": "fa-solid fa-scale-balanced",
         "ResourceType": "Custom",
         "DriverClass": "TestingReviewResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Canaries",
+        "Icon": "fa-solid fa-heart-pulse",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingCanariesResource",
         "isDefault": false
       }
     ]
@@ -172,7 +186,7 @@
     "ID": "43029FF9-D1EF-4A22-AE02-4383C0B000F7"
   },
   "sync": {
-    "lastModified": "2026-12-10T03:04:58.225Z",
-    "checksum": "b6efcfd0198b09c0e30c72e7d60f54cea6f7a9403150fc2ea0d793dd60ce0ecb"
+    "lastModified": "2026-12-29T23:38:24.067Z",
+    "checksum": "84d3d80edfcab653eb3e2b4a77a9db605d0b93742a273845260f21d3d579c783"
   }
 }

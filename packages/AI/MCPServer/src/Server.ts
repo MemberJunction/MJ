@@ -14,6 +14,7 @@
  */
 
 import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -81,7 +82,13 @@ import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
 import { ApplyTrustProxy } from './ProxySettings.js';
 import { StreamableSessionStore } from './StreamableSessionStore.js';
 import { CreateStreamableHttpHandler } from './StreamableHttpHandler.js';
-import { AdmitToSession, UserCacheFreshness } from './SessionAccess.js';
+import {
+    AdmitToSession,
+    CreateRequestScopedSessionContext,
+    GetActiveSessionContext,
+    RunWithSessionContext,
+    UserCacheFreshness,
+} from './SessionAccess.js';
 
 
 /*******************************************************************************
@@ -975,14 +982,15 @@ export function CreateSessionToolRegistrar(
                 inputSchema: config.parametersForUser ? config.parametersForUser(sessionContext.user) : config.parameters
             },
             async (params: Record<string, unknown>) => {
-                return RLSSessionContext.Instance.RunWithUser(sessionContext.user ?? null, async () => {
+                const activeSessionContext = GetActiveSessionContext(sessionContext);
+                return RLSSessionContext.Instance.RunWithUser(activeSessionContext.user ?? null, async () => {
                     // Check authorization if scopeInfo is provided
                     if (config.scopeInfo) {
                         const scopeInfo = typeof config.scopeInfo === 'function'
                             ? config.scopeInfo(params)
                             : config.scopeInfo;
 
-                        const denial = await firstDeniedScope(sessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
+                        const denial = await firstDeniedScope(activeSessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
                         if (denial) {
                             return {
                                 content: [{ type: "text" as const, text: JSON.stringify({
@@ -995,7 +1003,7 @@ export function CreateSessionToolRegistrar(
                         }
                     }
 
-                    const result = await config.execute(params, sessionContext);
+                    const result = await config.execute(params, activeSessionContext);
                     return {
                         content: [{ type: "text" as const, text: result }]
                     };
@@ -1426,6 +1434,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             }
 
             const sessionContext = ToSessionContext(authResult);
+            const scopedSessionContext = CreateRequestScopedSessionContext(sessionContext);
 
             try {
                 // Create a new MCP server for this connection
@@ -1434,8 +1443,8 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                     version: "1.0.0"
                 });
 
-                // Register all tools with user-scoped context
-                await registerAllTools(mcpServer, sessionContext, systemUser);
+                // Register all tools with a request-scoped context view
+                await registerAllTools(mcpServer, scopedSessionContext, systemUser);
 
                 // Create SSE transport for this connection
                 const transport = new SSEServerTransport('/mcp/messages', res);
@@ -1513,9 +1522,10 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             }
 
             // A session opened for another user is reported exactly like one that does not exist.
+            const caller = ToSessionContext(authResult);
             const knownTransport = transports.get(sessionId);
             const sessionContext = knownTransport ? sseSessionContexts.get(knownTransport) : undefined;
-            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, ToSessionContext(authResult))
+            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, caller)
                 ? knownTransport
                 : undefined;
             if (!transport) {
@@ -1535,7 +1545,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 return;
             }
 
-            await ForwardSessionMessage(transport, req, res);
+            await RunWithSessionContext(caller, () => ForwardSessionMessage(transport, req, res));
         });
 
         // Health check endpoint
@@ -2202,13 +2212,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
                 filter += ` AND Status = '${props.status}'`;
             }
 
-            const result = await rv.RunView({
+            const result = await RunViewForClient(rv.RunView({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: filter,
                 OrderBy: 'StartedAt DESC',
                 MaxRows: props.limit as number,
                 Fields: ['ID', 'AgentID', 'Agent', 'Status', 'StartedAt', 'CompletedAt', 'TotalTokensUsed', 'TotalCost', 'ErrorMessage']
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
                 return JSON.stringify({ error: result.ErrorMessage });
@@ -2239,13 +2249,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             // Load all steps for this run
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2304,12 +2314,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2365,12 +2375,12 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         async execute(props, activeSessionContext) {
             const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${props.runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2803,11 +2813,11 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             async execute(_props, activeSessionContext) {
                 const sessionUser = (activeSessionContext ?? sessionContext).user;
                 const rv = new RunView();
-                const result = await rv.RunView({
+                const result = await RunViewForClient(rv.RunView({
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name',
                     Fields: ['ID', 'Name', 'Description', 'Status', 'SupportsSending']
-                }, sessionUser);
+                }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
                     return JSON.stringify({ error: result.ErrorMessage });

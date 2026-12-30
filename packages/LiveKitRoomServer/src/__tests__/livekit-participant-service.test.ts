@@ -151,4 +151,75 @@ describe('LiveKitParticipantService Host Moderation', () => {
     expect(metaPayload.lockState).toBe('Locked');
     expect(metaPayload.accessPolicy).toBe('Passcode');
   });
+
+  describe('BroadcastCallControlEvent (F-8 / F-10)', () => {
+    it('sends a targeted reliable mj.callControl data packet with canonical payload', async () => {
+      const sendData = vi.fn(async () => undefined);
+      const client: ParticipantUpdateClientLike = {
+        updateParticipant: vi.fn(async () => undefined),
+        sendData,
+      };
+      const svc = new LiveKitParticipantService(CONFIG, client);
+      const res = await svc.BroadcastCallControlEvent(
+        'room-voice-1',
+        { Action: 'EndVoiceCall', Reason: 'Agent ended the call', TimestampMs: 1700000000000 },
+        ['user-u1'],
+      );
+      expect(res).toEqual({ Success: true });
+      expect(sendData).toHaveBeenCalledTimes(1);
+      const [roomName, bytes, kind, opts] = sendData.mock.calls[0] as [
+        string,
+        Uint8Array,
+        number,
+        { destinationIdentities?: string[]; topic?: string },
+      ];
+      expect(roomName).toBe('room-voice-1');
+      expect(kind).toBe(0); // DataPacket_Kind.RELIABLE
+      expect(opts).toEqual({ destinationIdentities: ['user-u1'], topic: 'mj.callControl' });
+      const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+        Action: string;
+        Reason?: string;
+        TimestampMs: number;
+      };
+      expect(parsed).toEqual({
+        Action: 'EndVoiceCall',
+        Reason: 'Agent ended the call',
+        TimestampMs: 1700000000000,
+      });
+    });
+
+    it('omits destinationIdentities when broadcasting room-wide', async () => {
+      const sendData = vi.fn(async () => undefined);
+      const client: ParticipantUpdateClientLike = {
+        updateParticipant: vi.fn(async () => undefined),
+        sendData,
+      };
+      const svc = new LiveKitParticipantService(CONFIG, client);
+      const res = await svc.BroadcastCallControlEvent('room-voice-2', { Action: 'StopCamera' });
+      expect(res).toEqual({ Success: true });
+      const opts = (sendData.mock.calls[0] as unknown[])[3] as Record<string, unknown>;
+      expect(opts).toEqual({ topic: 'mj.callControl' });
+    });
+
+    it('fails cleanly when unconfigured, missing sendData, or sendData throws', async () => {
+      const unconfigured = new LiveKitParticipantService({ Url: '', ApiKey: '', ApiSecret: '' });
+      const resUnconf = await unconfigured.BroadcastCallControlEvent('room-1', { Action: 'StopScreenShare' });
+      expect(resUnconf.Success).toBe(false);
+      expect(resUnconf.ErrorMessage).toMatch(/not configured/i);
+
+      const noSend = new LiveKitParticipantService(CONFIG, { updateParticipant: vi.fn(async () => undefined) });
+      const resNoSend = await noSend.BroadcastCallControlEvent('room-1', { Action: 'StopScreenShare' });
+      expect(resNoSend.Success).toBe(false);
+      expect(resNoSend.ErrorMessage).toMatch(/sendData is unavailable/i);
+
+      const errSvc = new LiveKitParticipantService(CONFIG, {
+        updateParticipant: vi.fn(async () => undefined),
+        sendData: vi.fn(async () => {
+          throw new Error('network down');
+        }),
+      });
+      const resErr = await errSvc.BroadcastCallControlEvent('room-1', { Action: 'StopCamera' });
+      expect(resErr).toEqual({ Success: false, ErrorMessage: 'network down' });
+    });
+  });
 });

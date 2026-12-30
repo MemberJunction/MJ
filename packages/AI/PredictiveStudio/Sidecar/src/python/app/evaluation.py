@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Literal, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
@@ -43,6 +43,7 @@ from .snapshot_format import INCUMBENT_SCORE_COLUMN
 from .trainer import CandidateCV, EncodedLabel, SelectionOutcome, TrainedPredictor
 from .trainer_schemas import (
     AutoCalibration, BaselineResult, BlockedTime, CalibrationReport, CandidateInnerScore, CandidateSpec, CodeVersion,
+    CqrCalibration,
     GateKeepSimple, GateModel, GateNoSignal, HoldoutAccess, HoldoutScores, IncumbentDiff, IncumbentRef, Interval,
     IsotonicCalibration, LeakageFlag, LjungBox, MetricKey, MetricWithInterval, NoCalibration, OperatingPoint,
     OutOfTimeSlice, PairedComparison, PlattCalibration, PredictionIntervalCoverage, ReliabilityRow,
@@ -140,7 +141,7 @@ def _fit_map(method: CAL.CalMethod, y: FArr, p: FArr, rows: str) -> CAL.Calibrat
 
 
 def decide_calibration(req: TrainerRequest, enc: EncodedLabel, oof: FArr, y_val: FArr,
-                       val_groups: Sequence[str]) -> Tuple[Optional[CAL.Calibrator], Optional[CalibrationDecision]]:
+                       val_groups: Sequence[str]) -> Tuple[Optional[TR.CalibrationMap], Optional[CalibrationDecision]]:
     """Fit the map on the finalist's out-of-fold predictions (rows its fold models never trained on); apply it to the
     full refit only when a 2-fold cross-fit of the map lowers the primary score on those rows, or repairs a slope
     outside 0.8-1.2. Each map's method follows the rows it is fitted on (`auto`: Platt below the threshold).
@@ -149,6 +150,15 @@ def decide_calibration(req: TrainerRequest, enc: EncodedLabel, oof: FArr, y_val:
         TrainerFailure: Stage `holdout`, when the rows cannot be split or a map cannot be fitted.
     """
     c = req.protocol.calibration
+    if isinstance(c, CqrCalibration):
+        # Unlike the optional probability repair, the requested conformal adjustment always applies.
+        if enc.quantiles is None:
+            raise TrainerFailure("holdout", "CQR needs quantile predictions")
+        try:
+            cqr = CAL.ConformalQuantileCalibrator(enc.quantiles, c.nominalCoverage, nonneg=bool(np.min(y_val) >= 0))
+            return cqr.fit(oof, y_val), None
+        except ValueError as exc:
+            raise TrainerFailure("holdout", f"CQR calibration: {exc}") from exc
     if isinstance(c, NoCalibration) or enc.family not in ("binary", "multiclass"):
         return None, None
     kind = _declared_kind(req)
@@ -184,11 +194,33 @@ def _slope_repaired(enc: EncodedLabel, y: FArr, raw: FArr, crossed: FArr) -> boo
         not CAL.slope_hides_family(CAL.calibration_fit(cy, cp).slope)
 
 
+def _p10_p90(enc: EncodedLabel, pred: FArr) -> Optional[FArr]:
+    """Never label a narrower grid's extreme values as P10 and P90."""
+    grid = enc.quantiles
+    if grid is None or grid[0] > 0.1 + CAL.QUANTILE_TOLERANCE or grid[-1] < 0.9 - CAL.QUANTILE_TOLERANCE:
+        return None
+    try:
+        left, right = CAL.cqr_indices(grid, 0.8)
+    except ValueError:
+        # Raw coverage can be interpolated even when the grid cannot calibrate this pair.
+        return np.column_stack([scores.quantile_at(pred, grid, t) for t in (0.1, 0.9)])
+    return pred[:, [left, right]]
+
+
 def _calibration_report(req: TrainerRequest, enc: EncodedLabel, y: FArr, p: FArr,
-                        decision: Optional[CalibrationDecision]) -> Optional[CalibrationReport]:
+                        decision: Optional[CalibrationDecision],
+                        calibrator: Optional[TR.CalibrationMap] = None) -> Optional[CalibrationReport]:
     """Holdout calibration of the delivered finalist (top-label for multiclass); the method is the fitted one when the
     map was applied, else the declared one. None when no calibration applies to the task, or when the calibration
     fit is undefined on these rows (constant predictions, separated classes, no convergence)."""
+    if enc.quantiles is not None:
+        band = _p10_p90(enc, p)
+        offset = calibrator.offset_ if isinstance(calibrator, CAL.ConformalQuantileCalibrator) else None
+        # Core tests the Wilson interval using the same rows counted by holdout.primary.n.
+        # No probability GLM applies. The required legacy logit transform stays at identity.
+        return CalibrationReport(method="cqr" if offset is not None else "not-applicable",
+                                 intercept=0.0, slope=1.0, reliability=[], cqrOffset=offset,
+                                 p10P90Coverage=None if band is None else scores.quantile_coverage(y, band[:, 0], band[:, 1]))
     if decision is None:
         return None
     yk, top = _top_label(enc, y, p)
@@ -198,7 +230,9 @@ def _calibration_report(req: TrainerRequest, enc: EncodedLabel, y: FArr, p: FArr
     rel = [ReliabilityRow(binLower=b.bin_lower, binUpper=b.bin_upper, meanPredicted=b.mean_predicted,
                           observedRate=b.observed_rate, n=b.n) for b in CAL.reliability(yk, top)]
     method: ReportedCalibration = decision.method if decision.applied else _declared_kind(req)
-    return CalibrationReport(method=method, intercept=fit.intercept, slope=fit.slope, reliability=rel)
+    # ECE and signed calibration-in-the-large are diagnostics. Positive CITL means underprediction.
+    return CalibrationReport(method=method, intercept=fit.intercept, slope=fit.slope, reliability=rel,
+                             ece=scores.ece_score(yk, top), citl=fit.citl if math.isfinite(fit.citl) else None)
 
 
 def operating_point(req: TrainerRequest, snap: Snapshot, hold: IntArr, ordinals: IntArr, y: FArr, p: FArr,
@@ -257,24 +291,33 @@ def slice_results(req: TrainerRequest, snap: Snapshot, hold: IntArr, ordinals: I
 
 def interval_coverage(req: TrainerRequest, enc: EncodedLabel, r_oof: FArr, y: FArr,
                       pred: FArr) -> List[PredictionIntervalCoverage]:
-    """One entry per declared nominal level: split-conformal (|out-of-fold residual| quantile) or out-of-fold
-    signed-residual quantiles (lower bound clipped at 0 for count/non-negative); coverage measured on the holdout.
+    """Measure holdout coverage of predicted bands or, for scalar tasks, intervals from out-of-fold residuals.
     Empty when the protocol declares no prediction intervals or the task is a classification."""
     pi = req.protocol.predictionIntervals
     if pi is None or enc.family in ("binary", "multiclass"):
         return []
-    n = len(r_oof)
+    cal = req.protocol.calibration
     out: List[PredictionIntervalCoverage] = []
     for c in pi.nominalCoverage:
-        if pi.method == "split-conformal":
-            q = float(np.quantile(np.abs(r_oof), min(1.0, math.ceil((n + 1) * c) / n)))
-            lo, hi = pred - q, pred + q
+        if pi.method == "cqr":
+            if enc.quantiles is None or not isinstance(cal, CqrCalibration) or c != cal.nominalCoverage:
+                raise TrainerFailure("holdout", "CQR intervals must match the fitted calibration level")
+            left, right = CAL.cqr_indices(enc.quantiles, c)
+            lo, hi = pred[:, left], pred[:, right]
+        elif enc.quantiles is not None and pi.method == "quantile":
+            tail = (1 - c) / 2
+            lo = scores.quantile_at(pred, enc.quantiles, tail)
+            hi = scores.quantile_at(pred, enc.quantiles, 1 - tail)
+        elif pi.method == "split-conformal":
+            q = CAL.conformal_quantile(np.abs(r_oof), c)
+            center = scores.quantile_at(pred, enc.quantiles, 0.5) if enc.quantiles is not None else pred
+            lo, hi = center - q, center + q
         else:
             lo = pred + float(np.quantile(r_oof, (1 - c) / 2))
             hi = pred + float(np.quantile(r_oof, (1 + c) / 2))
         if enc.family in ("count", "non-negative"):
             lo = np.maximum(lo, 0.0)
-        out.append(PredictionIntervalCoverage(nominal=c, observed=float(np.mean((y >= lo) & (y <= hi))), n=len(y)))
+        out.append(PredictionIntervalCoverage(nominal=c, observed=scores.quantile_coverage(y, lo, hi), n=len(y)))
     return out
 
 
@@ -296,6 +339,8 @@ def _incumbent_predictions(req: TrainerRequest, inc: IncumbentRef, raw: bytes, e
         raise TrainerFailure("holdout", f"incumbent {inc.modelId} predicts a '{env.taskKind}' task with class order "
                                         f"{env.classOrder}; this run is a '{req.task.kind}' task with class order "
                                         f"{enc.class_order}")
+    if env.quantiles != enc.quantiles:
+        raise TrainerFailure("holdout", f"incumbent {inc.modelId} uses a different quantile grid")
     needed = [c.name for c in env.featureColumns if c.encoding.kind != "identifier"]
     missing = sorted(set(needed) - set(X_hold.columns))
     if missing:
@@ -339,7 +384,7 @@ def _fit_baselines(req: TrainerRequest, columns: Sequence[encoding.ColumnSpec], 
     inc_col = INCUMBENT_SCORE_COLUMN if snap.incumbent_score is not None else None
     try:
         return BL.fit_all(req.protocol, columns, with_incumbent(X_dev, snap, dev),
-                          EncodedLabel(y_dev, enc.family, enc.class_order, enc.tweedie_power), out.folds, req.threads,
+                          replace(enc, y=y_dev), out.folds, req.threads,
                           inc_col)
     except ValueError as exc:
         raise TrainerFailure("baselines", str(exc)) from exc
@@ -349,8 +394,10 @@ def _secondary_applies(metric: str, family: str) -> bool:
     """A declared secondary metric is reported only for the label families it is defined on."""
     if metric in ("precision", "recall", "f1", "calibration-slope"):
         return family == "binary"
-    if metric in ("auc", "accuracy"):
+    if metric in ("auc", "accuracy", "ece", "citl"):
         return family in ("binary", "multiclass")
+    if metric in ("p10-p90-coverage", "quantile-crossing-rate"):
+        return family == "quantile"
     if metric == "r2":
         return family not in ("binary", "multiclass")
     return True
@@ -363,7 +410,8 @@ def is_defined(m: MetricWithInterval) -> bool:
 
 # The family's other proper score, reported beside the primary one (it never ranks).
 _COMPANION_SCORE: Dict[str, scores.PrimaryMetric] = {"log-loss": "brier", "brier": "log-loss",
-                                                       "multiclass-log-loss": "brier"}
+                                                     "multiclass-log-loss": "brier",
+                                                     "pinball-loss": "crps", "crps": "pinball-loss"}
 
 
 def _secondary_metrics(req: TrainerRequest, enc: EncodedLabel, y_hold: FArr, pred: FArr,
@@ -376,11 +424,21 @@ def _secondary_metrics(req: TrainerRequest, enc: EncodedLabel, y_hold: FArr, pre
     for m in p.secondaryMetrics:
         if _secondary_applies(m, enc.family):
             fn = scores.secondary_fn(m)
-            out.append(metric_with_interval(m, fn(y_hold, pred), IV.bootstrap_ci(y_hold, pred, fn, R, seed, g, level),
-                                            n, level))
+            target, estimate = y_hold, pred
+            if m in ("ece", "citl"):
+                target, estimate = _top_label(enc, y_hold, pred)
+            elif m == "p10-p90-coverage":
+                band = _p10_p90(enc, pred)
+                if band is None:
+                    continue
+                estimate = band
+            elif m == "r2" and enc.quantiles is not None:
+                estimate = scores.quantile_at(pred, enc.quantiles, 0.5)
+            ci = IV.bootstrap_ci(target, estimate, fn, R, seed, g, level)
+            out.append(metric_with_interval(m, fn(target, estimate), ci, n, level))
     other = _COMPANION_SCORE.get(p.primaryScore.metric)
     if other is not None:
-        alt = scores.primary_score(other, None)
+        alt = scores.primary_score(other, None, enc.quantiles)
         out.append(metric_with_interval(other, alt.aggregate(y_hold, pred),
                                         IV.bootstrap_ci(y_hold, pred, alt.aggregate, R, seed, g, level), n, level))
     return [m for m in out if is_defined(m)]
@@ -399,7 +457,7 @@ def _baseline_results(req: TrainerRequest, fitted: Sequence[BL.FittedBaseline], 
 
 
 def _run_gate(req: TrainerRequest, enc: EncodedLabel, fitted: Sequence[BL.FittedBaseline], finalist_spec: CandidateSpec,
-              calibrator: Optional[CAL.Calibrator], primary: scores.PrimaryScore, y_hold: FArr, pred: FArr,
+              calibrator: Optional[TR.CalibrationMap], primary: scores.PrimaryScore, y_hold: FArr, pred: FArr,
               bpred: Dict[str, FArr], g: Optional[List[str]]) -> GateRun:
     """The publishing gate on holdout predictions only, at the protocol's margin and lower-bound level. An
     uncalibrated, untuned finalist on the GLM baseline's own driver IS the GLM baseline, so it is named as the
@@ -605,7 +663,8 @@ def panel_residuals(req: TrainerRequest, snap: Snapshot, enc: EncodedLabel, dev:
     # At most one less than an entity's periods, hence than its rows: every lag has a within-entity pair.
     lags = min(rd.acfLags, periods - 1)
     try:
-        resid = y_dev - np.asarray(finalist.predict(X_dev), dtype=np.float64)
+        pred = np.asarray(finalist.predict(X_dev), dtype=np.float64)
+        resid = y_dev - (scores.quantile_at(pred, enc.quantiles, 0.5) if enc.quantiles is not None else pred)
         rhos, pairs = TM.panel_acf(resid, entities, ordinals[dev], lags)
         q, p_value = TM.box_pierce(rhos, pairs)
     except ValueError as exc:
@@ -661,7 +720,7 @@ class _DevelopmentFit:
 
     spec: CandidateSpec
     finalist: TrainedPredictor
-    calibrator: Optional[CAL.Calibrator]
+    calibrator: Optional[TR.CalibrationMap]
     decision: Optional[CalibrationDecision]
     baselines: List[BL.FittedBaseline]
     X_dev: pd.DataFrame
@@ -683,7 +742,8 @@ def _fit_development(req: TrainerRequest, snap: Snapshot, enc: EncodedLabel, dev
     finalist.calibrator = calibrator
     baselines = _fit_baselines(req, columns, X_dev, y_dev, enc, out, snap, dev)
     regression = enc.family not in ("binary", "multiclass")
-    residuals = y_val - oof if regression else np.zeros(0, dtype=np.float64)
+    center = scores.quantile_at(oof, enc.quantiles, 0.5) if enc.quantiles is not None else oof
+    residuals = y_val - center if regression else np.zeros(0, dtype=np.float64)
     return _DevelopmentFit(spec, finalist, calibrator, decision, baselines, X_dev, y_dev, residuals)
 
 
@@ -738,7 +798,7 @@ def _report_holdout(req: TrainerRequest, snap: Snapshot, enc: EncodedLabel, hold
         incumbent_diff=incumbent_diff(req, incumbent_artifact, enc, h.X, h.y, shipped_pred, primary, g),
         secondary=_secondary_metrics(req, enc, h.y, h.pred, g),
         baselines=_baseline_results(req, fit.baselines, primary, h.y, h.bpred, g),
-        calibration=_calibration_report(req, enc, h.y, h.pred, fit.decision),
+        calibration=_calibration_report(req, enc, h.y, h.pred, fit.decision, fit.calibrator),
         operating_point=operating_point(req, snap, hold, ordinals, h.y, h.pred, g),
         coverage=interval_coverage(req, enc, fit.oof_residuals, h.y, h.pred),
         slices=slice_results(req, snap, hold, ordinals, h.y, h.pred, primary, g),
@@ -779,7 +839,7 @@ def evaluate(req: TrainerRequest, snap: Snapshot, enc: EncodedLabel, dev: IntArr
             after every random-row contrast fold and after every statistic.
     """
     p = req.protocol
-    primary = scores.primary_score(p.primaryScore.metric, enc.tweedie_power)
+    primary = scores.primary_score(p.primaryScore.metric, enc.tweedie_power, enc.quantiles)
     ordinals = SN.period_ordinals(snap)
     fit = _fit_development(req, snap, enc, dev, out, columns)
     clock.check("baselines")

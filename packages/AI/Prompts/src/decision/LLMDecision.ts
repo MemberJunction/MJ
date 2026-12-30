@@ -32,6 +32,7 @@ import {
     type AIPromptExecutionScope,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '../AIPromptRunner';
+import { IsSecondaryProviderRelativeToEngine } from '../SecondaryProviderTemplateHelper';
 
 /** Longest slice of an unparseable reply quoted in an error message. */
 const MAX_REPLY_IN_ERROR = 500;
@@ -70,6 +71,19 @@ const DISTRIBUTION_PLACEHOLDER = '<probability>';
  */
 @RegisterClass(BaseDecision, 'LLMDecision')
 export class LLMDecision extends BaseDecision {
+    /**
+     * LLMDecision is an internal virtual driver that delegates to an MJ chat prompt via
+     * AIPromptRunner; it requires no vendor API key of its own (credentials are resolved
+     * per candidate by the inner chat prompt run).
+     */
+    public static readonly RequiresAPIKey: boolean = false;
+
+    /**
+     * Signals that `LLMDecision`'s billed cost is recorded and rolled up from its child chat prompt
+     * run rather than priced on a dedicated `MJ: AI Model Costs` row.
+     */
+    public static readonly RollsUpCostFromChildRuns: boolean = true;
+
     private _promptID: string;
     private _contextUser: UserInfo;
     private _promptRunner: AIPromptRunner;
@@ -118,6 +132,18 @@ export class LLMDecision extends BaseDecision {
      * @returns DecisionResult containing answers or error details.
      */
     protected async DoDecide(params: DecisionParams): Promise<DecisionResult> {
+        // Astra R12-H5 / Opus R12-H2: Fail closed if invoked directly with a secondary provider.
+        if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, this.ExecutionScope?.provider)) {
+            const failure = this.failure(
+                `LLMDecision cannot execute nested chat prompt '${this._promptID}' on a secondary database provider without provider-scoped model/vendor isolation`
+            );
+            failure.errorInfo = {
+                errorType: 'ModelError',
+                severity: 'Fatal',
+                canFailover: false,
+            };
+            return failure;
+        }
         const prompt = this.loadPrompt();
         if (!prompt) {
             LogError(`LLMDecision: Prompt not found with ID: ${this._promptID}`);

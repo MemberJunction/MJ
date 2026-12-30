@@ -29,6 +29,8 @@ export interface TestProviderOptions {
     FailDeleteOn?: string[];
     /** Entity names whose RunView returns Success:false. */
     FailRunViewOn?: string[];
+    /** Simulate a principal whose row-level security hides the matching records. */
+    HideRows?: (entityName: string, user?: UserInfo) => boolean;
     SupportsTransactions?: boolean;
     /**
      * Awaited at the start of every Load/Save/Delete/RunView, so race tests can yield to the event
@@ -66,6 +68,10 @@ function asComparable(value: CellValue): string {
 
 function evalClause(row: Row, clause: string): boolean {
     const c = clause.trim();
+    const alternatives = c.split(/\s+OR\s+/i);
+    if (alternatives.length > 1) return alternatives.some(part => evalClause(row, part));
+    const prefix = /^(\w+)\s+LIKE\s+'([^']*)%'$/i.exec(c);
+    if (prefix) return asComparable(row[prefix[1]]).startsWith(prefix[2].toLowerCase());
     let m = /^(\w+)\s+IS\s+NULL$/i.exec(c);
     if (m) return row[m[1]] === null || row[m[1]] === undefined;
     m = /^(\w+)\s+IN\s*\((.*)\)$/i.exec(c);
@@ -197,7 +203,7 @@ export function CreatePagesTestProvider(options: TestProviderOptions = {}): Page
                 },
             } as EntityTransactionScope;
         },
-        async RunView(params: RunViewParams) {
+        async RunView(params: RunViewParams, user?: UserInfo) {
             provider.RunViewCalls.push(params);
             await options.Interleave?.(`RunView:${params.EntityName ?? ''}`);
             if (options.FailRunViewOn?.includes(params.EntityName ?? '')) {
@@ -205,17 +211,20 @@ export function CreatePagesTestProvider(options: TestProviderOptions = {}): Page
             }
             const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined;
             const orderBy = typeof params.OrderBy === 'string' ? params.OrderBy : undefined;
-            let rows = provider.Rows(params.EntityName ?? '').filter((r) => EvalFilter(r, filter));
+            let rows = options.HideRows?.(params.EntityName ?? '', user) ? [] : provider.Rows(params.EntityName ?? '').filter((r) => EvalFilter(r, filter));
             if (orderBy) {
                 const [field, dir] = orderBy.split(/\s+/);
                 rows = [...rows].sort((a, b) => (Number(a[field]) - Number(b[field])) * (dir?.toUpperCase() === 'DESC' ? -1 : 1));
             }
             if (params.MaxRows && params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);
-            const results = params.ResultType === 'entity_object' ? rows.map((r) => makeEntity(provider as PagesTestProvider, params.EntityName ?? '', r)) : rows.map((r) => ({ ...r }));
+            const fields = params.Fields;
+            const results = params.ResultType === 'entity_object'
+                ? rows.map(row => makeEntity(provider as PagesTestProvider, params.EntityName ?? '', row))
+                : rows.map(row => fields?.length ? Object.fromEntries(fields.map(field => [field, row[field]])) : { ...row });
             return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '' };
         },
-        async RunViews(list: RunViewParams[]) {
-            return Promise.all(list.map((p) => provider.RunView(p)));
+        async RunViews(list: RunViewParams[], user?: UserInfo) {
+            return Promise.all(list.map((p) => provider.RunView(p, user)));
         },
     };
     return provider as PagesTestProvider;

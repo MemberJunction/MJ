@@ -1,0 +1,65 @@
+[
+  {
+    "fields": {
+      "Name": "Personal Context Graph",
+      "Description": "Query, record, and traverse a user's strictly private Personal Context Graph (ScopeEntityID = MJ: Users) with one-way outbound-only edges to live business records and Governed Canon. Requires explicit per-user agent authorization via the Entity-Layer Binding Guard \u2014 having this Skill alone never grants access.",
+      "Instructions": "@file:templates/personal-context-graph.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Knowledge",
+      "IconClass": "fa-solid fa-user-lock",
+      "Color": "#7C3AED",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Query Personal Graph"
+          },
+          "primaryKey": {
+            "ID": "6D4A19B8-8641-4052-8566-86EDA784C359"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.824Z",
+            "checksum": "0dc9a121b9a9858b561c74a9ca16c5246c9d6a8ef6436c7c8d4115817b4e05b0"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Record Personal Context"
+          },
+          "primaryKey": {
+            "ID": "6F88F59F-28B2-4426-ABB7-CF0CBCCD8240"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.838Z",
+            "checksum": "ba8b0f477a7ab82838a7b26d747797d7d0bf557f04e83cc9cee2e6c465b08ec3"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Traverse User Context"
+          },
+          "primaryKey": {
+            "ID": "1B740FB5-ED65-4E3B-803D-4428296468B4"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:17.851Z",
+            "checksum": "f399f1e555b7697367005f06d07151a914e1fd0ecae16dfbce76a28550ae51e6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "981B586E-FE4A-49B3-A4F4-529AF61FFF7E"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:17.811Z",
+      "checksum": "9c847870bf4a33640b675e1a1bc610a726c5e158f19803019bb63c4d5221c62d"
+    }
+  }
+]

@@ -1409,6 +1409,24 @@
             "lastModified": "2026-10-20T23:18:47.544Z",
             "checksum": "7587783b138260e30247e88ed600d603b37ce3d7436c4bb94251a2c1167359ab"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized ActionableCommand (type='invoke:handler' for OAuth consent/reconnect or type='open:resource' for in-app navigation to Connected Accounts / Governance) the agent can surface inline as a 1-click button",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "05C6AF36-A5FB-4769-AE7E-A6AC588C42A0"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:07.521Z",
+            "checksum": "bad1cb4e9d85b5872bc99d277a362ca12b331925ce8359d7fc3a28dc771c76af"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1440,6 +1458,21 @@
           "sync": {
             "lastModified": "2026-10-20T23:18:47.558Z",
             "checksum": "05d7207fc8bd3e82e82ac192e97e227bdeef3febbad9a25ffff98cd790256054"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent does not have an enabled binding to the user's connected calendar account; surface ActionableCommandJSON for 1-click navigation to Connected Accounts"
+          },
+          "primaryKey": {
+            "ID": "8B473F63-CE8A-4F9A-9AF7-533B40B0C5F9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:07.532Z",
+            "checksum": "62644c7fffc4fbef4606998a7d9e460172c8c8490f9ad20bfab291396e521553"
           }
         }
       ]
@@ -1674,15 +1707,15 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "Description": "Optional JSON-serialized ActionableCommand (type='invoke:handler' for OAuth consent/reconnect or type='open:resource' for in-app navigation to Connected Accounts / Governance) the agent can surface inline as a 1-click button",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "2BBCB2F5-3121-4DDA-985D-B08FF9373839"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:43.059Z",
-            "checksum": "16023327c2e2661c18e5a5eb520208670489d5484fd1425846a98e78e798f3a8"
+            "lastModified": "2026-12-29T23:37:07.557Z",
+            "checksum": "bad1cb4e9d85b5872bc99d277a362ca12b331925ce8359d7fc3a28dc771c76af"
           }
         }
       ],
@@ -1722,14 +1755,14 @@
             "ActionID": "@parent:ID",
             "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
             "IsSuccess": false,
-            "Description": "Connected calendar OAuth account is missing required write scopes; surface ActionableCommandJSON for 1-click incremental consent"
+            "Description": "Connected calendar OAuth account or binding is missing required scopes; surface ActionableCommandJSON for 1-click incremental consent or binding update"
           },
           "primaryKey": {
             "ID": "56962AA7-7C18-47CB-8366-39745EC81641"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:43.116Z",
-            "checksum": "c78a4a21c30baa234fc22a7f6cbed745ddf87207dad9ab7ff3952e6024f58bd2"
+            "lastModified": "2026-12-29T23:37:07.582Z",
+            "checksum": "feef71b10383d3818549c313773b77cf20d8289e64b8999f6e72ebd948bb7895"
           }
         },
         {
@@ -1745,6 +1778,21 @@
           "sync": {
             "lastModified": "2026-12-10T03:03:43.127Z",
             "checksum": "f598e4e12ccb5e6222be0123039a36e1152ba78810f326bf1cc7379e02fdfc34"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent does not have an enabled binding to the user's connected calendar account; surface ActionableCommandJSON for 1-click navigation to Connected Accounts"
+          },
+          "primaryKey": {
+            "ID": "EBB487D0-37D0-40B1-ADF1-C787676191F9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:07.593Z",
+            "checksum": "62644c7fffc4fbef4606998a7d9e460172c8c8490f9ad20bfab291396e521553"
           }
         }
       ]
@@ -2253,15 +2301,15 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "Description": "Optional JSON-serialized ActionableCommand (type='invoke:handler' for OAuth consent/reconnect or type='open:resource' for in-app navigation to Connected Accounts / Governance) the agent can surface inline as a 1-click button",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "660350CC-A658-4096-A564-B663AB6F2F15"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:43.406Z",
-            "checksum": "16023327c2e2661c18e5a5eb520208670489d5484fd1425846a98e78e798f3a8"
+            "lastModified": "2026-12-29T23:37:07.638Z",
+            "checksum": "bad1cb4e9d85b5872bc99d277a362ca12b331925ce8359d7fc3a28dc771c76af"
           }
         }
       ],
@@ -2316,14 +2364,14 @@
             "ActionID": "@parent:ID",
             "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
             "IsSuccess": false,
-            "Description": "Connected email OAuth account is missing required scopes; surface ActionableCommandJSON for 1-click incremental consent"
+            "Description": "Connected email OAuth account or binding is missing required scopes; surface ActionableCommandJSON for 1-click incremental consent or binding update"
           },
           "primaryKey": {
             "ID": "2A2BABD1-A000-47DC-AB74-DA2612352315"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:43.445Z",
-            "checksum": "d222db1d902b6eb23c123a346aa2eddf16b182be3e41f8e5bb4173f95958421a"
+            "lastModified": "2026-12-29T23:37:07.648Z",
+            "checksum": "8270142fb8e32db580e07abd3b79cbf6b99b8857c2310d89af080fb5480e744f"
           }
         },
         {
@@ -2339,6 +2387,21 @@
           "sync": {
             "lastModified": "2026-12-10T03:03:43.452Z",
             "checksum": "6b90a7732eeee653d126ce1a802fbc49353699e76645b227401096abaa467b33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Calling agent does not have an enabled binding to the user's connected email account; surface ActionableCommandJSON for 1-click navigation to Connected Accounts"
+          },
+          "primaryKey": {
+            "ID": "DFC6575D-8A22-4A2D-A8A4-A1FBABBC4504"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:07.655Z",
+            "checksum": "4021050962aa4abd4b5983cc675bb4eb05abc6bfa1a851f23e7445f223b1f82d"
           }
         },
         {

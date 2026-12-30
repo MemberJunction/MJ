@@ -1,3 +1,7 @@
+import '@angular/compiler';
+import { ClassFactory } from '@memberjunction/global';
+import { BaseFormComponent } from '@memberjunction/ng-base-forms';
+import type { BaseEntity } from '@memberjunction/core';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { LazyModuleRegistry, LazyFeatureChunk } from './lazy-module-registry';
 
@@ -29,6 +33,28 @@ describe('LazyModuleRegistry — Wildcard Registration & Idle Prefetch (Wave 7)'
     expect(registry.GetSnapshot().chunks).toEqual([
       { chunkId: '@memberjunction/ng-core-entity-forms', loaded: true, keys: ['BaseFormComponent::*'] },
     ]);
+  });
+
+  it('resolves a cold Test Suites deep link before idle prefetch with a minified form constructor', async () => {
+    class SuiteForm extends BaseFormComponent { public record!: BaseEntity; }
+    const factory = new ClassFactory();
+    const registry = new LazyModuleRegistry();
+    const entity = 'MJ: Test Suites';
+    registry.RegisterWildcard('BaseFormComponent', {
+      chunkId: '@memberjunction/ng-core-entity-forms',
+      load: async () => { factory.Register(BaseFormComponent, SuiteForm, entity); },
+    });
+    factory.RegisterLazyLoader((base, key) => registry.Load(`${base}::${key}`));
+
+    const originalName = BaseFormComponent.name;
+    try {
+      Object.defineProperty(BaseFormComponent, 'name', { configurable: true, value: 'e' });
+      expect(factory.GetRegistration(BaseFormComponent, entity)).toBeNull();
+      const registration = await factory.GetRegistrationAsync(BaseFormComponent, entity);
+      expect(registration?.SubClass).toBe(SuiteForm);
+    } finally {
+      Object.defineProperty(BaseFormComponent, 'name', { configurable: true, value: originalName });
+    }
   });
 
   it('prefers exact and subclass-key matches over wildcard fallbacks', async () => {

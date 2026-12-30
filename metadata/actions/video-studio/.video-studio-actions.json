@@ -365,6 +365,21 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "ARTIFACT_SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Video Studio production completed rendering, but persisting the Video Production artifact or reconciling its MJ: File Entity Record Links failed."
+          },
+          "primaryKey": {
+            "ID": "4F86D14A-9F3C-4B2A-8C53-7A6E2D1B904E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:25.514Z",
+            "checksum": "cd6259190f1eddcab5dfd1638536f494d42f93cead523025f7126fd89eebcb2c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "UNEXPECTED_ERROR",
             "IsSuccess": false,
             "Description": "An unhandled exception occurred while executing Produce Video."

@@ -409,6 +409,17 @@ export interface ComponentDataRequirements {
  */
 export type ComponentQueryDataRequirement = {
     /**
+     * Optional `MJ: Queries.ID` when targeting a saved query by primary key.
+     */
+    queryId?: string;
+
+    /**
+     * Whether executing this query (`utilities.queries.ExecuteQuery` / `utilities.rq.RunQuery`)
+     * is permitted (defaults to `true`).
+     */
+    allowExecute?: boolean;
+
+    /**
      * Query name, used along with categoryPath to identify the query
      */
     name: string;

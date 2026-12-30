@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "AgentLearning.CycleWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Agent Learning: Canon Cycle Workflow",
+      "Comments": "Global default MJ Flow workflow executed by 'Run Agent Learning Cycle' (on demand or via scheduled job) to orchestrate Sync Agent Memory -> Dreaming -> AI Review & Replay Verification -> Provisional Expiry -> Finalize -> Steward Queue Notification. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Setting this to 'disabled', 'none', or 'off' disables the orchestrated learning cycle workflow cleanly. Deployments wanting custom steward routing, Slack/Teams alerts, or additional verification steps can clone or author a Flow workflow in Workflow Studio and update this setting globally (ApplicationID = null) or per-application."
+    },
+    "primaryKey": {
+      "ID": "512E5F04-4357-4D6E-8631-CAD240211815"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.055Z",
+      "checksum": "135a02607d473f2503baf1e3a03c23199a4fece5d18f9249ea190e6690d0b20f"
+    }
+  }
+]

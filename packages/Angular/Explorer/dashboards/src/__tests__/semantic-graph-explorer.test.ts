@@ -30,6 +30,8 @@ import {
     GraphViewComponent,
     BeforeNodeActionEventArgs,
     NodeActionEventArgs,
+    LayoutChangedEventArgs,
+    HopExpandedEventArgs,
 } from '@memberjunction/ng-graph-view';
 import { DEFAULT_SEMANTIC_GRAPH_CATEGORIES, SemanticGraphExplorerComponent } from '../KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
 import {
@@ -131,21 +133,18 @@ describe('Semantic Graph & Canon Explorer + @memberjunction/ng-graph-view extens
             expect(conflictEdge.Animated).toBe(true);
             expect(conflictEdge.Direction).toBe('directed');
 
-            const beforeArgs: BeforeNodeActionEventArgs = {
-                Cancel: false,
-                Node: {
-                    ID: 'concept-proposed-1',
-                    Label: 'Net Retention Rate (NRR)',
-                    Category: 'Metric',
-                    Status: 'Proposed',
-                },
-                Action: 'approve',
+            const targetNode: GraphNode = {
+                ID: 'concept-proposed-1',
+                Label: 'Net Retention Rate (NRR)',
+                Category: 'Metric',
+                Status: 'Proposed',
             };
-            const afterArgs: NodeActionEventArgs = {
-                Node: beforeArgs.Node,
-                Action: beforeArgs.Action,
-            };
+            const beforeArgs = new BeforeNodeActionEventArgs(targetNode, 'approve');
+            const afterArgs = new NodeActionEventArgs(targetNode, 'approve');
             expect(beforeArgs.Cancel).toBe(false);
+            expect(beforeArgs.Handled).toBe(false);
+            expect(beforeArgs.Timestamp).toBeInstanceOf(Date);
+            expect(afterArgs.Timestamp).toBeInstanceOf(Date);
             expect(afterArgs.Action).toBe('approve');
         });
     });
@@ -277,7 +276,7 @@ describe('Semantic Graph & Canon Explorer + @memberjunction/ng-graph-view extens
             explorer.Provider = makeProvider(makeUser('u-staff', STAFF_ROLE_ID), staffSave);
 
             expect(explorer.CanApproveSelectedGraph).toBe(false);
-            await explorer.OnNodeAction({ Node: { ...proposedNode }, Action: 'approve' });
+            await explorer.OnNodeAction(new NodeActionEventArgs({ ...proposedNode }, 'approve'));
             expect(staffSave).not.toHaveBeenCalled();
             expect(explorer.ActionError).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
 
@@ -285,7 +284,7 @@ describe('Semantic Graph & Canon Explorer + @memberjunction/ng-graph-view extens
             explorer.SelectedGraphID = 'G-SAMPLE';
             expect(explorer.CanApproveSelectedGraph).toBe(true);
             const sampleNode: GraphNode = { ID: 'sample-concept-1', Label: 'Sample', Category: 'Term', Status: 'Proposed' };
-            await explorer.OnNodeAction({ Node: sampleNode, Action: 'approve' });
+            await explorer.OnNodeAction(new NodeActionEventArgs(sampleNode, 'approve'));
             expect(sampleNode.Status).toBe('Approved');
             expect(staffSave).not.toHaveBeenCalled();
 
@@ -295,10 +294,16 @@ describe('Semantic Graph & Canon Explorer + @memberjunction/ng-graph-view extens
             explorer.Provider = makeProvider(makeUser('u-curator', CURATOR_ROLE_ID), curatorSave);
             expect(explorer.CanApproveSelectedGraph).toBe(true);
             const dbNode = { ...proposedNode };
-            await explorer.OnNodeAction({ Node: dbNode, Action: 'approve' });
+            await explorer.OnNodeAction(new NodeActionEventArgs(dbNode, 'approve'));
             expect(curatorSave).toHaveBeenCalledTimes(1);
             expect(dbNode.Status).toBe('Approved');
             expect(explorer.ActionError).toBeNull();
+
+            // LayoutChanged & HopExpanded callbacks track upgraded L1A events cleanly
+            explorer.OnLayoutChanged(new LayoutChangedEventArgs('hierarchy', 'force'));
+            expect(explorer.LayoutMode).toBe('hierarchy');
+            explorer.OnHopExpanded(new HopExpandedEventArgs(dbNode, [], [], 2));
+            expect(explorer.LastHopExpandedNodeID).toBe(dbNode.ID);
         });
     });
 });

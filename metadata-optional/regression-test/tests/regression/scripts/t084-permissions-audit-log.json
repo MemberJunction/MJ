@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "69d504c0",
-  "RecordedAt": "2026-12-21T09:33:13.468Z",
+  "RecordedAt": "2026-12-26T23:28:10.631Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are already in the Admin app. 'Identity & Access' is not directly visible in the top tabs, so it's likely under 'More 2' (index 5). Let's click it.",
+      "Instruction": "There is a 'Welcome to MemberJunction' modal blocking the screen. I will click 'Not now' to dismiss it, then navigate to Identity & Access.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. In the Admin app top bar, I see Overview, Analytics & Audit, and 'More 2'. I will click 'More navigation items' to find 'Identity & Access'.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -39,21 +62,21 @@
       }
     },
     {
-      "Instruction": "The More dropdown is open and shows 'Identity & Access' at index 6. I will click it to navigate to Identity & Access.",
+      "Instruction": "The 'More' dropdown is open and 'Identity & Access' is visible at index [7]. I will click it to open Identity & Access.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Role": "link",
+          "Name": "Identity & Access",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
+            "XMin": 561,
+            "YMin": 60,
+            "XMax": 759,
+            "YMax": 98
           }
         }
       },
@@ -67,7 +90,7 @@
       }
     },
     {
-      "Instruction": "We are in Identity & Access. 'Permission Audit' is at index 20 in the left navigation list. I will click it to open Permission Audit.",
+      "Instruction": "We are in Admin -> Identity & Access. The 'Permission Audit' button is in the interactive elements list at index [21]. I will click it to open Permission Audit.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -79,9 +102,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[10]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 486,
+            "YMin": 760,
             "XMax": 231,
-            "YMax": 553
+            "YMax": 827
           }
         }
       },
@@ -95,7 +118,85 @@
       }
     },
     {
-      "Instruction": "Permission Audit is loaded and currently displays 'No audit entries found', which satisfies the audit-timeline-query checkpoint. Now I will select 'Entity Permissions' in the Domain filter and click Q",
+      "Instruction": "We are now on Permission Audit. It automatically queried and is showing the 'No audit entries found' empty-state. There is a 'Working with a Record' guided tour popup covering part of the screen, so I",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed. The page currently shows 'No audit entries found'. I will click 'Reset' [26] to return to the initial 'No query yet' empty-state before clicking 'Query' for checkpo",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-audit-log-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[2]",
+          "Scope": "search:Permission audit filters",
+          "BoundingBox": {
+            "XMin": 1140,
+            "YMin": 186,
+            "XMax": 1227,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit"
+      }
+    },
+    {
+      "Instruction": "Clicking Reset successfully returned the page to the 'No query yet' empty-state with all filters at defaults. Now I will click 'Query' [25] to run the audit timeline query for checkpoint audit-timelin",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-audit-log-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Permission audit filters",
+          "BoundingBox": {
+            "XMin": 1039,
+            "YMin": 186,
+            "XMax": 1128,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit"
+      }
+    },
+    {
+      "Instruction": "The query has finished loading and shows the valid 'No audit entries found' empty-state, confirming checkpoint 'audit-timeline-query'. Now I will begin checkpoint 'audit-reset-filters' by setting the ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit",
       "Action": {
         "Method": "select",
@@ -120,7 +221,7 @@
       }
     },
     {
-      "Instruction": "Permission Audit is loaded and currently displays 'No audit entries found', which satisfies the audit-timeline-query checkpoint. Now I will select 'Entity Permissions' in the Domain filter and click Q",
+      "Instruction": "The query has finished loading and shows the valid 'No audit entries found' empty-state, confirming checkpoint 'audit-timeline-query'. Now I will begin checkpoint 'audit-reset-filters' by setting the ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permission-audit",
       "Action": {
         "Method": "click",
@@ -148,7 +249,7 @@
       }
     },
     {
-      "Instruction": "The query has finished loading and shows 'No audit entries found' for 'Entity Permissions', which satisfies 'audit-timeline-query'. Now I will click the 'Reset' button (index 25) to test 'audit-reset-",
+      "Instruction": "The query with Domain set to 'Entity Permissions' has finished loading and shows 'No audit entries found'. Now I will click the 'Reset' button [26] to return filters to defaults and clear the results ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&section=permission-audit",
       "Action": {
         "Method": "click",
@@ -171,7 +272,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&section=permission-audit"
-      }
+      },
+      "CheckpointsSeen": [
+        "audit-reset-filters"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -182,7 +286,6 @@
     }
   ],
   "EndCheckpoints": [
-    "audit-reset-filters",
     "audit-timeline-query"
   ]
 }

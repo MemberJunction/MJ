@@ -379,7 +379,7 @@
 .tab-content {
   flex: 1;
   overflow-y: auto;
-  padding: 20px;
+  padding: 20px 20px 96px;
   scroll-behavior: smooth;
 }
 
@@ -2113,4 +2113,205 @@
   .breadcrumb li {
     min-width: 0;
   }
+}
+
+/* === Revised v5 Rubrics, Replay & Config JSON Styles (semantic --mj-* tokens) === */
+.rubrics-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rubrics-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+}
+
+.rubrics-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.rubrics-pin-badge i {
+  color: var(--mj-brand-primary);
+}
+
+.rubrics-toolbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rubrics-suite-picker {
+  width: auto;
+  min-width: 200px;
+  max-width: 340px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.rubric-comparison-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.rubric-empty-state {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px dashed var(--mj-border-default);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+}
+
+.rubrics-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rubric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+}
+
+.rubric-card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rubric-card h3 i {
+  color: var(--mj-brand-primary);
+}
+
+.rubric-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.config-json-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  overflow: auto;
+  max-height: 480px;
+}
+
+@media (max-width: 1024px) {
+  .rubric-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.rubric-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.rubric-summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rubric-version-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border: 1px solid var(--mj-status-info-border);
+}
+.rubric-criteria-table-wrap {
+  overflow-x: auto;
+}
+.rubric-criteria-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.rubric-criteria-table th,
+.rubric-criteria-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+.rubric-criteria-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-muted);
+}
+.rubric-criteria-table th.num,
+.rubric-criteria-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.criterion-name {
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+.criterion-desc {
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+  margin-top: 2px;
+}
+.gate-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+.gate-pill--enforced {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+}
+.test-runs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }

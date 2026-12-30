@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Inbox.MaxSyncLookbackDays",
+      "Value": "365",
+      "Comments": "Organization governance ceiling (in days) bounding how far back Unified Inbox initial sync and on-demand older history backfill may fetch messages from connected accounts (Outlook, Shared Mailbox, Teams, and Gmail). Individual account SyncPolicyJSON.syncLookbackDays preferences (default 30 days; presets 7, 30, 90, 365 days) are strictly clamped server-side to [1, Inbox.MaxSyncLookbackDays] and can never bypass this cap. When multiple rows exist, the strictest (minimum) valid positive ceiling applies."
+    },
+    "primaryKey": {
+      "ID": "5775F8B9-BB62-4DE1-8374-EEF41AFB1BCD"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.298Z",
+      "checksum": "14175bab99da1fb711bcf962008be09128bb5bd526c9354f7766a7eca7ef296c"
+    }
+  }
+]

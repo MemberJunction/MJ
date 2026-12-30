@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Run Canon Dreaming Cycle",
-      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships OFF (canon.learning.dreamingEnabled = false).",
+      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships smart ON (canon.learning.dreamingEnabled = true) with stage-level $0 no-op guards when zero D61-eligible uncovered samples remain under V4 watermark/window checkpoints or fewer than 2 distinct credentialed models exist; set canon.learning.dreamingEnabled = 'false' to opt out.",
       "DriverClass": "Run Canon Dreaming Cycle",
       "Type": "Custom",
       "Status": "Active",
@@ -399,15 +399,16 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Full JSON RunDreamingCycleResult.",
-            "IsRequired": false
+            "Description": "Privacy-safe allowlisted JSON summary of RunDreamingCycleResult (omits candidate titles/critiques; redacted from action logs).",
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "06ACF913-39A8-4491-B058-31FFA997AD13"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:52.382Z",
-            "checksum": "ed74b6d64e4f106c6ae9b67d13c353126bf2e924bbe56c11fcd11eedf21352d0"
+            "lastModified": "2026-12-29T23:37:17.658Z",
+            "checksum": "20901a0045bd5d1a2352bd646b14eb022cddac34863ec08b3dd489041297fe2b"
           }
         }
       ]
@@ -416,8 +417,8 @@
       "ID": "B6725FE6-FDB5-4449-A041-3E8E05AB0904"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:03:52.140Z",
-      "checksum": "abd711072fe49073436c5ee07e5435dce23d9221514174cb3dc5ebe6d20efc51"
+      "lastModified": "2026-12-29T23:37:17.626Z",
+      "checksum": "0daf3f2207229cc6e04e0fa5c89ae38c3acb7540910767b8e2e06d2064213fad"
     }
   }
 ]

@@ -1,0 +1,361 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: Message Triage Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
+      "Description": "First-class MJ Flow workflow orchestrating Unified Inbox message triage through MJ's 3-tier intelligence stack: (1) principal-scoped context load into server memory, (2) Tier 1 explicit hard user/org policies in MJ: Inbox Rules (short-circuiting AI only when a rule explicitly sets SkipAITriage=true or governance policy disables AI triage), (3) Tier 2 fast smart Decision model via AIDecisionRunner (Default Decision -> Gemini Decision 2 / Jev / LLM Decision) resolving clear routine threads in milliseconds, (4) Tier 3 automatic escalation to the prompt-injection-hardened Smart General LLM on low confidence, Urgent/High priority, VIP, complex/ambiguous content, personal steering, manual re-triage, or Decision failover, (5) outcome persistence & source label sync, and (6) extensible Urgent / VIP escalation hook.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-inbox"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Load Context",
+            "Description": "Loads thread messages, sender and audience details, active deterministic rules, 3-tier governance policy, user Inbox/UserSettings steering, resolved T0 entity links, and channel capabilities under ContextUser (held in server memory, never copied into run logs).",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Load Triage Context",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "ContextLoaded": "ContextLoaded",
+              "ContextSummary": "ContextSummary",
+              "ThreadID": "ThreadID",
+              "MessageID": "MessageID"
+            },
+            "Status": "Active",
+            "PositionX": 80,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "97CB300D-98DC-4F82-8B8C-C25EBC2BED1D"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Evaluate Rules&AgentID=@parent:AgentID",
+                  "Condition": "payload.ContextLoaded === true",
+                  "Priority": 100,
+                  "Description": "Proceed to Tier 1 explicit hard user/org policy evaluation once principal-scoped thread context loads cleanly."
+                },
+                "primaryKey": {
+                  "ID": "821622C9-1529-46F3-B748-F17597F7E3A1"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.818Z",
+                  "checksum": "391b23dae6597e85f8233210edbd3bdf918d711ef2711bbab9a294bbe00d1a68"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.729Z",
+            "checksum": "a35ddaae12ca4653c091b754aea2ac114ac155c1cc0523f430e464597ab0be4e"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Evaluate Rules",
+            "Description": "Tier 1 — Evaluates explicit hard user/org policies in MJ: Inbox Rules in governance order (Org Lock -> Org Default -> User) and decides whether AI intelligence is explicitly bypassed by a hard policy rule or governance opt-out.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Evaluate Deterministic Triage Rules",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "RulesEvaluated": "RulesEvaluated",
+              "MatchedDeterministic": "MatchedDeterministic",
+              "RequiresLLM": "RequiresLLM",
+              "MatchedRuleIDs": "MatchedRuleIDs"
+            },
+            "Status": "Active",
+            "PositionX": 360,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "A71749AD-3E6B-4489-B552-56ED1E037386"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true && (payload.RequiresLLM === false || (payload.MatchedDeterministic === true && !payload.RequiresLLM))",
+                  "Priority": 200,
+                  "Description": "Tier 1 hard policy opt-out: skip AI intelligence only when a matched hard policy rule explicitly sets SkipAITriage=true or org governance disables AI triage on ingestion."
+                },
+                "primaryKey": {
+                  "ID": "41988C25-420F-4E36-BDBF-39B35E96AB00"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.824Z",
+                  "checksum": "ee31e2d73e929f20b7559b05368ab6154f2c3b2c45c4e9be8fcd2dd5e7fa0aec"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Fast Decision Triage&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Default path for AI-enabled threads: evaluate with Tier 2 Fast Smart Decision Model (AIDecisionRunner -> Default Decision)."
+                },
+                "primaryKey": {
+                  "ID": "DB0011E0-6781-4FCF-8FF0-D34B12AF9C73"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.832Z",
+                  "checksum": "c2c46e23c33df9d04521a57d356a7dd02b82d35f77c514619be1ea44a9c9e3af"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.745Z",
+            "checksum": "17a226f9c8ecefb28ed4fcbbbbb5b27dcbbf601229869baf9ceae4d8269ed25b"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Fast Decision Triage",
+            "Description": "Tier 2 — Fast Smart Decision Model step backed by MJ's native AIDecisionRunner (Default Decision -> Gemini Decision 2 / Jev / LLM Decision): runs typed priority, category, needsReply, disposition, and complexity/ambiguity decisions in milliseconds from server-scoped memory and escalates to Tier 3 Smart General LLM whenever deeper reasoning is warranted.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Fast Decision Triage",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "DecisionEvaluated": "DecisionEvaluated",
+              "DecisionSucceeded": "DecisionSucceeded",
+              "DecisionConfidence": "DecisionConfidence",
+              "NeedsDeepLLM": "NeedsDeepLLM",
+              "EscalationReasons": "EscalationReasons",
+              "DecisionPromptRunID": "DecisionPromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 640,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "8E5C814E-10BE-45E8-9116-D352D4FDAB3F"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.DecisionEvaluated === true && payload.DecisionSucceeded === true && payload.NeedsDeepLLM === false",
+                  "Priority": 200,
+                  "Description": "Tier 2 fast path: high-confidence, clear, routine thread resolved cleanly by the fast smart Decision model without requiring Tier 3 General LLM escalation."
+                },
+                "primaryKey": {
+                  "ID": "C41B4D47-5FD9-4C5C-8D8E-F156D29C26CE"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.837Z",
+                  "checksum": "6df113f6abbe6a6bab39f07d62d292ed3274bf71f3c7151eea42d20e6c788073"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=AI Classify and Triage&AgentID=@parent:AgentID",
+                  "Condition": "payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Tier 3 escalation & failover path: escalate to Smart General LLM on low confidence, Urgent/High priority, VIP, complex/ambiguous thread, personal user steering, rule smart override, manual re-triage, or Decision model unavailability."
+                },
+                "primaryKey": {
+                  "ID": "965553C3-4A96-4E57-8588-E772373EA486"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.844Z",
+                  "checksum": "ddb2bfadac27decab6e243606195aa41527aa71680cf4797a8142947aa544d6a"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.777Z",
+            "checksum": "6b46ccf28c2733113f4a31f2f0ffda865f7e7fae21bcf86436bb8b24a823761b"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "AI Classify and Triage",
+            "Description": "Tier 3 — Smart General LLM step: invokes the prompt-injection-hardened Inbox triage LLM prompt with personal user steering, resolved T0 entity context, rich summarization, suggested tags, draft proposals, and optional smart-model override.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: AI Classify Thread",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "AIClassified": "AIClassified",
+              "AISkipped": "AISkipped",
+              "PromptRunID": "PromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 920,
+            "PositionY": 220,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "C94CF52D-FA0B-4F32-A01E-EE237175B4F9"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Apply Outcomes and Sync&AgentID=@parent:AgentID",
+                  "Condition": "payload.AIClassified === true || payload.AISkipped === true || payload.RulesEvaluated === true",
+                  "Priority": 100,
+                  "Description": "Proceed to Apply Outcomes and Sync to persist Smart General LLM classification or fall back to hard policy rules and any Tier 2 Fast Decision baseline."
+                },
+                "primaryKey": {
+                  "ID": "1825632C-049D-4C87-99A4-77253A5C49A1"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.849Z",
+                  "checksum": "2a41cf7a3777d5bf34a5e17846ab52cecc2dfaf17f9900bd565665e97ec62b15"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.794Z",
+            "checksum": "f3563253c25960b147ae60ee1a5dcfc41cd34902e45a06f4033b0f09366c242a"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Apply Outcomes and Sync",
+            "Description": "Persists priority, NeedsReply, summary, category, native tags, and provenance onto the thread and dispatches declarative provider actions and source label sync.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Apply Triage Outcomes",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource"
+            },
+            "ActionOutputMapping": {
+              "OutcomesApplied": "OutcomesApplied",
+              "Priority": "Priority",
+              "IsVIP": "IsVIP",
+              "AlreadyEscalated": "AlreadyEscalated",
+              "CategoryID": "CategoryID",
+              "NeedsReply": "NeedsReply",
+              "PromptRunID": "PromptRunID"
+            },
+            "Status": "Active",
+            "PositionX": 1220,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "3772E762-8F50-467B-83B4-79E8677493E3"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Urgent / VIP Hook&AgentID=@parent:AgentID",
+                  "Condition": "payload.OutcomesApplied === true && payload.AlreadyEscalated !== true && (payload.Priority === 'Urgent' || payload.IsVIP === true)",
+                  "Priority": 100,
+                  "Description": "Conditionally invoke the extensible Urgent / VIP escalation hook whenever Apply Outcomes succeeded, active escalation reasons (Urgent/VIP) do not already have a durable completion marker on the thread, and Priority is Urgent or IsVIP is true."
+                },
+                "primaryKey": {
+                  "ID": "F3D41F86-76F5-4E4D-9A66-9548E1F366C9"
+                },
+                "sync": {
+                  "lastModified": "2026-12-29T23:38:14.855Z",
+                  "checksum": "9b172f763921463d4e5424f7a224bc457586cebbb983d1550cf3b5c165100f97"
+                }
+              }
+            ]
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.761Z",
+            "checksum": "c2b31653f3098b8cd4c2a81993809235064afa6285aa0cb724cebd5c1bb8d0ad"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Urgent / VIP Hook",
+            "Description": "Extensible default escalation hook for Urgent or VIP threads. Swap this step visually in Workflow Studio or subclass InboxHandleUrgentEscalationAction to route alerts to Slack, Teams, Tasks, or Chief of Staff.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Inbox: Handle Urgent Escalation",
+            "ActionInputMapping": {
+              "ThreadID": "payload.ThreadID",
+              "MessageID": "payload.MessageID",
+              "TriggerSource": "payload.TriggerSource",
+              "Priority": "payload.Priority",
+              "IsVIP": "payload.IsVIP",
+              "NeedsReply": "payload.NeedsReply"
+            },
+            "ActionOutputMapping": {
+              "EscalationSummary": "EscalationSummary"
+            },
+            "Status": "Active",
+            "PositionX": 1520,
+            "PositionY": 120,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "89915857-16F8-4B81-A01A-1D762C8714E8"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:38:14.810Z",
+            "checksum": "f470cb2546ad22c2a0b035015aa68ec11c650a63283850fac713d5bd1631769d"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "09447C84-499C-447E-811A-FE50EE6179CF"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:14.709Z",
+      "checksum": "d688f08891e7ba314d3e17e0055fcd287b7682246b4319eef47d1ce77f620d09"
+    }
+  }
+]

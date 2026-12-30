@@ -10,7 +10,7 @@
  */
 
 import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
-import type { MJLimitsBudgetsConfig } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, type MJLimitsBudgetsConfig } from '@memberjunction/core';
 import { UUIDSet } from '@memberjunction/global';
 import {
     CreateWorkflowBudget,
@@ -20,6 +20,7 @@ import {
     SynchronizeWorkflowBudget,
     type AIPromptRunResult,
     type AgentTreeBudget,
+    type BudgetExtensionGrant,
     type BudgetPausedInterval,
     type ExecuteAgentParams,
     type MJAIAgentEntityExtended,
@@ -29,6 +30,7 @@ import {
     type WorkflowBudgetDimension,
 } from '@memberjunction/ai-core-plus';
 import { ComputeTotalPausedMs } from './BudgetEnforcementGuard';
+import { DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES, PayloadSizeGuard } from './payload-size-guard';
 
 /**
  * The six denormalized token and cost figures rolled up from an agent run's steps.
@@ -53,7 +55,7 @@ export interface AgentRunTokenStats {
 /**
  * Guardrail breach dimension.
  */
-export type AgentGuardrailLimitType = 'cost' | 'tokens' | 'iterations' | 'time';
+export type AgentGuardrailLimitType = 'cost' | 'tokens' | 'iterations' | 'time' | 'payload';
 
 /**
  * Result of evaluating per-run or root-tree execution guardrails.
@@ -101,6 +103,10 @@ export interface AgentGuardrailEvaluationInput {
     EffectiveBudgets?: MJLimitsBudgetsConfig | null;
     /** Optional ancestor-clamped `MaxIterationsPerRun` (minimum finite positive value across the `BaseAgentID` chain). */
     EffectiveMaxIterationsPerRun?: number | null;
+    /** Optional current step payload to evaluate against per-run and tree byte ceilings. */
+    CurrentPayload?: unknown;
+    /** Optional fallback default payload ceiling (defaults to DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES). */
+    DefaultMaxPayloadBytes?: number;
     PausedIntervals?: readonly BudgetPausedInterval[];
     NowMs?: number;
     /**
@@ -137,7 +143,8 @@ export class AgentTreeBudgetTracker {
      * non-Sub-Agent `ParentRunID` child runs recorded in memory on the tree persistence coordinator
      * (for example, child agents launched by Actions with `parentRun`).
      *
-     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun`
+     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun` (or
+     * read-only `PromptRunSummary` when hydrated without full blobs, e.g., on checkpoint resume)
      * rollup columns, `Sub-Agent` steps from their `SubAgentRun` totals, and any additional
      * `extraChildRuns` whose `ChildRunID` is not already represented by a `Sub-Agent` step.
      */
@@ -158,23 +165,24 @@ export class AgentTreeBudgetTracker {
 
         if (run?.Steps) {
             for (const step of run.Steps) {
+                const promptMetrics = step.PromptRun ?? step.PromptRunSummary;
                 if (
                     (step.StepType === 'Prompt' || step.StepType === 'Compaction' || step.StepType === 'Decision') &&
-                    step.PromptRun
+                    promptMetrics
                 ) {
                     // Add tokens from prompt runs (rollup fields include any nested child prompt runs).
                     // A Decision step carries its own decision call's run — the Finish check, a single-state
                     // request, or one item of a forEachItemIn request — so each call is counted once.
-                    totalTokens += step.PromptRun.TokensUsedRollup || 0;
-                    promptTokens += step.PromptRun.TokensPromptRollup || 0;
-                    completionTokens += step.PromptRun.TokensCompletionRollup || 0;
-                    cacheReadTokens += step.PromptRun.TokensCacheReadRollup || 0;
-                    cacheWriteTokens += step.PromptRun.TokensCacheWriteRollup || 0;
-                    if (typeof step.PromptRun.TokensThinkingRollup === 'number') {
-                        thinkingTokens += step.PromptRun.TokensThinkingRollup;
+                    totalTokens += promptMetrics.TokensUsedRollup || 0;
+                    promptTokens += promptMetrics.TokensPromptRollup || 0;
+                    completionTokens += promptMetrics.TokensCompletionRollup || 0;
+                    cacheReadTokens += promptMetrics.TokensCacheReadRollup || 0;
+                    cacheWriteTokens += promptMetrics.TokensCacheWriteRollup || 0;
+                    if (typeof promptMetrics.TokensThinkingRollup === 'number') {
+                        thinkingTokens += promptMetrics.TokensThinkingRollup;
                         hasThinkingTokens = true;
                     }
-                    totalCost += step.PromptRun.TotalCost || 0;
+                    totalCost += promptMetrics.TotalCost || 0;
                 } else if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
                     // Add tokens from sub-agent runs (these should already be calculated recursively)
                     totalTokens += step.SubAgentRun.TotalTokensUsed || 0;
@@ -265,6 +273,7 @@ export class AgentTreeBudgetTracker {
             MaxTreeTokens: effectiveParams?.maxTreeTokens,
             MaxTreeCost: effectiveParams?.maxTreeCost,
             MaxTreeDurationMs: effectiveParams?.maxTreeDurationMs,
+            MaxTreePayloadBytes: effectiveParams?.maxTreePayloadBytes,
             WorkflowMaxCostUsd: effectiveParams?.workflowMaxCostUsd,
             WorkflowMaxDurationMs: effectiveParams?.workflowMaxDurationMs,
             WorkflowStartedAtMs: effectiveParams?.workflowStartedAtMs,
@@ -385,6 +394,61 @@ export class AgentTreeBudgetTracker {
      * `MaxTokensPerRun`, `MaxIterationsPerRun`, `MaxTimePerRun`, validation retries)
      * followed by the shared cumulative root-tree budget.
      */
+    /**
+     * Evaluates per-run and tree payload byte ceilings against `currentPayload` (or `params.payload`),
+     * updating `budget.peakPayloadBytes` and stamping any tree payload breach deterministically.
+     */
+    public EvaluatePayloadGuardrail(
+        params: ExecuteAgentParams,
+        budget: AgentTreeBudget,
+        currentPayload?: unknown,
+        defaultMaxPayloadBytes: number = DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES,
+        nowMs: number = Date.now(),
+        attribution?: WorkflowBudgetAttributionContext
+    ): AgentGuardrailCheckResult {
+        const effectivePayload = currentPayload !== undefined ? currentPayload : params.payload;
+        const perRunLimit = params.maxPayloadBytes ?? defaultMaxPayloadBytes;
+        const treeLimit = budget.maxTreePayloadBytes;
+        const hasValidTreeLimit =
+            typeof treeLimit === 'number' && Number.isFinite(treeLimit) && treeLimit >= 0;
+
+        const runEval = PayloadSizeGuard.Evaluate(effectivePayload, perRunLimit, 'run');
+        let observedBytes = runEval.currentBytes;
+
+        if (
+            hasValidTreeLimit &&
+            !runEval.unmeasurable &&
+            runEval.isLowerBound &&
+            treeLimit > perRunLimit
+        ) {
+            const treeMeasure = PayloadSizeGuard.MeasureBounded(effectivePayload, treeLimit);
+            observedBytes = treeMeasure.Unmeasurable ? Number.POSITIVE_INFINITY : treeMeasure.Bytes;
+        }
+
+        if (observedBytes > (budget.peakPayloadBytes ?? 0)) {
+            budget.peakPayloadBytes = observedBytes;
+        }
+
+        if (hasValidTreeLimit && (budget.peakPayloadBytes ?? 0) >= treeLimit) {
+            const treeCheck = this.CheckTreeBudgetLimit(budget, nowMs, attribution);
+            if (!runEval.exceeded && treeCheck.Exceeded) {
+                return treeCheck;
+            }
+        }
+
+        if (runEval.exceeded) {
+            return {
+                Exceeded: true,
+                Type: 'payload',
+                Limit: runEval.limitBytes,
+                Current: runEval.currentBytes,
+                Reason: runEval.reason,
+            };
+        }
+
+        return { Exceeded: false };
+    }
+
     public CheckRunAndTreeGuardrails(input: AgentGuardrailEvaluationInput): {
         Result: AgentGuardrailCheckResult;
         Budget: AgentTreeBudget;
@@ -418,6 +482,22 @@ export class AgentTreeBudgetTracker {
             return { Result: perRunCheck, Budget: budget };
         }
 
+        const payloadCheck = this.EvaluatePayloadGuardrail(
+            params,
+            budget,
+            input.CurrentPayload,
+            input.DefaultMaxPayloadBytes ?? DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES,
+            nowMs,
+            {
+                SourceScope: 'AgentTree',
+                AgentName: params.agent?.Name,
+                RunID: agentRun?.ID,
+            }
+        );
+        if (payloadCheck.Exceeded) {
+            return { Result: payloadCheck, Budget: budget };
+        }
+
         this.SyncRunFloorIntoTreeBudget(budget, agentRun);
         const treeCheck = input.CheckTreeBudgetLimitFn
             ? this.FromLegacyGuardrailVerdict(input.CheckTreeBudgetLimitFn(params))
@@ -439,6 +519,7 @@ export class AgentTreeBudgetTracker {
             ...(result.Limit !== undefined ? { limit: result.Limit } : {}),
             ...(result.Current !== undefined ? { current: result.Current } : {}),
             ...(result.Reason !== undefined ? { reason: result.Reason } : {}),
+            ...(result.Diagnostic !== undefined ? { diagnostic: result.Diagnostic } : {}),
         };
     }
 
@@ -456,39 +537,130 @@ export class AgentTreeBudgetTracker {
             ...(verdict.limit !== undefined ? { Limit: verdict.limit } : {}),
             ...(verdict.current !== undefined ? { Current: verdict.current } : {}),
             ...(verdict.reason !== undefined ? { Reason: verdict.reason } : {}),
+            ...(verdict.diagnostic !== undefined ? { Diagnostic: verdict.diagnostic } : {}),
         };
     }
 
     /**
      * Synchronizes extended per-run budget ceilings onto a shared {@link AgentTreeBudget} after
-     * a human-approved checkpoint resume so prior tree ceilings or `breachedReason` do not
-     * immediately re-trip on the next step.
+     * a human-approved checkpoint resume while preserving existing defined tree/workflow caps
+     * unless explicitly raised by an extension grant or positive extended ceiling.
      */
     public UpdateTreeBudgetFromExtendedBudgets(
         budget: AgentTreeBudget | undefined,
         extendedBudgets: MJLimitsBudgetsConfig,
+        budgetExtension?: BudgetExtensionGrant | null,
+        baseBudgets?: MJLimitsBudgetsConfig,
     ): void {
         if (!budget) {
             return;
         }
-        budget.breachedReason = undefined;
-        budget.breachDiagnostic = undefined;
+        const preservePayloadBreach = budget.breachDiagnostic?.Dimension === 'PayloadBytes';
+        if (!preservePayloadBreach) {
+            budget.breachedReason = undefined;
+            budget.breachDiagnostic = undefined;
+        }
+
+        const isPositiveFinite = (value: number | null | undefined): value is number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+        const raiseCostCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.NewPerRunMaxCostUsd)) {
+                    return Math.max(current, budgetExtension.NewPerRunMaxCostUsd);
+                }
+                if (isPositiveFinite(budgetExtension.AdditionalCostUsd)) {
+                    const granted = current + budgetExtension.AdditionalCostUsd;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxCostUsd)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxCostUsd)
+                        : granted;
+                }
+                return current;
+            }
+            const extCost = extendedBudgets.PerRun.MaxCostUsd;
+            if (!isPositiveFinite(extCost) || extCost <= current) {
+                return current;
+            }
+            if (baseBudgets && isPositiveFinite(baseBudgets.PerRun.MaxCostUsd) && extCost <= baseBudgets.PerRun.MaxCostUsd) {
+                return current;
+            }
+            return extCost;
+        };
+
+        const raiseDurationCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.NewPerRunMaxWallClockMs)) {
+                    return Math.max(current, budgetExtension.NewPerRunMaxWallClockMs);
+                }
+                if (isPositiveFinite(budgetExtension.AdditionalWallClockMs)) {
+                    const granted = current + budgetExtension.AdditionalWallClockMs;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxWallClockMs)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxWallClockMs)
+                        : granted;
+                }
+                return current;
+            }
+            const extWall = extendedBudgets.PerRun.MaxWallClockMs;
+            if (!isPositiveFinite(extWall) || extWall <= current) {
+                return current;
+            }
+            if (baseBudgets) {
+                if (isPositiveFinite(baseBudgets.PerRun.MaxWallClockMs) && extWall <= baseBudgets.PerRun.MaxWallClockMs) {
+                    return current;
+                }
+                return extWall;
+            }
+            if (extWall === CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxWallClockMs) {
+                return current;
+            }
+            return extWall;
+        };
+
+        const raiseTokenCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.AdditionalTokens)) {
+                    const granted = current + budgetExtension.AdditionalTokens;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxTokens)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxTokens)
+                        : granted;
+                }
+                return current;
+            }
+            const extTokens = extendedBudgets.PerRun.MaxTokens;
+            if (!isPositiveFinite(extTokens) || extTokens <= current) {
+                return current;
+            }
+            if (baseBudgets && isPositiveFinite(baseBudgets.PerRun.MaxTokens) && extTokens <= baseBudgets.PerRun.MaxTokens) {
+                return current;
+            }
+            return extTokens;
+        };
+
         if (budget.maxTreeCost !== undefined) {
-            budget.maxTreeCost = extendedBudgets.PerRun.MaxCostUsd ?? undefined;
+            budget.maxTreeCost = raiseCostCap(budget.maxTreeCost);
         }
         if (budget.workflowMaxCostUsd !== undefined) {
-            budget.workflowMaxCostUsd = extendedBudgets.PerRun.MaxCostUsd ?? undefined;
+            budget.workflowMaxCostUsd = raiseCostCap(budget.workflowMaxCostUsd);
         }
         if (budget.maxTreeDurationMs !== undefined) {
-            budget.maxTreeDurationMs = extendedBudgets.PerRun.MaxWallClockMs ?? undefined;
+            budget.maxTreeDurationMs = raiseDurationCap(budget.maxTreeDurationMs);
         }
         if (budget.workflowMaxDurationMs !== undefined) {
-            budget.workflowMaxDurationMs = extendedBudgets.PerRun.MaxWallClockMs ?? undefined;
+            budget.workflowMaxDurationMs = raiseDurationCap(budget.workflowMaxDurationMs);
         }
         if (budget.maxTreeTokens !== undefined) {
-            budget.maxTreeTokens = extendedBudgets.PerRun.MaxTokens ?? undefined;
+            budget.maxTreeTokens = raiseTokenCap(budget.maxTreeTokens);
         }
-        if (budget.abortController?.signal.aborted) {
+        if (!preservePayloadBreach && budget.abortController?.signal.aborted) {
             budget.abortController = new AbortController();
         }
     }
@@ -519,6 +691,8 @@ export class AgentTreeBudgetTracker {
                 return 'tokens';
             case 'Steps':
                 return 'iterations';
+            case 'PayloadBytes':
+                return 'payload';
         }
     }
 
