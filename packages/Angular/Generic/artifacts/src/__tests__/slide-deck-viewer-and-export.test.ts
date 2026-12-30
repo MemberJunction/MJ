@@ -2564,6 +2564,8 @@ function makeExportProvider(user: UserInfo, name: string, denied: string[]): IMe
     Name: name,
     FieldLevelSecurityApplies: denied.length > 0,
     GetDeniedReadFields: () => new Set(denied),
+    EffectiveReadFieldSecurityApplies: denied.length > 0,
+    GetEffectiveDeniedReadFields: () => new Set(denied),
   };
   const provider: Partial<IMetadataProvider> = {
     CurrentUser: user,

@@ -3060,9 +3060,10 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         { Name: 'TotalAmount', DisplayNameOrName: 'Total Amount' },
         { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
       ],
-      FieldLevelSecurityApplies: true,
+      // The entity's own field security is off: InternalMargin is a declared column whose source is closed.
+      FieldLevelSecurityApplies: false,
       EffectiveReadFieldSecurityApplies: true,
-      GetDeniedReadFields: () => new Set(['internalmargin']),
+      GetDeniedReadFields: () => new Set<string>(),
       GetEffectiveDeniedReadFields: () => new Set(['internalmargin']),
     };
     const origEntityByName = mock.provider.EntityByName?.bind(mock.provider);
@@ -3108,7 +3109,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(comp.GetFrozenSnapshotForBlock(structuredClone(frozenSpec))).toBe(frameSnap);
     const revised = { ...frozenSpec, FrozenSnapshot: { ...frozenSpec.FrozenSnapshot, DisplayState: '{}' } };
     expect(comp.GetFrozenSnapshotForBlock(revised)).not.toBe(frameSnap);
-    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
+    ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
     const restricted = comp.GetFrozenSnapshotForBlock(revised);
     expect(restricted?.Columns.map(column => column.Name)).toEqual(['OrderName']);
     expect(restricted?.Rows[0]).not.toHaveProperty('TotalAmount');

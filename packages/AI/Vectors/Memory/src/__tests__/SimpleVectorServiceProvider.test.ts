@@ -17,6 +17,8 @@ const runViewMock = vi.fn();
 const erdAccess = vi.hoisted(() => ({
     rowFilters: new Map<string, string>(),
     deniedFields: new Map<string, string[]>(),
+    /** Hidden though the entity's own field security is off: declared columns with a closed source. */
+    hiddenDeclared: new Map<string, string[]>(),
     noRead: new Set<string>(),
     metadataAvailable: true,
 }));
@@ -30,7 +32,7 @@ vi.mock('@memberjunction/core', () => ({
                 GetUserPermisions: (user: { ID: string }) => ({ CanRead: !erdAccess.noRead.has(user.ID) }),
                 GetEffectiveRowFilterWhereClause: (user: { ID: string }) => erdAccess.rowFilters.get(user.ID) ?? '',
                 GetDeniedReadFields: (user: { ID: string }) => new Set(erdAccess.deniedFields.get(user.ID) ?? []),
-                GetEffectiveDeniedReadFields: (user: { ID: string }) => new Set(erdAccess.deniedFields.get(user.ID) ?? []),
+                GetEffectiveDeniedReadFields: (user: { ID: string }) => new Set([...(erdAccess.deniedFields.get(user.ID) ?? []), ...(erdAccess.hiddenDeclared.get(user.ID) ?? [])]),
             };
         }
     },
@@ -179,6 +181,7 @@ describe('SimpleVectorServiceProvider', () => {
         runViewMock.mockReset();
         erdAccess.rowFilters.clear();
         erdAccess.deniedFields.clear();
+        erdAccess.hiddenDeclared.clear();
         erdAccess.noRead.clear();
         erdAccess.metadataAvailable = true;
         SimpleVectorIndexCache.Instance.MaxIndexes = 64;
@@ -1328,9 +1331,12 @@ describe('SimpleVectorServiceProvider', () => {
             expect(User).toBe(caller);
         });
 
-        it('omits the DocumentText filter predicate when DocumentText is FLS-denied for the user', async () => {
+        it.each([
+            ['FLS-denied for the user', 'deniedFields'],
+            ['a declared column hidden from the user', 'hiddenDeclared'],
+        ] as const)('omits the DocumentText filter predicate when DocumentText is %s', async (_case, closedBy) => {
             const restricted = Object.assign(new UserInfo(), { ID: 'fls-doc-text' });
-            erdAccess.deniedFields.set('fls-doc-text', ['DocumentText']);
+            erdAccess[closedBy].set('fls-doc-text', ['DocumentText']);
             runViewMock.mockResolvedValueOnce(viewResult<LoadRow>([]));
 
             await queryDoc('doc-1', [1, 0, 0], 1, restricted);

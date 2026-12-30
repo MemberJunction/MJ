@@ -692,7 +692,7 @@ async function loadAgentRunTape(
         }
         : fullTape;
     const entityFlsApplied = Boolean(
-        runEntityInfo?.FieldLevelSecurityApplies || (includeSteps && stepEntityInfo?.FieldLevelSecurityApplies),
+        runEntityInfo?.EffectiveReadFieldSecurityApplies || (includeSteps && stepEntityInfo?.EffectiveReadFieldSecurityApplies),
     );
     return {
         Tape: tape,
@@ -745,7 +745,7 @@ async function loadPromptRunTape(
     return {
         Tape: tape,
         RedactedFieldNames: flsRedactedFields,
-        EntityFlsApplied: Boolean(entityInfo?.FieldLevelSecurityApplies),
+        EntityFlsApplied: Boolean(entityInfo?.EffectiveReadFieldSecurityApplies),
         Truncated: false,
         TotalStepCount: tape.Steps.length,
     };

@@ -262,7 +262,7 @@ export class FetchEntityVectorsResolver extends ResolverBase {
 
     /**
      * A copy of a vector's metadata without the keys naming fields in `denied` (lowercased field
-     * names, as `EntityInfo.GetDeniedReadFields` returns them), compared case-insensitively.
+     * names, as `EntityInfo.GetEffectiveDeniedReadFields` returns them), compared case-insensitively.
      */
     private withoutDeniedFields(metadata: Record<string, unknown>, denied: Set<string>): Record<string, unknown> {
         if (denied.size === 0) return metadata;

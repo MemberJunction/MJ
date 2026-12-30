@@ -22,6 +22,7 @@
 "@memberjunction/feature-pipelines-engine": minor
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/graphql-dataprovider": minor
+"@memberjunction/inbox-server": minor
 "@memberjunction/integration-test-suite": minor
 "@memberjunction/messaging-adapters": minor
 "@memberjunction/mobile-app": minor
@@ -32,9 +33,11 @@
 "@memberjunction/ng-dashboard-viewer": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-data-viewer": minor
+"@memberjunction/ng-entity-relationship-diagram": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-hierarchy-tree": minor
+"@memberjunction/ng-inbox-workspace": minor
 "@memberjunction/ng-link-directives": minor
 "@memberjunction/ng-react": minor
 "@memberjunction/postgresql-dataprovider": minor

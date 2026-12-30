@@ -51,8 +51,8 @@ export function LookupDeniedFieldSet(
 
 /**
  * Derives a UUID-normalized per-entity denied read-field map from MJ `EntityInfo`
- * metadata for `user` via `EntityInfo.GetDeniedReadFields(user)` (honoring
- * `EntityInfo.FieldLevelSecurityApplies` including IS-A inherited rules).
+ * metadata for `user` via `EntityInfo.GetEffectiveDeniedReadFields(user)`
+ * (honoring `EntityInfo.EffectiveReadFieldSecurityApplies`: IS-A inherited rules and hidden declared columns).
  */
 export function DeriveDeniedFieldsByEntityId(
   entities: readonly EntityInfo[],
@@ -62,9 +62,9 @@ export function DeriveDeniedFieldsByEntityId(
   if (!user || entities.length === 0) return deniedMap;
   for (const entity of entities) {
     if (!entity?.ID) continue;
-    if (entity.FieldLevelSecurityApplies === false) continue;
-    if (typeof entity.GetDeniedReadFields !== 'function') continue;
-    const denied = entity.GetDeniedReadFields(user);
+    if (entity.EffectiveReadFieldSecurityApplies === false) continue;
+    if (typeof entity.GetEffectiveDeniedReadFields !== 'function') continue;
+    const denied = entity.GetEffectiveDeniedReadFields(user);
     if (denied && denied.size > 0) {
       const key = NormalizeUUID(entity.ID);
       const lower = new Set<string>();

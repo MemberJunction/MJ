@@ -126,6 +126,7 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
@@ -139,6 +140,7 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
@@ -154,6 +156,7 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
@@ -166,6 +169,7 @@ function createResolverMockProvider(options: {
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID' }],
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [{ Name: 'ID' }, { Name: 'UserID' }, { Name: 'ApplicationScope' }, { Name: 'ApplicationID' }],
     },
   ] as unknown as EntityInfo[];

@@ -145,7 +145,7 @@ function canFilterDocumentText(contextUser: UserInfo | undefined): boolean {
     if (!contextUser) return true;
     const entity = new Metadata().EntityByName(ENTITY_RECORD_DOCUMENTS); // global-provider-ok: matches permissionClassOf which reads the same global provider metadata
     if (!entity) return true;
-    const denied = entity.GetDeniedReadFields(contextUser);
+    const denied = entity.GetEffectiveDeniedReadFields(contextUser);
     if (!denied || denied.size === 0) return true;
     for (const field of denied) {
         if (field.trim().toLowerCase() === 'documenttext') {

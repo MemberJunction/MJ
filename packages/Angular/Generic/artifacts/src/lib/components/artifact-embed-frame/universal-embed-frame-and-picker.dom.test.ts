@@ -664,9 +664,10 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
 
   it('P0 #1: ArtifactEmbedFrame projects frozen rows via viewer FLS and fails closed when entity metadata is unresolved', () => {
     const { provider, ordersEntity } = createMockProvider();
-    Object.defineProperty(ordersEntity, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+    // The entity's own field security is off: InternalMargin is a declared column whose source is closed.
+    Object.defineProperty(ordersEntity, 'FieldLevelSecurityApplies', { value: false, configurable: true });
     Object.defineProperty(ordersEntity, 'EffectiveReadFieldSecurityApplies', { value: true, configurable: true });
-    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin']);
+    ordersEntity.GetDeniedReadFields = () => new Set<string>();
     ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin']);
 
     const snap: FrozenBlockSnapshot = {
@@ -708,6 +709,11 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(tableText).toContain('Deal 1');
     expect(tableText).not.toContain('Internal Margin');
     expect(tableText).not.toContain('0.42');
+
+    // A column that closes later drops the cached projection.
+    ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin', 'name']);
+    expect(f.componentInstance.EffectiveFrozenSnapshot?.Columns ?? []).toEqual([]);
+    ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin']);
 
     // Unresolved entity metadata MUST fail closed
     f.componentInstance.FrozenSnapshot = { ...snap, EntityName: 'BogusEntity' };

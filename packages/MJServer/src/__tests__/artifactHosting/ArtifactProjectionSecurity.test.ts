@@ -35,9 +35,12 @@ describe('Allowlisted public projection', () => {
         expect(() => ResolveQueryEntities(provider, [])).toThrow();
         provider.EntityByID = () => undefined;
         expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
-        provider.EntityByID = () => ({ FieldLevelSecurityApplies: true } as EntityInfo);
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: true, EffectiveReadFieldSecurityApplies: true } as EntityInfo);
         expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
-        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false } as EntityInfo);
+        // Declared columns alone: a saved query's result does not say which of them it read.
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: true } as EntityInfo);
+        expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: false } as EntityInfo);
         expect(ResolveQueryEntities(provider, [PAGE])).toHaveLength(1);
     });
     it.each(['approved', 'invalid signature', 'later restricted', 'changed content'])('validates the nested artifact and its frozen evidence for %s', async state => {
