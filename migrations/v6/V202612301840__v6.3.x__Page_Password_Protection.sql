@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Native Per-Page Password / Passcode Protection for MJ Pages
 -- =============================================================================
--- Adds password-gate metadata columns to [__mj].[Page]:
+-- Adds password-gate metadata columns to [${flyway:defaultSchema}].[Page]:
 --   - IsPasswordProtected : toggles server-side passcode enforcement on PagesEdgeRouter
 --   - PasswordHash        : salted scrypt hash (scrypt$N$r$p$<salt>$<hash>); never exposed to non-system callers
 --   - PasswordHint        : optional non-secret hint rendered on the BrandKit unlock page
