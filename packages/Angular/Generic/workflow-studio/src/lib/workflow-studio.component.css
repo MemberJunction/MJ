@@ -460,17 +460,3 @@ mj-workflow-studio {
     .ws-compact-btn-label { display: none; }
 }
 
-/* Vector-backed sticky/callout annotations draw their own SVG silhouette; remove outer box padding/border
-   so positioned text runs stay strictly inside the SVG border with zero double-box or right-edge overflow. */
-mj-workflow-studio .mj-diagram-annotation--sticky,
-mj-workflow-studio .mj-diagram-annotation--callout {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-}
-
-mj-workflow-studio .mj-diagram-annotation-content--positioned {
-    box-sizing: border-box;
-    overflow: hidden;
-}

@@ -43,9 +43,10 @@ describe('PR1-S49 Diagram pillar & Workflow collaboration integration contract',
         expect(() => RunDiagramFrozenProjectionSecurityCheck()).not.toThrow();
     });
 
+    // Cold dynamic import of @memberjunction/server inside loadServerCollaborationModule() can take 15-35s on loaded CI runners.
     it('DC4: converges six concurrent peers across two pods over IYjsRoomRelay with deterministic MaterializeDiagram repair', async () => {
         await expect(RunDiagramSixPeersTwoPodsRelayCheck()).resolves.toBeUndefined();
-    });
+    }, 60_000);
 
     it('DC5: applies Workflow decorative annotation palette & crisp connector pills with zero execution drift', () => {
         expect(() => RunWorkflowDecorativePaletteAndEquivalenceCheck()).not.toThrow();
