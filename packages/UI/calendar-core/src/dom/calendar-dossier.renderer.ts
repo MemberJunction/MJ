@@ -31,6 +31,8 @@ export interface CalendarDossierRenderParams {
   AllEvents: readonly CalendarEventModel[];
   Dossier: CalendarEventDossierModel | null;
   IsLoadingDossier: boolean;
+  HasDossierLoader: boolean;
+  ReadOnly: boolean;
   ShowConflictIndicators: boolean;
   ShowRsvpIndicators: boolean;
   ExternalConflicts?: readonly CalendarFreeBusyInterval[];
@@ -49,7 +51,13 @@ export interface CalendarDossierRenderParams {
 
 /** Render the right-hand Meeting Prep Dossier drawer for a selected calendar event. */
 export function RenderCalendarDossierDrawer(params: CalendarDossierRenderParams): HTMLElement {
-  const { Doc, Event, Sources, Dossier, Listeners } = params;
+  const { Doc, Event, Sources, Listeners } = params;
+  // H6: never use a dossier belonging to a different event
+  const matchingDossier =
+    params.Dossier && CalendarIdsEqual(params.Dossier.Event.ID, Event.ID)
+      ? params.Dossier
+      : null;
+
   const drawer = CreateEl(Doc, 'aside', 'mj-cal-dossier');
   drawer.setAttribute('aria-label', `Meeting details: ${Event.Subject}`);
   drawer.dataset['testid'] = 'cal-dossier-drawer';
@@ -60,20 +68,41 @@ export function RenderCalendarDossierDrawer(params: CalendarDossierRenderParams)
   drawer.appendChild(buildHeader(Doc, Event, Listeners, params.OnClose));
   drawer.appendChild(buildMetaBlock(Doc, Event));
 
-  const actionsRow = buildActionButtons(Doc, Event, Dossier, params.IsLoadingDossier, vis, Listeners, params.OnEditEvent, params.OnCancelEvent);
+  const actionsRow = buildActionButtons(
+    Doc,
+    Event,
+    matchingDossier,
+    params.IsLoadingDossier,
+    params.HasDossierLoader,
+    params.ReadOnly,
+    vis,
+    Listeners,
+    params.OnEditEvent,
+    params.OnCancelEvent,
+  );
   if (actionsRow.childElementCount > 0) drawer.appendChild(actionsRow);
 
-  if (params.ShowRsvpIndicators) {
+  if (params.ShowRsvpIndicators && !params.ReadOnly) {
     appendRsvpSection(Doc, drawer, Event, vis.CanRespondRSVP, params);
   }
 
   if (params.ShowConflictIndicators) {
-    appendConflictAlert(Doc, drawer, Event, Dossier, params.AllEvents, params.ExternalConflicts);
+    appendConflictAlert(Doc, drawer, Event, matchingDossier, params.AllEvents, params.ExternalConflicts);
   }
 
   appendAttendeesSection(Doc, drawer, Event);
-  appendConnectedRecordsSection(Doc, drawer, Event, Dossier, params.IsLoadingDossier, Listeners, params.OnAttachEventToRecord, params.OnOpenRecord);
-  appendRelatedThreadsSection(Doc, drawer, Dossier, Listeners, params.OnOpenThread);
+  appendConnectedRecordsSection(
+    Doc,
+    drawer,
+    Event,
+    matchingDossier,
+    params.IsLoadingDossier,
+    params.ReadOnly,
+    Listeners,
+    params.OnAttachEventToRecord,
+    params.OnOpenRecord,
+  );
+  appendRelatedThreadsSection(Doc, drawer, matchingDossier, Listeners, params.OnOpenThread);
 
   return drawer;
 }
@@ -150,6 +179,8 @@ function buildActionButtons(
   event: CalendarEventModel,
   dossier: CalendarEventDossierModel | null,
   isLoadingDossier: boolean,
+  hasDossierLoader: boolean,
+  readOnly: boolean,
   vis: ReturnType<typeof ResolveCalendarFeatureVisibility>,
   listeners: CalendarDomListenerBag,
   onEditEvent?: (event: CalendarEventModel) => void,
@@ -170,17 +201,31 @@ function buildActionButtons(
     joinLink.dataset['testid'] = 'cal-dossier-join-btn';
     actionsRow.appendChild(joinLink);
   }
-  if (vis.CanEditEvent && onEditEvent) {
+  if (!readOnly && vis.CanEditEvent && onEditEvent) {
     const editBtn = CreateBtn(doc, 'mj-cal-btn', 'Edit', 'cal-dossier-edit-btn');
-    const dossierEvt = dossier?.Event ?? event;
-    const isIncomplete = dossierEvt.IsPrivate === true || dossierEvt.IsEditableComplete === false;
+    // H7: merge privacy flags conservatively and require authoritative dossier when loader is configured
+    const isPrivate = Boolean(event.IsPrivate || dossier?.Event.IsPrivate);
+    const missingAuthoritativeDossier = hasDossierLoader && !dossier;
+    const isIncomplete =
+      isPrivate ||
+      event.IsEditableComplete === false ||
+      dossier?.Event.IsEditableComplete === false ||
+      (dossier !== null && dossier.CanEdit === false) ||
+      missingAuthoritativeDossier;
     editBtn.disabled = isLoadingDossier || isIncomplete;
+    if (editBtn.disabled && !isLoadingDossier) {
+      editBtn.title = isPrivate
+        ? 'Private events cannot be edited here.'
+        : 'Full event details could not be loaded for editing.';
+    }
     listeners.Add(editBtn, 'click', () => {
-      if (!editBtn.disabled) onEditEvent(event);
+      if (!editBtn.disabled) {
+        onEditEvent(dossier ? dossier.Event : event);
+      }
     });
     actionsRow.appendChild(editBtn);
   }
-  if (vis.CanCancelEvent && onCancelEvent) {
+  if (!readOnly && vis.CanCancelEvent && onCancelEvent) {
     const cancelBtn = CreateBtn(doc, 'mj-cal-btn mj-cal-btn-danger', 'Cancel Event', 'cal-dossier-cancel-btn');
     listeners.Add(cancelBtn, 'click', () => onCancelEvent(event));
     actionsRow.appendChild(cancelBtn);
@@ -287,6 +332,7 @@ function appendConnectedRecordsSection(
   event: CalendarEventModel,
   dossier: CalendarEventDossierModel | null,
   isLoadingDossier: boolean,
+  readOnly: boolean,
   listeners: CalendarDomListenerBag,
   onAttach?: (event: CalendarEventModel) => void,
   onOpenRecord?: (entityName: string, recordId: string) => void,
@@ -295,7 +341,7 @@ function appendConnectedRecordsSection(
   const recHead = CreateEl(doc, 'div', 'mj-cal-dossier-section-head');
   const linkedRecords = dossier?.LinkedRecords ?? [];
   recHead.appendChild(CreateEl(doc, 'div', 'mj-cal-section-label', `Connected Records (${linkedRecords.length})`));
-  if (onAttach) {
+  if (!readOnly && onAttach) {
     const attachBtn = CreateBtn(doc, 'mj-cal-myday-link', '+ Attach', 'cal-dossier-attach-btn');
     listeners.Add(attachBtn, 'click', () => onAttach(event));
     recHead.appendChild(attachBtn);

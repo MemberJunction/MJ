@@ -571,14 +571,7 @@
 
 
 /* Unified Inbox User Calendars — 100% semantic --mj-* tokens + color-mix(), Light & Dark native parity. */
-/* Semantic calendar source color tokens */
-  :root {
-    --mj-cal-slot-brand: var(--mj-brand-primary);
-    --mj-cal-slot-success: var(--mj-status-success);
-    --mj-cal-slot-accent: var(--mj-agent-accent-violet);
-    --mj-cal-slot-info: var(--mj-status-info);
-    --mj-cal-slot-warning: var(--mj-status-warning);
-  }
+/* Calendar source slot tokens are defined once in ./calendar-tokens.css */
 
   /* Topbar Inbox / Calendar mode switcher & My Day chip */
   .mj-cal-mode-switch {
@@ -670,15 +663,39 @@
 
   .mj-cal-workspace {
     display: grid;
-    grid-template-columns: 236px minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "main";
     flex: 1 1 auto;
     min-height: 0;
     min-width: 0;
     overflow: hidden;
   }
 
-  .mj-cal-workspace[data-dossier-open='false'] {
-    grid-template-columns: 236px minmax(0, 1fr);
+  .mj-cal-workspace[data-has-sidebar='true'][data-dossier-open='false'] {
+    grid-template-columns: 248px minmax(0, 1fr);
+    grid-template-areas: "sidebar main";
+  }
+
+  .mj-cal-workspace[data-has-sidebar='true'][data-dossier-open='true'] {
+    grid-template-columns: 248px minmax(0, 1fr) 340px;
+    grid-template-areas: "sidebar main dossier";
+  }
+
+  .mj-cal-workspace[data-has-sidebar='false'][data-dossier-open='true'] {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-areas: "main dossier";
+  }
+
+  .mj-cal-workspace > .mj-cal-sidebar {
+    grid-area: sidebar;
+  }
+
+  .mj-cal-workspace > .mj-cal-main {
+    grid-area: main;
+  }
+
+  .mj-cal-workspace > .mj-cal-dossier {
+    grid-area: dossier;
   }
 
   /* Left Calendar Sidebar */
@@ -1042,7 +1059,7 @@
     font-weight: 700;
   }
 
-  .mj-cal-workspace .mj-cal-day-header[data-today='true'] .mj-cal-workspace .mj-cal-day-num {
+  .mj-cal-workspace .mj-cal-day-header[data-today='true'] .mj-cal-day-num {
     background: var(--mj-brand-primary);
     color: var(--mj-brand-on-primary);
   }
@@ -1061,7 +1078,7 @@
     text-align: right;
   }
 
-  .mj-cal-allday-cell {
+  .mj-cal-allday-row > .mj-cal-allday-cell {
     border-left: 1px solid var(--mj-border-default);
     padding: 4px 6px;
     display: flex;
@@ -1107,7 +1124,7 @@
     background: var(--mj-bg-surface-card);
   }
 
-  .mj-cal-hour-label {
+  .mj-cal-hour-gutter > .mj-cal-hour-label {
     position: absolute;
     right: 8px;
     font-size: 10.5px;
@@ -1818,7 +1835,6 @@
    ============================================================================ */
 
 .mj-cal-shell.mj-cal-workspace {
-  flex-direction: row;
   border: 1px solid var(--mj-border-default);
 }
 
@@ -2312,4 +2328,115 @@
   flex: 0 0 auto;
   white-space: nowrap;
   padding: 6px 11px;
+}
+
+/* Multi-day span duration badge (M10), rich agenda rows (M14), month overflow button (M11), & edit dialog (H15) */
+.mj-cal-event-span-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--mj-bg-surface) 22%, transparent);
+  color: inherit;
+  flex-shrink: 0;
+}
+
+.mj-cal-agenda-day {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--mj-text-primary);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--mj-border-default);
+}
+
+.mj-cal-agenda-day[data-today='true'] {
+  color: var(--mj-brand-primary);
+}
+
+.mj-cal-agenda-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.mj-cal-agenda-row:hover {
+  background: var(--mj-bg-surface-hover);
+}
+
+.mj-cal-agenda-row[data-selected='true'] {
+  box-shadow: 0 0 0 2px var(--mj-brand-primary);
+}
+
+.mj-cal-agenda-time {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+  min-width: 124px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-cal-agenda-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mj-cal-agenda-subject {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-cal-agenda-meta {
+  font-size: 11.5px;
+  color: var(--mj-text-muted);
+}
+
+.mj-cal-month-overflow-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mj-brand-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mj-cal-month-overflow-btn:hover {
+  background: var(--mj-bg-surface-hover);
+}
+
+.mj-cal-events-month-cell {
+  position: relative;
+}
+
+.mj-cal-edit-dialog {
+  max-width: 380px;
+}
+
+.mj-cal-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }

@@ -318,4 +318,5 @@ export interface UnifiedCalendarStateSnapshot {
   Mode: CalendarMode;
   AnchorDateIso: string;
   SelectedEventID: string | null;
+  HiddenSourceIDs?: string[];
 }

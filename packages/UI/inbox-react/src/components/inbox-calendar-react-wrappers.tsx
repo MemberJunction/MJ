@@ -8,6 +8,7 @@ import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
 import type {
   CalendarEventDossierModel,
   CalendarEventModel,
+  CalendarIncompleteSourceModel,
   CalendarSourceSummary,
   CalendarViewMode,
 } from '@memberjunction/calendar-core';
@@ -34,10 +35,13 @@ export interface MJInboxCalendarWorkspaceHandle {
   SelectEventByID: (eventId: string | null) => void;
 }
 
+const DEFAULT_INBOX_CALENDAR_MODES: readonly CalendarViewMode[] = ['week', 'day', 'agenda', 'month'];
+
 /** Props for {@link MJInboxCalendarWorkspace} (L1R). */
 export interface MJInboxCalendarWorkspaceProps extends CommonInboxReactProps {
   Sources: CalendarSourceSummary[];
   Events: CalendarEventModel[];
+  IncompleteSources?: CalendarIncompleteSourceModel[];
   ViewMode?: CalendarViewMode;
   AnchorDateKey?: string;
   Now?: Date;
@@ -95,8 +99,9 @@ export const MJInboxCalendarWorkspace = forwardRef<
       InnerTestId="inbox-calendar-workspace"
       Events={props.Events}
       CalendarSources={props.Sources}
-      Mode={props.ViewMode ?? 'week'}
-      EnabledModes={['week', 'day', 'agenda', 'month']}
+      IncompleteSources={props.IncompleteSources}
+      Mode={props.ViewMode}
+      EnabledModes={DEFAULT_INBOX_CALENDAR_MODES}
       WorkweekOnly={true}
       AnchorDateKey={props.AnchorDateKey}
       Now={props.Now}

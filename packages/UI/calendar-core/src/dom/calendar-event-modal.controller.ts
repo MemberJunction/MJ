@@ -5,6 +5,7 @@ import type {
   CalendarSourceSummary,
   CalendarSuggestedTimeSlot,
 } from '../types/calendar-models.js';
+import { CalendarIdsEqual } from '../engines/calendar-ids.js';
 import { ResolveCalendarFeatureVisibility } from '../engines/calendar-capability.engine.js';
 import { ComputeSuggestedTimeSlots, DetectEventConflicts, ResolveEventEffectiveBoundsMs } from '../engines/calendar-conflict.engine.js';
 import { AddCalendarDays, ExtractAllDayCivilDateKey, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
@@ -44,6 +45,10 @@ export class MJCalendarEventModalController {
   private isSubmitting = false;
   private errorMessage: string | null = null;
   private sources: CalendarSourceSummary[] = [];
+  private allSources: CalendarSourceSummary[] = [];
+  private editSourceMissing = false;
+  private openerEl: HTMLElement | null = null;
+  private readonly suggestionListeners = new CalendarDomListenerBag();
   private existingEvents: CalendarEventModel[] = [];
   private editingEvent: CalendarEventModel | null = null;
 
@@ -85,12 +90,15 @@ export class MJCalendarEventModalController {
     this.attendeesDirty = false;
     this.onlineMeetingDirty = false;
 
+    this.openerEl = (this.container?.ownerDocument.activeElement as HTMLElement | null) ?? null;
+    this.allSources = [...params.Sources];
     const writableSources = params.Sources.filter(
       (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
     );
-    this.sources = writableSources.length > 0 ? writableSources : [...params.Sources];
+    this.sources = writableSources;
     this.existingEvents = [...params.ExistingEvents];
     this.editingEvent = params.EventToEdit ?? null;
+    this.editSourceMissing = false;
     this.errorMessage = null;
     this.isSubmitting = false;
     this.attendeeSuggestions = [];
@@ -98,6 +106,11 @@ export class MJCalendarEventModalController {
     if (this.editingEvent) {
       const ev = this.editingEvent;
       this.selectedSourceId = ev.SourceID;
+      const hasMatchingWritable = writableSources.some((s) => CalendarIdsEqual(s.SourceID, ev.SourceID));
+      if (!hasMatchingWritable) {
+        this.editSourceMissing = true;
+        this.errorMessage = 'The original calendar for this event is unavailable or read-only.';
+      }
       this.subject = ev.Subject;
       this.isAllDay = ev.IsAllDay;
       if (ev.IsAllDay) {
@@ -160,8 +173,12 @@ export class MJCalendarEventModalController {
     this.attendeeSearchGen++;
     this.isSubmitting = false;
     this.isOpen = false;
+    this.suggestionListeners.Clear();
     this.listeners.Clear();
     if (this.container) ClearEl(this.container);
+    const opener = this.openerEl;
+    this.openerEl = null;
+    if (opener && opener.isConnected) opener.focus();
     this.callbacks.OnClose?.();
   }
 
@@ -170,13 +187,18 @@ export class MJCalendarEventModalController {
     this.modalSessionGen++;
     this.attendeeSearchGen++;
     this.isOpen = false;
+    this.suggestionListeners.Clear();
     this.listeners.Clear();
     if (this.container) ClearEl(this.container);
+    this.openerEl = null;
     this.container = null;
   }
 
   private getSelectedSource(): CalendarSourceSummary | undefined {
-    return this.sources.find((s) => s.SourceID === this.selectedSourceId) ?? this.sources[0];
+    if (this.editingEvent) {
+      return this.sources.find((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId));
+    }
+    return this.sources.find((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId)) ?? this.sources[0];
   }
 
   private computeDraftInterval(): { StartIso: string; EndIso: string } | null {
@@ -197,6 +219,7 @@ export class MJCalendarEventModalController {
 
   private render(): void {
     if (!this.container || !this.isOpen) return;
+    this.suggestionListeners.Clear();
     this.listeners.Clear();
     ClearEl(this.container);
 
@@ -216,6 +239,13 @@ export class MJCalendarEventModalController {
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', this.editingEvent ? 'Edit Calendar Event' : 'New Calendar Event');
     dialog.dataset['testid'] = 'calendar-event-modal';
+    this.listeners.Add(dialog, 'keydown', (ev) => {
+      if ((ev as KeyboardEvent).key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.Close();
+      }
+    });
 
     // Header
     const head = CreateEl(doc, 'div', 'mj-cal-modal-head');
@@ -353,12 +383,23 @@ export class MJCalendarEventModalController {
 
     // Live conflict warning & 1-click free slot suggestions
     if (interval && !this.isAllDay) {
+      const blockingSourceIds = this.allSources.length > 0
+        ? new Set([
+            ...this.allSources.filter((s) => s.BlocksAvailability !== false).map((s) => s.SourceID),
+            ...(this.selectedSourceId ? [this.selectedSourceId] : []),
+          ])
+        : null;
       const conflictEval = DetectEventConflicts(
         {
           StartIso: interval.StartIso,
           EndIso: interval.EndIso,
           ExcludeEventID: this.editingEvent?.ID,
           ExcludeExternalEventID: this.editingEvent?.ExternalEventID,
+          ExcludeSourceID: this.editingEvent?.SourceID,
+          ExcludeAccountID: this.editingEvent?.AccountID,
+          ExcludeICalUID: this.editingEvent?.ICalUID,
+          ExcludeOccurrenceStartIso: this.editingEvent?.StartIso,
+          BlockingSourceIDs: blockingSourceIds,
         },
         this.existingEvents,
       );
@@ -476,6 +517,7 @@ export class MJCalendarEventModalController {
     this.listeners.Add(attInput, 'input', () => {
       const q = attInput.value.trim();
       if (!q || !this.callbacks.OnSearchAttendees) {
+        this.attendeeSearchGen++;
         this.attendeeSuggestions = [];
         renderSuggestions();
         return;
@@ -567,7 +609,7 @@ export class MJCalendarEventModalController {
       this.isSubmitting ? 'Saving...' : this.editingEvent ? 'Save Changes' : 'Create Event',
       'calendar-modal-submit-btn',
     );
-    submitBtn.disabled = this.isSubmitting || !source || !vis.CanCreateEvent;
+    submitBtn.disabled = this.isSubmitting || this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite;
     this.listeners.Add(submitBtn, 'click', () => {
       void this.handleSubmit();
     });
@@ -597,7 +639,7 @@ export class MJCalendarEventModalController {
 
   private async handleSubmit(): Promise<void> {
     const source = this.getSelectedSource();
-    if (!source) return;
+    if (this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite) return;
     if (!this.subject.trim()) {
       this.errorMessage = 'Please enter a meeting title.';
       this.render();

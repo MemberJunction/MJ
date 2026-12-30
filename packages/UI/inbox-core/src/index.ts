@@ -33,4 +33,5 @@ export * from './engines/user-view-smart-filter.engine.js';
 export * from './engines/semantic-mention-feedback.engine.js';
 export * from './engines/semantic-mention-decoration.engine.js';
 export * from './engines/semantic-mention-ranges.engine.js';
-// NOTE: Canonical calendar engines & models live in @memberjunction/calendar-core.
+// Backwards-compatible calendar re-exports (canonical source is @memberjunction/calendar-core).
+export * from '@memberjunction/calendar-core';

@@ -212,4 +212,70 @@ describe('MJCalendarComponent (L1A Thin Containment over MJUnifiedCalendarContro
     expect(fixture.nativeElement.querySelector('[data-testid="cal-new-event-btn"]')).not.toBeNull();
     fixture.destroy();
   });
+
+  it('Astra R1 Regressions (H2, H10, H14, H17, M6): safe Export, cancellable SelectEvent, navigation preserved across unrelated inputs, no fake RSVP, and toolbar view cleanup', () => {
+    const { fixture, comp } = createCalendar();
+    comp.Schema = {
+      Name: 'Events',
+      Fields: [
+        { Name: 'ID', DisplayName: 'ID', DataType: 'string' },
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string' },
+        { Name: 'StartDate', DisplayName: 'StartDate', DataType: 'date', IsDateOnly: true },
+        { Name: 'Secret', DisplayName: 'Secret', DataType: 'string' },
+      ],
+    };
+    comp.DeniedFields = ['Secret'];
+    comp.Records = [
+      { ID: 'e1', Name: '=CMD("calc")', StartDate: '2026-12-10', Secret: 'TOP_SECRET', ExcludedProp: 'HIDDEN' },
+    ];
+    fixture.detectChanges();
+
+    // H2: CSV & TSV exclude schema-omitted and denied fields, neutralize spreadsheet formulas, and use tabs for TSV
+    const csv = comp.Export('csv');
+    expect(csv).not.toContain('TOP_SECRET');
+    expect(csv).not.toContain('HIDDEN');
+    expect(csv).toContain("'=CMD");
+    const tsv = comp.Export('tsv');
+    expect(tsv).toContain('\t');
+    expect(tsv).not.toContain('TOP_SECRET');
+
+    // H14: Canceling BeforeEventSelect prevents committing SelectedEventKey; SelectEvent & ClearSelection work
+    const sub = comp.BeforeEventSelect.subscribe((args) => {
+      args.Cancel = true;
+    });
+    expect(comp.SelectEvent('e1')).toBe(false);
+    expect(comp.SelectedEventKey).toBeNull();
+    sub.unsubscribe();
+
+    expect(comp.SelectEvent('e1')).toBe(true);
+    expect(comp.SelectedEventKey).toBe('e1');
+    comp.ClearSelection();
+    expect(comp.SelectedEventKey).toBeNull();
+
+    // H17: Toolbar navigation to January 2027 survives an unrelated Loading input toggle!
+    const nextBtn = fixture.nativeElement.querySelector('[data-testid="cal-nav-next"]') as HTMLButtonElement;
+    nextBtn.click();
+    expect(comp.AnchorDate.getFullYear()).toBe(2027);
+    expect(comp.AnchorDate.getMonth()).toBe(0);
+    comp.Loading = true;
+    comp.Loading = false;
+    expect(comp.AnchorDate.getFullYear()).toBe(2027);
+    expect(comp.AnchorDate.getMonth()).toBe(0);
+
+    // H10: Without external OnRespondRsvp persistence callback, RSVP mutation buttons are not active
+    const now = new Date(2026, 9, 15, 10, 0, 0);
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    comp.CalendarSources = sources;
+    comp.Events = events;
+    comp.Now = now;
+    comp.AnchorDate = now;
+    comp.ShowRsvpIndicators = true;
+    comp.ShowDetailDrawer = true;
+    comp.SelectEventByID(events[1]!.ID);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="cal-dossier-rsvp-Accept"]')).toBeNull();
+
+    fixture.destroy();
+  });
 });

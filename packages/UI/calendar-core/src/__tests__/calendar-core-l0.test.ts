@@ -86,12 +86,23 @@ describe('@memberjunction/calendar-core L0 engines', () => {
     );
     expect(evalRes.HasBlockingConflict).toBe(true);
 
+    const windowStart = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 8, 0, 0);
+    const windowEnd = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 18, 0, 0);
     const slots = ComputeSuggestedTimeSlots({
-      TargetStartIso: events[0]!.StartIso,
+      WindowStartIso: windowStart.toISOString(),
+      WindowEndIso: windowEnd.toISOString(),
       DurationMinutes: 30,
-      Events: events,
+      BusyIntervals: events.map((e) => ({
+        StartIso: e.StartIso,
+        EndIso: e.EndIso,
+        ShowAs: e.ShowAs,
+        SourceID: e.SourceID,
+        AccountID: e.AccountID,
+        SourceDisplayName: e.ProviderLabel,
+      })),
     });
     expect(Array.isArray(slots)).toBe(true);
+    expect(slots.length).toBeGreaterThan(0);
 
     const vis = ResolveCalendarFeatureVisibility(sources[0], events[0]);
     expect(vis.CanCreateEvent).toBe(true);

@@ -64,7 +64,7 @@ export function ToCalendarDate(value: CalendarFieldValue, dateOnly: boolean): Da
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return null;
-    if (dateOnly && CALENDAR_BARE_DATE_PATTERN.test(trimmed)) {
+    if (CALENDAR_BARE_DATE_PATTERN.test(trimmed)) {
       const parts = trimmed.split('-');
       const y = Number(parts[0]);
       const m = Number(parts[1]);

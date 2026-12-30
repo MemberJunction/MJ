@@ -33,6 +33,7 @@ import {
 const MAX_MONTH_EVENT_PILLS = 3; // Compact month cell density before "+N more" chip
 const SKELETON_COL_COUNT = 5; // Workweek skeleton column count during initial fetch
 const SKELETON_ROWS_PER_COL = 3; // Placeholder event shimmer blocks per column
+const MILLIS_PER_DAY = 86_400_000; // Time invariant: 24h in ms for day-interval intersection
 
 /** Parameters for rendering rich event grids. */
 export interface CalendarEventsGridRenderParams {
@@ -44,6 +45,7 @@ export interface CalendarEventsGridRenderParams {
   WorkweekOnly: boolean;
   VisibleEvents: readonly CalendarEventModel[];
   SelectedEvent: CalendarEventModel | null;
+  OverflowPopoverDayIso: string | null;
   ShowConflictIndicators: boolean;
   ShowRsvpIndicators: boolean;
   ShowCurrentTimeLine: boolean;
@@ -53,6 +55,7 @@ export interface CalendarEventsGridRenderParams {
   OnSelectEvent: (event: CalendarEventModel) => void;
   OnEventDoubleClick?: (event: CalendarEventModel) => void;
   OnSlotClick?: (dateKey: string, startHour?: number) => void;
+  OnToggleOverflowPopover?: (dayIso: string | null) => void;
 }
 
 /** Render the loading skeleton shimmer for the calendar schedule area. */
@@ -103,7 +106,15 @@ function resolveTimeGridDateKeys(mode: CalendarMode, anchorDateKey: string, work
   const workweek = ComputeWorkweekDateKeys(anchorDateKey);
   if (workweekOnly) return workweek;
   const mon = workweek[0] ?? anchorDateKey;
-  return [mon, AddCalendarDays(mon, 1), AddCalendarDays(mon, 2), AddCalendarDays(mon, 3), AddCalendarDays(mon, 4), AddCalendarDays(mon, 5), AddCalendarDays(mon, 6)];
+  return [
+    mon,
+    AddCalendarDays(mon, 1),
+    AddCalendarDays(mon, 2),
+    AddCalendarDays(mon, 3),
+    AddCalendarDays(mon, 4),
+    AddCalendarDays(mon, 5),
+    AddCalendarDays(mon, 6),
+  ];
 }
 
 function buildEventsMonthView(params: CalendarEventsGridRenderParams): HTMLElement {
@@ -138,32 +149,33 @@ function buildEventsMonthView(params: CalendarEventsGridRenderParams): HTMLEleme
       const list = CreateEl(Doc, 'div', 'mj-cal-events-month-list');
       const visibleSlice = dayEvents.slice(0, MAX_MONTH_EVENT_PILLS);
       for (const evt of visibleSlice) {
-        const pill = CreateBtn(Doc, 'mj-cal-month-event-pill', '', `cal-event-${evt.ExternalEventID}`);
-        pill.dataset['slot'] = evt.ColorSlot;
-        pill.dataset['selected'] = String(CalendarIdsEqual(SelectedEvent?.ID, evt.ID));
-        pill.dataset['conflict'] = String(params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0);
-        const timePrefix = evt.IsAllDay ? '' : `${FormatShortClock(evt.StartIso)} `;
-        pill.appendChild(CreateEl(Doc, 'span', 'mj-cal-month-event-text', `${timePrefix}${evt.Subject}`));
-        appendEventMetaBadges(Doc, pill, evt, params.ShowConflictIndicators, params.ShowRsvpIndicators, true);
-        Listeners.Add(pill, 'click', (e) => {
-          e.stopPropagation();
-          params.OnSelectEvent(evt);
-        });
-        if (params.OnEventDoubleClick) {
-          Listeners.Add(pill, 'dblclick', (e) => {
-            e.stopPropagation();
-            params.OnEventDoubleClick?.(evt);
-          });
-        }
-        list.appendChild(pill);
+        list.appendChild(buildMonthEventPill(params, evt));
       }
       if (dayEvents.length > MAX_MONTH_EVENT_PILLS) {
-        list.appendChild(CreateEl(Doc, 'span', 'mj-cal-month-more', `+${dayEvents.length - MAX_MONTH_EVENT_PILLS} more`));
+        const overflowCount = dayEvents.length - MAX_MONTH_EVENT_PILLS;
+        const moreBtn = CreateBtn(Doc, 'mj-cal-month-more mj-cal-month-overflow-btn', `+${overflowCount} more`, `cal-month-more-${dayKey}`);
+        moreBtn.dataset['overflowDate'] = dayKey;
+        const isOpen = params.OverflowPopoverDayIso === dayKey;
+        moreBtn.setAttribute('aria-expanded', String(isOpen));
+        moreBtn.setAttribute('aria-haspopup', 'dialog');
+        Listeners.Add(moreBtn, 'click', (e) => {
+          e.stopPropagation();
+          params.OnToggleOverflowPopover?.(isOpen ? null : dayKey);
+        });
+        list.appendChild(moreBtn);
       }
       cell.appendChild(list);
 
+      if (params.OverflowPopoverDayIso === dayKey && dayEvents.length > 0) {
+        cell.appendChild(buildRichMonthOverflowPopover(params, dayKey, day, dayEvents));
+      }
+
       if (params.OnSlotClick) {
-        Listeners.Add(cell, 'click', () => params.OnSlotClick?.(dayKey));
+        Listeners.Add(cell, 'click', (e) => {
+          if (e.target === cell || e.target === numRow || e.target === list) {
+            params.OnSlotClick?.(dayKey);
+          }
+        });
       }
       body.appendChild(cell);
     }
@@ -172,12 +184,87 @@ function buildEventsMonthView(params: CalendarEventsGridRenderParams): HTMLEleme
   return wrap;
 }
 
+function buildMonthEventPill(params: CalendarEventsGridRenderParams, evt: CalendarEventModel): HTMLButtonElement {
+  const { Doc, SelectedEvent, Listeners } = params;
+  const pill = CreateBtn(Doc, 'mj-cal-month-event-pill', '', `cal-event-${evt.ExternalEventID}`);
+  pill.dataset['eventKey'] = evt.ID;
+  pill.dataset['slot'] = evt.ColorSlot;
+  pill.dataset['selected'] = String(CalendarIdsEqual(SelectedEvent?.ID, evt.ID));
+  pill.dataset['conflict'] = String(params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0);
+  const timePrefix = evt.IsAllDay ? '' : `${FormatShortClock(evt.StartIso)} `;
+  pill.appendChild(CreateEl(Doc, 'span', 'mj-cal-month-event-text', `${timePrefix}${evt.Subject}`));
+  appendEventMetaBadges(Doc, pill, evt, params.ShowConflictIndicators, params.ShowRsvpIndicators, true);
+  Listeners.Add(pill, 'click', (e) => {
+    e.stopPropagation();
+    params.OnSelectEvent(evt);
+  });
+  if (params.OnEventDoubleClick) {
+    Listeners.Add(pill, 'dblclick', (e) => {
+      e.stopPropagation();
+      params.OnEventDoubleClick?.(evt);
+    });
+  }
+  return pill;
+}
+
+function buildRichMonthOverflowPopover(
+  params: CalendarEventsGridRenderParams,
+  dayKey: string,
+  day: Date,
+  dayEvents: readonly CalendarEventModel[],
+): HTMLElement {
+  const { Doc, Listeners } = params;
+  const popover = CreateEl(Doc, 'div', 'mj-cal-overflow-popover');
+  popover.setAttribute('role', 'dialog');
+  popover.setAttribute('aria-label', `Events on ${day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`);
+  popover.dataset['testid'] = `cal-month-overflow-popover-${dayKey}`;
+
+  const header = CreateEl(Doc, 'div', 'mj-cal-overflow-header');
+  header.appendChild(CreateEl(Doc, 'span', 'mj-cal-overflow-title', `${day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} (${dayEvents.length})`));
+  const closeBtn = CreateBtn(Doc, 'mj-cal-overflow-close', '×', `cal-month-overflow-close-${dayKey}`);
+  closeBtn.setAttribute('aria-label', 'Close day events popover');
+  Listeners.Add(closeBtn, 'click', (e) => {
+    e.stopPropagation();
+    params.OnToggleOverflowPopover?.(null);
+  });
+  header.appendChild(closeBtn);
+  popover.appendChild(header);
+
+  const list = CreateEl(Doc, 'div', 'mj-cal-overflow-list');
+  for (const evt of dayEvents) {
+    const pill = buildMonthEventPill(params, evt);
+    Listeners.Add(pill, 'click', () => {
+      params.OnToggleOverflowPopover?.(null);
+    });
+    list.appendChild(pill);
+  }
+  popover.appendChild(list);
+
+  Listeners.Add(popover, 'keydown', (ev: Event) => {
+    if ((ev as KeyboardEvent).key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      params.OnToggleOverflowPopover?.(null);
+    }
+  });
+  return popover;
+}
+
+/** Collect all-day and timed events intersecting `[dayStart, dayEnd)` including overnight spans. */
 function collectEventsForDay(events: readonly CalendarEventModel[], dayKey: string): CalendarEventModel[] {
   const allDay = ExtractAllDayEventsForDay(events, dayKey);
+  const dayStart = ParseCalendarDateKey(dayKey);
+  const dayStartMs = dayStart.getTime();
+  const nextDay = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
+  const dayEndMs = Number.isNaN(nextDay.getTime()) ? dayStartMs + MILLIS_PER_DAY : nextDay.getTime();
+
   const timed = events.filter((evt) => {
     if (evt.IsAllDay || evt.IsCancelled) return false;
-    const d = new Date(evt.StartIso);
-    return !Number.isNaN(d.getTime()) && FormatCalendarDateKey(d) === dayKey;
+    const startMs = new Date(evt.StartIso).getTime();
+    if (Number.isNaN(startMs)) return false;
+    const rawEndMs = new Date(evt.EndIso).getTime();
+    const endMs = Number.isNaN(rawEndMs) || rawEndMs <= startMs ? startMs + 1 : rawEndMs;
+    return startMs < dayEndMs && endMs > dayStartMs;
   });
   timed.sort((a, b) => new Date(a.StartIso).getTime() - new Date(b.StartIso).getTime());
   return [...allDay, ...timed];
@@ -250,6 +337,7 @@ function appendAllDayStrip(
     const cell = CreateEl(doc, 'div', 'mj-cal-allday-cell');
     for (const evt of ExtractAllDayEventsForDay(visibleEvents, dayKey)) {
       const pill = CreateBtn(doc, 'mj-cal-allday-pill', evt.Subject, `cal-allday-${evt.ExternalEventID}`);
+      pill.dataset['eventKey'] = evt.ID;
       listeners.Add(pill, 'click', () => onSelectEvent(evt));
       cell.appendChild(pill);
     }
@@ -270,6 +358,8 @@ function buildTimedDayColumn(
   const col = CreateEl(Doc, 'div', 'mj-cal-day-col');
   col.dataset['dateKey'] = dayKey;
   col.dataset['today'] = String(dayKey === TodayKey);
+  col.dataset['startHour'] = String(startH);
+  col.dataset['endHour'] = String(endH);
 
   for (let h = startH; h <= endH; h++) {
     const line = CreateEl(Doc, 'div', 'mj-cal-hour-line');
@@ -279,41 +369,42 @@ function buildTimedDayColumn(
 
   if (params.OnSlotClick) {
     for (let h = startH; h < endH; h++) {
-      const slotBtn = CreateEl(Doc, 'div', 'mj-cal-slot-hit');
-      slotBtn.style.top = `${((h - startH) / totalHours) * 100}%`;
-      slotBtn.style.height = `${(1 / totalHours) * 100}%`;
-      slotBtn.dataset['dateKey'] = dayKey;
-      slotBtn.dataset['hour'] = String(h);
-      Listeners.Add(slotBtn, 'dblclick', () => params.OnSlotClick?.(dayKey, h));
-      col.appendChild(slotBtn);
+      const hit = CreateBtn(Doc, 'mj-cal-slot-hit', '', `cal-slot-${dayKey}-${h}`);
+      hit.setAttribute('aria-label', `Create event on ${dayKey} at ${FormatClockHour(h)}`);
+      hit.style.top = `${((h - startH) / totalHours) * 100}%`;
+      hit.style.height = `${(1 / totalHours) * 100}%`;
+      Listeners.Add(hit, 'click', () => params.OnSlotClick?.(dayKey, h));
+      col.appendChild(hit);
     }
   }
 
-  if (params.ShowCurrentTimeLine) {
+  if (params.ShowCurrentTimeLine && dayKey === TodayKey) {
     const nowPct = ComputeCurrentTimePercent(dayKey, Now, startH, endH);
+    const nowLine = CreateEl(Doc, 'div', 'mj-cal-now-line');
+    nowLine.dataset['mjCalNowLine'] = 'true';
+    nowLine.dataset['testid'] = 'cal-current-time-line';
     if (nowPct !== null) {
-      const nowLine = CreateEl(Doc, 'div', 'mj-cal-now-line');
-      nowLine.dataset['testid'] = 'cal-current-time-line';
       nowLine.style.top = `${nowPct}%`;
-      nowLine.appendChild(CreateEl(Doc, 'span', 'mj-cal-now-dot'));
-      col.appendChild(nowLine);
+    } else {
+      nowLine.style.display = 'none';
     }
+    col.appendChild(nowLine);
   }
 
-  const positioned = LayoutTimedEventsForDay(VisibleEvents, dayKey, startH, endH);
-  for (const item of positioned) {
+  const laidOut = LayoutTimedEventsForDay(VisibleEvents, dayKey, startH, endH);
+  for (const item of laidOut) {
     const evt = item.Event;
-    const hasConflict = params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0;
-    const card = CreateBtn(Doc, 'mj-cal-event-card', '', `cal-event-${evt.ExternalEventID}`);
+    const card = CreateBtn(Doc, 'mj-cal-event', '', `cal-event-${evt.ExternalEventID}`);
+    card.dataset['eventKey'] = evt.ID;
     card.dataset['slot'] = evt.ColorSlot;
     card.dataset['selected'] = String(CalendarIdsEqual(selectedEvent?.ID, evt.ID));
-    card.dataset['conflict'] = String(hasConflict);
-    const widthPct = 100 / item.ColumnCount;
-    const leftPct = item.ColumnIndex * widthPct;
+    card.dataset['conflict'] = String(params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0);
+    card.dataset['rsvp'] = evt.ResponseStatus;
     card.style.top = `${item.TopPercent}%`;
     card.style.height = `${item.HeightPercent}%`;
-    card.style.left = `calc(${leftPct}% + 3px)`;
-    card.style.width = `calc(${widthPct}% - 6px)`;
+    const colWidth = 100 / item.ColumnCount;
+    card.style.left = `calc(${item.ColumnIndex * colWidth}% + 2px)`;
+    card.style.width = `calc(${colWidth}% - 4px)`;
 
     card.appendChild(CreateEl(Doc, 'div', 'mj-cal-event-title', evt.Subject));
     const meta = CreateEl(Doc, 'div', 'mj-cal-event-meta');
@@ -390,6 +481,7 @@ function buildEventsAgendaView(params: CalendarEventsGridRenderParams): HTMLElem
     const ordered = [...grp.AllDayEvents, ...grp.TimedEvents];
     for (const evt of ordered) {
       const row = CreateBtn(Doc, 'mj-cal-agenda-row', '', `cal-agenda-event-${evt.ExternalEventID}`);
+      row.dataset['eventKey'] = evt.ID;
       row.dataset['selected'] = String(CalendarIdsEqual(SelectedEvent?.ID, evt.ID));
       const dot = CreateEl(Doc, 'span', 'mj-cal-source-dot');
       dot.dataset['slot'] = evt.ColorSlot;

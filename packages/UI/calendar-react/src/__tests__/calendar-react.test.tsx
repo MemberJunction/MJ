@@ -81,4 +81,33 @@ describe('@memberjunction/calendar-react (L1R)', () => {
     expect(container.querySelector('[data-testid="cal-new-event-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-my-day-rail"]')).not.toBeNull();
   });
+
+  it('H5: transitioning same MJCalendar instance from Inbox to Data Viewing removes Inbox chrome and renders data milestones', () => {
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+    const { container, rerender } = render(
+      <MJCalendar
+        Events={events}
+        CalendarSources={sources}
+        ShowCalendarSources={true}
+        ShowMiniMonth={true}
+        ShowNewEventButton={true}
+        AnchorDateKey="2026-10-15"
+      />,
+    );
+    expect(container.querySelector('[data-surface="events"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cal-sources-panel"]')).not.toBeNull();
+
+    rerender(
+      <MJCalendar
+        Records={[{ ID: 'm1', Name: 'Milestone M1', StartDate: '2026-12-15' }]}
+        StartField="StartDate"
+        TitleField="Name"
+        AnchorDate={new Date(2026, 11, 1)}
+      />,
+    );
+    expect(container.querySelector('[data-surface="data"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cal-sources-panel"]')).toBeNull();
+    expect(container.textContent).toContain('Milestone M1');
+  });
 });

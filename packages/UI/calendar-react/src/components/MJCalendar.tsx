@@ -31,6 +31,8 @@ export interface MJCalendarHandle {
   SelectDate: (dateKey: string) => void;
   OpenCreateModal: (defaultDateKey?: string, defaultStartHour?: number) => void;
   SelectEventByID: (eventId: string | null) => void;
+  SelectRecord: (eventKey: string) => boolean;
+  ClearSelection: () => void;
   MoveEvent: (eventKey: string, deltaDays: number) => boolean;
   ResizeEvent: (eventKey: string, nextEndDate: Date) => boolean;
   QuickCreate: (day: Date) => boolean;
@@ -176,7 +178,7 @@ export const MJCalendar = forwardRef<MJCalendarHandle, MJCalendarProps>(function
   }, []);
 
   useEffect(() => {
-    ctrlRef.current?.Update(buildOptions(props));
+    ctrlRef.current?.Sync(buildOptions(props));
   }, [
     props.Records,
     props.Schema,
@@ -238,6 +240,8 @@ export const MJCalendar = forwardRef<MJCalendarHandle, MJCalendarProps>(function
       SelectDate: (dateKey) => ctrlRef.current?.SelectDate(dateKey),
       OpenCreateModal: (dateKey, startHour) => ctrlRef.current?.OpenCreateModal(dateKey, startHour),
       SelectEventByID: (eventId) => ctrlRef.current?.SelectEventByID(eventId),
+      SelectRecord: (eventKey) => ctrlRef.current?.SelectRecord(eventKey) ?? false,
+      ClearSelection: () => ctrlRef.current?.ClearSelection(),
       MoveEvent: (eventKey, deltaDays) => ctrlRef.current?.MoveEvent(eventKey, deltaDays) ?? false,
       ResizeEvent: (eventKey, nextEndDate) => ctrlRef.current?.ResizeEvent(eventKey, nextEndDate) ?? false,
       QuickCreate: (day) => ctrlRef.current?.QuickCreate(day) ?? false,

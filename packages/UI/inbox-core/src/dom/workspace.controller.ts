@@ -1514,41 +1514,47 @@ export class MJInboxWorkspaceController {
         OnDateRangeChanged: (startIso, endIso) => {
           void this.loadCalendarWindow(startIso, endIso);
         },
-        OnLoadEventDossier: (evt) => this.callbacks.OnLoadCalendarDossier?.(evt) ?? Promise.resolve(null),
-        OnCreateEvent: async (draft) => {
-          if (!this.callbacks.OnCreateCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnCreateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('create', res.Event);
-          }
-          return res;
-        },
-        OnUpdateEvent: async (draft) => {
-          if (!this.callbacks.OnUpdateCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnUpdateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('update', res.Event);
-          }
-          return res;
-        },
-        OnCancelEvent: async (evt) => {
-          if (!this.callbacks.OnCancelCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnCancelCalendarEvent(evt);
-          if (res.Success) {
-            this.reconcileCalendarMutation('cancel', evt);
-          }
-          return res;
-        },
-        OnRespondToEvent: async (evt, response) => {
-          if (!this.callbacks.OnRespondToCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnRespondToCalendarEvent(evt, response);
-          if (res.Success) {
-            const nextStatus =
-              response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
-            this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
-          }
-          return res;
-        },
+        OnLoadEventDossier: this.callbacks.OnLoadCalendarDossier
+          ? (evt) => this.callbacks.OnLoadCalendarDossier!(evt)
+          : undefined,
+        OnCreateEvent: this.callbacks.OnCreateCalendarEvent
+          ? async (draft) => {
+              const res = await this.callbacks.OnCreateCalendarEvent!(draft);
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('create', res.Event);
+              }
+              return res;
+            }
+          : undefined,
+        OnUpdateEvent: this.callbacks.OnUpdateCalendarEvent
+          ? async (draft) => {
+              const res = await this.callbacks.OnUpdateCalendarEvent!(draft);
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('update', res.Event);
+              }
+              return res;
+            }
+          : undefined,
+        OnCancelEvent: this.callbacks.OnCancelCalendarEvent
+          ? async (evt) => {
+              const res = await this.callbacks.OnCancelCalendarEvent!(evt);
+              if (res.Success) {
+                this.reconcileCalendarMutation('cancel', evt);
+              }
+              return res;
+            }
+          : undefined,
+        OnRespondToEvent: this.callbacks.OnRespondToCalendarEvent
+          ? async (evt, response) => {
+              const res = await this.callbacks.OnRespondToCalendarEvent!(evt, response);
+              if (res.Success) {
+                const nextStatus =
+                  response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+                this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
+              }
+              return res;
+            }
+          : undefined,
         OnAttachEventToRecord: (evt) => this.callbacks.OnAttachCalendarEventToRecord?.(evt),
         OnOpenRecord: (entityName, recordId) => {
           this.callbacks.OnRecordOpenRequested?.(

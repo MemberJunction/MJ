@@ -17,7 +17,8 @@ import {
 import {
   CalendarPlacementEngine,
   FormatIsoDateLocal,
-  FormatRescheduledDateValue,
+  ParseCalendarDateKey,
+  ShiftDatePreservingTime,
   StartOfDay,
   ToCalendarDate,
   type CalendarEventDossierModel,
@@ -35,10 +36,14 @@ import {
   type UnifiedCalendarOptions,
   type UnifiedCalendarSlotHooks,
 } from '@memberjunction/calendar-core/dom';
-import type {
-  CalendarItem,
-  DisplayRecord,
-  IDatasetSchema,
+import {
+  EscapeXmlText,
+  ExportRecordsToCsv,
+  ExportRecordsToJson,
+  ExportRecordsToTsv,
+  type CalendarItem,
+  type DisplayRecord,
+  type IDatasetSchema,
 } from '@memberjunction/display-core';
 import type { DisplayExportFormat } from '@memberjunction/display-core/dom';
 import {
@@ -111,6 +116,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   private ariaLabel = 'Calendar';
   private emptyMessage = 'No dated records to display.';
   private selectedEventKey: string | null = null;
+  private deniedFields: readonly string[] = [];
   private _ariaLabelledBy?: string;
   private _summary?: string;
   private _hideTableToggle = false;
@@ -118,6 +124,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   // Opt-in Multi-Account / Unified Inbox state (ALL OFF by default)
   private events: CalendarEventModel[] | undefined;
   private showCalendarSources = false;
+  private hasCalendarSourcesInput = false;
   private calendarSources: CalendarSourceSummary[] = [];
   private showConflictIndicators = false;
   private conflicts: CalendarFreeBusyInterval[] = [];
@@ -127,7 +134,9 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   private showNewEventButton = false;
   private showTimeZonePill = false;
   private showDetailDrawer = false;
+  private hasExternalActiveDossier = false;
   private activeDossier: CalendarEventDossierModel | null = null;
+  private hasExternalLoadingDossier = false;
   private isLoadingDossier = false;
   private enabledModes: readonly CalendarMode[] = ['month', 'week', 'day', 'agenda'];
   private workweekOnly: boolean | undefined;
@@ -201,6 +210,15 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   }
   public get ColorByField(): string {
     return this.colorByField;
+  }
+
+  @Input()
+  public set DeniedFields(value: readonly string[] | null | undefined) {
+    this.deniedFields = value ? [...value] : [];
+    this.syncController();
+  }
+  public get DeniedFields(): readonly string[] {
+    return this.deniedFields;
   }
 
   @Input()
@@ -427,6 +445,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   @Input()
   public set CalendarSources(value: CalendarSourceSummary[] | null | undefined) {
+    this.hasCalendarSourcesInput = value !== undefined && value !== null;
     this.calendarSources = value ? [...value] : [];
     this.syncController();
   }
@@ -508,6 +527,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   @Input()
   public set ActiveDossier(value: CalendarEventDossierModel | null) {
+    this.hasExternalActiveDossier = true;
     this.activeDossier = value;
     this.syncController();
   }
@@ -517,6 +537,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   @Input()
   public set IsLoadingDossier(value: boolean) {
+    this.hasExternalLoadingDossier = true;
     this.isLoadingDossier = Boolean(value);
     this.syncController();
   }
@@ -660,9 +681,14 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   public ResizeEventByDays(eventKey: string, deltaEndDays: number): boolean {
     if (this.readOnly || !this.allowResize || deltaEndDays === 0) return false;
+    const fields = this.resolveFields();
+    if (!fields.End || !fields.Start || fields.End.Name.toLowerCase() === fields.Start.Name.toLowerCase()) {
+      return false;
+    }
     const item = this.findCalendarItem(eventKey);
     if (!item) return false;
-    const nextEnd = new Date(item.LastDay.getFullYear(), item.LastDay.getMonth(), item.LastDay.getDate() + deltaEndDays);
+    const origEnd = ToCalendarDate(item.Record[fields.End.Name], fields.End.DateOnly) ?? item.LastDay;
+    const nextEnd = ShiftDatePreservingTime(origEnd, deltaEndDays, fields.End.DateOnly);
     return this.controller?.ResizeEvent(eventKey, nextEnd) ?? false;
   }
 
@@ -672,6 +698,19 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   public OpenCreateModal(defaultDateKey?: string, defaultStartHour?: number): void {
     this.controller?.OpenCreateModal(defaultDateKey, defaultStartHour);
+  }
+
+  public SelectEvent(eventKey: string): boolean {
+    const selected = this.controller?.SelectRecord(eventKey) ?? false;
+    if (selected) {
+      this.selectedEventKey = eventKey;
+    }
+    return selected;
+  }
+
+  public ClearSelection(): void {
+    this.selectedEventKey = null;
+    this.controller?.ClearSelection();
   }
 
   public SelectEventByID(eventId: string | null): void {
@@ -684,17 +723,33 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   }
 
   public Export(format: DisplayExportFormat = 'csv'): string {
-    if (format === 'json') {
-      return JSON.stringify(this.events ?? this.records, null, 2);
+    if (format === 'svg') {
+      const svg = this.l1Host?.nativeElement?.querySelector('svg');
+      if (svg) return svg.outerHTML;
+      const safeTitle = EscapeXmlText(this.ariaLabel);
+      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}"><title>${safeTitle}</title></svg>`;
     }
-    const rows = this.records;
-    if (rows.length === 0) return '';
-    const headers = Object.keys(rows[0]!);
-    const lines = [headers.join(',')];
-    for (const row of rows) {
-      lines.push(headers.map((h) => JSON.stringify(row[h] ?? '')).join(','));
+    if (this.events !== undefined) {
+      const safeEventFields = ['ID', 'Subject', 'StartIso', 'EndIso', 'IsAllDay', 'Location', 'ProviderLabel', 'ResponseStatus', 'ShowAs'] as const;
+      const eventRows: DisplayRecord[] = this.events.map((evt) => ({
+        ID: evt.ID,
+        Subject: evt.Subject,
+        StartIso: evt.StartIso,
+        EndIso: evt.EndIso,
+        IsAllDay: evt.IsAllDay,
+        Location: evt.Location ?? '',
+        ProviderLabel: evt.ProviderLabel,
+        ResponseStatus: evt.ResponseStatus,
+        ShowAs: evt.ShowAs,
+      }));
+      if (format === 'json') return ExportRecordsToJson(eventRows, safeEventFields);
+      if (format === 'tsv') return ExportRecordsToTsv(eventRows, safeEventFields, true);
+      return ExportRecordsToCsv(eventRows, safeEventFields);
     }
-    return lines.join('\n');
+    const visibleFields = this.resolveExportableRecordFields();
+    if (format === 'json') return ExportRecordsToJson(this.records, visibleFields);
+    if (format === 'tsv') return ExportRecordsToTsv(this.records, visibleFields, true);
+    return ExportRecordsToCsv(this.records, visibleFields);
   }
 
   public GetState(): CalendarComponentState {
@@ -731,7 +786,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
     if (!host) return;
     this.destroyController();
 
-    const ctrl = new MJUnifiedCalendarController(this.buildOptions());
+    const ctrl = new MJUnifiedCalendarController(this.buildOptions(true));
     this.controller = ctrl;
     ctrl.Mount(host);
     this.isMounted = true;
@@ -759,10 +814,10 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
 
   private syncController(): void {
     if (!this.controller || !this.isMounted) return;
-    this.controller.Update(this.buildOptions());
+    this.controller.Sync(this.buildOptions(false));
   }
 
-  private buildOptions(): UnifiedCalendarOptions {
+  private buildOptions(isInitialMount: boolean): UnifiedCalendarOptions {
     return {
       Records: this.records,
       Schema: this.schema,
@@ -771,6 +826,7 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
       TitleField: this.titleFieldName || 'Name',
       ColorByField: this.colorByField,
       RowKeyField: this.rowKeyField,
+      DeniedFields: this.deniedFields,
       MaxVisibleLanes: this.maxVisibleLanes,
       ShowColorLegend: this.showColorLegend,
       AllowDragReschedule: !this.readOnly && this.allowDragReschedule,
@@ -781,25 +837,25 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
       EmptyMessage: this.emptyMessage,
       Events: this.events,
       ShowCalendarSources: this.showCalendarSources,
-      CalendarSources: this.calendarSources,
+      CalendarSources: this.hasCalendarSourcesInput ? this.calendarSources : undefined,
       ShowMiniMonth: this.showMiniMonth,
       ShowConflictIndicators: this.showConflictIndicators,
       Conflicts: this.conflicts,
       IncompleteSources: this.incompleteSources,
       ShowRsvpIndicators: this.showRsvpIndicators,
       ShowCurrentTimeLine: this.showCurrentTimeLine,
-      IsLoading: this.loading && Boolean(this.events),
+      IsLoading: this.loading,
       ShowNewEventButton: this.showNewEventButton,
       ShowTimeZonePill: this.showTimeZonePill,
       ShowDetailDrawer: this.showDetailDrawer,
-      ActiveDossier: this.activeDossier,
-      IsLoadingDossier: this.isLoadingDossier,
-      Mode: this.mode,
+      ActiveDossier: this.hasExternalActiveDossier ? this.activeDossier : undefined,
+      IsLoadingDossier: this.hasExternalLoadingDossier ? this.isLoadingDossier : undefined,
+      Mode: isInitialMount ? this.mode : undefined,
       EnabledModes: this.enabledModes,
       WorkweekOnly: this.workweekOnly,
-      AnchorDate: this.anchorDate,
+      AnchorDate: isInitialMount ? this.anchorDate : undefined,
       Now: this.now,
-      SelectedEventID: this.selectedEventKey,
+      SelectedEventID: isInitialMount ? this.selectedEventKey : undefined,
       Slots: this.buildSlots(),
       Callbacks: this.buildCallbacks(),
     };
@@ -863,14 +919,18 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
         this.externalCallbacks?.OnViewModeChanged?.(nextMode);
       },
       OnDateRangeChanged: (windowStartIso, windowEndIso, anchorDateKey) => {
+        this.anchorDate = StartOfDay(ParseCalendarDateKey(anchorDateKey));
         this.DateRangeChanged.emit({ WindowStartIso: windowStartIso, WindowEndIso: windowEndIso, AnchorDateKey: anchorDateKey });
         this.externalCallbacks?.OnDateRangeChanged?.(windowStartIso, windowEndIso, anchorDateKey);
       },
-      OnRecordSelect: (eventKey, item) => {
+      OnBeforeRecordSelect: (eventKey, item) => {
         const typedItem = item as CalendarItem;
         const before = new BeforeCalendarEventSelectEventArgs(this, eventKey, typedItem);
         this.BeforeEventSelect.emit(before);
-        if (before.Cancel) return;
+        return !before.Cancel;
+      },
+      OnRecordSelect: (eventKey, item) => {
+        const typedItem = item as CalendarItem;
         this.selectedEventKey = eventKey;
         this.AfterEventSelect.emit(new AfterCalendarEventSelectEventArgs(this, eventKey, typedItem));
       },
@@ -918,18 +978,18 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
         this.ToggleCalendarSource.emit({ SourceID: sourceId, Visible: visible });
         this.externalCallbacks?.OnToggleCalendarSource?.(sourceId, visible);
       },
-      OnRespondRsvp: async (event, response) => {
-        this.RespondRsvp.emit({ Event: event, Response: response });
-        if (this.externalCallbacks?.OnRespondRsvp) {
-          return this.externalCallbacks.OnRespondRsvp(event, response);
-        }
-        return { Success: true };
-      },
+      OnRespondRsvp: this.externalCallbacks?.OnRespondRsvp
+        ? async (event, response) => {
+            this.RespondRsvp.emit({ Event: event, Response: response });
+            return this.externalCallbacks!.OnRespondRsvp!(event, response);
+          }
+        : undefined,
       OnProposeNewTime: (event) => {
         this.ProposeNewTime.emit(event);
         this.externalCallbacks?.OnProposeNewTime?.(event);
       },
       OnEventClick: (event) => {
+        this.selectedEventKey = event.ID;
         this.EventClick.emit(event);
         this.externalCallbacks?.OnEventClick?.(event);
       },
@@ -1002,7 +1062,22 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
     return null;
   }
 
+  private resolveExportableRecordFields(): string[] {
+    const denied = new Set(this.deniedFields.map((f) => f.toLowerCase()));
+    if (this.schema && this.schema.Fields.length > 0) {
+      return this.schema.Fields
+        .filter((f) => !denied.has(f.Name.toLowerCase()))
+        .map((f) => f.Name);
+    }
+    if (this.records.length === 0) return [];
+    return Object.keys(this.records[0]!).filter((k) => !denied.has(k.toLowerCase()));
+  }
+
   private mountChromeSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    while (this.chromeSlotViews.length > 0) {
+      const prev = this.chromeSlotViews.pop();
+      if (prev && !prev.destroyed) prev.destroy();
+    }
     const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
     this.chromeSlotViews.push(viewRef);
     container.textContent = '';

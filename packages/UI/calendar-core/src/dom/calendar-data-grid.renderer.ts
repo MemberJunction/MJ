@@ -67,6 +67,7 @@ export interface CalendarDataGridRenderParams {
   TitleField: string;
   ColorByField: string;
   RowKeyField: string;
+  ResolveItemKey: (item: CalendarItem, fallbackIndex: number) => string;
   DeniedFields: ReadonlySet<string>;
   MaxVisibleLanes: number;
   ShowColorLegend: boolean;
@@ -84,6 +85,7 @@ export interface CalendarDataGridRenderParams {
   OnSelectEvent: (eventKey: string, item: CalendarItem) => void;
   OnActivateEvent: (eventKey: string, item: CalendarItem) => void;
   OnMoveEvent: (eventKey: string, deltaDays: number) => void;
+  OnOpenEventEditDialog?: (eventKey: string, opener: HTMLElement) => void;
   OnQuickCreate: (day: Date) => void;
   OnToggleOverflowPopover: (dayIso: string | null) => void;
   OnNavigateStep: (direction: -1 | 1) => void;
@@ -293,8 +295,12 @@ function renderDataMonthGrid(params: CalendarDataGridRenderParams, body: HTMLEle
     tbody.appendChild(tr);
   }
 
-  SetRovingTabIndex(dayCellEls, 0);
-  SetRovingTabIndex(eventEls, 0);
+  if (params.KeyboardNavigation) {
+    SetRovingTabIndex(dayCellEls, 0);
+    if (params.KeyboardNavigation) {
+    SetRovingTabIndex(eventEls, 0);
+  }
+  }
   table.appendChild(tbody);
   tableWrap.appendChild(table);
   body.appendChild(tableWrap);
@@ -334,47 +340,47 @@ function renderDataTimeSlotGrid(params: CalendarDataGridRenderParams, body: HTML
   const eventEls: HTMLElement[] = [];
   const dayCellEls: HTMLElement[] = [];
 
-  // All-day row
-  const allDayRow = CreateHtmlEl(Doc, 'tr', { class: 'mj-cal-allday-tr', role: 'row' });
-  allDayRow.appendChild(CreateHtmlEl(Doc, 'th', { class: 'mj-cal-gutter-cell', scope: 'row' }, 'All day'));
+  const row = CreateHtmlEl(Doc, 'tr', { role: 'row' });
+  const ruler = CreateHtmlEl(Doc, 'th', { class: 'mj-cal-time-ruler', scope: 'row' });
+  ruler.appendChild(CreateHtmlEl(Doc, 'div', { class: 'mj-cal-allday-label' }, 'All day'));
+  for (let hour = DATA_GRID_START_HOUR; hour <= DATA_GRID_END_HOUR; hour++) {
+    ruler.appendChild(CreateHtmlEl(Doc, 'div', { class: 'mj-cal-hour-label' }, FormatClockHour(hour, true)));
+  }
+  row.appendChild(ruler);
+
   for (const day of visibleDays) {
     const dayIso = FormatIsoDateLocal(day);
+    const isToday = isSameCalendarDay(day, Today);
     const td = CreateHtmlEl(Doc, 'td', {
-      class: `mj-cal-day-cell mj-cal-allday-cell${isSameCalendarDay(day, Today) ? ' mj-cal-day-today' : ''}`,
+      class: `mj-cal-day-cell mj-cal-time-col${isToday ? ' mj-cal-day-today' : ''}`,
       role: 'gridcell',
       'data-date': dayIso,
+      ...(isToday ? { 'aria-current': 'date' } : {}),
     });
-    const dayItems = (itemsByDay.get(DayKey(day)) ?? []).filter((it) => it.AllDay);
-    for (const item of dayItems) {
+
+    const allDayBand = CreateHtmlEl(Doc, 'div', { class: 'mj-cal-allday-band' });
+    const dayAllDay = (itemsByDay.get(DayKey(day)) ?? []).filter((it) => it.AllDay);
+    for (const item of dayAllDay) {
       const pill = createDataEventPill(params, item, eventEls, { SpanCols: 1, ShowTime: false });
       eventEls.push(pill);
-      td.appendChild(pill);
+      allDayBand.appendChild(pill);
     }
-    wireDayCellInteractions(params, td, day, dayCellEls);
-    dayCellEls.push(td);
-    allDayRow.appendChild(td);
-  }
-  tbody.appendChild(allDayRow);
+    td.appendChild(allDayBand);
 
-  // Hourly rows
-  for (let hour = DATA_GRID_START_HOUR; hour <= DATA_GRID_END_HOUR; hour++) {
-    const tr = CreateHtmlEl(Doc, 'tr', { class: 'mj-cal-hour-tr', role: 'row' });
-    tr.appendChild(CreateHtmlEl(Doc, 'th', { class: 'mj-cal-gutter-cell', scope: 'row' }, FormatClockHour(hour, true)));
-    for (const day of visibleDays) {
-      const dayIso = FormatIsoDateLocal(day);
-      const td = CreateHtmlEl(Doc, 'td', {
-        class: `mj-cal-slot-cell${isSameCalendarDay(day, Today) ? ' mj-cal-day-today' : ''}`,
-        role: 'gridcell',
-        'data-date': dayIso,
-        'data-hour': String(hour),
-      });
-      if (params.ShowCurrentTimeLine && isSameCalendarDay(day, Today) && Now.getHours() === hour) {
+    const hourSlots = CreateHtmlEl(Doc, 'div', { class: 'mj-cal-hour-slots' });
+    for (let hour = DATA_GRID_START_HOUR; hour <= DATA_GRID_END_HOUR; hour++) {
+      const slot = CreateHtmlEl(Doc, 'div', { class: 'mj-cal-hour-slot', 'data-hour': String(hour) });
+      if (params.ShowCurrentTimeLine && isToday && Now.getHours() === hour) {
         const pct = ComputeCurrentTimePercent(FormatCalendarDateKey(day), Now, hour, hour + 1);
         if (pct !== null) {
-          const line = CreateHtmlEl(Doc, 'div', { class: 'mj-cal-now-line', 'data-testid': 'cal-current-time-line' });
+          const line = CreateHtmlEl(Doc, 'div', {
+            class: 'mj-cal-now-line',
+            'data-mj-cal-now-line': 'true',
+            'data-testid': 'cal-current-time-line',
+          });
           line.style.top = `${pct}%`;
           line.appendChild(CreateHtmlEl(Doc, 'span', { class: 'mj-cal-now-dot' }));
-          td.appendChild(line);
+          slot.appendChild(line);
         }
       }
       const slotItems = (itemsByDay.get(DayKey(day)) ?? []).filter((it) => {
@@ -389,17 +395,21 @@ function renderDataTimeSlotGrid(params: CalendarDataGridRenderParams, body: HTML
       for (const item of slotItems) {
         const pill = createDataEventPill(params, item, eventEls, { SpanCols: 1, ShowTime: true });
         eventEls.push(pill);
-        td.appendChild(pill);
+        slot.appendChild(pill);
       }
-      wireDayCellInteractions(params, td, day, dayCellEls);
-      dayCellEls.push(td);
-      tr.appendChild(td);
+      hourSlots.appendChild(slot);
     }
-    tbody.appendChild(tr);
+    td.appendChild(hourSlots);
+    wireDayCellInteractions(params, td, day, dayCellEls);
+    dayCellEls.push(td);
+    row.appendChild(td);
   }
+  tbody.appendChild(row);
 
-  SetRovingTabIndex(dayCellEls, 0);
-  SetRovingTabIndex(eventEls, 0);
+  if (params.KeyboardNavigation) {
+    SetRovingTabIndex(dayCellEls, 0);
+    SetRovingTabIndex(eventEls, 0);
+  }
   table.appendChild(tbody);
   tableWrap.appendChild(table);
   body.appendChild(tableWrap);
@@ -430,16 +440,15 @@ function renderDataAgenda(params: CalendarDataGridRenderParams, body: HTMLElemen
 
     const groupList = CreateHtmlEl(Doc, 'div', { class: 'mj-cal-agenda-items' });
     for (const item of group.Items) {
-      const key = ResolveCalendarRecordKey(item.Record, params.RowKeyField, eventEls.length);
+      const key = params.ResolveItemKey(item, eventEls.length);
       const title = getAllowedFieldText(item.Record, params.TitleField, params.DeniedFields, key);
       const color = colorForItem(item, params.ColorByField, params.DeniedFields);
       const selected = CalendarIdsEqual(params.SelectedEventKey, key);
       const btn = CreateHtmlEl(Doc, 'button', {
         type: 'button',
-        role: 'listitem',
         class: `mj-cal-event mj-cal-agenda-item${selected ? ' is-selected' : ''}`,
         'data-event-key': key,
-        'aria-selected': String(selected),
+        'aria-pressed': String(selected),
       });
       btn.style.setProperty('--mj-cal-item-color', color);
 
@@ -519,7 +528,7 @@ function createDataEventPill(
   eventEls: HTMLElement[],
   opts: { SpanCols: number; ContinuesBefore?: boolean; ContinuesAfter?: boolean; ShowTime?: boolean },
 ): HTMLButtonElement {
-  const evKey = ResolveCalendarRecordKey(item.Record, params.RowKeyField, eventEls.length);
+  const evKey = params.ResolveItemKey(item, eventEls.length);
   const title = getAllowedFieldText(item.Record, params.TitleField, params.DeniedFields, evKey);
   const color = colorForItem(item, params.ColorByField, params.DeniedFields);
   const selected = CalendarIdsEqual(params.SelectedEventKey, evKey);
@@ -537,7 +546,7 @@ function createDataEventPill(
     draggable: String(canDrag),
     'data-event-key': evKey,
     'data-span-cols': String(opts.SpanCols),
-    'aria-selected': String(selected),
+    'aria-pressed': String(selected),
     title,
   });
   pill.style.setProperty('--mj-cal-item-color', color);
@@ -549,6 +558,9 @@ function createDataEventPill(
       pill.appendChild(CreateHtmlEl(params.Doc, 'span', { class: 'mj-cal-event-time' }, TIME_FMT.format(item.Start)));
     }
     pill.appendChild(CreateHtmlEl(params.Doc, 'span', { class: 'mj-cal-event-label' }, title));
+    if (opts.SpanCols > 1) {
+      pill.appendChild(CreateHtmlEl(params.Doc, 'span', { class: 'mj-cal-event-span-badge', 'aria-label': `${opts.SpanCols} days` }, `${opts.SpanCols}d`));
+    }
   }
 
   params.Listeners.Add(pill, 'click', (e) => {
@@ -663,6 +675,9 @@ function handleEventKeydown(
   } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
     ev.preventDefault();
     MoveRovingFocus(eventEls, pos, -1);
+  } else if (ev.key === 'Enter' && params.AllowDragReschedule && !params.ReadOnly && params.OnOpenEventEditDialog) {
+    ev.preventDefault();
+    params.OnOpenEventEditDialog(evKey, pill);
   } else if (ev.key === 'Enter' || ev.key === ' ') {
     ev.preventDefault();
     params.OnSelectEvent(evKey, item);
