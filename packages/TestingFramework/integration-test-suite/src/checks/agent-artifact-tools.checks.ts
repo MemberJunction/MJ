@@ -725,9 +725,6 @@ export const ArtifactToolsChecks: NamedCheck[] = [
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
             const fx = guardOrSkip();
-            if (!fx.TypeIds['Diagram']) {
-                SkipCheck("Artifact type 'Diagram' not seeded in DB yet — run mj sync push --dir=metadata");
-            }
             const diagramJson = ExportDiagramToJson(BuildFictionalIcfDiagramDocument());
             const tr = await interrogate(
                 ctx,
@@ -782,7 +779,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-artifact-tools', {
             ResultType: 'simple'
         }, ctx.User);
         if (types.Success) for (const t of types.Results) fixture.TypeIds[t.Name] = t.ID;
-        const missing = typeNames.filter((n) => n !== 'Diagram' && !fixture!.TypeIds[n]);
+        const missing = typeNames.filter((n) => !fixture!.TypeIds[n]);
         if (missing.length > 0) { fixture.Skip = `artifact types not found: ${missing.join(', ')}`; return; }
 
         // Resolve an environment for the Conversation/Artifact rows (EnvironmentID is non-null).
