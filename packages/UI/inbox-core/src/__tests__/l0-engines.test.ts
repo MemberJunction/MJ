@@ -951,6 +951,7 @@ describe('Inbox layout preferences', () => {
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, PreviewPaneWidth: 480, ThreadViewMode: 'classic',
       HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
       AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
+      MirrorSnoozeToFolder: false,
       AutoMarkReadMode: 'on-open', AutoMarkReadDelaySeconds: 2, TrustedImageSenders: [],
       DefaultEmailReplyMode: 'reply', AlwaysShowEmailComposer: false,
       ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
@@ -969,6 +970,8 @@ describe('Inbox layout preferences', () => {
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);
     expect(NormalizeInboxLayoutPrefs({ NavCollapsed: false }, old).NavMode).toBe('full');
+    expect(NormalizeInboxLayoutPrefs({ MirrorSnoozeToFolder: true }, old).MirrorSnoozeToFolder).toBe(true);
+    expect(ParseInboxUserSettings(null, null, null, 'true').Sync.MirrorSnoozeToFolder).toBe(true);
   });
 });
 
