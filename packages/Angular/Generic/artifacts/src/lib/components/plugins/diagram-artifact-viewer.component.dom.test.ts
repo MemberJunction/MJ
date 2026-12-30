@@ -1079,6 +1079,35 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             expect(localComp.Appearance).toBe('dark');
             expect(localComp.ActiveDocument?.Theme?.Appearance).toBe('dark');
             expect(localComp.ActiveDocument?.Nodes.find((n) => n.ID === 'node-p2')?.Position.X).toBe(220);
+
+            // Astra H3 regression: if a concurrent version with different content exists in DB, panel surfaces conflict instead of silently discarding
+            const conflictingV3 = {
+                ID: 'ver-conflict-3',
+                ArtifactID: 'art-p2-local',
+                VersionNumber: 3,
+                Name: 'Concurrent Remote Edit',
+                Content: ExportDiagramToJson({ ...twoPageDoc, Title: 'Different Remote Title' }, false),
+            } as MJArtifactVersionEntity;
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [conflictingV3, initialVer], visibleVersions: [conflictingV3, initialVer] })));
+            Reflect.set(panel, 'loadVersionContent', vi.fn(async () => conflictingV3));
+            const savedCountBeforeConflict = savedVersions.length;
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(panel.VersionConflictMessage).toBeTruthy();
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
+
+            // Astra Round 2 H3 regression: failed version discovery (empty allVersions when DB max is v3, or discoveryFailed=true) aborts save instead of writing v4
+            rvSpy.mockReturnValue({
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: [{ ID: conflictingV3.ID, VersionNumber: 3 }],
+                })),
+            } as unknown as RunView);
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [], visibleVersions: [] })));
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [], visibleVersions: [], discoveryFailed: true, discoveryError: 'Simulated DB timeout' })));
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
         } finally {
             rvSpy.mockRestore();
             localFixture.destroy();
@@ -1179,9 +1208,133 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         ).toBe(true);
         expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
 
-        // 3. LiveSyncUnavailable -> read-only with banner, edits refused
+        // 3a. Solo LiveSyncUnavailable (no remote collaborators) -> gracefully degrades to local editable + solo status pill + palette open (Smoke Fix #4 + Astra H1 & H2)
         unavailable$.next(true);
         fixture.detectChanges();
+        expect(comp.IsSoloLocalFallback).toBe(true);
+        expect(comp.IsMultiUserConflictPause).toBe(false);
+        expect(comp.EffectiveReadOnly).toBe(false);
+        expect(comp.LiveSyncStatusBanner).toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-collab-status-banner"]')).toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-solo-status-pill"]')).not.toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-stencil-palette"]')).not.toBeNull();
+
+        // Astra H1 regression: consecutive stencil clicks in solo mode rebuild StudioDocument projection & keep both nodes
+        const stencil = (fixture.nativeElement as HTMLElement).querySelector('[data-stencil-kind="process"]') as HTMLButtonElement;
+        const initialCount = comp.ActiveDocument!.Nodes.length;
+        stencil.click();
+        fixture.detectChanges();
+        stencil.click();
+        fixture.detectChanges();
+        expect(comp.StudioDocument!.Nodes).toHaveLength(initialCount + 2);
+        expect(comp.ActiveDocument!.Nodes).toHaveLength(initialCount + 2);
+
+        // Local move + Astra Round 2 M1 regression: stale ExpectedRevision MUST be rejected and never overwrite newer position
+        const staleRevBeforeMove = comp.CurrentRevisionHash;
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 160, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(true);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+        // Astra Round 2 M1 + Round 3 M7 regression: stale ExpectedRevision MUST be rejected for BOTH standard ops and controlled Operation events
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 90, Y: 60 } } }],
+                ExpectedRevision: staleRevBeforeMove,
+                Reason: 'stale-move',
+            }),
+        ).toBe(false);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [],
+                ExpectedRevision: staleRevBeforeMove,
+                Reason: 'stale-live-record',
+                Operation: {
+                    Kind: 'InsertLiveEntityRecord',
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                    NodeID: 'stale-live-node',
+                    Position: { X: 100, Y: 100 },
+                    Label: 'Stale Card',
+                },
+            } as unknown as Parameters<typeof comp.OnOperationsRequested>[0]),
+        ).toBe(false);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+
+        // Astra Round 2 H2 repro A + Round 3 H5 regression: peer adds 'remote-add' while disconnected; reconnecting & moving preserves BOTH solo nodes AND peer's 'remote-add' (5 nodes total!)
+        const peerNode = { ...initialDoc.Nodes[0], ID: 'remote-add', Label: 'Peer Added Node' };
+        PopulateDiagramCrdt(ydoc, {
+            ...initialDoc,
+            Nodes: [...initialDoc.Nodes, peerNode],
+        });
+        wsSession.CommitDiagramDocument.mockImplementation(
+            (next: DiagramDocument, baseline?: DiagramDocument | null) =>
+                PopulateDiagramCrdt(ydoc, next, {
+                    BaselineDocument: baseline,
+                    PreserveConcurrentAdditions: true,
+                }),
+        );
+        unavailable$.next(false);
+        contentChanged$.next(ExportDiagramToJson(initialDoc, false));
+        expect(comp.ActiveDocument?.Nodes).toHaveLength(initialCount + 2);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 170, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'post-reconnect-move',
+            }),
+        ).toBe(true);
+        expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('remote-add');
+        expect(comp.ActiveDocument?.Nodes).toHaveLength(initialCount + 3);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(170);
+
+        // Astra Round 2 H2 repro B + Round 3 M8 regression: solo move -> flush -> stale ContentChanged$ keeps X=160, while a genuinely newer live Y.Doc remote edit updates title immediately
+        unavailable$.next(true);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 160, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'solo-move-before-flush',
+            }),
+        ).toBe(true);
+        unavailable$.next(false);
+        comp.FlushPendingLocalCommit();
+        contentChanged$.next(ExportDiagramToJson(initialDoc, false));
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+        expect(committed.length).toBeGreaterThan(0);
+
+        const remoteRenamedDoc: DiagramDocument = {
+            ...comp.ActiveDocument!,
+            Title: 'Remote Peer Updated Title',
+        };
+        PopulateDiagramCrdt(ydoc, remoteRenamedDoc);
+        contentChanged$.next(ExportDiagramToJson(remoteRenamedDoc, false));
+        expect(comp.ActiveDocument?.Title).toBe('Remote Peer Updated Title');
+
+        // Astra M1 regression: toggling readonly true -> false via ngOnChanges re-enables session editability cleanly
+        comp.readonly = true;
+        comp.ngOnChanges({ readonly: { currentValue: true, previousValue: false, firstChange: false, isFirstChange: () => false } });
+        expect(comp.EffectiveReadOnly).toBe(true);
+        comp.readonly = false;
+        comp.ngOnChanges({ readonly: { currentValue: false, previousValue: true, firstChange: false, isFirstChange: () => false } });
+        expect(wsSession.SetCanEdit).toHaveBeenLastCalledWith(true);
+
+        // 3b. Active multi-user room drops LiveSyncUnavailable OR ordinary WebSocket disconnect ('local') -> conflict pause (Astra H4)
+        wsSession.CollaboratorsChanged$.next([
+            {
+                ClientID: ydoc.clientID + 99,
+                UserID: 'u2',
+                Name: 'Henri Moreau',
+                Color: '#2563eb',
+                CanEdit: true,
+            },
+        ]);
+        status$.next('local');
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(true);
         expect(comp.EffectiveReadOnly).toBe(true);
         expect(comp.LiveSyncStatusBanner).toContain('unavailable');
         expect(
@@ -1191,7 +1344,31 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
                 Reason: 'move-nodes',
             }),
         ).toBe(false);
-        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+
+        // Astra Round 3 H6 regression: same-artifact refresh during multi-user disconnect MUST NOT call SetCanEdit(false) or permanently latch conflict pause
+        wsSession.SetCanEdit.mockClear();
+        comp.artifactVersion = Object.assign(Object.create(comp.artifactVersion), {
+            ID: 'v2-refresh-during-disconnect',
+            VersionNumber: 2,
+        });
+        await Promise.resolve();
+        expect(wsSession.SetCanEdit).not.toHaveBeenCalledWith(false);
+
+        // Astra Round 2 H4 regression: WebSocket open ('connecting' -> 'connected') BEFORE sync-step-2 completes MUST keep conflict pause latched!
+        status$.next('connecting');
+        status$.next('connected');
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(true);
+        expect(comp.EffectiveReadOnly).toBe(true);
+
+        // Once current-connection resync completes, conflict pause releases cleanly and departed collaborator restores solo eligibility (Astra M3)
+        (wsSession as { IsCurrentConnectionSynced?: boolean }).IsCurrentConnectionSynced = true;
+        status$.next('connected');
+        wsSession.CollaboratorsChanged$.next([]);
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(false);
+        expect(comp.EffectiveReadOnly).toBe(false);
 
         // 4. Revoke -> AccessRevoked=true, read-only banner, card cache cleared, import panel closed, edits refused
         unavailable$.next(false);
@@ -1380,6 +1557,8 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         } as unknown as RunView);
 
         try {
+            // Wire PluginViewer so panel detects server-saved VersionSaved$ sync (Astra Round 2 M2)
+            Reflect.set(panel, 'PluginViewer', { pluginInstance: comp });
             let emitCount = 0;
             const panelCommits: Promise<void>[] = [];
             comp.ContentCommitted.subscribe((serialized) => {
@@ -1392,13 +1571,18 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
                 );
             });
 
-            // 1. Start accept review; server compacts room and broadcasts VersionSaved$(2) BEFORE HTTP response returns
+            // 1. Start accept review; server compacts room as v2, and a post-compaction live edit lands in YDoc
+            // before VersionSaved$(2) arrives — panel MUST adopt v2 cleanly with ZERO false conflict (Astra M2)
             const reviewPromise = comp.OnReviewAction({
                 SuggestionID: 'sug-live-race-1',
                 Decision: 'accept',
                 ExpectedTargetHash: pendingSug.ExpectedRevisionHash,
             });
-            PopulateDiagramCrdt(ydoc, acceptedDoc);
+            const postCompactionLiveDoc: DiagramDocument = {
+                ...acceptedDoc,
+                Nodes: acceptedDoc.Nodes.map((n) => (n.ID === 'node-intake' ? { ...n, Position: { X: 145, Y: 60 } } : n)),
+            };
+            PopulateDiagramCrdt(ydoc, postCompactionLiveDoc);
             versionSaved$.next({ versionId: v2FromServer.ID, versionNumber: 2 });
             await Promise.all(panelCommits);
 
@@ -1414,8 +1598,9 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             await reviewPromise;
             await Promise.all(panelCommits);
 
-            // Must emit only ONCE and NEVER insert a duplicate client-side v3 row
+            // Must emit only ONCE, NEVER surface a false conflict, and NEVER insert a duplicate client-side v3 row
             expect(emitCount).toBe(1);
+            expect(panel.VersionConflictMessage).toBeNull();
             expect(clientSavedVersions).toHaveLength(0);
             expect(Reflect.get(panel, 'SelectedVersionNumber')).toBe(2);
             expect(comp.ActiveDocument?.Nodes[0].Label).toBe('Server Compacted Intake');

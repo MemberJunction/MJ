@@ -11,22 +11,203 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created MJ: Users record." }, "primaryKey": { "ID": "2E7802BC-9741-44BE-81AD-72E93EAAB1AF" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "TriggerSource", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "OnDemand", "Description": "Trigger origin (UserCreated, TemplateClone, or OnDemand)." }, "primaryKey": { "ID": "1DBBFDBD-44A6-4C59-A580-634188606B62" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "SendWelcomeEmail", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether welcome onboarding notices should be dispatched." }, "primaryKey": { "ID": "C394FAC3-EE4D-4180-9827-A51AC9CB381C" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses profile-linking and welcome-message side effects." }, "primaryKey": { "ID": "E2CF3430-A6DB-4987-A833-B6B61084129D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a domain profile record was linked." }, "primaryKey": { "ID": "A7D6D90D-298C-4A2C-9473-D0D593DEFA63" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a welcome onboarding notice was sent." }, "primaryKey": { "ID": "CCB761CD-F382-4886-8A3E-8DA451B9574E" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "ID of the newly created MJ: Users record."
+          },
+          "primaryKey": {
+            "ID": "2E7802BC-9741-44BE-81AD-72E93EAAB1AF"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.259Z",
+            "checksum": "0820e0e7ff174861a436b6f8ded6845d5baa2c3509400aa144036d1480bb9241"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerSource",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "OnDemand",
+            "Description": "Trigger origin (UserCreated, TemplateClone, or OnDemand)."
+          },
+          "primaryKey": {
+            "ID": "1DBBFDBD-44A6-4C59-A580-634188606B62"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.266Z",
+            "checksum": "0b03371653befa9b04ff5412f180e1092161673e491923acb77a8abb96c850d0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SendWelcomeEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "true",
+            "Description": "Whether welcome onboarding notices should be dispatched."
+          },
+          "primaryKey": {
+            "ID": "C394FAC3-EE4D-4180-9827-A51AC9CB381C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.276Z",
+            "checksum": "29f412e2c25ccbba6c1c6f2bd4e68970f9bcea638f81d7e9bafc44f958bd180e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true, suppresses profile-linking and welcome-message side effects."
+          },
+          "primaryKey": {
+            "ID": "E2CF3430-A6DB-4987-A833-B6B61084129D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.282Z",
+            "checksum": "e253900136f81b63546967f5aa4ec00610cb54253207d031ed53ee94b4a3ff3f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProfileLinked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether a domain profile record was linked."
+          },
+          "primaryKey": {
+            "ID": "A7D6D90D-298C-4A2C-9473-D0D593DEFA63"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.291Z",
+            "checksum": "d6c708b80d01d676faffa906a592c8b9c9bc4bab05d0e6aede205c6637d7edeb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomeSent",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether a welcome onboarding notice was sent."
+          },
+          "primaryKey": {
+            "ID": "CCB761CD-F382-4886-8A3E-8DA451B9574E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.300Z",
+            "checksum": "75d72f53fc1bda8b8b59a7f9442e0a1bf0fb85f877eacaaaa1a2a64441cfb3c6"
+          }
+        }
       ],
       "MJ: Action Result Codes": [
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Post-creation onboarding workflow completed." }, "primaryKey": { "ID": "558A507F-7C98-444B-9C0C-C33952003D07" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via Users.OnboardingWorkflow." }, "primaryKey": { "ID": "1D2D8DA1-9735-4C33-9FDD-34EBDCE375DC" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "A2F13C89-EF48-411F-AF14-93A30961B1DD" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "Onboarding workflow halted on a blocked stage." }, "primaryKey": { "ID": "224A66AA-393A-4E2B-99CD-D0C73156ED4C" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical onboarding workflow ended without finalizing." }, "primaryKey": { "ID": "5415F721-F08C-4B32-9419-8B48A15A98D9" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Post-creation onboarding workflow completed."
+          },
+          "primaryKey": {
+            "ID": "558A507F-7C98-444B-9C0C-C33952003D07"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.307Z",
+            "checksum": "c04f7b39f8ec97d9c001ea4af602866a8af2fba0e2117e940e347cffb3810aad"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED_BY_SETTING",
+            "IsSuccess": true,
+            "Description": "Workflow explicitly disabled via Users.OnboardingWorkflow."
+          },
+          "primaryKey": {
+            "ID": "1D2D8DA1-9735-4C33-9FDD-34EBDCE375DC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.311Z",
+            "checksum": "811842d9b40afc83d33aa619f82f5a305b6e9d15328811231c59a363fdd628f2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISCONFIGURED_WORKFLOW",
+            "IsSuccess": false,
+            "Description": "Configured workflow is missing, inactive, or not a Flow agent."
+          },
+          "primaryKey": {
+            "ID": "A2F13C89-EF48-411F-AF14-93A30961B1DD"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.316Z",
+            "checksum": "f27157360ed4c2fbb546109f1ede8fffef1a4e75a65ffe2a1e826f7d24e10af4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Onboarding workflow halted on a blocked stage."
+          },
+          "primaryKey": {
+            "ID": "224A66AA-393A-4E2B-99CD-D0C73156ED4C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.321Z",
+            "checksum": "65ba272fb307d14f37e429250b6e3b2ca30bea6757196d17d02a60055462e8ea"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_INCOMPLETE",
+            "IsSuccess": false,
+            "Description": "Canonical onboarding workflow ended without finalizing."
+          },
+          "primaryKey": {
+            "ID": "5415F721-F08C-4B32-9419-8B48A15A98D9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.326Z",
+            "checksum": "918b8ff22a82b0099e7b8c19d4ee6f0d46ead63fb85750352d4d1481b24790f1"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "FC2B3EB9-D9F0-4213-B036-36997F66B5DA" }
+    "primaryKey": {
+      "ID": "FC2B3EB9-D9F0-4213-B036-36997F66B5DA"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:19.194Z",
+      "checksum": "49a6db943827142607c39804fae7e27308f4ca559873dd9a7f251d890a4aff71"
+    }
   },
   {
     "fields": {
@@ -40,16 +221,142 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "D3480E3C-238F-4A8C-8E0C-667A981F923E" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "SendWelcomeEmail", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether welcome notices are requested." }, "primaryKey": { "ID": "5D1FFEBF-B422-46EB-8020-F89A52FB9C34" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "PolicyEvaluated", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether policy evaluation succeeded." }, "primaryKey": { "ID": "6378A4FC-F928-4B0A-9BFF-7D5BF04D9495" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "PolicyBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether onboarding is blocked." }, "primaryKey": { "ID": "884DFFA2-48F3-4DCD-BD9E-CBF90F00E194" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "NeedsProfileLink", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when LinkedRecordType is None." }, "primaryKey": { "ID": "1B7908E7-2D70-4D8B-9DF3-6A98735FC484" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ShouldSendWelcome", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome delivery should proceed." }, "primaryKey": { "ID": "F34AA7D5-F9AA-46AA-ADA6-CADF850FA2BE" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "IsExternalDomain", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether the user has a populated email domain." }, "primaryKey": { "ID": "E4795F70-5C7D-4ECB-BC9F-BA42054C24F1" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "ID of the newly created user."
+          },
+          "primaryKey": {
+            "ID": "D3480E3C-238F-4A8C-8E0C-667A981F923E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.333Z",
+            "checksum": "cd71c30fb7b27cb7af011affab27cde9b669c2a8b16dce625c356eb2c679634b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SendWelcomeEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "true",
+            "Description": "Whether welcome notices are requested."
+          },
+          "primaryKey": {
+            "ID": "5D1FFEBF-B422-46EB-8020-F89A52FB9C34"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.340Z",
+            "checksum": "8a0fa4e8d11a6ea771db0043cc46f3d4e8e35aa9a780284937941725a2719864"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PolicyEvaluated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether policy evaluation succeeded."
+          },
+          "primaryKey": {
+            "ID": "6378A4FC-F928-4B0A-9BFF-7D5BF04D9495"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.349Z",
+            "checksum": "adecb8f11c548b654453908349aab4f642fd37be921161c64c9f6d9bf512a968"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PolicyBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether onboarding is blocked."
+          },
+          "primaryKey": {
+            "ID": "884DFFA2-48F3-4DCD-BD9E-CBF90F00E194"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.360Z",
+            "checksum": "b109f2fda32384f60ce02b44f63098bda55c55e08bfe23f554c2eb2119e6a6cb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NeedsProfileLink",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when LinkedRecordType is None."
+          },
+          "primaryKey": {
+            "ID": "1B7908E7-2D70-4D8B-9DF3-6A98735FC484"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.370Z",
+            "checksum": "61d93c0258355b025c1fd8d17fff2ee24bef8b3f1f80cff45b6ad67b612ca865"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ShouldSendWelcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether welcome delivery should proceed."
+          },
+          "primaryKey": {
+            "ID": "F34AA7D5-F9AA-46AA-ADA6-CADF850FA2BE"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.378Z",
+            "checksum": "ae3ec2018cb0a4d4fc770950ccc1b1f3be08aaf0d0f2bc8b4f02ab11dac07bde"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsExternalDomain",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether the user has a populated email domain."
+          },
+          "primaryKey": {
+            "ID": "E4795F70-5C7D-4ECB-BC9F-BA42054C24F1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.387Z",
+            "checksum": "9a5b20daff0714a45f2c615fa731c8383c7e26304cf21f104aa80c690795cfdb"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "DB6D3EB8-6DE3-4170-B464-D97E31A00028" }
+    "primaryKey": {
+      "ID": "DB6D3EB8-6DE3-4170-B464-D97E31A00028"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:19.209Z",
+      "checksum": "ecf5d227db6c7ec4f23a15b2fa7c2c8056f8e6eaf60782bc21ecbd43760b7799"
+    }
   },
   {
     "fields": {
@@ -63,18 +370,178 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "13A19128-0505-4927-9E5C-6B5E65FE777F" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedRecordType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Current LinkedRecordType on MJ: Users." }, "primaryKey": { "ID": "8D1B25ED-1633-4CDE-81EC-2C6B648F488D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedEntityID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional LinkedEntityID." }, "primaryKey": { "ID": "78589F7F-5CCF-4741-8336-78C8628EFCAC" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedEntityRecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional LinkedEntityRecordID." }, "primaryKey": { "ID": "6C2AE104-C378-43E2-BDAD-8B58F9B5B527" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses writes when true." }, "primaryKey": { "ID": "C660927E-73DA-4E8B-B747-EBCB870EDFE1" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking completed." }, "primaryKey": { "ID": "BBDCF2FE-1C47-4211-B3F6-37B22A207268" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking halted on a hard block." }, "primaryKey": { "ID": "DBC10DA7-664A-4F7E-8B79-7BDEEE481212" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking encountered a non-blocking failure." }, "primaryKey": { "ID": "C4E3D34C-E278-4EE9-9D85-2F152B2D3455" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a profile record was linked." }, "primaryKey": { "ID": "0B156D8C-A601-478D-A06A-3AFC62ED2308" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "ID of the newly created user."
+          },
+          "primaryKey": {
+            "ID": "13A19128-0505-4927-9E5C-6B5E65FE777F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.395Z",
+            "checksum": "cd71c30fb7b27cb7af011affab27cde9b669c2a8b16dce625c356eb2c679634b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkedRecordType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Current LinkedRecordType on MJ: Users."
+          },
+          "primaryKey": {
+            "ID": "8D1B25ED-1633-4CDE-81EC-2C6B648F488D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.403Z",
+            "checksum": "64ab2a581630253e3d31adeb86c5c6e1818094171881e08279be951d22ca5a7e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkedEntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional LinkedEntityID."
+          },
+          "primaryKey": {
+            "ID": "78589F7F-5CCF-4741-8336-78C8628EFCAC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.412Z",
+            "checksum": "2e7b0e438dbce2119128275123f1de3af9520d94a666e304834c08b064c35dee"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkedEntityRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional LinkedEntityRecordID."
+          },
+          "primaryKey": {
+            "ID": "6C2AE104-C378-43E2-BDAD-8B58F9B5B527"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.420Z",
+            "checksum": "ef10c9baaaf7cea989653d74488482e0aa0b28a2dd4fdd060828421ee84a2572"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses writes when true."
+          },
+          "primaryKey": {
+            "ID": "C660927E-73DA-4E8B-B747-EBCB870EDFE1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.426Z",
+            "checksum": "e7ed18e882052b290de47862d3b52d037ae81291122c12749848941a3626b488"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether profile linking completed."
+          },
+          "primaryKey": {
+            "ID": "BBDCF2FE-1C47-4211-B3F6-37B22A207268"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.434Z",
+            "checksum": "6774be475f9c567000dbb87b09a93b5f71e012d024828effafc34cf475c7bc31"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether profile linking halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "DBC10DA7-664A-4F7E-8B79-7BDEEE481212"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.442Z",
+            "checksum": "55b07a501e7ca9cc77acd31e7aced9fe8327e238bac77093a4427ae7514f1d6b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether profile linking encountered a non-blocking failure."
+          },
+          "primaryKey": {
+            "ID": "C4E3D34C-E278-4EE9-9D85-2F152B2D3455"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.450Z",
+            "checksum": "fe57f4128ddedcd27312b2037d1b9d1e52c72e69c92bcab11da6a7bbfde2dc35"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProfileLinked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether a profile record was linked."
+          },
+          "primaryKey": {
+            "ID": "0B156D8C-A601-478D-A06A-3AFC62ED2308"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.456Z",
+            "checksum": "dce84771b57d4ff3472c71e319019a20cd7bb03390ca784c74db42f7e8e3e272"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "E723402C-6FB9-4142-B99D-F89FD0CD10E7" }
+    "primaryKey": {
+      "ID": "E723402C-6FB9-4142-B99D-F89FD0CD10E7"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:19.222Z",
+      "checksum": "d028e4fe3604d008135991b60e69c2cafaba94e150acd3d28b41e23e3ecc8741"
+    }
   },
   {
     "fields": {
@@ -88,16 +555,143 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "D0A4F300-BEE7-4221-B48F-1F7C34C7066D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ShouldSendWelcome", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle welcome delivery." }, "primaryKey": { "ID": "3B5D490A-9091-4BCF-BEFE-18F6D922B411" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses sends when true." }, "primaryKey": { "ID": "31AB023F-FA8F-4C37-8F68-5E851B79B43D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step completed." }, "primaryKey": { "ID": "E6908E04-FD1D-4D8B-9923-8CA6399C22AB" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step halted on a hard block." }, "primaryKey": { "ID": "FE396D9F-66B8-455E-959A-4650D9C7E07D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomePartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step reported partial failure." }, "primaryKey": { "ID": "83A8C1DE-03ED-4A4C-959A-991BFEB0DFDE" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome notice was sent." }, "primaryKey": { "ID": "DA0B8ECE-0C8C-4A26-9F08-5BD0BF4CFE53" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "ID of the newly created user."
+          },
+          "primaryKey": {
+            "ID": "D0A4F300-BEE7-4221-B48F-1F7C34C7066D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.464Z",
+            "checksum": "cd71c30fb7b27cb7af011affab27cde9b669c2a8b16dce625c356eb2c679634b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ShouldSendWelcome",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "true",
+            "Description": "Toggle welcome delivery."
+          },
+          "primaryKey": {
+            "ID": "3B5D490A-9091-4BCF-BEFE-18F6D922B411"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.470Z",
+            "checksum": "ea8a99f707f4e51f29eef83d89c51a29b1d04309046bdc8320f1fbd22cf7e92d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses sends when true."
+          },
+          "primaryKey": {
+            "ID": "31AB023F-FA8F-4C37-8F68-5E851B79B43D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.476Z",
+            "checksum": "cfb00e9099888a7b90ea9e6a3f28bb309b92c73d821f963d183142ee08f264df"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomeCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether welcome step completed."
+          },
+          "primaryKey": {
+            "ID": "E6908E04-FD1D-4D8B-9923-8CA6399C22AB"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.485Z",
+            "checksum": "94ee3024e93e904464c8115941265e2fd4a84ad0e9890a3abfc5ddf7ee7a947a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomeBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether welcome step halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "FE396D9F-66B8-455E-959A-4650D9C7E07D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.494Z",
+            "checksum": "f997a730db122d6ed7f5ed49fb06abaa24748fb0a922ee13fee5fab0f671636b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomePartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether welcome step reported partial failure."
+          },
+          "primaryKey": {
+            "ID": "83A8C1DE-03ED-4A4C-959A-991BFEB0DFDE"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.502Z",
+            "checksum": "f058eba985903439fb22bc3b8937e652befe7fc887144a891eb36575fa3b5bcb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomeSent",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether welcome notice was sent."
+          },
+          "primaryKey": {
+            "ID": "DA0B8ECE-0C8C-4A26-9F08-5BD0BF4CFE53"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.510Z",
+            "checksum": "52feb04fe7e193efcd79c57bc1bcf4ad8d3edb80da68db6370937ae8e7399cbf"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "C19BD52C-6AB3-448E-84F5-443CF0ECBD53" }
+    "primaryKey": {
+      "ID": "C19BD52C-6AB3-448E-84F5-443CF0ECBD53"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:19.237Z",
+      "checksum": "eb69fa0363163c09b65804d2169140f71fe79a7c74262f54cf76311cc5b628cd"
+    }
   },
   {
     "fields": {
@@ -111,15 +705,140 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "7DFEB893-F3FD-46E2-9F77-CFBC5F6C252A" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "LinkPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 2." }, "primaryKey": { "ID": "7E9E8244-A0A6-47ED-AAD0-F13AEB739DEC" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomePartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 3." }, "primaryKey": { "ID": "AF9C96B9-23D4-4256-B753-3ABF3CC990BC" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Profile linked flag from Step 2." }, "primaryKey": { "ID": "FBC04636-890B-4C42-93EF-538C38D4156D" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Welcome sent flag from Step 3." }, "primaryKey": { "ID": "8672E1D6-5C77-4754-8A75-529FD5B78601" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "OnboardingFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when onboarding finalized." }, "primaryKey": { "ID": "7FE3C770-F2A6-48A6-94F8-2816A15BA8D1" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when no stage reported a partial failure." }, "primaryKey": { "ID": "A6BD0950-27BA-469E-AC7F-2E914F755C4E" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "ID of the newly created user."
+          },
+          "primaryKey": {
+            "ID": "7DFEB893-F3FD-46E2-9F77-CFBC5F6C252A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.516Z",
+            "checksum": "cd71c30fb7b27cb7af011affab27cde9b669c2a8b16dce625c356eb2c679634b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Partial failure flag from Step 2."
+          },
+          "primaryKey": {
+            "ID": "7E9E8244-A0A6-47ED-AAD0-F13AEB739DEC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.523Z",
+            "checksum": "5f372dd652e8c3d8750ca481905bdeb7264233d71fa227a7997b1534334e87f1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomePartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Partial failure flag from Step 3."
+          },
+          "primaryKey": {
+            "ID": "AF9C96B9-23D4-4256-B753-3ABF3CC990BC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.529Z",
+            "checksum": "b515e61aadd4f858f1c8fedea0691c18d5c7986056f70732115038aacd1d8c7e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProfileLinked",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Profile linked flag from Step 2."
+          },
+          "primaryKey": {
+            "ID": "FBC04636-890B-4C42-93EF-538C38D4156D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.535Z",
+            "checksum": "cd84222ac5b60ceea9f99366b9fbe4f6daa07d04a375f23516999cedb4e3d57e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WelcomeSent",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Welcome sent flag from Step 3."
+          },
+          "primaryKey": {
+            "ID": "8672E1D6-5C77-4754-8A75-529FD5B78601"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.541Z",
+            "checksum": "fc75e189246aa04da389d3a1957c8a482211a709f235c7bd372470b24eba4190"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OnboardingFinalized",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when onboarding finalized."
+          },
+          "primaryKey": {
+            "ID": "7FE3C770-F2A6-48A6-94F8-2816A15BA8D1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.550Z",
+            "checksum": "cda9e55d63634003fe82005717f927ae9f1739f1f4e902661f82e6c253152cae"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OverallSuccess",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when no stage reported a partial failure."
+          },
+          "primaryKey": {
+            "ID": "A6BD0950-27BA-469E-AC7F-2E914F755C4E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:19.559Z",
+            "checksum": "7a8246dfc71cd3d4428046b0d890e78397623e188295c4aadd79b0ae7ec6bf47"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "15A53EBC-E19E-483F-8A02-BA7218BE422E" }
+    "primaryKey": {
+      "ID": "15A53EBC-E19E-483F-8A02-BA7218BE422E"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:19.251Z",
+      "checksum": "47e574d33ca3fc2876396ef417f3a7d6ef5aa4812f078b66fb969bc6f0cc624c"
+    }
   }
 ]

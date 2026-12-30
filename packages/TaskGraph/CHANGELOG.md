@@ -1,5 +1,151 @@
 # @memberjunction/task-graph
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- d0ba4d4: Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
+
+  Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+  Allow workflow editors to repair unavailable bindings and publish scheduled and on-demand workflows. Mark record-change triggers as preview only and block their publication until events can run as the workflow owner. Restrict event writes to the caller’s permissions and accept only validated change predicates. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.
+
+  Upgrade the Workflows app with a resizable/collapsible Folders and `MJ: AI Agent Categories` sidebar (moving starter workflows into Create Workflow), inline Workflow/Trigger/Date/Status filters on the Runs tab with authentic server-provenance trigger badges, obstacle-avoiding Visio-style orthogonal connectors (`Orthogonal` / `Curved` toolbar toggle, default `Orthogonal`) with label-aware auto-spacing, a resizable right-docked in-memory `Test Run` panel with a compact disclosure pill, and a Clean Flow View default for embedded Workflow Artifacts in MJ Chat — persisting all layout, filter, and viewing preferences per user via `UserInfoEngine`.
+
+- 53de261: Fix SQL Server `NCHAR(15)` trailing-space `User.Type` comparisons across Workflow Studio and the monorepo by using the canonical `UserInfo.IsOwner` getter (and trimming role names in `WorkflowReader.IsAdmin()`), add read-only viewer fallback with Safe Preview and Clone-to-Edit in Workflow Studio when a user has `canView` without `canEdit`, and wrap literal Nunjucks syntax examples in `agent-manager.template.md` inside `{% raw %}...{% endraw %}` with a regression test scanning Agent Manager and Workflow prompt templates.
+
+### Patch Changes
+
+- 78100ae: Fix concurrency, lease-fencing, state-machine, checkpoint-resume, and ordering bugs across Content Pipeline, Feature Pipelines, OpenApp Engine, Predictive Studio, Record Set Processor, TaskGraph, and Work Queue packages:
+  - **@memberjunction/content-pipeline**: Guard static browser launch/disconnect and idle-timer replacement in `HeadlessPageRenderer`; suppress post-abort commits, child persistence, orphan sweeps, and owning-item settlements, leave chunks of a concurrent owner alone when sweeping superseded chunks, and withdraw the chunks that a cancelled delivery created in `PipelineProcessor`; serialize in-process child adoptions and revert cross-process cyclic adoptions with cache-bypassed ancestor reads in `WorkingRecordCommitter`.
+  - **@memberjunction/feature-pipelines**: Capture `FeatureValueCacheService` write timestamps after acquiring open-row locks and ensure monotonic `ComputedAt` ordering; restrict latest-value reads to open rows when not excluding a run; recover from a duplicate key of a concurrent insert, recognised by the typed constraint violation of the save, and run that insert in a nested savepoint so that PostgreSQL can continue the transaction; lock pipeline versions transactionally on PostgreSQL (`pg_advisory_xact_lock` + `FOR UPDATE`); verify stored passing results match active `Activation` test, metric, and threshold in `FeaturePipelineVersionService`.
+  - **@memberjunction/feature-pipelines-engine**: Serialize `FeaturePipelineVersionSteward.Backfill` per pipeline and withhold `MarkBackfilled` when re-derivation defers or skips records; isolate non-stale records from re-derivation deferral in `InferProcessor` dedup groups and guard fan-out writes against mid-batch lease loss; enforce consistent version-pin checks during `FeaturePipelineGoldenSetDriver` evaluation of unregistered pins, except for escalated cases, which carry the pin of the escalation target.
+  - **@memberjunction/open-app-engine**: Prevent `InstallApp` and `UpgradeApp` from advancing linear `LastCompletedStep` past un-checkpointed npm-install failures; keep `UpgradeApp` resumable after post-`RecordUpdated` hook or dependency failures; serialize co-tenant schema teardown within one process and count a `Removing` app as a user of the schema until its database cleanup is done; avoid marking healthy apps `Error` on pre-mutation throws; reject `Removed` apps in `UpgradeApp`, and in `RemoveApp` unless a schema that was kept can now be dropped.
+  - **@memberjunction/predictive-studio**: Persist monotonic lease epochs and fenced run IDs on a step of the session run in `AgentSessionLease` so live holders cannot be preempted by stale or resumed earlier runs; add savepoint-guarded single-shot lock acquisition (`PublishLocks.TryAcquireOnce`) for refusal recording; enforce `OnlyWhenNoPublished` and `AllowedFromStatuses` under locks in `LifecycleGate` and `PredictiveStudioRegistryCheckJobDriver` so concurrent promotions are never overwritten or archived.
+  - **@memberjunction/record-set-processor**: Lock the run's row from the status check to the save in `RecordProcessControlOperations`, so a pause, resume or cancel request cannot overwrite a run that finishes at the same time (these operations need Update permission on `MJ: Process Runs`); read a pause or cancel request before each progress save in `GenericProcessRunTracker`; isolate per-record errors/signals, propagate `CanProcessBatch()`, and key batch results by `DeliveryID` in `WriteBackProcessor` and `RecordSetProcessor`; deduplicate batch watermark writes and retry insert collisions as updates in `WatermarkService`, with an uncached read of the row.
+  - **@memberjunction/task-graph**: Serialize governance pause persistence, flushes, and `ApproveAndResumePausedGraph` per graph with monotonic pause epochs in `TaskGraphGovernanceCoordinator`; serialize queued graph materialization and empty-graph cancellation under `TaskGraphParentLockResource` with terminal-status guards in `TaskGraphService`; reload and lock waiting-step configuration updates and terminal transitions under `TaskGraphWaitingStepLockResource` in `WaitingStepRunner`, `ForEachEnqueueCoordinator`, and `TaskGraphService`; settle a finished fan-out under the same lock that stores its last item, and let the next sweep settle one whose write failed; store the item completions of a fan-out that arrive together in one locked write, reject a completion when the lookup of its step fails so that the queue delivers it again, and refuse an item number outside the fan-out; set the lock timeout with `set_config` on PostgreSQL, where the provider quoted the `LOCAL` of `SET LOCAL` and every locked operation failed.
+  - **@memberjunction/work-queue-aws**: Key `SqsTransportConsumer` delivery tracking by `(DeliveryID, LeaseToken)` so concurrent redeliveries cannot overwrite or clear each other's receipt metadata; check `Delete` results in `AwsTransportOperator` and isolate per-item errors in `RestoreVisibility`; hold back subsequent messages in FIFO `MessageGroupId` groups after precheck failures in `PublishToSns`.
+  - **@memberjunction/work-queue-azure**: Bind session handles to receiver identity in `SdkServiceBusGateway` so stale handles cannot renew or close live redelivered session receivers; prevent duplicate delivery on delayed retries in `CreateServiceBusFunctionHandler` and throw when dead-letter actions are unavailable; renew lock ownership before scheduling delayed retries and compensate on `LeaseLost` in `ServiceBusTransportConsumer`; isolate per-item `AbandonDeadLetter` errors and check `CompleteDeadLetter` outcomes in `AzureTransportOperator`.
+  - **@memberjunction/work-queue-core**, **@memberjunction/work-queue-engine**: Report a replay whose dead letter could not be removed as done, with `DeadLetterRemains` on the transport result and a warning in the log.
+  - **@memberjunction/work-queue-gcp**: Fall back to resource-path project IDs and fail closed when dead-letter publishing is unconfigured in `CreateCloudRunPushHandler`; guard pre-aborted signals, invocation timeout budgets, and client disconnects in Cloud Run push handling; prevent unbounded `tracked` map leaks in `PubSubTransportConsumer`; check `AcknowledgeDeadLetter` return values in `GcpTransportOperator`; hold back subsequent messages in FIFO ordering keys after precheck failures in `PublishToPubSub`.
+
+- f6f497a: Fix nine PostgreSQL runtime, migration-converter, CodeGen, workspace, and durable-execution bugs while maintaining full SQL Server parity:
+  - **PG-BUG-01 (`SqlLogger` & `PostgreSQLDialect`)**: Use dialect-aware `sql-formatter` (`postgresql` vs `tsql`), comment/string-aware T-SQL `BEGIN`/`END` post-processing, collision-free placeholder masking, and lexically sound `EscapeFlywayStringInterpolation` for dollar-quoted scalar strings and `DO`/`AS` bodies.
+  - **PG-BUG-02 & PG-BUG-09 (`SQLConverter`, `SQLGlotTS`, `MJCLI`)**: Emit quoted schema creation headers when converting `--split --schema <app>`, preserve `${flyway:defaultSchema}`, add scope- and schema-aware `BOOLEAN` `1`/`0` literal coercion across `INSERT ... SELECT`, `UNION`/`EXCEPT`/`INTERSECT`, `UPDATE`/`DELETE` joins, `ISNULL`/`COALESCE`, CTEs, correlated subqueries, and incremental cross-file DDL delta tracking without future-migration leakage.
+  - **PG-BUG-03, PG-BUG-04 & PG-BUG-08 (`CodeGenLib`)**: Preserve `AllowsNull = false` on virtual entity primary keys and soft PKs, recognize materialized views (`relkind IN ('v','m')`), harden case-insensitive/escaped `excludeTables`/`excludeSchemas` matching, detect base views missing newly-added physical table columns on PostgreSQL (`relkind = 'r'`), honor `baseViewExcludedFields` with `extraBaseTableColumns`, and keep `EntityField` sequence aligned after `ALTER TABLE ADD COLUMN`.
+  - **PG-BUG-05 (`MJCLI` `dev-workspace`)**: Respect `0.x` semver compatibility lines, prune excluded-importer and family-shadowed transitive subgraphs in both pnpm and npm lockfiles, and lift same-line resolutions within voting members so direct overrides never downgrade required transitive exports.
+  - **PG-BUG-06 (`SplitTests`, `MJCore`)**: Persist `SplitTestEngine.RecordExposure` events when `MJ: Engagement Events` sets `AllowCreateAPI = false` through full `BaseEntity.Save()` via a database-provider-only `AllowServerInternalCreate` / `AllowServerInternalUpdate` gate (keeping external GraphQL `AllowCreateAPI = false` closed), preserving Deny-wins role `CanCreate` + API-key scope, Create FLS suppression, Create RLS, validation, hooks, least-privilege stored procedures (`spUpdateSplitTestAssignment` + `spCreateEngagementEvent`), `RecordChange` audit history, transaction-scoped advisory/applock serialization, and post-commit privacy scrubbing.
+  - **PG-BUG-07 (`MJExplorer`)**: Declare direct `decimal.js` and `react-aria` dependencies in `packages/MJExplorer/package.json` for strict pnpm workspaces.
+  - **PG-PARITY-01 (`MJCore`, `TaskGraph`, `MJServer`)**: Enable `TaskGraphDispatcher` and `MJServerWorkQueueProviderSource` on PostgreSQL via `CreateIndependentInstance` / `ReleaseIndependentInstance`, drain nested transactions on release, serialize/drain task heartbeats, release failed execution providers before acquiring failure providers, guard `Stop()` during startup/recovery, and duck-type `mssql.ConnectionPool`.
+
+- 55a45c2: A task graph dispatcher that is stopped while it is claiming a task now returns that task to Pending straight away. Before, the task stayed claimed by the stopped instance, and no other instance could run it until the claim expired.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e1de6f8]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [83519f0]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [fb0e6b1]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [7870f5f]
+- Updated dependencies [f185101]
+- Updated dependencies [7feeea1]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [f10b54c]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [8315c81]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [8618012]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [7d98275]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-agent-manager@6.3.0-edge.8
+  - @memberjunction/ai-agents@6.3.0-edge.8
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/ai-prompts@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/workflow-studio-core@6.3.0-edge.8
+  - @memberjunction/aiengine@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/sql-dialect@6.3.0-edge.8
+  - @memberjunction/actions-base@6.3.0-edge.8
+  - @memberjunction/graph@6.3.0-edge.8
+  - @memberjunction/notifications@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

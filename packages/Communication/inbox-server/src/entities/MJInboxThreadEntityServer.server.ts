@@ -22,6 +22,11 @@ import {
 } from './inbox-agent-binding-entity-guard.js';
 import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 import {
+  IsInboxNoCachePolicy,
+  ResolveAccountEffectiveCachePolicy,
+  type InboxCachePolicy,
+} from '../registries/base-channel-provider.js';
+import {
   ExtractIndexedContentItemIdsFromMetadata,
   ExtractIndexedVectorGenerationsFromMetadata,
   ExtractIndexedVectorIdsFromMetadata,
@@ -30,6 +35,7 @@ import {
   ReplaceAttachmentVectorIds,
   CanonicalInboxAttachmentId,
   GetInboxSemanticVectorService,
+  ResolveVerifiedInboxCachePoliciesForIndexing,
   type InboxVectorDatabaseRef,
 } from '../search/inbox-semantic-search.js';
 
@@ -591,6 +597,19 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
       const semSvc = GetInboxSemanticVectorService();
       await semSvc.EnsureAutoConfigured(provider, this.ContextCurrentUser);
       if (!semSvc.IsConfigured) return;
+      const effectiveCachePolicy: InboxCachePolicy = await ResolveAccountEffectiveCachePolicy(
+        provider,
+        this.ContextCurrentUser,
+        this.AccountID,
+      );
+      if (IsInboxNoCachePolicy(effectiveCachePolicy)) {
+        return;
+      }
+      const verifiedPolicyScope = await ResolveVerifiedInboxCachePoliciesForIndexing(
+        provider,
+        this.ContextCurrentUser,
+        [this.AccountID],
+      );
       const rv = RunView.FromMetadataProvider(provider);
       let isOrgShared = false;
       if (this.AccountID && provider.EntityByName('MJ: Inbox Accounts')) {
@@ -655,10 +674,15 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
         const nextVectorDbByVid: Record<string, InboxVectorDatabaseRef> = {};
         const newlyCreatedVectorIds: string[] = [];
         const supersededVectorIds = new Set<string>();
-        const msgRes = await semSvc.IndexMessage(provider, this.ContextCurrentUser, {
-          ...m,
-          OwnerUserID: effectiveOwner,
-        });
+        const msgRes = await semSvc.IndexMessage(
+          provider,
+          this.ContextCurrentUser,
+          {
+            ...m,
+            OwnerUserID: effectiveOwner,
+          },
+          { CachePolicy: effectiveCachePolicy, VerifiedPolicyScope: verifiedPolicyScope },
+        );
         for (const vid of msgRes.VectorIDs ?? (msgRes.VectorID ? [msgRes.VectorID] : [])) {
           const vLower = vid.trim().toLowerCase();
           durableVectorIds.add(vLower);
@@ -724,6 +748,8 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
                 FileName: fileName,
                 MimeType: mimeType,
                 ExtractedText: extractedText,
+                CachePolicy: effectiveCachePolicy,
+                VerifiedPolicyScope: verifiedPolicyScope,
                 OnContentItemCreated: (cid) => {
                   durableContentItemIds.add(cid);
                 },

@@ -12,6 +12,8 @@ const THR_2_ID = '22222222-2222-4222-8222-000000000002';
 
 function makeProvider(): IMetadataProvider {
   const entities = [
+    new EntityInfo({ ID: 'e-acct', Name: 'MJ: Inbox Accounts', BaseTable: 'InboxAccount', BaseView: 'vwInboxAccounts' }),
+    new EntityInfo({ ID: 'e-ct', Name: 'MJ: Inbox Channel Types', BaseTable: 'InboxChannelType', BaseView: 'vwInboxChannelTypes' }),
     new EntityInfo({ ID: 'e-thr', Name: 'MJ: Inbox Threads', BaseTable: 'InboxThread', BaseView: 'vwInboxThreads' }),
     new EntityInfo({ ID: 'e-msg', Name: 'MJ: Inbox Messages', BaseTable: 'InboxMessage', BaseView: 'vwInboxMessages' }),
     new EntityInfo({ ID: 'e-lnk', Name: 'MJ: Inbox Entity Links', BaseTable: 'InboxEntityLink', BaseView: 'vwInboxEntityLinks' }),
@@ -20,6 +22,32 @@ function makeProvider(): IMetadataProvider {
     Entities: entities,
     EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
     RunView: vi.fn(async (params: RunViewParams) => {
+      if (params.EntityName === 'MJ: Inbox Accounts') {
+        return {
+          Success: true,
+          Results: [{ ID: 'acct-icf-cached-1', ChannelTypeID: 'ct-icf-outlook-1' }],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 1,
+          ErrorMessage: '',
+        };
+      }
+      if (params.EntityName === 'MJ: Inbox Channel Types') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: 'ct-icf-outlook-1',
+              DriverClass: 'OutlookGraph',
+              CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
+            },
+          ],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 1,
+          ErrorMessage: '',
+        };
+      }
       if (params.EntityName === 'MJ: Inbox Threads') {
         if (params.ExtraFilter?.includes(THR_1_ID)) {
           return {
@@ -27,6 +55,7 @@ function makeProvider(): IMetadataProvider {
             Results: [
               {
                 ID: THR_1_ID,
+                AccountID: 'acct-icf-cached-1',
                 Subject: 'ICF Chapter Renewal Invoice Discrepancy',
                 Snippet: 'Contact jane.doe@icf-member.org or 555-867-5309 about SSN 123-45-6789.',
                 TriageSummary: 'Member raised billing dispute on ICF credential renewal invoice.',
@@ -41,8 +70,8 @@ function makeProvider(): IMetadataProvider {
         return {
           Success: true,
           Results: [
-            { ID: THR_1_ID, Subject: 'ICF Chapter Renewal Invoice Discrepancy', Snippet: 'Current source thread', TriageSummary: '' },
-            { ID: THR_2_ID, Subject: 'Prior Q3 ICF Renewal Billing Fix', Snippet: 'Agreed to credit duplicate renewal invoice.', TriageSummary: 'Prior commitment on billing credit' },
+            { ID: THR_1_ID, AccountID: 'acct-icf-cached-1', Subject: 'ICF Chapter Renewal Invoice Discrepancy', Snippet: 'Current source thread', TriageSummary: '' },
+            { ID: THR_2_ID, AccountID: 'acct-icf-cached-1', Subject: 'Prior Q3 ICF Renewal Billing Fix', Snippet: 'Agreed to credit duplicate renewal invoice.', TriageSummary: 'Prior commitment on billing credit' },
           ],
           RowCount: 2,
           TotalRowCount: 2,

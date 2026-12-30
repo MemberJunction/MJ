@@ -1,5 +1,27 @@
 # @memberjunction/standards
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 326b44a: Holistic security, formatting, lift-and-shift parity, and L0–L5 layering hardening across display, viewing, forms, entity/query viewers, and standards checks.
+  - Removed unused pre-release `DrilldownTabsPaneComponent` (`@memberjunction/ng-entity-viewer`) and `LegacyViewRendererBridge` (`@memberjunction/ng-data-viewer`).
+
+- e0b6b7c: Add nullable `ViewTypeID` (FK to `ViewType.ID`) and `DisplayState` (`NVARCHAR(MAX)`) columns on `MJ: Queries` (SQL Server + PostgreSQL migrations and regenerated entity classes) so Saved Queries share the canonical `IDisplayConfiguration` display model with `MJ: User Views`.
+
+  Expose `Category` and `ViewType` related-entity name fields on `vwUserViews` (SQL Server + PostgreSQL migrations, `ViewTypeID.RelatedEntityNameFieldMap`, and regenerated `MJUserViewEntity` / schema / GraphQL types) so `User Views Search` indexes both display names.
+
+  Add top-level `Gantt`, `Graph`, and `Hierarchy` entries to `metadata/view-types/.view-types.json` (13 built-in View Types) and fix `PreviewMotifs` schema drift across `Cards`, `Timeline`, `Map`, `Calendar`, and `Chart`, with unit tests verifying all 13 entries and motif sanitization.
+
+  Add the `User Views Search` `MJ: Entity Documents` entry (`templates/mj-user-views-search.njk`), enrich `templates/mj-queries-search.njk` to index `Category`, `ViewType`, `DisplayState`, and `QueryFields`, declare `QueryFields` as an `Entity` param (`MJ: Query Fields` via `QueryID`) in `metadata/templates/.queries-search-template.json`, and preserve explicit `Entity`/`Record` template parameter bindings during re-extraction in `MJTemplateContentEntityServer`.
+
+  Extend `@memberjunction/standards` `ui-layers` check to support the `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`/`L1A`/`L1R`/`L1RN`, `L2`/`L2A`/`L2R`/`L2RN`, `L3`/`L3A`/`L3R`/`L3RN`, `L4A`/`L4R`, `L5A`/`L5R`/`L5RN`) while preserving backward compatibility with legacy `runtime`/`widgets`/`surface`/`shell` labels, and add optional per-subpath `"mjUILayerExports"` enforcement with comprehensive unit tests.
+
+### Patch Changes
+
+- 133cb5f: Introduce the L0-L2 framework-agnostic MJ Forms architecture (`@memberjunction/forms-core`, `@memberjunction/entity-forms-core`, `@memberjunction/forms-react`, `@memberjunction/forms-svelte`), add Svelte UI layer support (`L1S`-`L5S`) to `@memberjunction/standards`, delegate shared pure helpers in `@memberjunction/ng-base-forms` without breaking changes, and wire a live `<EntityForm />` drawer into `@memberjunction/react-display-showcase`.
+- 7f52fcb: Wave 0 true lift-and-shift salvage (superseding closed #8277): extract framework-agnostic `@memberjunction/html-editor-core` (L0 + `./dom` engine), `@memberjunction/whiteboard-core` (L0 state/tools/export/widget core), and `@memberjunction/artifacts-core` (`line-diff` L0 + `html-sandbox` `./dom` L1) with full Angular consumer delegation and deletion of duplicated Angular code/tests, declare `"mjUILayer": "L0"` on `@memberjunction/markdown-core`, and codify + enforce the True Lift-and-Shift / Zero Parallel Clone consumer-adoption rule in `ui-layers` (`@memberjunction/standards`) and UI layering documentation.
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

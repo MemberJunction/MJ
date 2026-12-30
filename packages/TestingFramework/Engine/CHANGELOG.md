@@ -1,5 +1,161 @@
 # @memberjunction/testing-engine
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- d0ba4d4: Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
+
+  Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+  Allow workflow editors to repair unavailable bindings and publish scheduled and on-demand workflows. Mark record-change triggers as preview only and block their publication until events can run as the workflow owner. Restrict event writes to the caller’s permissions and accept only validated change predicates. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.
+
+  Upgrade the Workflows app with a resizable/collapsible Folders and `MJ: AI Agent Categories` sidebar (moving starter workflows into Create Workflow), inline Workflow/Trigger/Date/Status filters on the Runs tab with authentic server-provenance trigger badges, obstacle-avoiding Visio-style orthogonal connectors (`Orthogonal` / `Curved` toolbar toggle, default `Orthogonal`) with label-aware auto-spacing, a resizable right-docked in-memory `Test Run` panel with a compact disclosure pill, and a Clean Flow View default for embedded Workflow Artifacts in MJ Chat — persisting all layout, filter, and viewing preferences per user via `UserInfoEngine`.
+
+- 20ddd4f: Adds Contract A Slice A-S2 for the unified evaluation epic: manual `TestPromotionService` with strict schema validation and A-S1 PII scrubbing reuse, restricted non-destructive `DecisionForkRunner`, fail-closed `BaseRemotableOperation` server operations (`Testing.PreviewPromotion`, `Testing.ApplyProposal`, `Testing.ForkDecision`), the `testing:write` API scope, standalone `<mj-test-promotion-dialog>` and `<mj-replay-diff-timeline>` widgets with DOM specs, and the deterministic `IT246` integration test bundle (`eval-promotion-fork`).
+- 7b4afd3: Add `HarborTaskDriver` (Contract C/S-2) strictly over `SubstrateSandboxProvider` and register the `Harbor Task` record in `metadata/test-types/`. Enforces fail-closed image digest and CPU/memory template verification in `SubstrateSandboxProvider`, derived template names, rejection of arbitrary `sourceSnapshotTag`, strict host-only Substrate endpoint/atespace/template resolution (rejecting unauthorized `config.substrate` keys), digest-verified bundle storage in `BuildMJTestMapping` with instruction delivery to the agent and `tests/` materialization only into the verifier, bounded path-safe agent-to-verifier output artifact transfer, authoritative reward-file grading (removing stdout fallback and verifying exit codes), empty `targetLogId` for `TestRun.TargetLogID` compatibility, infrastructure classification for null exit codes, faithful `sourceAttribution` provenance, `verifier.TimeoutSec` enforcement, unit regression tests, and deterministic integration bundle `IT249`.
+- aedaa65: Wave 2 UI-1 integration: add `<mj-eval-flywheel-widget>` (Option B closed-loop pill bar + expandable 5-stage Executive Topology with Loop Integrity score), wire the Integrated Testing Workbench (`dashboards/src/Testing/`) with Overview Pareto Frontier, Exec/Human/Auto toggle, pointer-draggable splitters, Eval Architect copilot drawer, Reset Layout, `UserInfoEngine.Instance` persistence, Runs/Evidence, Matrix, Live Canaries, Judges & Calibration (with real `@memberjunction/ng-rubrics` widgets), and Harbor Import Preview; revise `MJ: Tests` and `MJ: Test Suites` entity forms with zero-loss parity and embedded `@memberjunction/ng-rubrics` widgets, Cohort/Retry/Budget controls, and Replay/Harbor hooks; add browser regression tests `T191`–`T193`; clean up duplicate `CLASS_REGISTRATIONS_8`/`9` chunks in `server-bootstrap`; and thread `TestRunOptions.provider` with per-worker provider isolation in `TestEngine` and drivers while preserving `RubricEngine` post-commit errors.
+- f185101: Fix empirical agent-framework and core-agent issues uncovered by `EVAL-DOGFOOD-1`:
+  - Raise `DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS` (aliased as `DECISION_DISCOVERY_TIMEOUT_MS`) from `1500ms` to `4000ms`, add `MAX_DECISION_DISCOVERY_TIMEOUT_MS` (`60000ms`) upper cap to prevent Node.js `TimeoutOverflowWarning` and multi-minute stalls, add optional `decisionDiscoveryTimeoutMS` override in `LoopAgentTypePromptParams` and `metadata/agent-types/.agent-types.json` (clamped via `ClampDecisionDiscoveryTimeoutMS` to `[1, 60000]`), and configure Sage (`metadata/agents/.sage-agent.json`) with `decisionDiscoveryTimeoutMS: 5000` so live `Calibrated Decision` / `LLM Decision` calls complete reliably without imposing a 10s hang cap.
+  - Add shared `CreateRegisteredLLMInstance()` helper in `@memberjunction/aiengine` (strongly typed with `OpenAICompatibleProviderSettings`, used by both `AIEngine.PrepareLLMInstance` and `AIPromptRunner.executeModel`) around `ClassFactory.CreateInstance<BaseLLM>` so missing/abstract `BaseLLM` fallbacks fail fast with an actionable `Missing LLM provider registration` error. When zero `BaseLLM` providers are registered process-wide, the error carries non-circular `Fatal` / `canFailover: false` `errorInfo` to stop failover immediately; when other drivers exist, it carries `Retriable` / `canFailover: true` with `immediateFailover` (without blacklisting other healthy drivers on the same vendor) so failover continues cleanly to the next candidate. Updated `AgentStepValidationHelper.IsFatalPromptError` to treat the process-wide zero-registration and abstract-fallback (`nonStreamingChatCompletion is not a function`) errors as fatal while keeping per-driver runtime errors failover-eligible.
+  - Add shared `MayContainJSONPayload()` helper in `@memberjunction/ai` (true only for code fences, leading `{`/`[`, or inline `{"` openings — not Markdown links `[text](url)`, checkboxes `- [ ]`, or citations `[1]`) and use it in both `AIPromptRunner.parsesAsJSON` and `LoopAgentType.DetermineNextStep` (guarded so already-parsed object results are never bypassed) to eliminate noisy `No JSON found in the input.` and `Failed to parse JSON response in LoopAgentType` logs on valid `NativeImplicit` Markdown replies while still parsing prose-wrapped JSON fences and malformed envelopes.
+  - Declare `RequiresAPIKey = false` and `RollsUpCostFromChildRuns = true` on `LLMDecision` and `BasePromptBackedReranker` (covering both `DecisionReranker` and `LLMReranker`), and add `AIEngineBase.IsVirtualCompositeModelVendor` (case-insensitive fallback + null `vendorID` safe) to suppress false-alarm empty-key and missing-cost-config warnings for internal virtual composite drivers while preserving real warnings for external vendors.
+  - Always supply a non-empty `agentBaseAgentName` (falling back to `agent.Name` on base agents and `'base agent'` on derived instances whose base is unavailable) in `AgentPromptCatalogAndNarrowingHelper` because `MJTemplateEntityExtended.ValidateTemplateInput` treats empty strings as missing for required params referenced inside conditionals — eliminating the `Parameter agentBaseAgentName is required` warning on `Chief of Staff - System Prompt`.
+  - Tighten `Chief of Staff` and `Sage` prompt templates: preserve independent non-overridable Legal/Compliance/Security governance gates actually present in policy/tool responses/user context on refusal without inventing extra gates, require ranked priority rationale + concrete owners/deadlines + closing decision ask when decisions are pending, reinforce `Research Agent` delegation for deep multi-source external research, and prohibit inventing unverified MJ paths or UI menu items.
+  - Update `DecisionEvalDriver.discovery.test.ts` and `discovery-eval-scorecard.test.ts` (`@memberjunction/testing-engine`) to reference `DECISION_DISCOVERY_TIMEOUT_MS`.
+
+- a44b618: Add MJ Bench core infrastructure (`mj-bench/` store, Draft 2020-12 schemas, immutable `mj-bench-v1.0.json` manifest, declarative `MJ: AI Configurations`, configuration-aware preferred model selection in `BaseModelRunner`, `AIConfigurationID` and judge configuration execution binding, `MJBenchEngine`, `mj test bench` CLI subcommands, Testing Workbench `MJ Bench` tab, and release-cut gate workflow) and fix three UI polish defects in the Testing Workbench (`0 / 0` canary coverage display, `EVALUATION` score pill clipping, and `Eval Architect` drawer bottom clearance).
+- e0e6006: Add unified `WorldManifest` schema, validator, additive OpenApp DAG composer, `{{world.*}}` variable resolver, and Node IO subpath; add `PlaywrightTestDriver` and `metadata/test-types/.playwright-test-type.json`; add fail-safe `IntegrationTestDriver` `noTeardown` mode (`MJ_ESTATE_CERTIFICATION=1` / `MJ_IT_NO_TEARDOWN=1`); register all 26 Core MJ `packages/IntegrationTests/world/*.mjs` seeders in `world-modules`; wire `docker/regression/world-vars.mjs`; wire `EvaluateSuiteSkipGate` into `mj test run`; and add `mj test estate-certify` CLI command with SHA-bound receipts and opt-in release certification workflow documentation.
+- 0f43caf: Consolidate Testing Workbench navigation into a single-level Explorer App Nav (`Overview`, `Explorer`, `Runs`, `Benchmarks`, `Analytics`, `Review & Judges`, `Canaries`), generalize MJ Bench into a metadata-driven `Benchmarks` workspace auto-loaded via `Testing.GetBenchmarkLeaderboard` with suite-scoped Pareto and Matrix views, move Harbor import/export into Explorer and Suite Form menus, feature-gate unconfigured Eval Architect chrome, wire `EvaluationPreferencesService` in Runs and Test Suite Runs, guard `PromptEvalDriver` persisted `TargetLogID`, purge superseded dogfood benchmark metadata, and polish Testing/Rubric forms and documentation.
+
+  Notable type updates:
+  - `TestRunSummary.score` is now `number | null` so in-progress (`Running`) runs are not coerced to `0`.
+  - Aligned exported helper property casing in `@memberjunction/testing-cli` `mj-bench.ts` (`BuildTargetScoresResult.TargetScores`, `BenchmarkTargetMatch.Target` / `Source`) to MJ PascalCase conventions.
+
+### Patch Changes
+
+- 170d527: Add Wave 2 A-S3 evaluation capabilities: bounded-parallel `TrialScheduler` inside `TestEngine.runRepeatedTest()` with pre-spawn USD budget guarding, deterministic seeds, overflow-safe `pass@k`/`pass^k`, and non-double-counted `ParallelParent` cost projection; pure deterministic 2D/3D Pareto frontier computation; `DecisionJudgeOracle` calibration & disagreement metrics persisted to `TestRun.ConfigurationObject.oracleDisagreement`; upgraded `<mj-test-results-matrix>` plus standalone `<mj-pareto-frontier-widget>` and `<mj-judge-calibration-widget>` with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT247`.
+- 728ebac: Add Wave 2 A-S4 Eval Architect capabilities: pure strict `.mjdiag` diagnostic bundle adapter reusing `@memberjunction/diagnostics` with A-S1 `PIIScrubber` verification and fail-closed zip-bomb/oversized/path/untrusted rejection; held-out cohort split enforcement (`Active` / `HeldOut` / `Calibration`) blocking Eval Architect reads and flagging leaked held-out fingerprints; atomic digest-bound single-use `BoundApprovalRequest` claim store preventing replay, tampering, expiry, wrong-user, and wrong-scope execution; deterministic + pluggable-LLM `EvalArchitectOrchestrator` emitting approval-bound proposals without mutating active tests or suites; standalone L1/L2 `<mj-eval-proposal-review>` and `<mj-eval-architect-queue-widget>` Angular widgets with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT248`.
+- 235b9fe: MJ Bench v1.1: add Model, Model-Family, and Blended Config benchmarking (`configKind`, `vendor`, `modelFamily`, `modelsUsed`, zero-boilerplate `--model`/`--models`/`--family` runtime pinning, opt-in Model Family presets under `metadata-optional/mj-bench/`, and Kind/Vendor filter pills & provenance in the Benchmarks UI) and integrate direct `MJBenchEngine` `inconclusive` verdict classification (exit code `2`), empirical variance calibration (`mj test bench calibrate` / `--calibrate N`), and `--advisory` shadow-mode release gating.
+- e52b40d: Enforce strict non-nil RFC-4122 primary-key UUID validation and duplicate detection (within and across composed layers) in `WorldManifest`, audit all 26 Core MJ world module descriptors with `RequiresDeterministicUuids: true` and UUID compliance findings, upgrade `mj test estate-certify` with automatic `mj-app.json` object-map DAG discovery and true topological-level parallel execution (`--concurrency`, strict level barriers forwarding composed upstream manifests, and `Levels` emitted in plans/receipts), and document `CK_Test_Status` retirement (`Status: "Disabled"` with `Configuration.deprecatedReason` and optional `Configuration.supersededBy`).
+- 5c76424: Add mutex-style atomic world fixture claiming (`world.claim()` and `world.claimGraph()`) with in-memory, cross-process POSIX lockfile, and dual-dialect SQL Server / PostgreSQL parameterized stores, keeping canonical read-only `Scratch: false` fixtures immutable.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e1de6f8]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [83519f0]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [fb0e6b1]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [20ddd4f]
+- Updated dependencies [170d527]
+- Updated dependencies [728ebac]
+- Updated dependencies [eedf365]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [7870f5f]
+- Updated dependencies [f185101]
+- Updated dependencies [7feeea1]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [f10b54c]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5c76424]
+- Updated dependencies [8618012]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-agents@6.3.0-edge.8
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/ai-prompts@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/ai-agent-harness@6.3.0-edge.8
+  - @memberjunction/aiengine@6.3.0-edge.8
+  - @memberjunction/testing-engine-base@6.3.0-edge.8
+  - @memberjunction/testing-harbor@6.3.0-edge.8
+  - @memberjunction/rubrics@6.3.0-edge.8
+  - @memberjunction/diagnostics@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+  - @memberjunction/rubrics-base@6.3.0-edge.8
+  - @memberjunction/component-registry-client-sdk@6.3.0-edge.8
+  - @memberjunction/credentials@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

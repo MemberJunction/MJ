@@ -421,7 +421,9 @@ describe('P0-P3-1 Artifact & Anchored Conversation PostRunView Protection', () =
             .mockReturnValue(['mj: notetaker sessions']);
         vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistrationsByRootClass').mockReturnValue([]);
         const resolvePermSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions');
+        const resolvePermBatchSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch');
         const resolveColSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions');
+        const resolveColBatchSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissionsBatch');
         const buildColSetSpy = vi
             .spyOn(ArtifactPermissionEngine.Instance, 'TryBuildReadableCollectionIdSet')
             .mockResolvedValue(new Set());
@@ -453,19 +455,28 @@ describe('P0-P3-1 Artifact & Anchored Conversation PostRunView Protection', () =
             expect(postRes.TotalRowCount).toBe(42);
         }
         expect(resolvePermSpy).not.toHaveBeenCalled();
+        expect(resolvePermBatchSpy).not.toHaveBeenCalled();
         expect(resolveColSpy).not.toHaveBeenCalled();
+        expect(resolveColBatchSpy).not.toHaveBeenCalled();
         expect(buildColSetSpy).not.toHaveBeenCalled();
 
         // Direct PostRunView call WITHOUT PreRunView MUST fail closed and invoke legacy ACL resolution!
-        resolvePermSpy.mockResolvedValue({
-            ArtifactID: 'a1',
-            CanRead: false,
-            CanEdit: false,
-            CanDelete: false,
-            CanShare: false,
-            Source: 'Owner',
-            Reason: 'Denied',
-        });
+        resolvePermBatchSpy.mockImplementation(async (_p, ids) =>
+            new Map(
+                ids.map((id) => [
+                    id,
+                    {
+                        ArtifactID: id,
+                        CanRead: false,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanShare: false,
+                        Source: 'Owner',
+                        Reason: 'Denied',
+                    },
+                ])
+            )
+        );
         const unguardedPost = await ArtifactPostRunViewHook(
             { EntityName: 'MJ: Artifacts', ResultType: 'simple' },
             {
@@ -480,7 +491,7 @@ describe('P0-P3-1 Artifact & Anchored Conversation PostRunView Protection', () =
             uiUser,
             provider
         );
-        expect(resolvePermSpy).toHaveBeenCalledTimes(1);
+        expect(resolvePermBatchSpy).toHaveBeenCalledTimes(1);
         expect(unguardedPost.Results).toHaveLength(0);
 
         // Unmigrated custom delegate refuses Native RLS bypass on ArtifactPreRunViewHook and falls back to SQL predicate builder

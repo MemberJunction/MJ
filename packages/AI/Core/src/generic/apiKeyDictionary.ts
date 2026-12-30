@@ -18,6 +18,15 @@ export interface AIAPIKey {
 }
 
 /**
+ * Driver-to-driver environment-variable fallbacks for vendors whose sibling drivers share the same
+ * API key. Checked only when the requested driver's own `AI_VENDOR_API_KEY__<DRIVER>` variable is
+ * unset so explicit per-driver keys always win.
+ */
+const DRIVER_API_KEY_FALLBACKS: Readonly<Record<string, readonly string[]>> = {
+    OPENAIAUDIOGENERATOR: ['OPENAILLM'],
+};
+
+/**
  * Default AI API Key Dictionary. You can override this with a custom implementation by creating a sub-class of this class and doing whatever you want in that class
  * Make sure any sub-class implementation is registered with the RegisterClass decorator and a priority higher than 1.
  */
@@ -45,21 +54,34 @@ export class AIAPIKeys {
             return undefined;
         }
         const normalizedKey = AIDriverName.toUpperCase();
-        const cached = this.GetCachedAPIKey(normalizedKey);
+        const direct = this.lookupDirectEnvKey(normalizedKey);
+        if (direct) {
+            return direct;
+        }
+        const fallbacks = DRIVER_API_KEY_FALLBACKS[normalizedKey];
+        if (fallbacks) {
+            for (const fallbackDriver of fallbacks) {
+                const fallbackVal = this.lookupDirectEnvKey(fallbackDriver);
+                if (fallbackVal) {
+                    return fallbackVal;
+                }
+            }
+        }
+        return undefined;
+    }
+
+    private lookupDirectEnvKey(normalizedDriverName: string): string | undefined {
+        const cached = this.GetCachedAPIKey(normalizedDriverName);
         if (cached) {
             return cached;
-        } 
-        else {
-            // Adjust the way we build the env key to ensure it's normalized
-            const envKey = AIAPIKeys._apiKeyPrefix + normalizedKey;
-            const value = this.getEnvVariableCaseInsensitive(envKey);
-            if (value) {
-                this.SetCachedAPIKey(normalizedKey, value);
-                return value;
-            }
-            else 
-                return undefined;
         }
+        const envKey = AIAPIKeys._apiKeyPrefix + normalizedDriverName;
+        const value = this.getEnvVariableCaseInsensitive(envKey);
+        if (value) {
+            this.SetCachedAPIKey(normalizedDriverName, value);
+            return value;
+        }
+        return undefined;
     }
 
     protected getEnvVariableCaseInsensitive(name: string): string | undefined {
@@ -126,12 +148,27 @@ export function CredentialScopeAllows(scope: AICredentialScope | undefined, sour
  * @returns The key, or `undefined` when none applies
  */
 export function GetAIAPIKey(AIDriverName: string, apiKeys?: AIAPIKey[], verbose?: boolean, scope: AICredentialScope = 'Any'): string {
-    const localKey = apiKeys?.find(k => k.driverClass === AIDriverName);
+    const normalizedDriver = AIDriverName ? AIDriverName.toUpperCase() : '';
+    const localKey = normalizedDriver
+        ? apiKeys?.find(k => k.driverClass?.toUpperCase() === normalizedDriver)
+        : undefined;
     if (localKey) {
         if (verbose) {
             console.log(`   Using local API key for driver class: ${AIDriverName}`);
         }
         return localKey.apiKey;
+    }
+    const fallbacks = normalizedDriver ? DRIVER_API_KEY_FALLBACKS[normalizedDriver] : undefined;
+    if (fallbacks && apiKeys && apiKeys.length > 0) {
+        for (const fallbackDriver of fallbacks) {
+            const fallbackLocalKey = apiKeys.find(k => k.driverClass?.toUpperCase() === fallbackDriver);
+            if (fallbackLocalKey) {
+                if (verbose) {
+                    console.log(`   Using fallback local API key (${fallbackLocalKey.driverClass}) for driver class: ${AIDriverName}`);
+                }
+                return fallbackLocalKey.apiKey;
+            }
+        }
     }
     if (!CredentialScopeAllows(scope, 'Environment')) {
         if (verbose) {
