@@ -37,7 +37,51 @@ const SPEAKER_PALETTE: readonly string[] = [
 
 const VTT_TIMECODE_PATTERN =
   /^(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})(?:\s.*)?$/;
-const VTT_VOICE_TAG_PATTERN = /^<v(?:\.[^>\s]+)*\s+([^>]+)>([\s\S]*?)(?:<\/v>)?$/i;
+const VTT_ENTITY_MAP: Readonly<Record<string, string>> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&nbsp;': ' ',
+};
+const VTT_ENTITY_PATTERN = /&(amp|lt|gt|nbsp);/g;
+
+/**
+ * Linear-time WebVTT leading voice-span parser (`<v.class Speaker>text</v>`).
+ * Avoids nested-quantifier regex backtracking on malformed `<v.` payloads.
+ */
+function parseLeadingVttVoiceTag(bodyRaw: string): { speakerLabel?: string; textBody: string } | null {
+  if (bodyRaw.length < 4 || bodyRaw[0] !== '<') return null;
+  const tagChar = bodyRaw[1];
+  if (tagChar !== 'v' && tagChar !== 'V') return null;
+
+  const closeBracketIdx = bodyRaw.indexOf('>');
+  if (closeBracketIdx === -1) return null;
+
+  // After "<v", optional ".class" tokens precede whitespace + speaker name.
+  let cursor = 2;
+  while (cursor < closeBracketIdx && bodyRaw[cursor] === '.') {
+    cursor++;
+    const tokenStart = cursor;
+    while (cursor < closeBracketIdx && !/s/.test(bodyRaw[cursor]) && bodyRaw[cursor] !== '.') {
+      cursor++;
+    }
+    if (cursor === tokenStart) return null;
+  }
+
+  // Must have at least one whitespace character separating tag/classes from speaker annotation.
+  const wsStart = cursor;
+  while (cursor < closeBracketIdx && /s/.test(bodyRaw[cursor])) {
+    cursor++;
+  }
+  if (cursor === wsStart || cursor >= closeBracketIdx) return null;
+
+  const speakerLabel = bodyRaw.slice(cursor, closeBracketIdx).trim() || undefined;
+  let textBody = bodyRaw.slice(closeBracketIdx + 1);
+  if (textBody.length >= 4 && textBody.slice(-4).toLowerCase() === '</v>') {
+    textBody = textBody.slice(0, -4);
+  }
+  return { speakerLabel, textBody };
+}
 
 /**
  * Pure transition function for {@link MediaPlaybackState} given a native media event
@@ -156,13 +200,25 @@ function parseVttTimestampMs(
   return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis;
 }
 
+function stripAngleBracketTags(input: string): string {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '<') {
+      depth++;
+    } else if (ch === '>') {
+      if (depth > 0) depth--;
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function stripVttInlineMarkup(text: string): string {
-  return text
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
+  return stripAngleBracketTags(text)
+    .replace(VTT_ENTITY_PATTERN, (entity) => VTT_ENTITY_MAP[entity] ?? entity)
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -208,10 +264,10 @@ export function ParseWebVtt(vttText: string | null | undefined): MediaTranscript
 
     let speakerLabel: string | undefined;
     let textBody = bodyRaw;
-    const voiceMatch = VTT_VOICE_TAG_PATTERN.exec(bodyRaw);
+    const voiceMatch = parseLeadingVttVoiceTag(bodyRaw);
     if (voiceMatch) {
-      speakerLabel = voiceMatch[1].trim() || undefined;
-      textBody = voiceMatch[2];
+      speakerLabel = voiceMatch.speakerLabel;
+      textBody = voiceMatch.textBody;
     }
     const cleanedText = stripVttInlineMarkup(textBody);
     if (!cleanedText) continue;

@@ -194,4 +194,25 @@ describe('L0 Media Studio state, status, timeline, and geometry', () => {
     expect(foundByBeatKey?.ModuleID).toBe('mod_second');
   });
 
+  it('CodeQL cyber guards: ParseWebVtt runs linear-time on pathological <v. input, strips nested tags, and avoids double-unescaping', () => {
+    const pathological = 'WEBVTT\n\n00:00.000 --> 00:05.000\n<v.' + '!.'.repeat(5000) + 'Speaker>Safe text';
+    const startMs = Date.now();
+    const redosCues = ParseWebVtt(pathological);
+    expect(Date.now() - startMs).toBeLessThan(200);
+    expect(redosCues.length).toBe(1);
+    expect(redosCues[0]?.Text).toBe('Safe text');
+
+    const nestedTagVtt = [
+      'WEBVTT',
+      '',
+      '00:00.000 --> 00:04.000',
+      '<v.host.lead Claire Dubois><scr<script>ipt>alert(1)</script>ICF &amp;lt;b&amp;gt;Briefing&amp;lt;/b&amp;gt; &amp; &lt;ok&gt;</v>',
+    ].join('\n');
+    const cues = ParseWebVtt(nestedTagVtt);
+    expect(cues).toHaveLength(1);
+    expect(cues[0]?.SpeakerLabel).toBe('Claire Dubois');
+    expect(cues[0]?.Text).not.toContain('<script');
+    expect(cues[0]?.Text).toBe('alert(1)ICF &lt;b&gt;Briefing&lt;/b&gt; & <ok>');
+  });
+
 });
