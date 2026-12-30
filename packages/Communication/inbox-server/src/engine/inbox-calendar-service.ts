@@ -1767,11 +1767,25 @@ export class InboxCalendarService {
     fallback: CalendarOnlineMeetingProviderKind | null,
   ): CalendarOnlineMeetingProviderKind | null {
     if (!url) return null;
-    const lower = url.toLowerCase();
-    if (lower.includes('teams.microsoft.com') || lower.includes('teams.live.com')) return 'teams';
-    if (lower.includes('meet.google.com')) return 'google_meet';
-    if (lower.includes('zoom.us')) return 'zoom';
-    if (lower.includes('/meet/') || lower.includes('meet.local.mock')) return 'mj_meet';
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return fallback ?? 'other';
+    } catch {
+      return fallback ?? 'other';
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'teams.microsoft.com' ||
+      host.endsWith('.teams.microsoft.com') ||
+      host === 'teams.live.com' ||
+      host.endsWith('.teams.live.com')
+    ) {
+      return 'teams';
+    }
+    if (host === 'meet.google.com') return 'google_meet';
+    if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
+    if (host === 'meet.local.mock' || parsed.pathname.toLowerCase().startsWith('/meet/')) return 'mj_meet';
     return fallback ?? 'other';
   }
 

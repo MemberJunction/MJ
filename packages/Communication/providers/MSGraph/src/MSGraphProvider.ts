@@ -1873,10 +1873,24 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const lower = (providerRaw ?? '').toLowerCase();
         if (lower.includes('teams')) return 'teams';
         if (joinUrl) {
-            const urlLower = joinUrl.toLowerCase();
-            if (urlLower.includes('teams.microsoft.com') || urlLower.includes('teams.live.com')) return 'teams';
-            if (urlLower.includes('meet.google.com')) return 'google_meet';
-            if (urlLower.includes('zoom.us')) return 'zoom';
+            let host = '';
+            try {
+                const parsed = new URL(joinUrl);
+                if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+                host = parsed.hostname.toLowerCase();
+            } catch {
+                return 'other';
+            }
+            if (
+                host === 'teams.microsoft.com' ||
+                host.endsWith('.teams.microsoft.com') ||
+                host === 'teams.live.com' ||
+                host.endsWith('.teams.live.com')
+            ) {
+                return 'teams';
+            }
+            if (host === 'meet.google.com') return 'google_meet';
+            if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
             return 'other';
         }
         return null;
