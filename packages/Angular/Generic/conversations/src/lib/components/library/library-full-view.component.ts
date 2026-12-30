@@ -4,7 +4,6 @@ import { Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
   ArtifactPermissionEngine,
   MJArtifactEntity,
-  MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
   MJCollectionEntity,
 } from '@memberjunction/core-entities';
@@ -473,20 +472,27 @@ export class LibraryFullViewComponent extends BaseAngularComponent implements On
 
     const provider = this.ProviderToUse ?? Metadata.Provider;
     const engine = ArtifactPermissionEngine.Instance;
+    const nonOwnedIds: string[] = [];
 
     for (const col of collections) {
       const normId = NormalizeUUID(col.ID);
       if (UUIDsEqual(col.OwnerID, currentUserId)) {
         readable.add(normId);
-        continue;
+      } else {
+        nonOwnedIds.push(col.ID);
       }
-      const effective = await engine.ResolveCollectionAncestryPermissions(
+    }
+
+    if (nonOwnedIds.length > 0) {
+      const permsByColId = await engine.ResolveCollectionAncestryPermissionsBatch(
         provider,
-        col.ID,
+        nonOwnedIds,
         this.CurrentUser
       );
-      if (effective?.CanRead) {
-        readable.add(normId);
+      for (const colId of nonOwnedIds) {
+        if (permsByColId.get(colId)?.CanRead) {
+          readable.add(NormalizeUUID(colId));
+        }
       }
     }
     return readable;
@@ -516,11 +522,13 @@ export class LibraryFullViewComponent extends BaseAngularComponent implements On
     }
 
     const verInClause = versionIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const versionsRes = await rv.RunView<MJArtifactVersionEntity>(
+    const versionsRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
       {
         EntityName: 'MJ: Artifact Versions',
         ExtraFilter: `ID IN (${verInClause})`,
-        ResultType: 'entity_object'
+        Fields: ['ID', 'ArtifactID'],
+        SkipTotalRowCount: true,
+        ResultType: 'simple'
       },
       this.CurrentUser
     );
