@@ -500,7 +500,7 @@ export class MJUnifiedCalendarController {
       const origEnd = ToCalendarDate(rec[fields.End.Name], fields.End.DateOnly) ?? item.LastDay;
       let candidate: Date;
       if (isDateOnlyInput) {
-        const deltaEndDays = CalendarDayDelta(StartOfDay(origEnd), StartOfDay(nextEndDate));
+        const deltaEndDays = CalendarDayDelta(StartOfDay(item.LastDay), StartOfDay(nextEndDate));
         candidate = ShiftDatePreservingTime(origEnd, deltaEndDays, false);
       } else {
         candidate = new Date(nextEndDate.getTime());
@@ -646,7 +646,13 @@ export class MJUnifiedCalendarController {
     dialog.append(title, form);
     backdrop.appendChild(dialog);
     this.editDialogHostEl.appendChild(backdrop);
-    startInput.focus();
+    if (!startInput.disabled) {
+      startInput.focus();
+    } else if (endInput && !endInput.disabled) {
+      endInput.focus();
+    } else {
+      saveBtn.focus();
+    }
   }
 
   public GetState(): UnifiedCalendarStateSnapshot {
@@ -1185,12 +1191,17 @@ export class MJUnifiedCalendarController {
   }
 
   private async selectRichEvent(event: CalendarEventModel): Promise<void> {
+    const sameSelection = CalendarIdsEqual(this.selectedEventId, event.ID);
+    const hasMatchingDossier =
+      this.activeDossier !== null && CalendarIdsEqual(this.activeDossier.Event.ID, event.ID);
     this.selectedEventId = event.ID;
     this.rsvpErrorByEventId.delete(event.ID.toLowerCase());
     this.callbacks.OnEventClick?.(event);
 
     const loader = this.callbacks.OnLoadEventDossier;
-    this.invalidateDossierRequests();
+    if (loader || !sameSelection || !hasMatchingDossier) {
+      this.invalidateDossierRequests();
+    }
     if (loader && this.showDetailDrawer) {
       const reqGen = this.dossierRequestGen;
       this.isLoadingDossier = true;

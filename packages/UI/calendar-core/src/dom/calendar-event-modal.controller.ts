@@ -44,6 +44,7 @@ export class MJCalendarEventModalController {
   private isOpen = false;
   private isSubmitting = false;
   private errorMessage: string | null = null;
+  private sourceErrorMessage: string | null = null;
   private sources: CalendarSourceSummary[] = [];
   private allSources: CalendarSourceSummary[] = [];
   private editSourceMissing = false;
@@ -102,6 +103,7 @@ export class MJCalendarEventModalController {
     this.editingEvent = params.EventToEdit ?? null;
     this.editSourceMissing = false;
     this.errorMessage = null;
+    this.sourceErrorMessage = null;
     this.isSubmitting = false;
     this.attendeeSuggestions = [];
     this.attendeeQuery = '';
@@ -113,7 +115,7 @@ export class MJCalendarEventModalController {
       const hasMatchingWritable = writableSources.some((s) => CalendarIdsEqual(s.SourceID, ev.SourceID));
       if (!hasMatchingWritable) {
         this.editSourceMissing = true;
-        this.errorMessage = 'The original calendar for this event is unavailable or read-only.';
+        this.sourceErrorMessage = 'The original calendar for this event is unavailable or read-only.';
       }
       this.subject = ev.Subject;
       this.isAllDay = ev.IsAllDay;
@@ -168,8 +170,13 @@ export class MJCalendarEventModalController {
     this.render();
   }
 
-  /** Re-validate an open modal when host calendar sources or ReadOnly state change (H10). */
+  /** Re-validate an open modal when host calendar sources or ReadOnly state change (H10, M7, M8, R3-M1). */
   public SyncSources(sources: CalendarSourceSummary[], readOnly = false): void {
+    const prevReadOnly = this.isReadOnly;
+    const prevEditMissing = this.editSourceMissing;
+    const prevSourceErr = this.sourceErrorMessage;
+    const prevWritableSig = this.sources.map((s) => `${s.SourceID}:${s.DisplayName}:${s.BlocksAvailability !== false}`).join('|');
+
     this.isReadOnly = readOnly;
     this.allSources = [...sources];
     const writable = sources.filter(
@@ -177,23 +184,36 @@ export class MJCalendarEventModalController {
     );
     this.sources = writable;
     if (!this.isOpen) return;
+
     if (readOnly) {
       this.editSourceMissing = true;
-      this.errorMessage = 'Calendar is currently read-only.';
+      this.sourceErrorMessage = 'Calendar is currently read-only.';
     } else if (this.editingEvent) {
       const ok = writable.some((s) => CalendarIdsEqual(s.SourceID, this.editingEvent!.SourceID));
       this.editSourceMissing = !ok;
-      this.errorMessage = ok ? null : 'The original calendar for this event is unavailable or read-only.';
+      this.sourceErrorMessage = ok ? null : 'The original calendar for this event is unavailable or read-only.';
     } else {
-      const hasSelected = writable.some((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId));
-      if (!hasSelected) {
-        const nextDefault = writable.find((s) => s.IsPrimary) ?? writable[0];
-        this.selectedSourceId = nextDefault?.SourceID ?? '';
-      }
-      this.editSourceMissing = writable.length === 0;
-      this.errorMessage = writable.length === 0 ? 'No writable calendar is available.' : null;
+      // H10: NEVER silently redirect an open create draft to another account!
+      // Retain the selectedSourceId and disable Save until the user explicitly chooses a replacement.
+      const hasSelected = Boolean(this.selectedSourceId) && writable.some((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId));
+      this.editSourceMissing = !hasSelected;
+      this.sourceErrorMessage = hasSelected
+        ? null
+        : writable.length === 0
+          ? 'No writable calendar is available.'
+          : 'The selected calendar is no longer available. Choose another calendar to continue.';
     }
-    this.render();
+
+    const nextWritableSig = this.sources.map((s) => `${s.SourceID}:${s.DisplayName}:${s.BlocksAvailability !== false}`).join('|');
+    const changed =
+      prevReadOnly !== this.isReadOnly ||
+      prevEditMissing !== this.editSourceMissing ||
+      prevSourceErr !== this.sourceErrorMessage ||
+      prevWritableSig !== nextWritableSig;
+    if (changed) {
+      this.attendeeSearchGen++;
+      this.render();
+    }
   }
 
   public UpdateCallbacks(callbacks: Partial<CalendarEventModalCallbacks>): void {
@@ -227,10 +247,10 @@ export class MJCalendarEventModalController {
   }
 
   private getSelectedSource(): CalendarSourceSummary | undefined {
-    if (this.editingEvent) {
+    if (this.selectedSourceId) {
       return this.sources.find((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId));
     }
-    return this.sources.find((s) => CalendarIdsEqual(s.SourceID, this.selectedSourceId)) ?? this.sources[0];
+    return this.editingEvent ? undefined : this.sources[0];
   }
 
   private computeDraftInterval(): { StartIso: string; EndIso: string } | null {
@@ -433,10 +453,7 @@ export class MJCalendarEventModalController {
     // Live conflict warning & 1-click free slot suggestions
     if (interval && !this.isAllDay) {
       const blockingSourceIds = this.allSources.length > 0
-        ? new Set([
-            ...this.allSources.filter((s) => s.BlocksAvailability !== false).map((s) => s.SourceID),
-            ...(this.selectedSourceId ? [this.selectedSourceId] : []),
-          ])
+        ? new Set(this.allSources.filter((s) => s.BlocksAvailability !== false).map((s) => s.SourceID))
         : null;
       const conflictEval = DetectEventConflicts(
         {
@@ -481,7 +498,12 @@ export class MJCalendarEventModalController {
                   e.ExternalEventID === this.editingEvent.ExternalEventID &&
                   CalendarIdsEqual(e.SourceID, this.editingEvent.SourceID)
                 ) {
-                  return false;
+                  const distinctIcal = Boolean(
+                    this.editingEvent.ICalUID &&
+                      e.ICalUID &&
+                      e.ICalUID.trim().toLowerCase() !== this.editingEvent.ICalUID.trim().toLowerCase(),
+                  );
+                  if (!distinctIcal) return false;
                 }
                 if (
                   this.editingEvent.ICalUID &&
@@ -671,8 +693,9 @@ export class MJCalendarEventModalController {
     notesField.appendChild(notesArea);
     bodyEl.appendChild(notesField);
 
-    if (this.errorMessage) {
-      const errBox = CreateEl(doc, 'div', 'mj-cal-conflict-alert', this.errorMessage);
+    const displayedError = this.sourceErrorMessage ?? this.errorMessage;
+    if (displayedError) {
+      const errBox = CreateEl(doc, 'div', 'mj-cal-conflict-alert', displayedError);
       errBox.setAttribute('role', 'alert');
       bodyEl.appendChild(errBox);
     }

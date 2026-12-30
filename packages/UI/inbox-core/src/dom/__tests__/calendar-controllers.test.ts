@@ -394,6 +394,8 @@ describe('L1 Calendar DOM Controllers', () => {
     };
     const allDayOof = {
       ...base,
+      SourceID: sources[0]!.SourceID,
+      AccountID: sources[0]!.AccountID,
       ID: 'evt-oof-r2',
       ExternalEventID: 'ext-oof-r2',
       ICalUID: 'ical-oof-r2@icf-cheese.org',

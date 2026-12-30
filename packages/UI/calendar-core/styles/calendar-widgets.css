@@ -1245,7 +1245,7 @@
   }
 
   /* Agenda View */
-  .mj-cal-agenda {
+  .mj-cal-workspace .mj-cal-agenda {
     display: flex;
     flex-direction: column;
     gap: 16px;

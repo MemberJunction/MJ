@@ -608,6 +608,8 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly OpenRecordRequested = new EventEmitter<{ EntityName: string; RecordID: string }>();
   @Output() public readonly OpenThreadRequested = new EventEmitter<string>();
   @Output() public readonly AttachRecordRequested = new EventEmitter<CalendarEventModel>();
+  @Output() public readonly BeforeExport = new EventEmitter<{ Format: DisplayExportFormat; Cancel: boolean }>();
+  @Output() public readonly AfterExport = new EventEmitter<{ Format: DisplayExportFormat; Length: number }>();
 
   // ── Public Getters ─────────────────────────────────────────────────────────
 
@@ -727,6 +729,15 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   }
 
   public Export(format: DisplayExportFormat = 'csv'): string {
+    const beforeArgs = { Format: format, Cancel: false };
+    this.BeforeExport.emit(beforeArgs);
+    if (beforeArgs.Cancel) return '';
+    const result = this.serializeExport(format);
+    this.AfterExport.emit({ Format: format, Length: result.length });
+    return result;
+  }
+
+  private serializeExport(format: DisplayExportFormat): string {
     if (format === 'svg') {
       const svg = this.l1Host?.nativeElement?.querySelector('svg');
       if (svg) return svg.outerHTML;
@@ -1000,10 +1011,13 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
         this.EventClick.emit(event);
         this.externalCallbacks?.OnEventClick?.(event);
       },
-      OnSlotClick: (dateKey, startHour) => {
-        this.SlotClick.emit({ DateKey: dateKey, StartHour: startHour });
-        this.externalCallbacks?.OnSlotClick?.(dateKey, startHour);
-      },
+      OnSlotClick:
+        this.SlotClick.observed || Boolean(this.externalCallbacks?.OnSlotClick)
+          ? (dateKey, startHour) => {
+              this.SlotClick.emit({ DateKey: dateKey, StartHour: startHour });
+              this.externalCallbacks?.OnSlotClick?.(dateKey, startHour);
+            }
+          : undefined,
       OnOpenRecord: (entityName, recordId) => {
         this.OpenRecordRequested.emit({ EntityName: entityName, RecordID: recordId });
         this.externalCallbacks?.OnOpenRecord?.(entityName, recordId);
@@ -1019,6 +1033,12 @@ export class MJCalendarComponent implements AfterViewInit, OnDestroy {
       OnEventsChanged: (updatedEvents) => {
         if (this.events !== undefined) {
           this.events = [...updatedEvents];
+        }
+        if (this.activeDossier) {
+          const match = updatedEvents.find((e) => e.ID.toLowerCase() === this.activeDossier!.Event.ID.toLowerCase());
+          if (match) {
+            this.activeDossier = { ...this.activeDossier, Event: match };
+          }
         }
       },
       OnAfterRefresh: () => {

@@ -546,4 +546,103 @@ describe('Astra R1 Regressions (H3-H18, M3-M13)', () => {
 
     host.remove();
   });
+
+  it('Astra R3 final seal probes (H4 midnight shorten, H7 re-click same event, H10 no cross-account draft redirect, H15 resize-only focus, R3-M1 error preservation)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sources = CreateIcfCalendarFixtureSources();
+    const events = CreateIcfCalendarFixtureEvents('2026-10-15');
+
+    // H10: Removing original selected source NEVER redirects open draft to another account
+    const submit = vi.fn(async () => ({ Success: true }));
+    const draftCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [],
+      CalendarSources: sources,
+      ShowNewEventButton: true,
+      Callbacks: { OnCreateEvent: submit },
+    });
+    draftCtrl.OpenCreateModal('2026-10-15', 10);
+    const title = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    title.value = 'Private draft';
+    title.dispatchEvent(new Event('input'));
+    draftCtrl.Update({ CalendarSources: [sources[1]!] });
+    const save = host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!;
+    expect(save.disabled).toBe(true);
+    save.click();
+    expect(submit).not.toHaveBeenCalled();
+    draftCtrl.Destroy();
+
+    // H4: Shortening a midnight-ending timed event from Oct 17 (end Oct 18 00:00) to Oct 15 keeps Oct 16 00:00 (> start)
+    const start15 = new Date(2026, 9, 15, 16, 0, 0, 0);
+    const end18Midnight = new Date(2026, 9, 18, 0, 0, 0, 0);
+    const h4Ctrl = new MJUnifiedCalendarController({
+      Container: host,
+      AnchorDate: new Date(2026, 9, 1),
+      Records: [{ ID: 'mid1', Name: 'Midnight Span', StartAt: start15.toISOString(), EndAt: end18Midnight.toISOString() }],
+      StartField: 'StartAt',
+      EndField: 'EndAt',
+      AllowDragReschedule: false,
+      AllowResize: true,
+    });
+    // H15: Resize-only Enter focuses enabled End input inside dialog (not disabled Start input!)
+    const pill = host.querySelector<HTMLButtonElement>('.mj-cal-event[data-event-key="mid1"]')!;
+    pill.focus();
+    pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(document.activeElement?.getAttribute('id')).toContain('mj-cal-edit-end');
+    const endInput = document.activeElement as HTMLInputElement;
+    endInput.value = '2026-10-15';
+    host.querySelector<HTMLButtonElement>('[data-testid="cal-edit-dialog-save"]')!.click();
+    const shortenedEnd = new Date(String(h4Ctrl.Records[0]!['EndAt']));
+    expect(shortenedEnd.getTime()).toBeGreaterThan(start15.getTime());
+    h4Ctrl.Destroy();
+
+    // H7: Re-clicking same event preserves externally supplied private dossier & keeps Edit disabled
+    const privEvt = { ...events[1]!, IsOrganizer: true, IsPrivate: false, IsEditableComplete: true };
+    const privDossier: CalendarEventDossierModel = {
+      Event: { ...privEvt, IsPrivate: true },
+      Capabilities: sources[0]!.Capabilities,
+      CanEdit: true,
+      LinkedRecords: [],
+      RelatedThreads: [],
+      Conflicts: [],
+      UncheckedSources: [],
+    };
+    const reclickCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [privEvt],
+      CalendarSources: sources,
+      ShowDetailDrawer: true,
+      SelectedEventID: privEvt.ID,
+      ActiveDossier: privDossier,
+      AnchorDateKey: '2026-10-15',
+      Callbacks: { OnUpdateEvent: async () => ({ Success: true }) },
+    });
+    const card = host.querySelector<HTMLButtonElement>(`[data-testid="cal-event-${privEvt.ExternalEventID}"]`)!;
+    card.click();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="cal-dossier-edit-btn"]')?.disabled).toBe(true);
+    reclickCtrl.Destroy();
+
+    // R3-M1: Failed modal submission error survives unrelated Loading update
+    const errCtrl = new MJUnifiedCalendarController({
+      Container: host,
+      Events: [],
+      CalendarSources: sources,
+      ShowNewEventButton: true,
+      Callbacks: { OnCreateEvent: async () => ({ Success: false, ErrorMessage: 'Server busy 503' }) },
+    });
+    errCtrl.OpenCreateModal('2026-10-15', 10);
+    const subj = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]')!;
+    subj.value = 'Test Err';
+    subj.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="calendar-modal-submit-btn"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(host.textContent).toContain('Server busy 503');
+    errCtrl.Update({ IsLoading: true });
+    expect(host.textContent).toContain('Server busy 503');
+    errCtrl.Destroy();
+
+    host.remove();
+  });
 });
