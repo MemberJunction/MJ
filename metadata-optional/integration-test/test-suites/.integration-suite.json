@@ -3377,7 +3377,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy & RLS)",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
             "Sequence": 92,
             "Status": "Active"
           },
