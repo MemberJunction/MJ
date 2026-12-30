@@ -164,6 +164,7 @@ export interface GridEventMap extends BaseDisplayEventMap<GridControllerState> {
   AfterColumnMove: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly ToIndex: number; readonly ColumnOrder: readonly string[] };
   AfterDetailHeightChange: { readonly Source: unknown; readonly Timestamp: Date; readonly HeightPx: number | null };
   AfterMultiSelectModeChange: { readonly Source: unknown; readonly Timestamp: Date; readonly Active: boolean };
+  AfterPageChange: { readonly Source: unknown; readonly Timestamp: Date; readonly Page: number; readonly PageSize: number };
 }
 
 /** Construction options for {@link MJGridController}. */
@@ -186,6 +187,20 @@ export interface MJGridControllerOptions extends BaseDisplayControllerOptions<Gr
   OnMultiSelectActiveChanged?: (active: boolean) => void;
   SortField?: string | null;
   SortDirection?: SortDirection;
+  /** Controlled 1-based current page index. Enables the pagination bar when provided. */
+  Page?: number;
+  /** Controlled rows per page (falls back to `Config.pageSize` or 25). */
+  PageSize?: number;
+  /** Total matching row count across all pages (e.g. SQL `TotalRowCount`). Enables the pagination bar when provided. */
+  TotalRowCount?: number;
+  /** When true, `Records` already contains only the active page's rows and is not sliced client-side. */
+  ExternalPagination?: boolean;
+  /** When true, `Records` is already sorted externally (e.g. SQL `ORDER BY`); column headers emit sort events without client re-sorting. */
+  ExternalSort?: boolean;
+  /** Invoked when the user changes page or page size from the grid pagination bar. */
+  OnPageChange?: (page: number, pageSize: number) => void;
+  /** True when the host component attached a page-change callback (controls automatic pager visibility). */
+  HasPageChangeHandler?: boolean;
   QuickFilterText?: string;
   Slots?: Partial<GridSlotHooks>;
   /** Forces semantic table fallback even in browser environments (auto-enabled in jsdom). */
@@ -219,6 +234,8 @@ const DEFAULT_DETAIL_EXPANDER_CENTER_PX = 22; // Half of EXPANDER_COLUMN_WIDTH_P
 /** Minimum column width (px) ensuring AG Grid column header label, sort icon, and focus outline remain legible. */
 const MIN_COLUMN_WIDTH_PX = 80;
 const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
+const DEFAULT_PAGER_PAGE_SIZE = 25; // Default rows per page when pagination is enabled without an explicit PageSize
+const DEFAULT_PAGE_SIZE_CHOICES: readonly number[] = [10, 25, 50, 100]; // Standard grid pagination size options
 
 let gridDetailInstanceSeq = 0;
 
@@ -1057,11 +1074,21 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private agSearchInputEl: HTMLInputElement | null = null;
   private agSearchClearEl: HTMLButtonElement | null = null;
   private agBulkBarEl: HTMLElement | null = null;
+  private agPagerEl: HTMLElement | null = null;
   private agSelectToggleBtn: HTMLButtonElement | null = null;
   private agDensityButtons: Map<GridDensity, HTMLButtonElement> = new Map();
   private explicitAllowMultiSelect: boolean | undefined;
   private multiSelectActive = false;
   private onMultiSelectActiveChanged: ((active: boolean) => void) | null = null;
+  private controlledPage: number | undefined;
+  private internalPage = 1;
+  private controlledPageSize: number | undefined;
+  private internalPageSize: number | undefined;
+  private totalRowCount: number | undefined;
+  private externalPagination = false;
+  private externalSort = false;
+  private onPageChange: ((page: number, pageSize: number) => void) | null = null;
+  private hasPageChangeHandler = false;
   private lastColumnSignature = '';
   private lastShowColumnFilters = false;
   private lastAppliedSortKey = '';
@@ -1091,6 +1118,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.onDetailHeightChanged = options.OnDetailHeightChanged ?? null;
     this.sortField = options.SortField ?? null;
     this.sortDirection = options.SortDirection ?? null;
+    this.controlledPage = options.Page !== undefined && options.Page >= 1 ? Math.floor(options.Page) : undefined;
+    this.internalPage = this.controlledPage ?? 1;
+    this.controlledPageSize = options.PageSize !== undefined && options.PageSize >= 1 ? Math.floor(options.PageSize) : undefined;
+    this.totalRowCount = options.TotalRowCount !== undefined && options.TotalRowCount >= 0 ? Math.floor(options.TotalRowCount) : undefined;
+    this.externalPagination = Boolean(options.ExternalPagination);
+    this.externalSort = Boolean(options.ExternalSort);
+    this.onPageChange = options.OnPageChange ?? null;
+    this.hasPageChangeHandler = options.HasPageChangeHandler ?? (options.OnPageChange !== undefined);
     this.quickFilterText = options.QuickFilterText ?? '';
     this.gridSlots = { ...(options.Slots ?? {}) };
     this.explicitUseSemanticTable = options.UseSemanticTable;
@@ -1597,6 +1632,105 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     if (this.IsMounted) this.Refresh();
   }
 
+  /**
+   * Synchronizes controlled pagination & external-sort settings from a host component (React/Angular)
+   * without emitting `AfterPageChange`, refreshing only when any value changed.
+   */
+  public SyncPaginationState(params: {
+    Page?: number;
+    PageSize?: number;
+    TotalRowCount?: number;
+    ExternalPagination?: boolean;
+    ExternalSort?: boolean;
+    HasPageChangeHandler?: boolean;
+  }): void {
+    if (this.destroyed) return;
+    const nextPage = params.Page !== undefined && params.Page >= 1 ? Math.floor(params.Page) : undefined;
+    const nextPageSize = params.PageSize !== undefined && params.PageSize >= 1 ? Math.floor(params.PageSize) : undefined;
+    const nextTotal =
+      params.TotalRowCount !== undefined && params.TotalRowCount >= 0 ? Math.floor(params.TotalRowCount) : undefined;
+    const nextExtPagination = Boolean(params.ExternalPagination);
+    const nextExtSort = Boolean(params.ExternalSort);
+    const nextHasHandler = params.HasPageChangeHandler ?? this.hasPageChangeHandler;
+
+    const changed =
+      this.controlledPage !== nextPage ||
+      this.controlledPageSize !== nextPageSize ||
+      this.totalRowCount !== nextTotal ||
+      this.externalPagination !== nextExtPagination ||
+      this.externalSort !== nextExtSort ||
+      this.hasPageChangeHandler !== nextHasHandler;
+
+    if (!changed) return;
+
+    this.controlledPage = nextPage;
+    if (nextPage !== undefined) {
+      this.internalPage = nextPage;
+    }
+    this.controlledPageSize = nextPageSize;
+    this.totalRowCount = nextTotal;
+    this.externalPagination = nextExtPagination;
+    this.externalSort = nextExtSort;
+    this.hasPageChangeHandler = nextHasHandler;
+    if (this.IsMounted) this.Refresh();
+  }
+
+  /** True when the pagination bar should be shown below the grid. */
+  private isPagerVisible(): boolean {
+    return (
+      this.config.showPager === true ||
+      this.totalRowCount !== undefined ||
+      this.controlledPage !== undefined ||
+      this.hasPageChangeHandler
+    );
+  }
+
+  private resolveEffectivePageSize(): number {
+    const candidate = this.controlledPageSize ?? this.internalPageSize ?? this.config.pageSize ?? DEFAULT_PAGER_PAGE_SIZE;
+    return Math.max(1, Math.floor(candidate));
+  }
+
+  private resolveTotalRowCount(fallbackCount: number): number {
+    return this.totalRowCount !== undefined ? this.totalRowCount : fallbackCount;
+  }
+
+  private resolveEffectivePage(totalRows: number, pageSize: number): number {
+    const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+    const raw = this.controlledPage ?? this.internalPage;
+    return Math.min(Math.max(1, raw), totalPages);
+  }
+
+  private resolveVisiblePageRecords(records: readonly DisplayRecord[]): readonly DisplayRecord[] {
+    if (this.externalPagination || !this.isPagerVisible()) {
+      return records;
+    }
+    const pageSize = this.resolveEffectivePageSize();
+    const page = this.resolveEffectivePage(records.length, pageSize);
+    const startIdx = (page - 1) * pageSize;
+    return records.slice(startIdx, startIdx + pageSize);
+  }
+
+  private requestPageChange(nextPage: number, nextPageSize: number): void {
+    const safePage = Math.max(1, Math.floor(nextPage));
+    const safeSize = Math.max(1, Math.floor(nextPageSize));
+    if (this.controlledPage === undefined) {
+      this.internalPage = safePage;
+    }
+    if (this.controlledPageSize === undefined) {
+      this.internalPageSize = safeSize;
+    }
+    this.EmitAfter('AfterPageChange', {
+      Source: this,
+      Timestamp: new Date(),
+      Page: safePage,
+      PageSize: safeSize,
+    });
+    this.onPageChange?.(safePage, safeSize);
+    if (this.controlledPage === undefined && this.IsMounted) {
+      this.Refresh();
+    }
+  }
+
   /** Ensures the sort-invariant record -> rowKey cache matches the current `records` + `schema`. */
   private ensureStableRowKeyCache(): void {
     const denied = this.GetDeniedFieldSet();
@@ -1732,8 +1866,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.pendingSemanticScrollTop = 0;
     const fields = this.resolveOrderedFields();
     const sorted = this.buildSortedRecords(records);
+    const visiblePageRecords = this.resolveVisiblePageRecords(sorted);
     const rules = this.config.conditionalFormatRules ?? [];
-    const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
+    const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(visiblePageRecords, rules) : undefined;
     const density = this.config.density ?? 'comfortable';
     const baseRowHeight = this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
     const detailHeight = this.resolveDefaultDetailHeight();
@@ -1741,7 +1876,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const fieldsByName = new Map<string, IDataFieldSchema>();
     for (const f of fields) fieldsByName.set(f.Name.toLowerCase(), f);
     const detailRecords = new Map<string, DisplayRecord>();
-    const rowData = this.buildFlattenedAgRows(sorted, detailRecords);
+    const rowData = this.buildFlattenedAgRows(visiblePageRecords, detailRecords);
     this.agRendererContext = {
       Controller: this,
       DetailIdPrefix: this.detailIdPrefix,
@@ -1760,7 +1895,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       RegisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.add(renderer),
       UnregisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.delete(renderer),
     };
-    const pinnedBottomRowData = this.buildPinnedFooterRows(sorted, fields);
+    const pinnedBottomRowData = this.buildPinnedFooterRows(visiblePageRecords, fields);
     const colSignature = this.buildColumnSignature(fields);
 
     if (!this.agShellEl || !this.agHostEl || !content.contains(this.agShellEl)) {
@@ -1772,7 +1907,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agShellEl!.setAttribute('data-mj-depth', String(this.depth));
     this.agShellEl!.setAttribute('data-master-detail', String(this.rowExpandable));
     this.updateAgToolbarChrome(sorted);
-    this.syncNestedGridHeight(sorted.length, baseRowHeight, pinnedBottomRowData.length > 0);
+    this.updateAgPagerChrome(doc, visiblePageRecords.length, sorted.length);
+    this.syncNestedGridHeight(visiblePageRecords.length, baseRowHeight, pinnedBottomRowData.length > 0);
 
     if (!this.gridApi) {
       const gridTheme = themeQuartz.withPart(colorSchemeVariable).withParams({
@@ -2041,9 +2177,138 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     });
     shell.appendChild(agHost);
 
+    const pager = CreateHtmlElement(doc, 'div', {
+      class: 'mj-grid-pager',
+      role: 'navigation',
+      'aria-label': 'Pagination',
+      'data-mj-grid-pager': 'true',
+      hidden: 'true',
+    });
+    shell.appendChild(pager);
+
     content.appendChild(shell);
     this.agShellEl = shell;
     this.agHostEl = agHost;
+    this.agPagerEl = pager;
+  }
+
+  private renderPagerContents(
+    doc: Document,
+    pagerEl: HTMLElement,
+    displayedCount: number,
+    fallbackTotalCount: number,
+    useManagedListen: boolean,
+  ): void {
+    const total = this.resolveTotalRowCount(fallbackTotalCount);
+    const pageSize = this.resolveEffectivePageSize();
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = this.resolveEffectivePage(total, pageSize);
+
+    let summaryText: string;
+    if (total === 0 || displayedCount === 0) {
+      summaryText = `Showing 0 of ${total.toLocaleString('en-US')}`;
+    } else {
+      const startRow = (page - 1) * pageSize + 1;
+      const endRow = Math.min(startRow + displayedCount - 1, total);
+      summaryText = `Showing ${startRow.toLocaleString('en-US')}–${endRow.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`;
+    }
+
+    pagerEl.textContent = '';
+
+    const summary = CreateHtmlElement(
+      doc,
+      'span',
+      {
+        class: 'mj-grid-pager-summary',
+        'data-mj-grid-pager-summary': 'true',
+      },
+      summaryText,
+    );
+    pagerEl.appendChild(summary);
+
+    const controls = CreateHtmlElement(doc, 'div', { class: 'mj-grid-pager-controls' });
+
+    const bindClick = (el: HTMLElement, fn: () => void) => {
+      if (useManagedListen) {
+        this.Listen(el, 'click', fn);
+      } else {
+        el.addEventListener('click', fn);
+      }
+    };
+
+    const makeBtn = (label: string, text: string, attrName: string, targetPage: number, disabled: boolean): HTMLButtonElement => {
+      const btn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: 'mj-grid-pager-btn',
+          'aria-label': label,
+          [attrName]: 'true',
+          ...(disabled ? { disabled: 'true' } : {}),
+        },
+        text,
+      );
+      if (!disabled) {
+        bindClick(btn, () => this.requestPageChange(targetPage, pageSize));
+      }
+      return btn;
+    };
+
+    controls.appendChild(makeBtn('First page', '«', 'data-mj-grid-page-first', 1, page <= 1));
+    controls.appendChild(makeBtn('Previous page', '‹', 'data-mj-grid-page-prev', page - 1, page <= 1));
+    controls.appendChild(
+      CreateHtmlElement(
+        doc,
+        'span',
+        {
+          class: 'mj-grid-pager-indicator',
+          'data-mj-grid-page-indicator': 'true',
+        },
+        `Page ${page.toLocaleString('en-US')} of ${totalPages.toLocaleString('en-US')}`,
+      ),
+    );
+    controls.appendChild(makeBtn('Next page', '›', 'data-mj-grid-page-next', page + 1, page >= totalPages));
+    controls.appendChild(makeBtn('Last page', '»', 'data-mj-grid-page-last', totalPages, page >= totalPages));
+
+    const sizeChoices = Array.from(new Set([...DEFAULT_PAGE_SIZE_CHOICES, pageSize])).sort((a, b) => a - b);
+    const sizeSelect = CreateHtmlElement(doc, 'select', {
+      class: 'mj-grid-pager-size',
+      'aria-label': 'Rows per page',
+      'data-mj-grid-page-size': 'true',
+    });
+    for (const size of sizeChoices) {
+      const opt = CreateHtmlElement(doc, 'option', { value: String(size) }, `${size} / page`);
+      if (size === pageSize) {
+        opt.selected = true;
+      }
+      sizeSelect.appendChild(opt);
+    }
+    const onSizeChange = () => {
+      const parsed = Number(sizeSelect.value);
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed !== pageSize) {
+        this.requestPageChange(1, parsed);
+      }
+    };
+    if (useManagedListen) {
+      this.Listen(sizeSelect, 'change', onSizeChange);
+    } else {
+      sizeSelect.addEventListener('change', onSizeChange);
+    }
+    controls.appendChild(sizeSelect);
+
+    pagerEl.appendChild(controls);
+  }
+
+  private updateAgPagerChrome(doc: Document, displayedCount: number, fallbackTotalCount: number): void {
+    if (!this.agPagerEl) return;
+    if (!this.isPagerVisible()) {
+      this.agPagerEl.hidden = true;
+      this.agPagerEl.textContent = '';
+      return;
+    }
+    this.agPagerEl.hidden = false;
+    this.renderPagerContents(doc, this.agPagerEl, displayedCount, fallbackTotalCount, false);
   }
 
   private buildToolbarDom(doc: Document, activeDensity: GridDensity): HTMLElement {
@@ -2202,7 +2467,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       this.agSearchClearEl.hidden = this.quickFilterText.length === 0;
     }
     if (this.agToolbarCountEl) {
-      const total = records.length;
+      const total = this.resolveTotalRowCount(records.length);
       const selCount = this.selectedKeys.size;
       const base = `${total.toLocaleString('en-US')} ${total === 1 ? 'record' : 'records'}`;
       this.agToolbarCountEl.textContent = selCount > 0 ? `${selCount} selected · ${base}` : base;
@@ -2268,6 +2533,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         headerName: f.DisplayName,
         width: ColumnLayoutEngine.EstimateColumnWidth(f),
         sortable: f.Capabilities?.Sortable !== false,
+        ...(this.externalSort && f.Capabilities?.Sortable !== false ? { comparator: () => 0 } : {}),
         filter: allowColumnFilters && f.Capabilities?.Filterable !== false,
         resizable: true,
         ...(isSorted && this.sortDirection ? { sort: this.sortDirection } : {}),
@@ -2511,6 +2777,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private buildColumnSignature(fields: readonly IDataFieldSchema[]): string {
     return [
       this.rowExpandable ? 'exp' : 'noexp',
+      this.externalSort ? 'extsort' : 'localsort',
       this.config.showColumnFilters === true ? 'flt' : 'noflt',
       this.config.enableInlineEdit ? 'edit' : 'ro',
       (this.config.pinnedLeftFields ?? []).join(','),
@@ -2702,8 +2969,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.recordAppliedViewSignature(colSignature);
     const filtered = this.applyQuickFilter(records, fields);
     const sorted = this.buildSortedRecords(filtered);
+    const visibleRows = this.resolveVisiblePageRecords(sorted);
     const rules = this.config.conditionalFormatRules ?? [];
-    const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
+    const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(visibleRows, rules) : undefined;
     if (!this.AllowMultiSelect && this.multiSelectActive) {
       this.multiSelectActive = false;
     }
@@ -2722,22 +2990,23 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       this.updateAgToolbarChrome(sorted);
     }
 
+    const totalRows = this.resolveTotalRowCount(sorted.length);
     const scrollWrap = CreateHtmlElement(doc, 'div', { class: 'mj-grid-table-scroll' });
     const table = CreateHtmlElement(doc, 'table', {
       class: 'mj-grid-semantic-table',
       role: 'grid',
       'aria-label': this.ariaLabel,
-      'aria-rowcount': String(sorted.length + 1),
+      'aria-rowcount': String(totalRows + 1),
       'aria-colcount': String(colCount),
       'data-density': density,
       'data-mj-grid': 'true',
     });
 
-    table.appendChild(this.renderHeaderRow(doc, fields, sorted, showSelectCol));
+    table.appendChild(this.renderHeaderRow(doc, fields, visibleRows, showSelectCol));
     const rowElements: HTMLTableRowElement[] = [];
     const tbody = doc.createElement('tbody');
 
-    sorted.forEach((rec, rowIdx) => {
+    visibleRows.forEach((rec, rowIdx) => {
       const rowKey = this.resolveStableKeyForRecord(rec, rowIdx);
       const tr = this.renderDataRow(doc, rec, rowKey, rowIdx, fields, rules, bounds, rowElements, showSelectCol);
       rowElements.push(tr);
@@ -2752,11 +3021,21 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     table.appendChild(tbody);
 
     if (this.config.showTotalsFooter && this.config.columnSummaries) {
-      table.appendChild(this.renderFooterRow(doc, sorted, fields));
+      table.appendChild(this.renderFooterRow(doc, visibleRows, fields));
     }
 
     scrollWrap.appendChild(table);
     shell.appendChild(scrollWrap);
+    if (this.isPagerVisible()) {
+      const pagerEl = CreateHtmlElement(doc, 'div', {
+        class: 'mj-grid-pager',
+        role: 'navigation',
+        'aria-label': 'Pagination',
+        'data-mj-grid-pager': 'true',
+      });
+      this.renderPagerContents(doc, pagerEl, visibleRows.length, sorted.length, true);
+      shell.appendChild(pagerEl);
+    }
     content.appendChild(shell);
     if (prevScrollTop > 0) {
       scrollWrap.scrollTop = prevScrollTop;
@@ -3385,7 +3664,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   private buildSortedRecords(records: readonly DisplayRecord[]): DisplayRecord[] {
-    if (!this.sortField || !this.sortDirection) return [...records];
+    if (this.externalSort || !this.sortField || !this.sortDirection) return [...records];
     const field = this.sortField;
     const mult = this.sortDirection === 'asc' ? 1 : -1;
     return [...records].sort((a, b) => {

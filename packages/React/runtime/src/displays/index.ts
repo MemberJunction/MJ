@@ -4,3 +4,4 @@
  */
 
 export * from './mj-display-registry.js';
+export * from './viewer-paging-controller.js';

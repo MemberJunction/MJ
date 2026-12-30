@@ -116,6 +116,17 @@ export {
   type MJUserViewViewerProps,
   type MJQueryViewerProps,
   type MJDisplayRegistry,
+  DEFAULT_VIEWER_PAGE_SIZE,
+  DEFAULT_VIEWER_MAX_CACHED_ROWS,
+  MAX_CACHED_VIEWER_PAGES,
+  SortViewerRecordsInMemory,
+  StorePageInCache,
+  BuildViewOrderByClause,
+  BuildQueryOrderByClauses,
+  IsQueryOrderByRefusalError,
+  FormatPartialResultsNotice,
+  type ViewerCacheMode,
+  type ViewerSortSpec,
 } from './displays';
 
 export {

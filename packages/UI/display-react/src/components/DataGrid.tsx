@@ -21,12 +21,14 @@ import {
   AfterRowActivateEventArgs,
   AfterRowExpandEventArgs,
   AfterRowSelectEventArgs,
+  AfterSortChangeEventArgs,
   BeforeCellEditEventArgs,
   BeforeQuickAddEventArgs,
   BeforeRowActivateEventArgs,
   BeforeRowExpandEventArgs,
   BeforeRowSelectEventArgs,
   BeforeSortChangeEventArgs,
+  PageChangeEventArgs,
 } from '../core/events.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
 import {
@@ -75,6 +77,20 @@ export interface DataGridProps extends CommonDisplayWidgetProps {
   RenderCell?: (context: GridCellRenderContext) => ReactNode;
   RenderToolbarActions?: () => ReactNode;
   Sort?: readonly SortState[];
+  /** Controlled 1-based current page index. Enables the pagination bar when provided. */
+  Page?: number;
+  /** Controlled rows per page (falls back to `Config.pageSize` or 25). */
+  PageSize?: number;
+  /** Total matching row count across all pages (e.g. SQL `TotalRowCount`). */
+  TotalRowCount?: number;
+  /** When true, `Data` already contains only the active page's rows (disables client-side slicing). */
+  ExternalPagination?: boolean;
+  /** When true, `Data` is already sorted externally (e.g. SQL `ORDER BY`); header clicks emit `OnSortChange` without local re-sorting. */
+  ExternalSort?: boolean;
+  /** Invoked when the user navigates pages or changes page size. */
+  OnPageChange?: (args: PageChangeEventArgs) => void;
+  /** Invoked after a column sort change is applied by user interaction. */
+  OnSortChange?: (args: AfterSortChangeEventArgs) => void;
   OnBeforeRowSelect?: (args: BeforeRowSelectEventArgs) => void;
   OnAfterRowSelect?: (args: AfterRowSelectEventArgs) => void;
   OnBeforeRowActivate?: (args: BeforeRowActivateEventArgs) => void;
@@ -114,9 +130,25 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
     Boolean(props.RenderToolbarActions),
   ].join('|');
 
+  const syncKey = [
+    rowExpandable,
+    props.Depth ?? 0,
+    props.DetailRowHeightPx ?? '',
+    props.AllowMultiSelect ?? '',
+    props.MultiSelectActive ?? '',
+    props.Sort !== undefined ? `${primarySort?.field ?? ''}:${primarySort?.direction ?? ''}` : 'uncontrolled',
+    props.Page ?? '',
+    props.PageSize ?? '',
+    props.TotalRowCount ?? '',
+    Boolean(props.ExternalPagination),
+    Boolean(props.ExternalSort),
+    Boolean(props.OnPageChange),
+  ].join('|');
+
   const { HostRef, Portals } = UseL1Controller({
     SourceName: SOURCE,
     RecreateKey: recreateKey,
+    SyncKey: syncKey,
     Records: props.Data,
     Schema: props.Schema,
     Config: effectiveConfig,
@@ -201,6 +233,15 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         OnMultiSelectActiveChanged: (active) => propsRef.current.OnMultiSelectActiveChanged?.(active),
         SortField: primarySort?.field ?? null,
         SortDirection: primarySort?.direction ?? null,
+        Page: propsRef.current.Page,
+        PageSize: propsRef.current.PageSize,
+        TotalRowCount: propsRef.current.TotalRowCount,
+        ExternalPagination: propsRef.current.ExternalPagination,
+        ExternalSort: propsRef.current.ExternalSort,
+        HasPageChangeHandler: Boolean(propsRef.current.OnPageChange),
+        OnPageChange: (page, pageSize) => {
+          propsRef.current.OnPageChange?.(new PageChangeEventArgs(SOURCE, page, pageSize));
+        },
         Slots: slots,
       });
       return ctrl;
@@ -222,9 +263,21 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       if (props.MultiSelectActive !== undefined && ctrl.MultiSelectActive !== props.MultiSelectActive) {
         ctrl.SetMultiSelectActive(props.MultiSelectActive, false);
       }
-      if (primarySort && (ctrl.SortField !== primarySort.field || ctrl.SortDirection !== primarySort.direction)) {
-        ctrl.SetSort(primarySort.field, primarySort.direction);
+      if (props.Sort !== undefined) {
+        const nextSortField = primarySort?.field ?? null;
+        const nextSortDir = primarySort?.direction ?? null;
+        if (ctrl.SortField !== nextSortField || ctrl.SortDirection !== nextSortDir) {
+          ctrl.SyncSortState(nextSortField, nextSortDir);
+        }
       }
+      ctrl.SyncPaginationState({
+        Page: props.Page,
+        PageSize: props.PageSize,
+        TotalRowCount: props.TotalRowCount,
+        ExternalPagination: props.ExternalPagination,
+        ExternalSort: props.ExternalSort,
+        HasPageChangeHandler: Boolean(props.OnPageChange),
+      });
     },
     BindEvents: (ctrl) => {
       const kf = () => ResolveKeyField(propsRef.current.KeyField, propsRef.current.Schema);
@@ -317,6 +370,13 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         }
       };
 
+      const onAfterSort = (args: { Field: string; Direction: 'asc' | 'desc' | null }) => {
+        const field = args.Direction && args.Field ? args.Field : null;
+        const direction = field ? args.Direction : null;
+        const sort: SortState[] = field && direction ? [{ field, direction }] : [];
+        propsRef.current.OnSortChange?.(new AfterSortChangeEventArgs(SOURCE, field, direction, sort));
+      };
+
       ctrl.On('BeforeRowSelect', onBeforeRowSelect);
       ctrl.On('AfterRowSelect', onAfterRowSelect);
       ctrl.On('BeforeItemActivate', onBeforeActivate);
@@ -326,6 +386,7 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       ctrl.On('BeforeCellEdit', onBeforeEdit);
       ctrl.On('AfterCellEdit', onAfterEdit);
       ctrl.On('BeforeSortChange', onBeforeSort);
+      ctrl.On('AfterSortChange', onAfterSort);
 
       return () => {
         ctrl.Off('BeforeRowSelect', onBeforeRowSelect);
@@ -337,6 +398,7 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         ctrl.Off('BeforeCellEdit', onBeforeEdit);
         ctrl.Off('AfterCellEdit', onAfterEdit);
         ctrl.Off('BeforeSortChange', onBeforeSort);
+        ctrl.Off('AfterSortChange', onAfterSort);
       };
     },
   });
