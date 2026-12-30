@@ -301,7 +301,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (681 classes)
+// @memberjunction/core-entities (682 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -833,6 +833,7 @@ import {
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -1619,7 +1620,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (173 classes)
+// @memberjunction/core-entities-server (174 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1752,6 +1753,7 @@ import {
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -2987,6 +2989,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -3130,11 +3133,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
-    QueryPermissionProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    QueryPermissionProvider,
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
@@ -3334,11 +3337,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetBudgetAction,
     GetBusinessCentralAccountBalancesAction,
     GetBusinessCentralCustomersAction,
-    GetBusinessCentralDimensionsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetBusinessCentralDimensionsAction,
     GetBusinessCentralGLAccountsAction,
     GetBusinessCentralGeneralLedgerEntriesAction,
     GetBusinessCentralSalesInvoicesAction,
@@ -3538,11 +3541,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
-    DeterministicMarkdownKeywordClassifier,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    DeterministicMarkdownKeywordClassifier,
     DiscoverStage,
     EmbedContentItemStage,
     EmbedStage,
@@ -3742,11 +3745,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
-    MJRubricCriterionLevelEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricCriterionExampleEntityServer,
+    MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
@@ -3945,12 +3949,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     HTTPRequestAction,
     IPGeolocationAction,
     ImportCanonTaxonomyAction,
-    InspectGovernedArtifactAction,
-    IntegrationActionExecutor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    InspectGovernedArtifactAction,
+    IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -4149,12 +4153,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
-    InboxSyncAccountServerOperation,
-    InboxToggleMessageReactionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxSyncAccountServerOperation,
+    InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4290,7 +4294,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1915;
+export const CLASS_REGISTRATIONS_COUNT = 1917;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
