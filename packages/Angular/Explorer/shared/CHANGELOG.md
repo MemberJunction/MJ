@@ -1,5 +1,117 @@
 # Change Log - @memberjunction/ng-shared
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 66dc9a0: Add Entity-Bound Record Dashboards (`BoundEntityName` with single and composite `CompositeKey` PK binding, top-level Dashboards gallery and Home filtering with a dedicated "Record dashboards" filter, generic Entity Record Picker when opened directly, and `?recordKey=` query-param round-trip), Grid Row Expansion `kind: 'dashboard'` via a zero-circular-dependency Angular DI/ClassFactory bridge with direct PK and outbound FK discovery and cycle protection, and three shipped MJ Core entity-bound mini-dashboards (`AI Agent 360`, `Entity Architecture 360`, and `User Activity 360`).
+- 326b44a: Holistic security, formatting, lift-and-shift parity, and L0–L5 layering hardening across display, viewing, forms, entity/query viewers, and standards checks.
+  - Removed unused pre-release `DrilldownTabsPaneComponent` (`@memberjunction/ng-entity-viewer`) and `LegacyViewRendererBridge` (`@memberjunction/ng-data-viewer`).
+
+### Patch Changes
+
+- 37c534b: Fix Computer Use Tier-3-to-Tier-1 replay recording and playback parity, normalize numeric provider error codes, add Computer Use runtime model/effort overrides, fix `NoConsoleErrorsOracle` warning handling, and resolve MJ Explorer production bugs surfaced by full regression testing (Work Queue resource registration and root DI provider, `BaseFormComponent` minified lazy loading, CSV `Tags` parsing on `MJ: Tests`, chart legend drill-down on inferred categories, L2A Data Explorer grid Export button visibility, L2A Add-to-List bare primary key IDs, Data Explorer new-record owning-tab routing, and GraphQL syntax support in `<mj-code-editor>`).
+- 8e603d2: Cached Explorer tabs can refresh on reattach: `BaseResourceComponent` gains `OnReattached()`, `WatchEntities()` and `OnStaleOnReattach()`, and the Knowledge Hub configuration reloads its credential list when a credential changed while the tab was cached. The form overlay and the test-harness window dock now ask for a render after async changes.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- 311ef47: Add full View <-> Query interoperability (Phases 1 & 2, zero-migration):
+  - **L0 (`@memberjunction/display-core`)**: Added `GridDetailRelatedQueryPanelConfig`, `GridDetailRowFilterBinding`, `GridDetailEntityAnchorConfig`, and `drilldownTarget` across all 8 non-Grid modalities; implemented sort-invariant FNV-1a row identity keys (`qk:<hash>`) for non-unique/aggregated query datasets in `MJGridController`; generalized master-detail cycle guards to 3-segment `TargetKind::TargetId::BindingFingerprint`; added `TryBuildRowFilterBindingsClause` (SQL Server, PostgreSQL, ANSI, `IS NULL`, half-open `date-bucket` intervals) and regenerated catalog/AI declarations.
+  - **L2 (`@memberjunction/viewing-core`)**: Added `AnalyzeDatasetGrain`, `DiscoverDrilldownTargets` (ranked Views, permission-filtered Queries with Approved default + `UserInfoEngine` opt-in `MJ.Drilldown.IncludeNonApprovedQueries`, and Form Contributions), `ResolveAccessibleQueryDetailConfig`, `CompileQueryBindings` (`row-field`, `parent-param`, `static`, transforms, `IsServerSet` refusal, FLS enforcement), and `CompileViewFilterBindings` (dual-dialect `PlatformSQL`).
+  - **L2A/L3A & Explorer (`ng-data-viewer`, `ng-query-viewer`, `ng-entity-viewer`, `ng-explorer-core`, `ng-dashboards`)**: Extended `GridRowDetailComposerComponent` and `MJDataViewerComponent` for `related-query` panels, `ParentQueryParameters` pass-through, `filterBindings`, `entityAnchor` on form contributions/record overviews, target-bound Chart/Pivot/Map drilldown tabs with unconfigured aggregated-query CTA, and `DrilldownNavigateRequested` full-tab navigation; introduced the shared schema-driven `<mj-master-detail-prop-sheet>` in `@memberjunction/ng-data-viewer` consumed by both `<mj-entity-viewer>` and `<mj-query-viewer>`.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [7d98275]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/ng-base-application@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/entity-communications-base@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

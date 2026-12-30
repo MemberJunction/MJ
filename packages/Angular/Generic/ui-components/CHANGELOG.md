@@ -1,5 +1,27 @@
 # @memberjunction/ng-ui-components
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- e7e0848: Expose unset Tier 3 component CSS custom properties on `mj-menu` (`--mj-menu-*`, `--mj-menu-item-*`, `--mj-menu-divider-*`) and `mj-empty-state` (`--mj-empty-state-*`) so host applications can restyle both components without targeting internal classes. Add an `Align` input (`'center' | 'start'`) to `mj-empty-state` and enforce a 44px minimum target height on `mj-menu-item` under `@media (pointer: coarse)` (WCAG 2.5.5). Both components look the same on their own on fine pointers. One behavior change on `mj-empty-state`: padding is now declared once on the host, so a consumer class that sets `padding` on an `inline`, `compact` or `large` empty state always wins. Before, it tied with the size rule and the result depended on which stylesheet loaded later, so an empty state styled that way can change padding. The artifact viewer Export menu now sets its width through `--mj-menu-min-width`.
+- ab6c3ca: README notes for `mj-menu`: a submenu needs its own token class because it opens in its own overlay, and `--mj-menu-item-min-height` needs a length with a unit. `NAMING.md` now says why `min-width` and `line-height` are in the property table ahead of the two-component rule.
+- 9be51bb: `mj-combobox`, `mj-datepicker`, and `mj-tree-dropdown`: pressing Escape while the picker panel is open now cancels and stops the key before host dialog or popover listeners run, closes only the picker panel, and returns focus to the input or trigger (#5415). When the picker panel is closed, Escape propagates normally so a second Escape closes the surrounding `mj-dialog` or popover.
+- 788fd55: Add `<mj-layer>` and `MJLayerService` to `@memberjunction/ng-ui-components`: sheets, popovers and menus on one shared stack, with a focus trap and focus return for modal layers, cancelable `Before*` events, and phone presentation at the package's 768px breakpoint. `mj-dialog` is unchanged.
+- cc3d62a: Add `MJAnnouncerService` to `@memberjunction/ng-ui-components`, a shared screen reader live region that queues messages sent close together instead of letting the latest replace the rest, and use it for Card Grid reorder announcements in `@memberjunction/ng-dashboard-viewer` in place of the component's own live region.
+- a0a744f: Add bounded iterative agent payload guardrails (`PayloadSizeGuard` + `WorkflowBudget` `PayloadBytes` ceiling), reader-first versioned encryption envelopes (`$ENC$<keyId>:<keyVersion>$...`) with atomic single-transaction key rotation (`PreserveAllCiphertext` + `RegisterEncryptedStore`), and the shared `AIConfidenceSignal` contract with `<mj-ai-confidence-badge>` and `<mj-ai-explanation-panel>` L1 Angular components.
+
+  By default (`legacy` write mode), all readers parse both versioned and unversioned envelopes while writers continue emitting rolling-upgrade-compatible envelopes for all existing key versions until operators opt in via `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` once all readers are upgraded. For AEAD ciphers (such as `AES-256-GCM`), unversioned legacy envelopes remain decryptable after rotation via authenticated historical fallback; key rotation executes inside a single outer database transaction with preflight validation of target version, field writability, historical key material identity, and store transaction/rollback participation.
+
+- a7c4ce5: `mj-entity-data-grid` gains an opt-in Filter button (`ShowFilterButton`, off by default) with a filter builder over the entity's fields, a `UserFilter` input and `UserFilterChange` output, and removable chips for the active filter. The user's filter is combined with the host's `ExtraFilter` as `(host) AND (user)` for rows, totals and the Excel source, never replacing it. `mj-explorer-entity-data-grid` forwards the three. The view config panel and the grid share `BuildFilterFields`. `ng-ui-components` now exports `MJAppliedFiltersComponent`.
+- 02ec209: `mj-dropdown` follows the combobox pattern: the listbox holds only options, options have ids and the highlighted one is the active descendant, the filter box is described and controls the listbox, and closing clears the filter (`FilterChange('')`) and returns focus to the field. `mj-slide-panel` is a named modal dialog that moves focus in, keeps Tab inside, returns focus on close and is inert while closed. The dialog focus code moved to a shared helper.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [e1a17be]
+- Updated dependencies [5460078]
+- Updated dependencies [be9072d]
+- Updated dependencies [7d98275]
+  - @memberjunction/ui-primitives-core@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

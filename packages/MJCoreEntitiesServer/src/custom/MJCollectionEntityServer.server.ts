@@ -177,35 +177,50 @@ export const CollectionPostRunViewHook: PostRunViewHook = async (
     }
 
     const rawRows = results.Results as CollectionViewRow[];
-    const canReadCache = new Map<string, boolean>();
-    const keptRows: CollectionViewRow[] = [];
-
+    const uniqueIds: string[] = [];
+    const seenIds = new Set<string>();
     for (const row of rawRows) {
         const collectionId = readCollectionRowId(row);
         if (!collectionId || !IsValidUUID(collectionId)) {
             continue;
         }
         const normKey = NormalizeUUID(collectionId);
-        let allowed = canReadCache.get(normKey);
-        if (allowed === undefined) {
-            try {
-                const perms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
-                    provider,
-                    collectionId,
-                    contextUser
-                );
-                allowed = perms.CanRead;
-            } catch (error) {
-                LogError(
-                    `CollectionPostRunViewHook failed resolving CanRead for collection ${collectionId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
-                allowed = false;
-            }
-            canReadCache.set(normKey, allowed);
+        if (!seenIds.has(normKey)) {
+            seenIds.add(normKey);
+            uniqueIds.push(collectionId);
         }
-        if (allowed) {
+    }
+
+    const canReadCache = new Map<string, boolean>();
+    if (uniqueIds.length > 0) {
+        try {
+            const batchPerms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissionsBatch(
+                provider,
+                uniqueIds,
+                contextUser
+            );
+            for (const collectionId of uniqueIds) {
+                canReadCache.set(NormalizeUUID(collectionId), Boolean(batchPerms.get(collectionId)?.CanRead));
+            }
+        } catch (error) {
+            LogError(
+                `CollectionPostRunViewHook failed batch resolving CanRead for ${uniqueIds.length} collection(s): ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            for (const collectionId of uniqueIds) {
+                canReadCache.set(NormalizeUUID(collectionId), false);
+            }
+        }
+    }
+
+    const keptRows: CollectionViewRow[] = [];
+    for (const row of rawRows) {
+        const collectionId = readCollectionRowId(row);
+        if (!collectionId || !IsValidUUID(collectionId)) {
+            continue;
+        }
+        if (canReadCache.get(NormalizeUUID(collectionId))) {
             keptRows.push(StripSyntheticFieldsFromRow(row, originalFields));
         }
     }
@@ -786,12 +801,15 @@ export class MJCollectionEntityServer extends MJCollectionEntity {
         }
 
         const ok = await super.Save(options);
-        if (ok && affectedArtifacts.length > 0) {
-            for (const artifactId of affectedArtifacts) {
-                await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({
-                    ArtifactID: artifactId,
-                    ChangedByUserID: actor?.ID
-                });
+        if (ok) {
+            ArtifactPermissionEngine.Instance.InvalidatePermissionMemos();
+            if (affectedArtifacts.length > 0) {
+                for (const artifactId of affectedArtifacts) {
+                    await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({
+                        ArtifactID: artifactId,
+                        ChangedByUserID: actor?.ID
+                    });
+                }
             }
         }
         return ok;
@@ -836,12 +854,15 @@ export class MJCollectionEntityServer extends MJCollectionEntity {
         }
 
         const ok = await super.Delete(options);
-        if (ok && affectedArtifacts.length > 0) {
-            for (const artifactId of affectedArtifacts) {
-                await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({
-                    ArtifactID: artifactId,
-                    ChangedByUserID: actor?.ID
-                });
+        if (ok) {
+            ArtifactPermissionEngine.Instance.InvalidatePermissionMemos();
+            if (affectedArtifacts.length > 0) {
+                for (const artifactId of affectedArtifacts) {
+                    await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({
+                        ArtifactID: artifactId,
+                        ChangedByUserID: actor?.ID
+                    });
+                }
             }
         }
         return ok;

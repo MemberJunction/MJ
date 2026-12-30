@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/scheduling-core",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Pure L0 headless Unified Multi-Account Availability, DST/Interval Math, Risk-Based Verification & Booking engines plus L1 Vanilla DOM controllers (@memberjunction/scheduling-core/dom). Zero Angular, React, or MJ runtime dependencies.",
   "type": "module",
   "mjUILayer": "L0",

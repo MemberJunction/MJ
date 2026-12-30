@@ -22,7 +22,7 @@ import type {
   InboxAIService,
 } from '../ai/inbox-ai-service.js';
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
-import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import type { InboxCachePolicy, ProviderActionDescriptor } from '../registries/base-channel-provider.js';
 import type {
   InboxRuleEvaluationResult,
   InboxRuleRecord,
@@ -79,6 +79,12 @@ export interface InboxLoadedTriageContext {
   UserRoleNames: string[];
   ImportedSourceTags: string[];
   IsVIP: boolean;
+  /**
+   * Effective channel cache policy resolved fail-closed from the channel driver and
+   * `MJ: Inbox Channel Types.CapabilitiesJSON`. When `'NoCache'`, AI triage tiers and
+   * persisted prose summaries/provenance are strictly suppressed.
+   */
+  CachePolicy?: InboxCachePolicy;
   /**
    * True on an Ingestion retry when `MJ: Inbox Messages.MetadataJSON.triageCoreAppliedAt` is
    * already present — even on legacy messages written before `triageCommittedState` existed

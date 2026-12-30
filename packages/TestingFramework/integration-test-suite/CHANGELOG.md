@@ -1,5 +1,381 @@
 # @memberjunction/integration-test-suite
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- d0ba4d4: Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
+
+  Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+  Allow workflow editors to repair unavailable bindings and publish scheduled and on-demand workflows. Mark record-change triggers as preview only and block their publication until events can run as the workflow owner. Restrict event writes to the caller’s permissions and accept only validated change predicates. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.
+
+  Upgrade the Workflows app with a resizable/collapsible Folders and `MJ: AI Agent Categories` sidebar (moving starter workflows into Create Workflow), inline Workflow/Trigger/Date/Status filters on the Runs tab with authentic server-provenance trigger badges, obstacle-avoiding Visio-style orthogonal connectors (`Orthogonal` / `Curved` toolbar toggle, default `Orthogonal`) with label-aware auto-spacing, a resizable right-docked in-memory `Test Run` panel with a compact disclosure pill, and a Clean Flow View default for embedded Workflow Artifacts in MJ Chat — persisting all layout, filter, and viewing preferences per user via `UserInfoEngine`.
+
+- 2ede1b6: Prefer the governed `Inbox Management` Unified Inbox skill in Chief of Staff, package all 12 governed Inbox actions with hardened action/binding contracts, and add deterministic (`IT252`) and live-model (`IT253`) integration tests.
+  - **Chief of Staff prompt routing (`metadata/prompts/templates/chief-of-staff/chief-of-staff.template.md`):** Instructs Chief of Staff to prefer the governed `Inbox Management` skill first for Email and Microsoft Teams reading, searching, categorizing, tagging, drafting, and governance-checked sending (working seamlessly without requiring direct MS Email/Teams OAuth binding on Chief of Staff), while retaining direct OAuth tools as secondary fallbacks.
+  - **Complete `Inbox Management` skill packaging (`metadata/ai-skills/.inbox-management-skill.json`, `templates/inbox-management.skill.md`, `metadata/actions/.inbox-actions.json`):** Packages all 12 governed Inbox actions (`Search Inbox Messages`, `Get Inbox Thread`, `Draft Inbox Reply`, `Send Inbox Message`, `Categorize & Tag Inbox Thread`, `Attach Inbox Message to Record`, `Snooze or Archive Inbox Thread`, `Simulate Inbox Triage Plan`, `Apply Inbox Triage Plan`, `Rollback Inbox Triage Plan`, `Explain Inbox Thread Triage`, and `Execute Inbox Provider Action`), anchors all 12 in `LoadInboxServer()`, and aligns action parameter & result-code metadata (`PENDING_APPROVAL`, `AGENT_NOT_BOUND`, `Priority`, `UnreadOnly`, `TagName`, `AccountID`, `BodyPlainText`, `Subject`).
+  - **Inbox action & binding-gate fixes (`@memberjunction/inbox-server`):**
+    - Forward `Priority`, `UnreadOnly`, `TagName`, and bounded `Limit` in `SearchInboxMessagesAction` and enrich projected `ThreadsJSON` rows with FLS-safe channel/sender/tag summary provenance.
+    - Support direct `BodyPlainText` / `Subject` governed drafting in `DraftInboxReplyAction` / `InboxService.DraftReply` while continuing to enforce `AllowAgentDrafting` governance and canonical audience hashing.
+    - Auto-resolve a single unambiguous Email account in `SendInboxMessageAction` when `AccountID` is omitted (failing closed on `AGENT_NOT_BOUND` or ambiguity) and allow omitting `AccountID`/`RecipientsJSON` on `Reply`/`Reply All` with `ThreadID`.
+    - Normalize case-insensitive `Priority` and parse JSON-array or comma-separated `Tags` in `CategorizeAndTagInboxThreadAction`.
+    - Enforce `TrustedAgentID` / `AGENT_NOT_BOUND` binding checks in `ApplyInboxTriagePlanAction` and `RollbackInboxTriagePlanAction`, and revalidate `INBOX_HMAC_SECRET` in `getActionInboxService()`.
+  - **Pure-MJ Integration Tests (`@memberjunction/integration-test-suite`, `metadata-optional/integration-test`):**
+    - `IT252` (`inbox-management-skill`, deterministic `$0`): verifies all 12 governed Inbox actions end-to-end across Email + Teams, governance enforcement, cross-user RLS isolation, and fail-closed OAuth `AGENT_NOT_BOUND` checks.
+    - `IT253` (`cos-inbox-skill-live`, live-model): verifies a derived personal Chief of Staff instance activating `Inbox Management` across synthetic Email + Teams threads with zero direct OAuth bound, tagging + drafting without sending, and blocking unapproved external sends under governance.
+
+- 71c6988: Add Editable Custom ERDs (Feature A) and Live Data-Bound Entity & Org-Chart Diagrams (Feature B) on v2 Library Diagrams (`application/vnd.mj.diagram+json`, zero new DB tables):
+  - Pure-L0 `@memberjunction/diagram-core` ERD capture, zero-movement `ComputeIncrementalErdLayout`, `DiffErdSchemaDrift`, undoable `ApplyErdSchemaRefreshToDocument`, two-layer `ReconcileLiveDataBinding`, shared `BuildProjectedLiveDiagramDocument`, crow's-foot edge markers, PNG export, and dedicated frozen-scene renderer.
+  - React 19 (`@memberjunction/diagram-react`) L1R/L2R parity (`<MJDiagramStudio />`, `<SchemaEntityPicker />`, `<SchemaDriftBanner />`, `<LiveRecordPreviewCard />`, `<LiveBindingPicker />`, `useLiveDiagramBindings`, `useErdSchemaDrift`).
+  - Angular L2A–L4A (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts` `DiagramArtifactViewerPlugin`, `@memberjunction/ng-entity-relationship-diagram` `Save as Editable Diagram`, wired across Entity Admin, Database Designer, and Entity Form ERD).
+  - Strict viewer-scoped RLS + FLS + anti-oracle server resolver (`DiagramLiveDataService` & GraphQL `ResolveDiagramLiveBinding` / `ResolveDiagramErdMetadata`), Yjs CRDT live-row smuggling guards, HMAC-signed frozen snapshot redaction in `DocumentLiveBlockEngine`, canonical `Diagram` artifact type metadata, dual-platform SQL/PG integration tests, and core guides powered by ICF (`more-cheese`) examples.
+- 20ddd4f: Adds Contract A Slice A-S2 for the unified evaluation epic: manual `TestPromotionService` with strict schema validation and A-S1 PII scrubbing reuse, restricted non-destructive `DecisionForkRunner`, fail-closed `BaseRemotableOperation` server operations (`Testing.PreviewPromotion`, `Testing.ApplyProposal`, `Testing.ForkDecision`), the `testing:write` API scope, standalone `<mj-test-promotion-dialog>` and `<mj-replay-diff-timeline>` widgets with DOM specs, and the deterministic `IT246` integration test bundle (`eval-promotion-fork`).
+- 245a1f6: Add live AI canary async scoring, end-to-end `EvaluatedDenominator` statistics, read-only `Testing.GetCanaryReport`, standalone Angular canary widgets, and deterministic integration test coverage (Contract B Slice B/S-3):
+  - **`@memberjunction/split-tests`**: Add `EvaluatedDenominator` support across `ComputeGoalStatisticsDetailed` / `SplitTestEngine` snapshots plus `ResolveEffectiveDenominator` and chi-square `ComputeSampleRatioMismatch` (SRM) diagnostics.
+  - **`@memberjunction/server`**: Add `AIExperimentScoringService` and `AIExperimentScoringWorkHandler` (`ai.experiment.score`) with `ClaimToken` lease fencing, `ServerOperationScopeManager.RunWithAuthority(...)` writes, managed-goal zero-overwrite protection, and `EvaluatedDenominator` snapshot rollup; add 100% write-free, fail-closed `Testing.GetCanaryReport` (`BaseRemotableOperation`).
+  - **`@memberjunction/server-bootstrap`**: Register `AIExperimentScoringWorkHandler` and `TestingGetCanaryReportOperation` additively (1915 → 1917).
+  - **`@memberjunction/ng-testing`**: Add browser-safe `canary-stats`, `UserInfoEngine`-backed `CanaryPreferencesService`, and standalone L1/L2 `<mj-canary-health-widget>` and `<mj-ai-canary-panel>` components with losing-run → `MJ: Tests` promotion hooks.
+  - **`@memberjunction/integration-test-suite`**: Add the `ai-canary-scoring` deterministic check bundle (CS1–CS4).
+
+- 7b4afd3: Add `HarborTaskDriver` (Contract C/S-2) strictly over `SubstrateSandboxProvider` and register the `Harbor Task` record in `metadata/test-types/`. Enforces fail-closed image digest and CPU/memory template verification in `SubstrateSandboxProvider`, derived template names, rejection of arbitrary `sourceSnapshotTag`, strict host-only Substrate endpoint/atespace/template resolution (rejecting unauthorized `config.substrate` keys), digest-verified bundle storage in `BuildMJTestMapping` with instruction delivery to the agent and `tests/` materialization only into the verifier, bounded path-safe agent-to-verifier output artifact transfer, authoritative reward-file grading (removing stdout fallback and verifying exit codes), empty `targetLogId` for `TestRun.TargetLogID` compatibility, infrastructure classification for null exit codes, faithful `sourceAttribution` provenance, `verifier.TimeoutSec` enforcement, unit regression tests, and deterministic integration bundle `IT249`.
+- 85a5a81: Inbox can identify exact references to records, documents, policies and previous conversations when AI triage is enabled. Confirming or dismissing a suggestion updates the reader's personal graph. The server rechecks access before displaying a suggestion and keeps the message text out of Decision and Search execution records.
+
+  Inbox marks exact references with category icons and dotted or solid underlines. Readers can inspect a match, confirm or dismiss it, and preview supported documents alongside the conversation.
+
+- b3db50e: Pushing the same metadata files twice no longer writes rows on the second push (#8322).
+  - Agents: a metadata file that states a legacy column (such as `AllowMemoryWrite`) and a `Configuration` without that column's key now means the column's value. It used to be read as "clear it", so each push undid the one before it.
+  - Folders with `overrides`: when a row already holds the later folder's value, `mj sync push` does not save the earlier folder's value over it. If the record or one of its related records changed, the earlier value is still saved first.
+  - Validation: two entries for one record whose lookup keys differ only in flags such as `?create` are now checked for conflicting values.
+  - Metadata: removed a second `MJ: Action Execution Logs` entry for the UI role that set a different read filter on the same permission. Both filters match the user's own rows, so access does not change.
+
+- 5c73090: MJ Core Workflows Dogfood Initiative:
+  - **C1 (Unified Inbox Message Triage — Smart 3-Tier Intelligence Stack):** Migrate Unified Inbox message triage (`InboxService.runIngestionPipeline`, `TriageThread`, and `ReTriageThread`) into a first-class 6-step shipped MJ Flow workflow (`Inbox: Message Triage Workflow`) with org-pluggable workflow resolution (`ResolveConfiguredWorkflow` / `Inbox.TriageWorkflow` application setting protected against `Developer`/`Integration` writes via `inbox.%` RLS, enforcing `Type = 'Flow'` and deterministic `$0` convergence judge), 6 overrideable `@RegisterClass(BaseAction, ...)` step actions (`Load Context` -> `Evaluate Rules` -> `Fast Decision Triage` -> `AI Classify and Triage` -> `Apply Outcomes and Sync` -> conditional `Urgent / VIP Hook`), and narrow `#8324` Entity-Layer Agent Inbox Binding scope enforcement:
+    - **Tier 1 (Explicit Hard Policies):** `MJ: Inbox Rules` handles explicit org/user hard policies; explicit `SkipAITriage: true` always takes precedence over smart overrides on ingestion.
+    - **Tier 2 (Fast Smart Decision Model):** `Inbox: Fast Decision Triage` (`InboxFastDecisionTriageAction`) invokes MJ's native `AIDecisionRunner` (`Default Decision` prompt: Gemini Decision 2 -> Jev -> LLM Decision) over sanitized opaque-ID live org/user `MJ: Inbox Categories`, `priority`, `needsReply`, `disposition` (`Keep`/`Archive`/`Snooze`), and `isComplexOrAmbiguous` in milliseconds (governed monotonically via `EffectivePolicy.FastDecisionMode: 'Active' | 'Shadow' | 'Off'`, default `'Active'`), reading message content strictly from server-only `AsyncLocalStorage` `ScopeState` so zero message text leaks into `MJ: AI Agent Runs`, `Run Steps`, or `Action Execution Logs` (`MJ: AI Prompt Runs.Messages` retains sanitized inputs under standard MJ prompt auditing). _Upgrade Notice:_ Routine threads settled directly by Tier 2 persist category, priority, `NeedsReply`, and confident executable disposition without generating a prose `TriageSummary`, suggested tags, follow-up, or draft proposal; threads with an existing `TriageSummary` or a custom org `DefaultTriagePromptID` automatically escalate to Tier 3.
+    - **Tier 3 (Smart General LLM Escalation):** Automatically routes to `Inbox: AI Classify Thread` on unrounded confidence `< 0.75` across `priority`/`category`/`disposition`, effective `Urgent`/`High` priority or `VIP` (including deterministic rule outcomes), `isComplexOrAmbiguous >= 0.5`, `Snooze` (`DispositionRequiresDetails`), personal user steering, rule/user smart overrides, custom `DefaultTriagePromptID`, existing thread summary refresh, `ManualReTriage` (skipping Tier 2), large category catalogs (`TooManyCategories` > 20), `Shadow`/`Off` mode, or Decision timeout/unavailable failover (preserving Tier 2 category/priority with `Disposition` stripped if Tier 3 subsequently fails or its prompt is unavailable on ingestion).
+  - **C2 (Agent Learning Canon Cycle):** Ship the first-class 6-step `Agent Learning: Canon Cycle Workflow` MJ Flow workflow resolved via `AgentLearning.CycleWorkflow` (app-scoped -> global -> canonical fallback, enforcing `Type = 'Flow'` and deterministic `$0` convergence judge), `DefaultCanonLearningCycleWorkflowRunner`, `Run Agent Learning Cycle` orchestrator action, an **Active** daily scheduled job (`0 7 4 * * *` UTC with `MaxRuntimeMinutes: 60` and `ConcurrencyMode: 'Skip'`, staggered from the 15-minute Memory Manager cron), and 6 overrideable `@RegisterClass(BaseAction, ...)` stage actions (`Sync Agent Memory` with durable cross-worker SQL locking -> `Run Dreaming Stage` -> `Verify and Review Proposals` -> `Process Provisional Expiry` -> `Finalize Learning Cycle` -> extensible `Notify Steward Queue` hook). Preserves all compiled D33, D34, D41/A50 blind-sample redaction, A2 unknown-cost, A36 Canon-graph permission, A64 replay-only isolation, D61 chunked batched note-source pre-check, `DryRun` zero-mutation, and cooperative `AbortSignal` invariants, plus V4 durable creation and independent `__mj_UpdatedAt` mutation keyset watermarks (with sub-millisecond `SameMsIDs` safety, a 2,000-entry semantic note content-hash cache committed on window completion plus `MJ: Record Changes` fallback so metadata-only score decay avoids re-billing, and a 3-attempt cap on failing pairs), scope-aware non-graph `ClaimHash` with atomic DB serialization, two-step in-transaction falsifier verification, `Pending` `'Create Note'` and `'Supersede Notes'` settlement (`Active` on Approve / `Archived` on Reject or Withdrawal, exempt from Memory Manager's 7-day stale-Pending sweep), keyset-paged AI review with fenced claim leases, replay budget enforcement, provider-scoped catalog & graph isolation (with fail-closed cross-database refusal in `AgentRunner`/`BaseAgent` when a request provider targets a different database than `AIEngine.Instance`), and `canon.%`/`agentlearning.%`/`inbox.%` application-layer RLS protection.
+  - **C3 (Knowledge Hub Ingestion, Autotag & Canon Promotion):** Ship the shared `ExecuteConfiguredFlowWorkflow` helper in `@memberjunction/ai-agents` and the 5-step `Knowledge Hub: Ingestion and Canon Promotion Workflow` Flow agent (`KnowledgeHub.IngestionWorkflow` setting, disabled-by-default nightly schedule, and 6 overrideable `@RegisterClass(BaseAction, ..., 1)` step actions coordinating content autotagging, entity & Canon vector sync, compiled Canon contradiction sweeping, conditional knowledge steward review routing, and cycle finalization while preserving per-graph `Use` permissions, verdict freshness guards, `DryRun`, and USD caps).
+  - **C4 (User Onboarding and Provisioning):** Ship the 4-step `Users: Post-Creation Onboarding Workflow` Flow agent (`Users.OnboardingWorkflow` setting, 5 overrideable `@RegisterClass(BaseAction, ..., 1)` actions in `@memberjunction/core-actions`, and an asynchronous post-commit dispatch hook in `NewUserBase.createNewUser`) replacing bespoke `NewUserBase` TypeScript subclasses for profile linking and welcome notices while keeping AuthN token checks, invite-only domain gates, and atomic user/role creation strictly compiled.
+  - **C5 (Duplicate Detection Review and Governed Merge):** Ship the 4-step `Data Governance: Duplicate Review and Governed Merge Workflow` Flow agent (`DataGovernance.DuplicateReviewWorkflow` setting and 5 overrideable `@RegisterClass(BaseAction, ..., 1)` actions in `@memberjunction/core-actions`) enforcing `MJ: Entity Documents` `AutomationLevel` & threshold floors, live survivor/loser existence checks, bare/prefixed `CompositeKey` survivor resolution, `LLMProposedFieldMap` preservation, Steward Review routing (including deferred overlaps and `AllowAutoMerge=false`), and compiled transactional `DatabaseProviderBase.MergeRecords`.
+  - **C6 (Stored Query and Generated Action Code Approval):** Ship the 4-step `Governance: Query and Action Code Approval Workflow` Flow agent (`Governance.ArtifactApprovalWorkflow` setting and 5 overrideable `@RegisterClass(BaseAction, ..., 1)` actions in `@memberjunction/core-actions`) enforcing definition/code-relevant `MJ: Record Changes` authorship resolution, in-memory static/AI security & performance pre-review with zero SQL/code in payloads or logs, and fail-closed non-author approval routing alongside compiled `MJQueryEntityServer` and `MJActionEntityServer` guards.
+  - **C7 (Sampled Agent Eval and Regression Triage):** Ship the 4-step `Testing: Sampled Agent Eval and Regression Triage Workflow` Flow agent (`Testing.SampledEvalTriageWorkflow` setting, 5 overrideable `@RegisterClass(BaseAction, ..., 1)` actions in `@memberjunction/scheduling-engine`, and `EvaluateSampledAgentRunsDriver` workflow integration with unseeded fallback and lease heartbeats) orchestrating compiled `ProductionSamplingJob` and `DriftSeries`/`PeriodMeans`/`DriftDeltas` cross-version regression detection keyed by `CriterionKey`.
+  - **C8 (Connected Account Expiry and Scope Remediation Nudge):** Ship the 4-step `Auth: Connected Account Expiry and Remediation Workflow` Flow agent (`Auth.ConnectedAccountHealthWorkflow` setting, disabled-by-default daily schedule, and 5 overrideable `@RegisterClass(BaseAction, ..., 1)` actions in `@memberjunction/core-actions`) coordinating non-secret expiry/binding scans, compiled `DefaultUserDelegatedOAuthTokenResolver` single-flight silent refresh (discarding tokens immediately with `RedactOAuthSecrets`), and owner reconnect remediation nudges.
+  - **Documentation:** Add [`guides/MJ_CORE_WORKFLOWS_CATALOG_GUIDE.md`](guides/MJ_CORE_WORKFLOWS_CATALOG_GUIDE.md) (indexed in `guides/README.md`) documenting the complete `C1`–`C8` MJ Core Workflows Dogfood catalog, settings, compiled security boundaries, and extensibility patterns.
+  - **Upgrade Notice (Smart-ON Learning Default):** `canon.learning.dreamingEnabled` now defaults to `"true"` (previously `"false"`) and the unified `Agent Learning: Canon Cycle Workflow` scheduled job ships `Active`, with stage-level `$0` no-op guards (zero eligible memory-enabled agents, all eligible samples already covered under V4 creation/mutation checkpoints, fewer than 2 distinct credentialed LLM models, zero active Canon graphs, or zero credentialed independent reviewer models) and a shared host `$1.00` USD pre-call budget cap (`canon.learning.maxDreamCycleCostUSD`) enforced across Dreaming, Counterfactual Replay, and AI Proposal Review (using a 75%/25% soft pre-call target between Dreaming and AI Review — an already-started Dreaming call may consume the remaining reserve, while Step 0 Memory Manager retains its own batch/cooldown controls). Deployments wishing to disable only Dreaming should set `canon.learning.dreamingEnabled = 'false'`; to disable the entire unified Agent Learning workflow (including Step 0 Memory Sync, AI Review, and Provisional Expiry), set `AgentLearning.CycleWorkflow = 'disabled'` (or pause the scheduled job).
+  - **Upgrade Notice (Active-Only Action Execution Gate):** `ActionEngineServer.RunAction` now enforces `Action.Status === 'Active'` centrally before validation, filters, or executor dispatch (returning `ResultCode: 'ACTION_NOT_ACTIVE'` and logging a warning for `Pending`/`Disabled` actions). Entity-action bindings referencing a non-Active action are skipped with a warning log rather than failing entity saves. Deployments with custom actions left in default `'Pending'` status should update them to `'Active'` if they are intended to run.
+- 5ff32e5: Introduce the unified **MJ Media** artifact pillar (`JSON → Media → { Image Production, Video Production, Audio Production }`) and generic `MJ: Artifact Renditions` schema across SQL Server, PostgreSQL, core/AI engines, agent tools, and Angular Explorer UI:
+  - **Schema, Migrations & Security**: Add `MJ: Artifact Renditions` (`__mj.ArtifactRendition`) with deterministic SQL Server and PostgreSQL migrations, direct `FileID` FK to `MJ: Files` (zero base64 in SQL), unique `(SourceArtifactVersionID, RecipeKey, InputDigest)`, `MJ: File Entity Record Links` sidecars, dual-platform RLS coverage (`UI: Accessible Artifact Renditions` & `UI: Accessible Files`), `Conversation.AnchorType` support for `ImageRegion` and `TimelineRange`, and fail-closed Restricted-Data Entitlement Guards across entity servers and `MediaStreamHandler` (16 MiB chunk cap + 60s entitlement re-check).
+  - **Unified Media Core, Yjs CRDT & Brand Kit Policy**: Add `MediaProjectSpec` (Image, Video, Audio), fractional lexicographic `OrderKey` ordering, unified `ComputeMediaMasterTimeline` (`ImportedTiming` resolution), strict 512 KiB / zero-base64 / zero-HTML Yjs CRDT codec and native `ArtifactCollaborationServer` rooms, `TimelineRange`/`ImageRegion` anchored `@Agent` comments & Suggesting View normalization, 0/1/N/pinned Brand Kit policy with WCAG AA fallback, and lossless bidirectional `VideoGenerationSpec` 1.0 compatibility adapters.
+  - **Engines, Frontier Agents & Tools**: Add per-beat slotted `MJVideo.OnFrame(t)` hydration + zero-LLM typed slot editing, deterministic fast-path `CompileScene` templates, SHA-256 narration stem caching, standalone FFmpeg `AudioBriefingRenderer` (zero Chromium, 900s cap), `ImageProductionEngine` wrapping `AIImageGenerationRunner` with direct `MJ: Files` & `MJ: Artifact Renditions` storage, `MediaToolLibrary` (`@RegisterClass`), `ArtifactSynthesisEngine` `image | video | audio` synthesis targets, realtime `ArtifactWorkspaceChannelServer` Media support, and declarative `Media Producer` AI skill metadata.
+  - **Media Studio UI, Docs Suite Interop & Tests**: Add L2 `<mj-media-studio>` & `MediaStudioViewerPlugin` (Image/Video/Audio studios, multi-variant gallery/compare, Brand Kit picker, region/timeline `@Agent` comments, Suggesting View banner, governed 1-click Publish modal), converge Video Studio Explorer dashboard onto `<mj-media-studio>`, add Library preview cards & creation starters, wire playable inline Media embeds in MJ Docs & MJ Slides, extend `ArtifactNavigationAnchor`, add `IT260` Media Artifact Suite integration test bundle, and refresh all server and Angular bootstrap class-registration manifests.
+
+- b968fbe: Security fix in encrypted field handling. `MJ: Credentials.Values` and the other core secret fields (`IsProtectedEncryptedField` in `@memberjunction/core`) are now used only by server-side code, which still reads them decrypted; API callers and sandboxed Runtime actions get the placeholder `[!ENCRYPTED$]`, whatever the field's settings say. Cache-invalidation broadcasts and CloudEvents leave out the row of any entity with an encrypted field the API may not decrypt; CloudEvents carry its key and the names of the changed fields instead. Changing a field's encryption settings on `MJ: Entity Fields` is now Owner-only. The credential form shows that values are stored and replaces them only when asked. An API client that read `MJ: Credentials.Values` has to move that read to the server.
+- e0e6006: Add unified `WorldManifest` schema, validator, additive OpenApp DAG composer, `{{world.*}}` variable resolver, and Node IO subpath; add `PlaywrightTestDriver` and `metadata/test-types/.playwright-test-type.json`; add fail-safe `IntegrationTestDriver` `noTeardown` mode (`MJ_ESTATE_CERTIFICATION=1` / `MJ_IT_NO_TEARDOWN=1`); register all 26 Core MJ `packages/IntegrationTests/world/*.mjs` seeders in `world-modules`; wire `docker/regression/world-vars.mjs`; wire `EvaluateSuiteSkipGate` into `mj test run`; and add `mj test estate-certify` CLI command with SHA-bound receipts and opt-in release certification workflow documentation.
+
+### Patch Changes
+
+- 905e451: The AI cost check AC11 no longer fails when a prompt run completes between its two counts: it reads again until the count is steady.
+- 170d527: Add Wave 2 A-S3 evaluation capabilities: bounded-parallel `TrialScheduler` inside `TestEngine.runRepeatedTest()` with pre-spawn USD budget guarding, deterministic seeds, overflow-safe `pass@k`/`pass^k`, and non-double-counted `ParallelParent` cost projection; pure deterministic 2D/3D Pareto frontier computation; `DecisionJudgeOracle` calibration & disagreement metrics persisted to `TestRun.ConfigurationObject.oracleDisagreement`; upgraded `<mj-test-results-matrix>` plus standalone `<mj-pareto-frontier-widget>` and `<mj-judge-calibration-widget>` with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT247`.
+- 728ebac: Add Wave 2 A-S4 Eval Architect capabilities: pure strict `.mjdiag` diagnostic bundle adapter reusing `@memberjunction/diagnostics` with A-S1 `PIIScrubber` verification and fail-closed zip-bomb/oversized/path/untrusted rejection; held-out cohort split enforcement (`Active` / `HeldOut` / `Calibration`) blocking Eval Architect reads and flagging leaked held-out fingerprints; atomic digest-bound single-use `BoundApprovalRequest` claim store preventing replay, tampering, expiry, wrong-user, and wrong-scope execution; deterministic + pluggable-LLM `EvalArchitectOrchestrator` emitting approval-bound proposals without mutating active tests or suites; standalone L1/L2 `<mj-eval-proposal-review>` and `<mj-eval-architect-queue-widget>` Angular widgets with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT248`.
+- 2da739a: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal and an entity read-permission refusal keep their own message: the provider now marks them (`MarkClientSafeRefusal` / `IsClientSafeRefusal` in `@memberjunction/core`) so the fixed message does not replace them.
+- 9ae8b15: The guided-tours integration bundle creates its own two users, so it no longer fails when another bundle deletes a user it had borrowed.
+- 4a01865: Publish pinned Library artifacts and Media Studio cuts to MJ Pages. Authors can choose authenticated links, public snapshots, or both, with independent refresh schedules and display settings. Verify publisher permissions and signed snapshots before delivery, revalidate cached Pages, and bind media playback to current publication or guest access. Docs and Slides support per-embed chrome, and presentations play authorized media while keeping data blocks frozen.
+- 8d4c404: A shared engine now applies saves and deletes made through another login on the same PostgreSQL database. It used to treat a second login as a different database, so for example a new conversation share was not recognized until the engine reloaded. Also fixes the TG5 integration check, which deleted a record that was still attached to a completed transaction group.
+- 072fb36: Fix `mj app remove` timing out on SQL Server while it clears an app's entity metadata. The removal batch ran an UPDATE or DELETE for every table that references an entity, and SQL Server compiled all of them, and fired and compiled their triggers, even when no row matched. As the schema grew, that came close to the driver's 15-second limit, and slower servers exceeded it. The batch now checks for matching rows first and skips the statements that have nothing to do. What gets removed, the order, and the single all-or-nothing transaction are unchanged. PostgreSQL runs the same batch as before.
+- a073458: IT-MJ-0353 passes again: FS1 accepts the server's fixed "view query failed" message for the payloads the data provider refuses, and gains a payload that only the provider's screen stops. The ad-hoc SQL probes move from FS2 to a new FS5, which skips when the server has no read-only database connection.
+- b5cb30a: Allow expected PostgreSQL-only skips for SQL-Server-specific mutation checks (`content-vectorization.CV9`/`CV10`, `transaction-groups-batched.TGB1`–`TGB5`) when the nightly deterministic tier runs with `RUN_MUTATION_TESTS=1`.
+- b7002ac: Harden `PipelineProgressResolver` with server-internal `OwnerUserID` propagation across all publishers (`PipelineProgressResolver`, `AutotagPipelineResolver`, `VectorizeEntityResolver`, `MJDuplicateRunEntityServer`), fail-closed `PipelineProgressFilter`, and per-run owner enforcement on `PublishPipelineProgress`. Add a single-source-of-truth schema-driven GraphQL resolver coverage ratchet (`.github/scripts/lib/graphql-resolver-coverage-core.mjs`, `resolver-coverage-manifest.json`, and thin CLI wrapper `check:resolver-coverage`) covering all 84 `*Resolver.ts` files (382 operations, 12 subscriptions) with explicit `COVERAGE_MANIFEST_CLAIMS` verification, honest uncovered reasons, and shrink-only git merge-base comparison, plus hardened adversarial GraphQL pen-IT check bundles (`IT-MJ-0351`..`IT-MJ-0353`).
+- 5695bf3: The guard that keeps the MJ system user's field access now holds between transaction groups. Two requests that each put one write into their own group (one gives the system user a role, the other adds a `Deny` rule to that role) could both commit, because a write in a group was only checked when it was queued. Saves and deletes of `MJ: User Roles` and `MJ: Entity Field Permissions` in a group are now checked again when the group is submitted, under the guard's database lock and inside the group's transaction. A refused check rolls the whole group back.
+
+  New extension point for entity classes: `BaseEntity.PrepareQueuedWriteCheck()`. A database provider calls it when a save or delete is queued into a transaction group and runs the returned check at `Submit()`, before any statement of the group.
+
+- 55a45c2: A task graph dispatcher that is stopped while it is claiming a task now returns that task to Pending straight away. Before, the task stayed claimed by the stopped instance, and no other instance could run it until the claim expired.
+- 100de3f: Fix `mj migrate` stopping at a release metadata migration with a violation of `UQ_TourVersion_Tour_Version` on a database into which `mj sync push` had already brought the guided tours. Saving an active tour creates its `MJ: Tour Versions` row, and that row had a random ID on every database, so the migration did not find it and created the same version again.
+  - `TourPublisherService` computes the ID of a tour version from the tour ID and the version number (`ComputeTourVersionID`), so every database gives the same version the same ID.
+  - `mj migrate` gives tour versions that already have another ID the ID that the pending migrations (core or Open App) use, and moves `Tour.CurrentVersionID` and `TourRun.TourVersionID` to it.
+  - The content hash of a tour no longer depends on the letter case of a step type's component ID, so a push on PostgreSQL no longer creates an extra version of an unchanged tour.
+
+- 55fe6ad: The SQL Server cold-compile check (TPG6) no longer fails just because a CI runner is slow. A compile over 300 ms is now judged against a limit that rises with a fixed reference compile measured at the same moment, up to 1,000 ms. The memory limit and the PostgreSQL limit are unchanged.
+- f3e9865: Unpack inner action invocations from `Pipeline` composite run steps in `chief-of-staff-live` (`CollectRunActionRecords`) with `Action Execution Logs` resolution, standalone child-step deduplication, and runtime execution-evidence tracking (`Executed: true | false | 'unknown'`). Expected-tool checks (`COSL1`, `COSL2`, `COSL4`) now require confirmed execution evidence (preventing false passes from `map(0)`, failed `map`/`let`, or pre-execution rejected pipelines with `steps: []`), `COSL3` verifies nested `Pipeline` `map`/`let` email attempts (which omit `actionExecutionLogId`) against `MJ: Action Execution Logs` across the step/run window while treating unlogged failed standalone/top-level pipeline `Action` refusals (e.g. circuit-breaker or pre-dispatch policy gates) as `Executed: 'unknown'` so real unlinked sends are still caught without falsely failing on legitimate pre-dispatch refusals, and `AssertNoForbiddenRawTools` inspects all attempted pipeline actions so forbidden raw SQL/CRUD tools are always caught.
+- df60adf: Fix three concurrency and reliability bugs in the WorkQueue publish coordinator and delivery execution runtime:
+  - Acquire the publish-order lock before reserving deduplication keys on every Database publish, so enlisted and independent publishers of one partition and deduplication key wait for each other instead of deadlocking. A key that is already confirmed returns `Duplicate` to an independent publisher without waiting for that lock.
+  - Run each `Publish` call that passes a `Provider` as one transaction on that provider, also when the provider has no transaction open, and reserve its deduplication keys in sorted order. When the call opened the transaction itself, it is retried after a deadlock. On SQL Server, such a call with a partition key and an `Ordered` subscription no longer fails with "publish-order lock was not acquired".
+  - Prevent `DeliveryExecution.extendLease` from re-arming the lease horizon timer or leaking a cancel drain timer after lease loss, cancellation, or execution shutdown, and anchor renewed lease horizons to the start of the `ExtendLease` call.
+  - Refuse duplicate deduplication keys within a single cloud `Publish` batch as retryable `DeduplicationPending` rather than sending colliding entries to the broker, and include structured topic, key, and message context when cloud deduplication confirmation returns `false`.
+
+- 93ed3ae: Integration check WR24 now tries again when SQL Server ends the test's own transaction to resolve the planned deadlock. Before, the check failed with "Transaction has been aborted".
+- a35c437: Integration check WR24 now makes one planned deadlock instead of running 12 publishers against the same keys, so it no longer hits the 15-second SQL Server request timeout by chance and always tests the retry.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e1de6f8]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [968b551]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [3360bec]
+- Updated dependencies [78100ae]
+- Updated dependencies [c4d326f]
+- Updated dependencies [89b1eeb]
+- Updated dependencies [49b6ac1]
+- Updated dependencies [7effaad]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [83519f0]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [fb0e6b1]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [20ddd4f]
+- Updated dependencies [170d527]
+- Updated dependencies [728ebac]
+- Updated dependencies [245a1f6]
+- Updated dependencies [eedf365]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [62d2b48]
+- Updated dependencies [5148e7d]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [86c367b]
+- Updated dependencies [a62e908]
+- Updated dependencies [e1a822c]
+- Updated dependencies [2d92085]
+- Updated dependencies [23f4e2e]
+- Updated dependencies [387a9f7]
+- Updated dependencies [7870f5f]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [7feeea1]
+- Updated dependencies [c80bb55]
+- Updated dependencies [e46f23a]
+- Updated dependencies [07374c4]
+- Updated dependencies [7b2fb89]
+- Updated dependencies [68bc425]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [f10b54c]
+- Updated dependencies [e47b858]
+- Updated dependencies [c83d105]
+- Updated dependencies [e4be30e]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [06ac398]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [3e3aceb]
+- Updated dependencies [acba28a]
+- Updated dependencies [4ac72bb]
+- Updated dependencies [18ee0d6]
+- Updated dependencies [eb48f51]
+- Updated dependencies [6c0dde4]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [34471cd]
+- Updated dependencies [0b517b5]
+- Updated dependencies [85cfe54]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [9ce862f]
+- Updated dependencies [71607a5]
+- Updated dependencies [4e1bf49]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [aca1917]
+- Updated dependencies [7e8675f]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [9d27548]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [072fb36]
+- Updated dependencies [1bb8485]
+- Updated dependencies [cb41153]
+- Updated dependencies [f860b76]
+- Updated dependencies [326b44a]
+- Updated dependencies [8315c81]
+- Updated dependencies [bbccf54]
+- Updated dependencies [3ec436f]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [b7f7ea2]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [8408e88]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [e52b40d]
+- Updated dependencies [b7002ac]
+- Updated dependencies [5c76424]
+- Updated dependencies [8618012]
+- Updated dependencies [5460078]
+- Updated dependencies [1e44a3f]
+- Updated dependencies [f8c18e0]
+- Updated dependencies [9af977f]
+- Updated dependencies [3cbc00a]
+- Updated dependencies [4052286]
+- Updated dependencies [5695bf3]
+- Updated dependencies [cc3ea96]
+- Updated dependencies [55a45c2]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [100de3f]
+- Updated dependencies [9400d64]
+- Updated dependencies [9852ac9]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [52f4165]
+- Updated dependencies [41dd067]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [6677273]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [6b8ca93]
+- Updated dependencies [22a2db3]
+- Updated dependencies [df60adf]
+  - @memberjunction/ai-agent-manager@6.3.0-edge.8
+  - @memberjunction/ai-agents@6.3.0-edge.8
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/ai-gemini@6.3.0-edge.8
+  - @memberjunction/ai-prompts@6.3.0-edge.8
+  - @memberjunction/artifacts-core@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/core-entities-server@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/server@6.3.0-edge.8
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.8
+  - @memberjunction/task-graph@6.3.0-edge.8
+  - @memberjunction/testing-engine@6.3.0-edge.8
+  - @memberjunction/workflow-studio-core@6.3.0-edge.8
+  - @memberjunction/ai@6.3.0-edge.8
+  - @memberjunction/codegen-lib@6.3.0-edge.8
+  - @memberjunction/open-app-engine@6.3.0-edge.8
+  - @memberjunction/core-actions@6.3.0-edge.8
+  - @memberjunction/record-set-processor-base@6.3.0-edge.8
+  - @memberjunction/record-set-processor@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/generic-database-provider@6.3.0-edge.8
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-agent-harness@6.3.0-edge.8
+  - @memberjunction/aiengine@6.3.0-edge.8
+  - @memberjunction/conversations-runtime@6.3.0-edge.8
+  - @memberjunction/redis-provider@6.3.0-edge.8
+  - @memberjunction/schema-engine@6.3.0-edge.8
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-bridge-server@6.3.0-edge.8
+  - @memberjunction/livekit-room-server@6.3.0-edge.8
+  - @memberjunction/telephony-adapters@6.3.0-edge.8
+  - @memberjunction/content-pipeline@6.3.0-edge.8
+  - @memberjunction/feature-pipelines@6.3.0-edge.8
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.8
+  - @memberjunction/predictive-studio@6.3.0-edge.8
+  - @memberjunction/work-queue-core@6.3.0-edge.8
+  - @memberjunction/work-queue-engine@6.3.0-edge.8
+  - @memberjunction/metadata-sync@6.3.0-edge.8
+  - @memberjunction/inbox-server@6.3.0-edge.8
+  - @memberjunction/messaging-adapters@6.3.0-edge.8
+  - @memberjunction/testing-engine-base@6.3.0-edge.8
+  - @memberjunction/testing-harbor@6.3.0-edge.8
+  - @memberjunction/rubrics@6.3.0-edge.8
+  - @memberjunction/ai-anthropic@6.3.0-edge.8
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.8
+  - @memberjunction/search-engine@6.3.0-edge.8
+  - @memberjunction/communication-types@6.3.0-edge.8
+  - @memberjunction/communication-engine@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/tours-runtime@6.3.0-edge.8
+  - @memberjunction/communication-ms-graph@6.3.0-edge.8
+  - @memberjunction/sql-dialect@6.3.0-edge.8
+  - @memberjunction/video-studio@6.3.0-edge.8
+  - @memberjunction/predictive-studio-core@6.3.0-edge.8
+  - @memberjunction/a2aserver@6.3.0-edge.8
+  - @memberjunction/entity-communications-server@6.3.0-edge.8
+  - @memberjunction/ai-openai@6.3.0-edge.8
+  - @memberjunction/integration-engine@6.3.0-edge.8
+  - @memberjunction/testing-integration@6.3.0-edge.8
+  - @memberjunction/actions-base@6.3.0-edge.8
+  - @memberjunction/actions@6.3.0-edge.8
+  - @memberjunction/actions-content-autotag@6.3.0-edge.8
+  - @memberjunction/scheduling-engine@6.3.0-edge.8
+  - @memberjunction/video-studio-core@6.3.0-edge.8
+  - @memberjunction/diagnostics@6.3.0-edge.8
+  - @memberjunction/diagnostics-server@6.3.0-edge.8
+  - @memberjunction/encryption@6.3.0-edge.8
+  - @memberjunction/integration-schema-builder@6.3.0-edge.8
+  - @memberjunction/storage@6.3.0-edge.8
+  - @memberjunction/rubrics-base@6.3.0-edge.8
+  - @memberjunction/tours-server@6.3.0-edge.8
+  - @memberjunction/predictive-studio-truth-suite@6.3.0-edge.8
+  - @memberjunction/ai-segmentation@6.3.0-edge.8
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.8
+  - @memberjunction/content-autotagging@6.3.0-edge.8
+  - @memberjunction/templates@6.3.0-edge.8
+  - @memberjunction/ai-bridge-base@6.3.0-edge.8
+  - @memberjunction/ai-vectordb@6.3.0-edge.8
+  - @memberjunction/api-keys@6.3.0-edge.8
+  - @memberjunction/code-execution@6.3.0-edge.8
+  - @memberjunction/archiving-engine@6.3.0-edge.8
+  - @memberjunction/auth-providers@6.3.0-edge.8
+  - @memberjunction/notifications@6.3.0-edge.8
+  - @memberjunction/communication-expo-push@6.3.0-edge.8
+  - @memberjunction/communication-gmail@6.3.0-edge.8
+  - @memberjunction/communication-sendgrid@6.3.0-edge.8
+  - @memberjunction/communication-twilio@6.3.0-edge.8
+  - @memberjunction/content-pipeline-base@6.3.0-edge.8
+  - @memberjunction/credentials@6.3.0-edge.8
+  - @memberjunction/external-data-sources@6.3.0-edge.8
+  - @memberjunction/lists@6.3.0-edge.8
+  - @memberjunction/queue@6.3.0-edge.8
+  - @memberjunction/query-processor@6.3.0-edge.8
+  - @memberjunction/templates-base-types@6.3.0-edge.8
+  - @memberjunction/unit-testing@6.3.0-edge.8
+  - @memberjunction/work-queue-server@6.3.0-edge.8
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.8
+  - @memberjunction/ai-cloudflare@6.3.0-edge.8
+  - @memberjunction/ai-inception@6.3.0-edge.8
+  - @memberjunction/ai-openrouter@6.3.0-edge.8
+  - @memberjunction/ai-systemone@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

@@ -1,5 +1,140 @@
 # @memberjunction/ng-testing
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 20ddd4f: Adds Contract A Slice A-S2 for the unified evaluation epic: manual `TestPromotionService` with strict schema validation and A-S1 PII scrubbing reuse, restricted non-destructive `DecisionForkRunner`, fail-closed `BaseRemotableOperation` server operations (`Testing.PreviewPromotion`, `Testing.ApplyProposal`, `Testing.ForkDecision`), the `testing:write` API scope, standalone `<mj-test-promotion-dialog>` and `<mj-replay-diff-timeline>` widgets with DOM specs, and the deterministic `IT246` integration test bundle (`eval-promotion-fork`).
+- 245a1f6: Add live AI canary async scoring, end-to-end `EvaluatedDenominator` statistics, read-only `Testing.GetCanaryReport`, standalone Angular canary widgets, and deterministic integration test coverage (Contract B Slice B/S-3):
+  - **`@memberjunction/split-tests`**: Add `EvaluatedDenominator` support across `ComputeGoalStatisticsDetailed` / `SplitTestEngine` snapshots plus `ResolveEffectiveDenominator` and chi-square `ComputeSampleRatioMismatch` (SRM) diagnostics.
+  - **`@memberjunction/server`**: Add `AIExperimentScoringService` and `AIExperimentScoringWorkHandler` (`ai.experiment.score`) with `ClaimToken` lease fencing, `ServerOperationScopeManager.RunWithAuthority(...)` writes, managed-goal zero-overwrite protection, and `EvaluatedDenominator` snapshot rollup; add 100% write-free, fail-closed `Testing.GetCanaryReport` (`BaseRemotableOperation`).
+  - **`@memberjunction/server-bootstrap`**: Register `AIExperimentScoringWorkHandler` and `TestingGetCanaryReportOperation` additively (1915 → 1917).
+  - **`@memberjunction/ng-testing`**: Add browser-safe `canary-stats`, `UserInfoEngine`-backed `CanaryPreferencesService`, and standalone L1/L2 `<mj-canary-health-widget>` and `<mj-ai-canary-panel>` components with losing-run → `MJ: Tests` promotion hooks.
+  - **`@memberjunction/integration-test-suite`**: Add the `ai-canary-scoring` deterministic check bundle (CS1–CS4).
+
+- aedaa65: Wave 2 UI-1 integration: add `<mj-eval-flywheel-widget>` (Option B closed-loop pill bar + expandable 5-stage Executive Topology with Loop Integrity score), wire the Integrated Testing Workbench (`dashboards/src/Testing/`) with Overview Pareto Frontier, Exec/Human/Auto toggle, pointer-draggable splitters, Eval Architect copilot drawer, Reset Layout, `UserInfoEngine.Instance` persistence, Runs/Evidence, Matrix, Live Canaries, Judges & Calibration (with real `@memberjunction/ng-rubrics` widgets), and Harbor Import Preview; revise `MJ: Tests` and `MJ: Test Suites` entity forms with zero-loss parity and embedded `@memberjunction/ng-rubrics` widgets, Cohort/Retry/Budget controls, and Replay/Harbor hooks; add browser regression tests `T191`–`T193`; clean up duplicate `CLASS_REGISTRATIONS_8`/`9` chunks in `server-bootstrap`; and thread `TestRunOptions.provider` with per-worker provider isolation in `TestEngine` and drivers while preserving `RubricEngine` post-commit errors.
+- a44b618: Add MJ Bench core infrastructure (`mj-bench/` store, Draft 2020-12 schemas, immutable `mj-bench-v1.0.json` manifest, declarative `MJ: AI Configurations`, configuration-aware preferred model selection in `BaseModelRunner`, `AIConfigurationID` and judge configuration execution binding, `MJBenchEngine`, `mj test bench` CLI subcommands, Testing Workbench `MJ Bench` tab, and release-cut gate workflow) and fix three UI polish defects in the Testing Workbench (`0 / 0` canary coverage display, `EVALUATION` score pill clipping, and `Eval Architect` drawer bottom clearance).
+- 0f43caf: Consolidate Testing Workbench navigation into a single-level Explorer App Nav (`Overview`, `Explorer`, `Runs`, `Benchmarks`, `Analytics`, `Review & Judges`, `Canaries`), generalize MJ Bench into a metadata-driven `Benchmarks` workspace auto-loaded via `Testing.GetBenchmarkLeaderboard` with suite-scoped Pareto and Matrix views, move Harbor import/export into Explorer and Suite Form menus, feature-gate unconfigured Eval Architect chrome, wire `EvaluationPreferencesService` in Runs and Test Suite Runs, guard `PromptEvalDriver` persisted `TargetLogID`, purge superseded dogfood benchmark metadata, and polish Testing/Rubric forms and documentation.
+
+  Notable type updates:
+  - `TestRunSummary.score` is now `number | null` so in-progress (`Running`) runs are not coerced to `0`.
+  - Aligned exported helper property casing in `@memberjunction/testing-cli` `mj-bench.ts` (`BuildTargetScoresResult.TargetScores`, `BenchmarkTargetMatch.Target` / `Source`) to MJ PascalCase conventions.
+
+### Patch Changes
+
+- 37c534b: Fix Computer Use Tier-3-to-Tier-1 replay recording and playback parity, normalize numeric provider error codes, add Computer Use runtime model/effort overrides, fix `NoConsoleErrorsOracle` warning handling, and resolve MJ Explorer production bugs surfaced by full regression testing (Work Queue resource registration and root DI provider, `BaseFormComponent` minified lazy loading, CSV `Tags` parsing on `MJ: Tests`, chart legend drill-down on inferred categories, L2A Data Explorer grid Export button visibility, L2A Add-to-List bare primary key IDs, Data Explorer new-record owning-tab routing, and GraphQL syntax support in `<mj-code-editor>`).
+- 170d527: Add Wave 2 A-S3 evaluation capabilities: bounded-parallel `TrialScheduler` inside `TestEngine.runRepeatedTest()` with pre-spawn USD budget guarding, deterministic seeds, overflow-safe `pass@k`/`pass^k`, and non-double-counted `ParallelParent` cost projection; pure deterministic 2D/3D Pareto frontier computation; `DecisionJudgeOracle` calibration & disagreement metrics persisted to `TestRun.ConfigurationObject.oracleDisagreement`; upgraded `<mj-test-results-matrix>` plus standalone `<mj-pareto-frontier-widget>` and `<mj-judge-calibration-widget>` with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT247`.
+- 728ebac: Add Wave 2 A-S4 Eval Architect capabilities: pure strict `.mjdiag` diagnostic bundle adapter reusing `@memberjunction/diagnostics` with A-S1 `PIIScrubber` verification and fail-closed zip-bomb/oversized/path/untrusted rejection; held-out cohort split enforcement (`Active` / `HeldOut` / `Calibration`) blocking Eval Architect reads and flagging leaked held-out fingerprints; atomic digest-bound single-use `BoundApprovalRequest` claim store preventing replay, tampering, expiry, wrong-user, and wrong-scope execution; deterministic + pluggable-LLM `EvalArchitectOrchestrator` emitting approval-bound proposals without mutating active tests or suites; standalone L1/L2 `<mj-eval-proposal-review>` and `<mj-eval-architect-queue-widget>` Angular widgets with DOM specs and `UserInfoEngine.Instance` persistence; and deterministic integration test bundle `IT248`.
+- eedf365: Add Contract C Slice C/S-1 inert Harbor task bundle interoperability: `@memberjunction/testing-harbor` with strongly-typed `task.toml` parsing and validation, deterministic length-prefixed SHA-256 `taskDigestSha256` calculation, safe `reward.json` / `reward.txt` parsing, strict path-traversal/symlink/hardlink/archive-bomb defenses (including bounded pure-TS tar/tar.gz decoding), `MJ: Tests` `Configuration.harbor` import/export mapping, `mj harbor` CLI commands, and the standalone L1/L2 `<mj-harbor-import-preview>` widget using semantic `--mj-*` tokens and `mjButton` with zero untrusted code execution.
+- e4be30e: Fix CI source-guard, `test:types`, and unit-test failures following #8234: align `mj-bench-release-gate.yml` with workflow structure and Turbo remote-cache guards, replace `NO_ERRORS_SCHEMA` and `as never` in Testing DOM specs, fix `test:types` errors in `ng-rubrics`, `ng-core-entity-forms`, and `ng-dashboards` DOM specs, and implement `EntityByName` on `IMetadataProvider` test fakes in `@memberjunction/predictive-studio`.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [20ddd4f]
+- Updated dependencies [170d527]
+- Updated dependencies [728ebac]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [e4be30e]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5c76424]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [02ec209]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [7d98275]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/ng-code-editor@6.3.0-edge.8
+  - @memberjunction/testing-engine-base@6.3.0-edge.8
+  - @memberjunction/ng-rubrics@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/rubrics-base@6.3.0-edge.8
+  - @memberjunction/ng-container-directives@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

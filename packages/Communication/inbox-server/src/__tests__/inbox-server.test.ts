@@ -1170,8 +1170,8 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: false, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: false, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1308,7 +1308,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1401,7 +1401,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ EnableAITriage: true, UndoWindowSeconds: 0 }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice Local', AddressOrHandle: 'alice@example.org', HealthStatus: 'Healthy', IsActive: true, Save: async () => true },
@@ -1561,7 +1561,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowAgentDrafting: true }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -1684,7 +1684,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -1766,7 +1766,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -1970,8 +1970,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
 
     // Search + SubmitLinkFeedback + SaveGovernancePolicy loaded-row auth + hovercard fail-closed
     const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [{ ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true }],
+      'MJ: Inbox Accounts': [{ ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Local', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true }],
       'MJ: Inbox Governance Policies': [makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization' }) as unknown as FakeRecord],
-      'MJ: Inbox Accounts': [{ ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Local', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true }],
       'MJ: Inbox Threads': [{ ID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Weekly Sync', Snippet: 'No', Status: 'Open', DeletionState: 'Active', Save: async () => true, GetAll: () => ({ ID: 'thr-search' }) }],
       'MJ: Inbox Messages': [{ ID: 'msg-search', ThreadID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, SenderName: 'Bob', SenderAddress: 'bob@example.org', Subject: 'Weekly Sync', BodyPlainText: 'Codeword PINEAPPLE', RecipientsJSON: '[]', Save: async () => true }],
       'MJ: Inbox Entity Links': [{ ID: 'lnk-1', ThreadID: 'thr-search', ResolvedForUserID: USER_ALICE_ID, TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-ok', LinkKind: 'Inline T0', State: 'Active', Save: async () => true }],
@@ -2102,7 +2103,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -2208,7 +2209,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: 'acc-a', ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'A', UserConnectedAccountID: 'uca-a', IsActive: true, Save: async () => true },
@@ -2281,7 +2282,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -2390,11 +2391,17 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const aliceSync = await svc.SyncAccount(provider, alice, ACCOUNT_ID, true);
     expect(aliceSync.Success).toBe(true);
     const aliceGotReply = tables['MJ: Inbox Messages'].find(
-      (m) => m.OwnerUserID === USER_ALICE_ID && m.BodyPlainText === 'Looks great, Alice!',
+      (m) => m.OwnerUserID === USER_ALICE_ID && m.SenderAddress === 'bob@example.org',
     );
     expect(aliceGotReply).toBeDefined();
     expect(aliceGotReply!.Direction).toBe('Inbound');
     expect(aliceGotReply!.SenderAddress).toBe('bob@example.org');
+    // MJCollaboration is NoCache: synced DB columns MUST remain null while live GetThread hydrates in-memory!
+    expect(aliceGotReply!.BodyPlainText).toBeNull();
+    expect(aliceGotReply!.BodyHTML ?? null).toBeNull();
+    const aliceHydrated = await svc.GetThread(provider, alice, String(aliceGotReply!.ThreadID));
+    expect(aliceHydrated.Messages.some((m) => m.BodyPlainText === 'Looks great, Alice!')).toBe(true);
+    expect(aliceGotReply!.BodyPlainText).toBeNull();
 
     // Non-owner Bob trying to add a NEW recipient (Charlie) MUST be rejected cleanly!
     const bobAddCharlie = await svc.SendOrReply(provider, bob, {
@@ -2481,7 +2488,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     });
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -2581,6 +2588,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
       'MJ: Inbox Entity Resolvers': [
         { ID: RESOLVER_T0_ID, Name: 'DeterministicT0', DriverClass: 'DeterministicT0', Priority: 1, IsEnabled: true, Save: async () => true },
+      ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Promotion Sinks': [
         { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
@@ -2730,7 +2740,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -2765,7 +2775,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -2836,7 +2846,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true, AllowExternalAutoSend: false, RequireApprovalForExternal: true }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -3052,11 +3062,29 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(syncRes.Success).toBe(true);
     expect(syncRes.SyncedMessages).toBe(3);
 
-    const bodies = tables['MJ: Inbox Messages'].map((m) => String(m.BodyPlainText));
-    expect(bodies).toContain('New reply on old parent');
-    expect(bodies).toContain('Late completed AI reply');
-    expect(bodies).toContain('History from old shared room');
-    expect(bodies).not.toContain('Streaming...');
+    const syncedProviderIds = tables['MJ: Inbox Messages'].map((m) => String(m.ProviderMessageID));
+    expect(syncedProviderIds).toContain('d-new-reply');
+    expect(syncedProviderIds).toContain('d-late-complete');
+    expect(syncedProviderIds).toContain('d-old-shared');
+    expect(syncedProviderIds).not.toContain('d-in-progress');
+    // MJCollaboration is NoCache: newly synced rows MUST persist null bodies in DB while GetThread hydrates live!
+    for (const pid of ['d-new-reply', 'd-late-complete', 'd-old-shared']) {
+      const row = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === pid);
+      expect(row?.BodyPlainText).toBeNull();
+      expect(row?.BodyHTML ?? null).toBeNull();
+      expect(row?.CanonicalDigest ?? null).toBeNull();
+    }
+    const activeHydrated = await svc.GetThread(provider, alice, 'thr-active');
+    const sharedThr = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === convNewlyShared)!;
+    const sharedHydrated = await svc.GetThread(provider, alice, String(sharedThr.ID));
+    const hydratedBodies = [
+      ...activeHydrated.Messages.map((m) => m.BodyPlainText ?? ''),
+      ...sharedHydrated.Messages.map((m) => m.BodyPlainText ?? ''),
+    ];
+    expect(hydratedBodies).toContain('New reply on old parent');
+    expect(hydratedBodies).toContain('Late completed AI reply');
+    expect(hydratedBodies).toContain('History from old shared room');
+    expect(hydratedBodies).not.toContain('Streaming...');
     // Cursor advanced to tAfter (never rewound to tOld!)
     const nextCursor = JSON.parse(String(tables['MJ: Inbox Accounts'][0].SyncCursorJSON)) as { syncedAt: string };
     expect(nextCursor.syncedAt).toBe(tAfter.toISOString());
@@ -3173,7 +3201,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       const tables: Record<string, FakeRecord[]> = {
         'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10, AllowInternalAutoSend: true }) as unknown as FakeRecord],
         'MJ: Inbox Channel Types': [
-          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
         ],
         'MJ: Inbox Accounts': [
           { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -3344,7 +3372,7 @@ describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
         { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', DisplayName: 'MJ Collaboration', IsActive: true, Save: async () => true },
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', DisplayName: 'Local Fixture', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', DisplayName: 'Local Fixture', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -3577,7 +3605,7 @@ describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -3715,7 +3743,7 @@ describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -3882,7 +3910,7 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', DisplayName: 'Shared Mailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', DisplayName: 'Shared Mailbox', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4033,7 +4061,7 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', DisplayName: 'Shared Mailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', DisplayName: 'Shared Mailbox', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4145,7 +4173,7 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -4194,11 +4222,24 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     Object.assign(sqlProvider, {
       EntityByName: provider.EntityByName.bind(provider),
       GetEntityObject: provider.GetEntityObject.bind(provider),
-      RunView: async () => ({
-        Success: true,
-        Results: [{ ID: msg.ID, OutboxState: 'Pending Approval', OwnerUserID: USER_ALICE_ID, IsDraft: true }],
-        TotalRowCount: 1,
-      }),
+      RunView: async (params: RunViewParams) => {
+        if (params.EntityName === 'MJ: Inbox Accounts' || params.EntityName === 'MJ: Inbox Channel Types') {
+          return provider.RunView(params, alice);
+        }
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: msg.ID,
+              AccountID: msg.AccountID,
+              OutboxState: 'Pending Approval',
+              OwnerUserID: USER_ALICE_ID,
+              IsDraft: true,
+            },
+          ],
+          TotalRowCount: 1,
+        };
+      },
       ExecuteSQL: async (sql: string, params: unknown[] = []) => {
         sqlCalls.push({ sql, params });
         // Simulate Replica A having already flipped OutboxState to 'Sending' -> 0 rows cancelled!
@@ -4241,8 +4282,8 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Email: 'alice@example.org' });
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: false, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: false, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4443,7 +4484,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4514,7 +4555,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4751,7 +4792,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4836,7 +4877,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -4969,7 +5010,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -5198,6 +5239,9 @@ describe('Cycle 10 review fixes (F-1 through F-4)', () => {
     const SECRET_BODY = 'SECRET_BODY_XYZ';
 
     const makeTables = (): Record<string, FakeRecord[]> => ({
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+      ],
       'MJ: Inbox Accounts': [
         {
           ID: sharedAccountId,
@@ -5630,7 +5674,7 @@ describe('Cycle 10 review fixes (F-1 through F-4)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -5784,6 +5828,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
 
     const dispatchedIds: string[] = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(async (req: { Subject?: string }) => {
         dispatchedIds.push(req.Subject ?? '');
         return { Success: true, ProviderMessageID: `prov-${dispatchedIds.length}` };
@@ -5832,7 +5877,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({
@@ -6342,8 +6387,8 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
@@ -6446,7 +6491,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
@@ -6574,6 +6619,7 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
     const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice', Email: 'alice@example.org' });
     const dispatched: Array<{ Subject: string; BodyPlainText: string; BodyHTML?: string | null }> = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(
         async (_ctx: unknown, req: { Subject: string; BodyPlainText: string; BodyHTML?: string | null }) => {
           dispatched.push({ Subject: req.Subject, BodyPlainText: req.BodyPlainText, BodyHTML: req.BodyHTML });
@@ -6604,8 +6650,8 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 0 }) as unknown as FakeRecord,
@@ -6727,7 +6773,7 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
@@ -6844,7 +6890,7 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
     const draftId = '80000000-0000-4000-8000-000000001299';
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
@@ -6894,6 +6940,7 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
 
     const dispatched: Array<{ Subject: string }> = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
         dispatched.push({ Subject: req.Subject });
         return { Success: true, ProviderMessageID: `prov-f1-c13-${dispatched.length}`, SentAt: new Date().toISOString() };
@@ -6920,7 +6967,7 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -6998,7 +7045,7 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -7042,6 +7089,7 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
     const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice', Email: 'alice@example.org' });
     const dispatched: Array<{ Subject: string; BodyPlainText: string; BodyHTML?: string | null }> = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(
         async (_ctx: unknown, req: { Subject: string; BodyPlainText: string; BodyHTML?: string | null }) => {
           dispatched.push({ Subject: req.Subject, BodyPlainText: req.BodyPlainText, BodyHTML: req.BodyHTML });
@@ -7069,7 +7117,7 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [
         makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 0 }) as unknown as FakeRecord,
@@ -7204,6 +7252,9 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
       'MJ: Inbox Entity Resolvers': [
         { ID: RESOLVER_T0_ID, Name: 'DeterministicT0', DriverClass: 'DeterministicT0', Priority: 1, IsEnabled: true, Save: async () => true },
       ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+      ],
       'MJ: Inbox Promotion Sinks': [
         { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
       ],
@@ -7288,6 +7339,7 @@ describe('Cycle 14 review fixes (F-1)', () => {
 
       const dispatched: Array<{ Subject: string }> = [];
       const fakeDriver = {
+        Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
         DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
           dispatched.push({ Subject: req.Subject });
           return {
@@ -7318,7 +7370,7 @@ describe('Cycle 14 review fixes (F-1)', () => {
           }) as unknown as FakeRecord,
         ],
         'MJ: Inbox Channel Types': [
-          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
         ],
         'MJ: Inbox Accounts': [
           { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -7663,7 +7715,7 @@ describe('Cycle 15 review fixes (F-1 & F-2)', () => {
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
@@ -7796,6 +7848,7 @@ describe('Cycle 15 review fixes (F-1 & F-2)', () => {
 
     const dispatched: string[] = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
         dispatched.push(req.Subject);
         return {
@@ -7875,7 +7928,7 @@ describe('Cycle 15 review fixes (F-1 & F-2)', () => {
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -8009,7 +8062,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-f1', IsActive: true, Save: async () => true },
@@ -8143,7 +8196,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-f2a', IsActive: true, Save: async () => true },
@@ -8286,7 +8339,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
     };
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [account],
       'MJ: Inbox Governance Policies': [makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }) }) as unknown as FakeRecord],
@@ -8377,6 +8430,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
 
     const dispatched: string[] = [];
     const fakeDriver = {
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' as const },
       DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
         dispatched.push(req.Subject);
         return {
@@ -8441,7 +8495,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
         makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
@@ -8621,7 +8675,7 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -8943,7 +8997,7 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-c17-f3', IsActive: true, Save: async () => true },
@@ -9096,8 +9150,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
-        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -9350,7 +9404,7 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -9495,7 +9549,7 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -9710,7 +9764,7 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -9824,7 +9878,7 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
     try {
       const localTables: Record<string, FakeRecord[]> = {
         'MJ: Inbox Channel Types': [
-          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -9929,7 +9983,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -10137,7 +10191,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -10261,7 +10315,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       const tOrig = new Date(Date.now() - 60_000);
       return {
         'MJ: Inbox Channel Types': [
-          { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+          { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -11128,7 +11182,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
             DriverClass: 'LocalJsonMultiSource',
             Category: 'First Party',
             AuthMode: 'Local Fixture',
-            CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+            CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
             IsActive: true,
             Save: async () => true,
           }),
@@ -11852,6 +11906,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           Name: 'OutlookGraph',
           DisplayName: 'Microsoft Outlook',
           DriverClass: 'OutlookGraph',
+          CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
           Category: 'First Party',
           IsActive: true,
           Save: async () => true,
@@ -12218,7 +12273,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Microsoft Outlook',
           DriverClass: 'OutlookGraph',
           Category: 'First Party',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail' }),
           IsActive: true,
           Save: async () => true,
         },
@@ -12329,7 +12384,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source Fixture',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail' }),
           IsActive: true,
           Save: async () => true,
         },
@@ -12429,7 +12484,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source Fixture',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -12604,7 +12659,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source Fixture',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -12831,7 +12886,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source Fixture',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -13045,7 +13100,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'Local Multi-Source', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'Local Multi-Source', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -13391,6 +13446,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           ID: CH_LOCAL,
           Name: 'LocalJsonMultiSource',
           DriverClass: 'LocalJsonMultiSource',
+          CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
           DisplayName: 'Local Fixture',
           IsActive: true,
           Save: async () => true,
@@ -14028,7 +14084,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -14387,7 +14443,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -14791,7 +14847,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           DisplayName: 'Local Multi-Source',
           DriverClass: 'LocalJsonMultiSource',
           Category: 'Custom',
-          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache', Shape: 'Mail', SupportsAttachments: true }),
           IsActive: true,
           Save: async () => true,
         },
@@ -15317,7 +15373,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     const catId = '90000000-0000-4000-8000-00000000d001';
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -15482,7 +15538,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     const msgId = '80000000-0000-4000-8000-00000000a771';
     const attTables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
       'MJ: Inbox Accounts': [
@@ -15559,7 +15615,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
 
     const attTables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
       'MJ: Inbox Accounts': [
@@ -15855,7 +15911,7 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
       const ctx = {
         Provider: createStrictInMemoryProvider({ tables: {} }),
         Principal: { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false },
-        ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_ID,
           DisplayLabel: 'Claire — Teams',
@@ -15926,7 +15982,7 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true } as FakeRecord,
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as FakeRecord,
       ],
       'MJ: Inbox Accounts': [
         {
@@ -15952,6 +16008,7 @@ describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avat
     const realTeams = new TeamsDelegatedChatInboxProvider();
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
       DriverClass: 'OutlookGraph',
+      CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
       Capabilities: { Shape: 'Mail', SupportsAttachments: true, SupportsRichHtml: true },
       ResolveReplyAudience: realTeams.ResolveReplyAudience.bind(realTeams),
       DispatchMessage: dispatchSpy,
@@ -15983,7 +16040,7 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
     const ctx = {
       Provider: createStrictInMemoryProvider({ tables: {} }),
       Principal: { UserID: USER_ALICE_ID, ContextUser: makeUser(), RoleIDs: [ROLE_SALES_ID] },
-      ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+      ChannelType: { ID: CH_OUTLOOK, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
       Account: { ID: ACCOUNT_ID, DisplayLabel: 'Teams', AddressOrHandle: 'alice@example.org', IsActive: true } as unknown as MJInboxAccountEntity,
       HmacSecret: TEST_SECRET,
       InternalDomains: ['example.org'],
@@ -16070,7 +16127,7 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
       const ctx = {
         Provider: createStrictInMemoryProvider({ tables: {} }),
         Principal: { UserID: USER_ALICE_ID, ContextUser: makeUser(), RoleIDs: [ROLE_SALES_ID] },
-        ChannelType: { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+        ChannelType: { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_ID,
           DisplayLabel: 'Alice Outlook',
@@ -16166,7 +16223,7 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
     const ctx = {
       Provider: createStrictInMemoryProvider({ tables: {} }),
       Principal: { UserID: USER_ALICE_ID, ContextUser: makeUser(), RoleIDs: [ROLE_SALES_ID] },
-      ChannelType: { ID: CH_OUTLOOK, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true } as unknown as MJInboxChannelTypeEntity,
+      ChannelType: { ID: CH_OUTLOOK, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
       Account: { ID: ACCOUNT_ID, DisplayLabel: 'Demo', AddressOrHandle: 'alice@example.org', IsActive: true } as unknown as MJInboxAccountEntity,
       HmacSecret: TEST_SECRET,
       InternalDomains: ['example.org'],
@@ -16219,7 +16276,7 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
         }) as unknown as FakeRecord,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true } as FakeRecord,
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as FakeRecord,
       ],
       'MJ: Inbox Accounts': [
         {
@@ -16345,6 +16402,7 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
       DriverClass: 'OutlookGraph',
       Capabilities: {
         Shape: 'Mail',
+        CachePolicy: 'EncryptedBodyCache',
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
       },

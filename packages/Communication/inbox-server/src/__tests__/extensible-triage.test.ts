@@ -940,7 +940,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
         }) as unknown as FakeRow,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1079,7 +1079,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     const { Provider, Tables, SaveSpy } = createInMemoryProvider({
       'MJ: Inbox Governance Policies': [makePolicy({ ID: ORG_POLICY_ID }) as unknown as FakeRow],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ALICE_ID, ChannelTypeID: CH_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true },
@@ -1125,6 +1125,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
       DriverClass: 'OutlookGraph',
+      Capabilities: { CachePolicy: 'EncryptedBodyCache' },
       GetDeclaredActions: () => [],
       ExecuteProviderAction: providerSpy,
       ApplyAction: providerSpy,
@@ -1266,7 +1267,7 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
         }) as unknown as FakeRow,
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail"}' },
+        { ID: CH_LOCAL_ID, Name: 'Local', DriverClass: 'LocalJsonMultiSource', IsActive: true, CapabilitiesJSON: '{"Shape":"Mail","CachePolicy":"EncryptedBodyCache"}' },
       ],
       'MJ: Inbox Accounts': [
         { ID: ACCOUNT_ALICE_ID, ChannelTypeID: CH_LOCAL_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true },

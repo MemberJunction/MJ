@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/html-editor-react",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "Pure L1R React wrapper (<MJHtmlEditor />) over @memberjunction/html-editor-core/dom MJHtmlEditorController with zero MemberJunction runtime dependencies, strict PascalCase props, forwardRef imperative handle, and shared --mj-* styles.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -39,7 +39,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/html-editor-core": "6.3.0-edge.7"
+    "@memberjunction/html-editor-core": "6.3.0-edge.8"
   },
   "peerDependencies": {
     "react": "^19.1.0",
