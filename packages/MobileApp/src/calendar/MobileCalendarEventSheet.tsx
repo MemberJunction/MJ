@@ -21,7 +21,7 @@ import {
     type CalendarEventModel,
     type CalendarRsvpAction,
     type CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';

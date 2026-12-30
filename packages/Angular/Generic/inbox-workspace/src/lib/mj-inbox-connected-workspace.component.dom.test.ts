@@ -1,10 +1,15 @@
 import fs from 'node:fs';
+import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RemoteOpResult } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
-import type { InboxThreadModel } from '@memberjunction/inbox-core';
+import type {
+  InboxThreadModel,
+  InboxViewKey,
+  InboxViewStateChangedEventArgs,
+} from '@memberjunction/inbox-core';
 import { MJInboxConnectedWorkspaceComponent } from './mj-inbox-connected-workspace.component';
 
 function flushMicrotasks(): Promise<void> {
@@ -2698,6 +2703,216 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       expect(audioRes.ContentType).toBe('audio/mpeg');
       expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && c.Input['Variant'] === 'thumbnail')).toBe(true);
       expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && (c.Input['Variant'] === undefined || c.Input['Variant'] === 'full'))).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('switches to Calendar on ONE single click when wrapped by an OnPush Explorer-style host echoing query params & bound inputs', async () => {
+    const channelId = 'aaaaaaaa-1111-1111-1111-111111111111';
+    const accountId = 'bbbbbbbb-2222-2222-2222-222222222222';
+    const threadId = 'cccccccc-3333-3333-3333-333333333333';
+    const remoteOps: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+
+    const provider = createWorkspaceProvider(async (key, input) => {
+      remoteOps.push({ Key: key, Input: input ?? {} });
+      if (key === 'Inbox.ListChannels') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ChannelTypesJSON: JSON.stringify([
+              {
+                ID: channelId,
+                Name: 'Outlook',
+                DisplayName: 'Outlook Mail',
+                DriverClass: 'OutlookGraph',
+                Category: 'FirstParty',
+                AuthMode: 'OAuthDelegated',
+                Icon: 'fa-solid fa-envelope',
+                IsActive: true,
+                CapabilitiesJSON: JSON.stringify({
+                  Shape: 'Mail',
+                  SupportsRichHtml: true,
+                  SupportsThreads: true,
+                  SupportsAttachments: true,
+                  ReadStateMode: 'Bidirectional',
+                  CachePolicy: 'EncryptedBodyCache',
+                  ExternalAudienceAware: true,
+                }),
+              },
+            ]),
+            AccountsJSON: JSON.stringify([
+              {
+                ID: accountId,
+                ChannelTypeID: channelId,
+                DisplayLabel: 'Work Outlook',
+                AddressOrHandle: 'test@acme.internal',
+                AccountScope: 'Personal',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: threadId,
+                AccountID: accountId,
+                Subject: 'Calendar Switch Repro Thread',
+                Snippet: 'First click must work',
+                LastMessageAt: '2026-12-25T10:00:00.000Z',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: JSON.stringify([
+              {
+                ThreadID: threadId,
+                SenderName: 'Alex Rivera',
+                SenderAddress: 'alex@acme.internal',
+                Participants: [],
+                HasSentMessage: false,
+                MessagesPerHour: 1,
+                MentionsCurrentUser: false,
+                Tags: [],
+              },
+            ]),
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.ListCalendarEvents') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            SourcesJSON: '[]',
+            EventsJSON: '[]',
+            IncompleteSourcesJSON: '[]',
+          },
+        };
+      }
+      if (key === 'Inbox.GetEffectiveGovernance' || key === 'Inbox.GetGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      if (key === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    @Component({
+      standalone: true,
+      imports: [MJInboxConnectedWorkspaceComponent],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <mj-inbox-connected-workspace
+          #workspace
+          [Provider]="Provider"
+          [InitialView]="ActiveView"
+          [InitialChannelID]="ActiveChannelID"
+          [InitialThreadID]="SelectedThreadID"
+          (ViewStateChanged)="OnViewStateChanged($event)"
+        />
+      `,
+    })
+    class ExplorerEchoHostComponent {
+      @ViewChild('workspace') public Workspace?: MJInboxConnectedWorkspaceComponent;
+      public Provider: IMetadataProvider = provider;
+      public ActiveView: InboxViewKey = 'inbox';
+      public ActiveChannelID: string | null = null;
+      public SelectedThreadID: string | null = null;
+      private suppressEcho = false;
+      private lastEchoKey = '';
+
+      public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+        this.ActiveView = args.View;
+        this.ActiveChannelID = args.ChannelID;
+        this.SelectedThreadID = args.SelectedThreadID;
+        if (this.suppressEcho) return;
+        const echoKey = `${args.View}|${args.ChannelID ?? ''}|${args.SelectedThreadID ?? ''}`;
+        if (echoKey === this.lastEchoKey) return;
+        this.lastEchoKey = echoKey;
+        this.suppressEcho = true;
+        try {
+          // Mirrors BaseResourceComponent.UpdateQueryParams -> ObserveTabQueryParams -> OnQueryParamsChanged
+          this.Workspace?.ApplyNavigationState({
+            View: this.ActiveView,
+            ChannelTypeID: this.ActiveChannelID,
+            SelectedThreadID: this.SelectedThreadID,
+          });
+        } finally {
+          this.suppressEcho = false;
+        }
+      }
+    }
+
+    const fixture = TestBed.createComponent(ExplorerEchoHostComponent);
+    try {
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const calModeBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]');
+      const inboxModeBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]');
+      expect(calModeBtn).toBeTruthy();
+      expect(inboxModeBtn?.getAttribute('aria-current')).toBe('page');
+      expect(fixture.componentInstance.SelectedThreadID).toBe(threadId);
+
+      const listThreadsCountBefore = remoteOps.filter((op) => op.Key === 'Inbox.ListThreads').length;
+
+      // ONE single click on Calendar must switch cleanly and STAY on Calendar after Angular CD + query-param echo!
+      calModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.ActiveView).toBe('calendar');
+      expect(fixture.componentInstance.SelectedThreadID).toBeNull();
+      expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
+      expect(inboxModeBtn!.getAttribute('aria-current')).toBeNull();
+      const calHost = el.querySelector<HTMLElement>('.mj-cal-host')?.parentElement;
+      expect(calHost?.style.display).toBe('flex');
+      const inboxWorkspaceEl = el.querySelector<HTMLElement>('.mj-inbox-workspace');
+      expect(inboxWorkspaceEl?.style.display).toBe('none');
+
+      // Switching to Calendar must not issue a spurious Inbox.ListThreads request
+      const listThreadsCountAfter = remoteOps.filter((op) => op.Key === 'Inbox.ListThreads').length;
+      expect(listThreadsCountAfter).toBe(listThreadsCountBefore);
+
+      // Returning to Inbox and clicking Calendar again also succeeds on ONE single click
+      inboxModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.ActiveView).toBe('inbox');
+      expect(inboxModeBtn!.getAttribute('aria-current')).toBe('page');
+
+      calModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.ActiveView).toBe('calendar');
+      expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
     } finally {
       fixture.destroy();
     }

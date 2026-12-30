@@ -8,7 +8,7 @@
  */
 
 import type { CalendarEventModel } from '../types/calendar-models.js';
-import { InboxIdsEqual } from './inbox-ids.js';
+import { CalendarIdsEqual } from './calendar-ids.js';
 
 /** Default start hour of the visible calendar time grid (7:00 AM). */
 export const DEFAULT_CALENDAR_GRID_START_HOUR = 7; // standard business day opening hour for executive schedules
@@ -601,7 +601,7 @@ export function ComputeMyDaySummary(
   const earlier: CalendarEventModel[] = [];
   const later: CalendarEventModel[] = [];
   for (const evt of timedToday) {
-    if (spotlightId && InboxIdsEqual(evt.ID, spotlightId)) continue;
+    if (spotlightId && CalendarIdsEqual(evt.ID, spotlightId)) continue;
     const endMs = new Date(evt.EndIso).getTime();
     if (isToday && endMs <= nowMs) {
       earlier.push(evt);
