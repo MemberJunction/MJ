@@ -1,5 +1,6 @@
-import { type IRunViewProvider, LogError, RunView } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { LogError } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import { RecordDigestGetHistoryOperation } from '@memberjunction/core-entities';
 import {
     BaseFormToolbarAction,
     type FormToolbarActionLifecycleContext,
@@ -12,7 +13,10 @@ import {
 import {
     EnsureDigestTypesLoaded,
     GetActiveDigestTypesForEntitySync,
+    NotifyRecordDigestUpdated,
 } from './record-digest-type-cache';
+
+const MAX_BADGE_HISTORY_ROWS = 25; // Upper bound on authorized history entries inspected for the pinned toolbar badge
 
 /**
  * Global pluggable form toolbar action (`Key: 'digests'`, `EntityScope: '*'`, `Order: 68`, `Pinnable: true`).
@@ -20,8 +24,9 @@ import {
  * - Strictly NOT in `DEFAULT_PINNED_TOOLBAR_ACTIONS` — lives in the toolbar's More (`...`) menu
  *   until pinned by the user via `UserInfoEngine`.
  * - Zero per-record network queries when unpinned or on entities with 0 configured digest types.
+ * - Uses server-authorized `RecordDigest.GetHistory` (never raw restricted `MJ: Record Digests` queries).
  * - Clicking opens {@link RecordDigestDrawerService} resolved from `ctx.Injector`, keeping
- *   `@memberjunction/ng-base-forms` completely decoupled from `@memberjunction/ng-record-digests`.
+ *   `@memberjunction/ng-base-forms` completely decoupled from Record Digests UI packages.
  */
 @RegisterFormToolbarAction({
     Key: 'digests',
@@ -37,6 +42,7 @@ import {
 export class RecordDigestsToolbarAction extends BaseFormToolbarAction {
     private activeDrawerRef: RecordDigestDrawerRef | null = null;
     private catalogLoadRequested = false;
+    private prewarmSeq = 0;
 
     public override IsApplicable(ctx: FormToolbarActionLifecycleContext): boolean {
         if (!ctx.Record?.IsSaved || !ctx.EntityInfo) {
@@ -68,14 +74,26 @@ export class RecordDigestsToolbarAction extends BaseFormToolbarAction {
             return;
         }
 
+        const seq = ++this.prewarmSeq;
+        const expectedEntityId = record.EntityInfo.ID;
+        const expectedRecordId = record.PrimaryKey.ToCompactURLSegment();
         try {
-            const count = await this.fetchReadyDigestCount(ctx);
+            const count = await this.fetchAuthorizedDigestCount(ctx, record.EntityInfo.Name, expectedRecordId);
+            if (
+                seq !== this.prewarmSeq ||
+                !UUIDsEqual(ctx.Record?.EntityInfo?.ID, expectedEntityId) ||
+                ctx.Record?.PrimaryKey?.ToCompactURLSegment() !== expectedRecordId
+            ) {
+                return;
+            }
             ctx.SetBadge(count > 0 ? count : undefined);
             ctx.RequestChangeDetection();
         } catch (err) {
-            LogError(
-                `RecordDigestsToolbarAction.OnPrewarm failed for ${record.EntityInfo.Name}: ${err instanceof Error ? err.message : String(err)}`,
-            );
+            if (seq === this.prewarmSeq) {
+                LogError(
+                    `RecordDigestsToolbarAction.OnPrewarm failed for ${record.EntityInfo.Name}: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
         }
     }
 
@@ -93,36 +111,31 @@ export class RecordDigestsToolbarAction extends BaseFormToolbarAction {
     }
 
     public override OnExecute(ctx: FormToolbarActionLifecycleContext): void {
-        if (this.activeDrawerRef) {
-            this.activeDrawerRef.Close();
+        if (!ctx.Record?.IsSaved || !ctx.EntityInfo) {
             return;
         }
         const drawerService = ctx.Injector?.get(RecordDigestDrawerService, null);
-        if (!drawerService || !ctx.Record || !ctx.EntityInfo) {
+        if (!drawerService) {
+            LogError('RecordDigestsToolbarAction: RecordDigestDrawerService unavailable in injector');
             return;
         }
-
-        ctx.SetActive(true);
-        ctx.RequestChangeDetection();
-
+        const entityInfo = ctx.EntityInfo;
+        const recordId = ctx.Record.PrimaryKey.ToCompactURLSegment();
         this.activeDrawerRef = drawerService.Open({
             Record: ctx.Record,
-            EntityInfo: ctx.EntityInfo,
+            EntityInfo: entityInfo,
             Provider: ctx.Provider,
-            OnClosed: () => {
-                this.activeDrawerRef = null;
-                ctx.SetActive(false);
-                ctx.RequestChangeDetection();
-            },
             OnDigestUpdated: () => {
-                if (ctx.IsPinned || ctx.IsVisibleOnBar) {
-                    void this.OnPrewarm(ctx);
+                if (recordId) {
+                    NotifyRecordDigestUpdated(entityInfo.ID, recordId);
                 }
+                void this.OnPrewarm(ctx);
             },
         });
     }
 
     public override OnDestroy(): void {
+        this.prewarmSeq++;
         this.activeDrawerRef?.Close();
         this.activeDrawerRef = null;
     }
@@ -132,29 +145,46 @@ export class RecordDigestsToolbarAction extends BaseFormToolbarAction {
             return;
         }
         this.catalogLoadRequested = true;
-        void EnsureDigestTypesLoaded(ctx.Provider).then(() => {
-            ctx.RequestChangeDetection();
-            if (this.IsApplicable(ctx) && (ctx.IsPinned || ctx.IsVisibleOnBar)) {
-                void this.OnPrewarm(ctx);
-            }
-        });
+        void EnsureDigestTypesLoaded(ctx.Provider)
+            .then(() => {
+                ctx.RequestChangeDetection();
+                return this.OnPrewarm(ctx);
+            })
+            .catch(() => {
+                this.catalogLoadRequested = false;
+            });
     }
 
-    private async fetchReadyDigestCount(ctx: FormToolbarActionLifecycleContext): Promise<number> {
-        const rv = new RunView(ctx.Provider as unknown as IRunViewProvider);
-        const entityId = EscapeSQLString(ctx.EntityInfo.ID);
-        const recordId = EscapeSQLString(ctx.Record.PrimaryKey.ToCompactURLSegment());
-        const res = await rv.RunView<{ ID: string }>({
-            EntityName: 'MJ: Record Digests',
-            Fields: ['ID'],
-            ExtraFilter: `EntityID = '${entityId}' AND RecordID = '${recordId}' AND Status = 'Ready'`,
-            ResultType: 'simple',
-        });
-        return res.Success ? (res.Results?.length ?? 0) : 0;
+    private async fetchAuthorizedDigestCount(
+        ctx: FormToolbarActionLifecycleContext,
+        entityName: string,
+        recordId: string,
+    ): Promise<number> {
+        if (!recordId) {
+            return 0;
+        }
+        const res = await new RecordDigestGetHistoryOperation().Execute(
+            {
+                EntityName: entityName,
+                RecordID: recordId,
+                MaxVersions: MAX_BADGE_HISTORY_ROWS,
+            },
+            { provider: ctx.Provider },
+        );
+        if (!res.Success || !res.Output?.Versions) {
+            return 0;
+        }
+        const activeTypes = new Set<string>();
+        for (const v of res.Output.Versions) {
+            if (!v.IsRevoked && (v.Status === 'Ready' || v.Status === 'Limited') && v.DigestTypeKey) {
+                activeTypes.add(v.DigestTypeKey.toLowerCase());
+            }
+        }
+        return activeTypes.size;
     }
 }
 
 /** Tree-shaking anchor retained by CoreCustomFormsModule & manifests. */
 export function LoadRecordDigestsToolbarAction(): void {
-    // Importing this module executes @RegisterFormToolbarAction for Key 'digests'.
+    // Importing this module executes @RegisterFormToolbarAction.
 }

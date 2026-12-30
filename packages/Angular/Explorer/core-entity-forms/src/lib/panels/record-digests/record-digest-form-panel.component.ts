@@ -1,36 +1,30 @@
-import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import {
     type IMetadataProvider,
-    type IRunViewProvider,
     LogError,
     Metadata,
-    RunView,
 } from '@memberjunction/core';
-import { RecordDigestGetOperation } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClassEx } from '@memberjunction/global';
+import {
+    RecordDigestGetHistoryOperation,
+    RecordDigestGetOperation,
+    type RecordDigestGetHistoryOutput,
+} from '@memberjunction/core-entities';
+import { RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormPanel } from '@memberjunction/ng-base-forms';
 import { RecordDigestDrawerService } from './record-digest-drawer.service';
 import {
     EnsureDigestTypesLoaded,
     GetActiveDigestTypesForEntitySync,
-    GetCachedDigestTypeByIdSync,
+    GetCachedDigestTypeByKeySync,
+    OnRecordDigestUpdated,
 } from './record-digest-type-cache';
 
-const MAX_PANEL_DIGEST_ROWS = 5; // Bound summary card rows on entity forms to the 5 most recent Ready digests
-
-interface SimpleReadyDigestRow {
-    ID: string;
-    RecordDigestTypeID: string;
-    VersionNumber: number;
-    AsOfAt: Date | string | null;
-    Status: string;
-    SourceCount: number;
-}
+const MAX_PANEL_DIGEST_CARDS = 5; // Bound summary card rows on entity forms to the 5 most recent active digest types
+const MAX_PANEL_HISTORY_FETCH = 25; // Fetch up to 25 authorized history versions before deduplicating to latest per type
 
 /** View model for one active Ready digest card shown in {@link RecordDigestFormPanel}. */
 export interface RecordDigestSummaryCard {
     ID: string;
-    RecordDigestTypeID: string;
     DigestTypeKey: string;
     DigestTypeName: string;
     VersionNumber: number;
@@ -40,11 +34,39 @@ export interface RecordDigestSummaryCard {
 }
 
 /**
+ * Extracts a clean prose snippet from validated Record Digest Markdown,
+ * skipping headings (`#`), horizontal rules (`---`), and italicized metadata lines (`*As of ...*`).
+ */
+export function ExtractDigestSummarySnippet(markdown: string | null | undefined): string {
+    if (!markdown) {
+        return '';
+    }
+    const lines = markdown.split('\n').map((l) => l.trim());
+    for (const line of lines) {
+        if (!line) continue;
+        if (line.startsWith('#')) continue;
+        if (/^[-*_]{3,}$/.test(line)) continue;
+        if (/^\*[^*]+\*$/.test(line) || /^_[^_]+_$/.test(line)) continue;
+        const cleaned = line
+            .replace(/^[-*•]\s+/, '')
+            .replace(/\*\*(.+?)\*\*/g, '$1')
+            .replace(/\*(.+?)\*/g, '$1')
+            .replace(/\[(\d+)\]/g, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+        if (cleaned.length > 0) {
+            return cleaned;
+        }
+    }
+    return '';
+}
+
+/**
  * Wildcard entity-agnostic form panel (`entity: '*'`, `slot: 'after-fields'`).
  *
  * Strictly self-hiding (`0 DOM`) unless:
  * 1. The entity has >= 1 active `MJ: Record Digest Types` row (checked via cached catalog), AND
- * 2. The specific `(EntityID, RecordID)` has >= 1 active `Ready` digest row.
+ * 2. The specific `(EntityID, RecordID)` has >= 1 authorized non-revoked Ready digest via `RecordDigest.GetHistory`.
  *
  * Respects MJ's built-in "Manage this form" hide controls automatically via `BaseFormPanel`.
  */
@@ -64,15 +86,34 @@ export interface RecordDigestSummaryCard {
     templateUrl: './record-digest-form-panel.component.html',
     styleUrls: ['./record-digest-form-panel.component.css'],
 })
-export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
+export class RecordDigestFormPanel extends BaseFormPanel implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly drawerService = inject(RecordDigestDrawerService);
 
     public ActiveDigests: RecordDigestSummaryCard[] = [];
     private loadSequence = 0;
+    private destroyed = false;
+    private unsubscribeUpdated: (() => void) | null = null;
 
     public async ngOnInit(): Promise<void> {
+        this.unsubscribeUpdated = OnRecordDigestUpdated(({ EntityID, RecordID }) => {
+            if (this.destroyed) {
+                return;
+            }
+            const currentEntityId = this.Record?.EntityInfo?.ID;
+            const currentRecordId = this.Record?.PrimaryKey?.ToCompactURLSegment();
+            if (currentEntityId && currentRecordId && UUIDsEqual(currentEntityId, EntityID) && currentRecordId === RecordID) {
+                void this.Refresh();
+            }
+        });
         await this.Refresh();
+    }
+
+    public ngOnDestroy(): void {
+        this.destroyed = true;
+        this.loadSequence++;
+        this.unsubscribeUpdated?.();
+        this.unsubscribeUpdated = null;
     }
 
     public override OnRecordRefreshed(): void {
@@ -91,7 +132,7 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
 
         const provider = this.resolveProvider();
         await EnsureDigestTypesLoaded(provider);
-        if (sequence !== this.loadSequence) {
+        if (this.destroyed || sequence !== this.loadSequence) {
             return;
         }
 
@@ -104,8 +145,8 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
         }
 
         try {
-            const rows = await this.loadReadyDigestRows(provider, entityInfo.ID, recordId);
-            if (sequence !== this.loadSequence) {
+            const rows = await this.loadAuthorizedReadyDigests(provider, entityInfo.Name, recordId);
+            if (this.destroyed || sequence !== this.loadSequence) {
                 return;
             }
             if (rows.length === 0) {
@@ -114,14 +155,17 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
                 return;
             }
 
-            const cards = this.mapSummaryCards(provider, rows);
+            const cards = this.mapSummaryCards(provider, entityInfo.ID, rows);
             await this.hydrateTopSnippet(provider, entityInfo.Name, recordId, cards[0]);
-            if (sequence !== this.loadSequence) {
+            if (this.destroyed || sequence !== this.loadSequence) {
                 return;
             }
             this.ActiveDigests = cards;
             this.cdr.markForCheck();
         } catch (err) {
+            if (this.destroyed || sequence !== this.loadSequence) {
+                return;
+            }
             LogError(`RecordDigestFormPanel.Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
             this.ActiveDigests = [];
             this.cdr.markForCheck();
@@ -139,7 +183,9 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
             InitialDigestTypeKey: card.DigestTypeKey,
             AutoRefresh: autoRefresh,
             OnDigestUpdated: () => {
-                void this.Refresh();
+                if (!this.destroyed) {
+                    void this.Refresh();
+                }
             },
         });
     }
@@ -148,38 +194,53 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
         return this.FormComponent?.ProviderToUse ?? this.Record?.ProviderToUse ?? Metadata.Provider;
     }
 
-    private async loadReadyDigestRows(
+    private async loadAuthorizedReadyDigests(
         provider: IMetadataProvider,
-        entityId: string,
+        entityName: string,
         recordId: string,
-    ): Promise<SimpleReadyDigestRow[]> {
-        const rv = new RunView(provider as unknown as IRunViewProvider);
-        const res = await rv.RunView<SimpleReadyDigestRow>({
-            EntityName: 'MJ: Record Digests',
-            Fields: ['ID', 'RecordDigestTypeID', 'VersionNumber', 'AsOfAt', 'Status', 'SourceCount'],
-            ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}' AND RecordID = '${EscapeSQLString(recordId)}' AND Status = 'Ready'`,
-            OrderBy: 'AsOfAt DESC',
-            MaxRows: MAX_PANEL_DIGEST_ROWS,
-            ResultType: 'simple',
-        });
-        return res.Success ? (res.Results ?? []) : [];
+    ): Promise<RecordDigestGetHistoryOutput['Versions']> {
+        const res = await new RecordDigestGetHistoryOperation().Execute(
+            {
+                EntityName: entityName,
+                RecordID: recordId,
+                MaxVersions: MAX_PANEL_HISTORY_FETCH,
+            },
+            { provider },
+        );
+        if (!res.Success || !res.Output?.Versions) {
+            return [];
+        }
+        // Keep only the latest non-revoked Ready/Limited version per active DigestTypeKey
+        const latestByType = new Map<string, RecordDigestGetHistoryOutput['Versions'][number]>();
+        for (const v of res.Output.Versions) {
+            if (v.IsRevoked || (v.Status !== 'Ready' && v.Status !== 'Limited') || !v.DigestTypeKey) {
+                continue;
+            }
+            const k = v.DigestTypeKey.toLowerCase();
+            if (!latestByType.has(k)) {
+                latestByType.set(k, v);
+            }
+            if (latestByType.size >= MAX_PANEL_DIGEST_CARDS) {
+                break;
+            }
+        }
+        return Array.from(latestByType.values());
     }
 
     private mapSummaryCards(
         provider: IMetadataProvider,
-        rows: readonly SimpleReadyDigestRow[],
+        entityId: string,
+        rows: RecordDigestGetHistoryOutput['Versions'],
     ): RecordDigestSummaryCard[] {
         return rows.map((row) => {
-            const typeMeta = GetCachedDigestTypeByIdSync(provider, row.RecordDigestTypeID);
-            const srcCount = Number(row.SourceCount ?? 0);
+            const typeMeta = GetCachedDigestTypeByKeySync(provider, entityId, row.DigestTypeKey);
             return {
-                ID: row.ID,
-                RecordDigestTypeID: row.RecordDigestTypeID,
-                DigestTypeKey: typeMeta?.TypeKey ?? row.RecordDigestTypeID,
-                DigestTypeName: typeMeta?.Name ?? 'Record Digest',
+                ID: row.RecordDigestID,
+                DigestTypeKey: row.DigestTypeKey,
+                DigestTypeName: typeMeta?.Name ?? row.DigestTypeKey,
                 VersionNumber: Number(row.VersionNumber ?? 1),
                 AsOfAt: row.AsOfAt ?? null,
-                CitationCountLabel: `${srcCount} source${srcCount === 1 ? '' : 's'}`,
+                CitationCountLabel: 'MJ Doc Linked',
                 Snippet: '',
             };
         });
@@ -208,11 +269,7 @@ export class RecordDigestFormPanel extends BaseFormPanel implements OnInit {
             if (!res.Success || !out || !out.Authorized) {
                 return;
             }
-            const firstParagraph = (out.MarkdownContent ?? '')
-                .split('\n')
-                .map((l) => l.trim())
-                .find((l) => l.length > 0 && !l.startsWith('#'));
-            card.Snippet = firstParagraph ?? '';
+            card.Snippet = ExtractDigestSummarySnippet(out.MarkdownContent);
             if (out.Citations.length > 0) {
                 card.CitationCountLabel = `${out.Citations.length} citation${out.Citations.length === 1 ? '' : 's'}`;
             }

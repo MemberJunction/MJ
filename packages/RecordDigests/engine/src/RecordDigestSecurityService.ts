@@ -6,8 +6,10 @@
 
 import {
     CompositeKey,
+    type EntityInfo,
     IMetadataProvider,
     LogError,
+    ProjectEntityValuesForUser,
     RunView,
     UserInfo,
     WellKnownUserSource,
@@ -50,6 +52,55 @@ export function BuildEpochKey(scopeKind: RecordDigestEpochScopeKind, scopeKey: s
  * and delegated `MJ: Artifacts` access.
  */
 export class RecordDigestSecurityService {
+    /**
+     * Constructs a synthetic single-role principal representing the digest's `ReaderRoleID` audience
+     * so evidence collection enforces the true `BuildUser ∩ ReaderRole` entity & field-level intersection.
+     * Fails closed (returns `null`) if `ReaderRoleID` cannot be resolved in provider metadata.
+     */
+    public static BuildAudiencePrincipal(
+        readerRoleId: string,
+        provider: IMetadataProvider,
+    ): UserInfo | null {
+        const trimmed = (readerRoleId ?? '').trim();
+        if (!trimmed) {
+            return null;
+        }
+        const role = (provider.Roles ?? []).find((r) => UUIDsEqual(r.ID, trimmed));
+        if (!role) {
+            return null;
+        }
+        return new UserInfo(provider, {
+            ID: `00000000-0000-0000-0000-000000000000`,
+            Name: `Audience:${role.Name}`,
+            Email: `audience-${role.ID}@system.local`,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: `00000000-0000-0000-0000-000000000000`, RoleID: role.ID, Role: role.Name }],
+        });
+    }
+
+    /**
+     * Enforces the true `BuildUser ∩ ReaderRole` entity and field-level security intersection on
+     * an evidence row before it enters digest synthesis or persisted citations.
+     * Returns `null` (excluding the row) if either principal lacks `CanRead` on `entityInfo`.
+     */
+    public static ProjectRowForBuildAndAudience(
+        provider: IMetadataProvider,
+        entityInfo: EntityInfo,
+        row: Record<string, unknown>,
+        buildUser: UserInfo,
+        audienceUser: UserInfo | null,
+    ): Record<string, unknown> | null {
+        if (!audienceUser) {
+            return null;
+        }
+        if (!entityInfo.GetUserPermisions(buildUser).CanRead || !entityInfo.GetUserPermisions(audienceUser).CanRead) {
+            return null;
+        }
+        const buildProjected = ProjectEntityValuesForUser(provider, entityInfo, row, buildUser) ?? {};
+        return ProjectEntityValuesForUser(provider, entityInfo, buildProjected, audienceUser) ?? {};
+    }
+
     /** Verifies whether `user` holds the required role (or is an Owner/System principal). */
     public static UserHoldsRole(user: UserInfo, roleId: string): boolean {
         if (!user || !user.ID || user.IsActive === false) {

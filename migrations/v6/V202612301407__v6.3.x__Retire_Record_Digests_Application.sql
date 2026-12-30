@@ -1,61 +1,103 @@
-/*
-  Retires the standalone Record Digests application.
+-- ============================================================================
+-- MemberJunction v6.3.x Migration
+-- Retire Standalone "Record Digests" Application (ID: 9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10)
+--
+-- Record Digests surfaces are relocated to their native MJExplorer homes:
+--   1. Record Dossier Viewer + On-Demand Generate -> Entity Record Forms (toolbar + drawer + panel)
+--   2. Digest Types & Multi-App Sources Studio    -> Knowledge Hub -> Digests tab
+--   3. Record Processes Work Queue Dashboard      -> Admin -> System & Dev -> Record Processes
+--
+-- Preserves ALL Record Digest schema tables, entities, prompts, and Remote Operations intact.
+-- Handles all incoming foreign keys to [__mj].[Application] safely and idempotently.
+-- ============================================================================
 
-  WHY
-  ---
-  Record Digests originally shipped with a standalone top-level application (`Record Digests`,
-  path `/app/record-digests`) bundling three distinct surfaces: the Record Dossier Viewer,
-  the Digest Types & Multi-App Sources Studio, and the Record Processes Work Queue Dashboard.
-  Each surface belongs natively inside an existing MJExplorer home rather than a 39th top-level app:
+DECLARE @AppID UNIQUEIDENTIFIER = '9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10';
+DECLARE @KnowledgeHubAppID UNIQUEIDENTIFIER = '1B8A5C3D-7E2F-4A9B-8C1D-3E5F7A9B2C4D';
+DECLARE @HomeAppID UNIQUEIDENTIFIER = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E';
+DECLARE @FallbackAppID UNIQUEIDENTIFIER;
 
-  1. Record Dossier Viewer & On-Demand Generate -> Any Entity Record Form via the unpinned-by-default
-     `Digests` toolbar action (`RecordDigestsToolbarAction`), slide-in drawer (`RecordDigestDrawerService`),
-     and self-hiding wildcard `RecordDigestFormPanel` when active Ready digests exist.
-  2. Digest Types & Multi-App Sources Studio -> Knowledge Hub -> `Digests` tab (`RecordDigestStudioResource`),
-     alongside `Feature Pipelines` and `Classify`.
-  3. Generic Record Processes Work Queue Dashboard -> Admin -> `System & Dev` -> `Record Processes`
-     (`RecordProcessesQueueResource`), operating across all 8 `RecordProcess.WorkType` workloads.
-
-  All 7 RecordDigest* tables, ProcessRunItem, ProcessScheduleState, all 10 `RecordDigest.*` Remote
-  Operations, and both digest prompts are preserved completely intact. Only the standalone Angular
-  application shell row is retired.
-
-  WHAT THIS DOES
-  --------------
-  Deletes the `Application` row (`9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10`) and every child row
-  referencing it in strict foreign-key order (`UserApplicationEntity` -> `UserApplication` ->
-  `ApplicationEntity` / `ApplicationSetting` / `ApplicationRole` -> `Application`).
-
-  Idempotent, and a no-op on a clean install built after `.record-digests-application.json` was removed.
-*/
-
-DECLARE @RecordDigestsAppID UNIQUEIDENTIFIER = '9E4C7A12-6D3B-4F88-B912-3A6E5C8D4F10';
-
-IF EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[Application] WHERE [ID] = @RecordDigestsAppID)
+IF EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[Application] WHERE [ID] = @AppID)
 BEGIN
-    PRINT 'Retiring the standalone Record Digests application...';
+    -- Resolve a surviving target application for NOT NULL app-scoped references (prefer Knowledge Hub, then Home, then any surviving app)
+    SELECT TOP 1 @FallbackAppID = [ID]
+    FROM [${flyway:defaultSchema}].[Application]
+    WHERE [ID] <> @AppID
+    ORDER BY
+        CASE
+            WHEN [ID] = @KnowledgeHubAppID THEN 0
+            WHEN [ID] = @HomeAppID THEN 1
+            ELSE 2
+        END,
+        [ID];
 
-    -- Per-user application state first: these carry FKs to Application, and a user row surviving its
-    -- application would leave a dead tile on a user's home screen.
+    -- 1. Migrate retained user content to Global scope (satisfying CK_Conversation_ScopeAppBinding & CK_Dashboard_Scope)
+    UPDATE [${flyway:defaultSchema}].[Conversation]
+    SET [ApplicationScope] = 'Global',
+        [ApplicationID] = NULL
+    WHERE [ApplicationID] = @AppID;
+
+    UPDATE [${flyway:defaultSchema}].[Dashboard]
+    SET [Scope] = 'Global',
+        [ApplicationID] = NULL
+    WHERE [ApplicationID] = @AppID;
+
+    -- 2. Remove disposable app-scoped user preferences & magic-link join rows
+    DELETE FROM [${flyway:defaultSchema}].[DashboardUserPreference]
+    WHERE [ApplicationID] = @AppID;
+
+    DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteApplication]
+    WHERE [ApplicationID] = @AppID;
+
+    -- 3. Re-point NOT NULL app-scoped widget instances and magic-link invites to surviving fallback app (or remove if none exists)
+    IF @FallbackAppID IS NOT NULL
+    BEGIN
+        UPDATE [${flyway:defaultSchema}].[ConversationWidgetInstance]
+        SET [ApplicationID] = @FallbackAppID
+        WHERE [ApplicationID] = @AppID;
+
+        UPDATE [${flyway:defaultSchema}].[MagicLinkInvite]
+        SET [ApplicationID] = @FallbackAppID
+        WHERE [ApplicationID] = @AppID;
+    END
+    ELSE
+    BEGIN
+        DELETE FROM [${flyway:defaultSchema}].[ConversationWidgetInstance]
+        WHERE [ApplicationID] = @AppID;
+
+        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedDomain]
+        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
+
+        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteAllowedPath]
+        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
+
+        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInviteRole]
+        WHERE [InviteID] IN (SELECT [ID] FROM [${flyway:defaultSchema}].[MagicLinkInvite] WHERE [ApplicationID] = @AppID);
+
+        DELETE FROM [${flyway:defaultSchema}].[MagicLinkInvite]
+        WHERE [ApplicationID] = @AppID;
+    END
+
+    -- 4. Remove per-user and application metadata rows in strict FK dependency order
     DELETE FROM [${flyway:defaultSchema}].[UserApplicationEntity]
     WHERE [UserApplicationID] IN (
-        SELECT [ID] FROM [${flyway:defaultSchema}].[UserApplication] WHERE [ApplicationID] = @RecordDigestsAppID
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[UserApplication]
+        WHERE [ApplicationID] = @AppID
     );
 
-    DELETE FROM [${flyway:defaultSchema}].[UserApplication] WHERE [ApplicationID] = @RecordDigestsAppID;
+    DELETE FROM [${flyway:defaultSchema}].[UserApplication]
+    WHERE [ApplicationID] = @AppID;
 
-    -- Defensive cleanup for any environment-specific entity/setting/role bindings attached to the app.
-    DELETE FROM [${flyway:defaultSchema}].[ApplicationEntity]  WHERE [ApplicationID] = @RecordDigestsAppID;
-    DELETE FROM [${flyway:defaultSchema}].[ApplicationSetting] WHERE [ApplicationID] = @RecordDigestsAppID;
-    DELETE FROM [${flyway:defaultSchema}].[ApplicationRole]    WHERE [ApplicationID] = @RecordDigestsAppID;
+    DELETE FROM [${flyway:defaultSchema}].[ApplicationEntity]
+    WHERE [ApplicationID] = @AppID;
 
-    -- DefaultNavItems lives as JSON on the Application row, so deleting the parent removes it cleanly.
-    DELETE FROM [${flyway:defaultSchema}].[Application] WHERE [ID] = @RecordDigestsAppID;
+    DELETE FROM [${flyway:defaultSchema}].[ApplicationSetting]
+    WHERE [ApplicationID] = @AppID;
 
-    PRINT 'Standalone Record Digests application retired. Digests now live on Record Forms, Knowledge Hub -> Digests, and Admin -> System & Dev -> Record Processes.';
-END
-ELSE
-BEGIN
-    PRINT 'Standalone Record Digests application not present — nothing to retire.';
+    DELETE FROM [${flyway:defaultSchema}].[ApplicationRole]
+    WHERE [ApplicationID] = @AppID;
+
+    DELETE FROM [${flyway:defaultSchema}].[Application]
+    WHERE [ID] = @AppID;
 END
 GO

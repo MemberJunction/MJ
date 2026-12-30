@@ -1,32 +1,21 @@
-import {
-    BaseEngineRegistry,
-    type IMetadataProvider,
-    type IRunViewProvider,
-    RunView,
-} from '@memberjunction/core';
-import type { MJRecordDigestTypeEntity } from '@memberjunction/core-entities';
-import { UUIDMap } from '@memberjunction/global';
+import { type IMetadataProvider, LogError, RunView } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 
 /**
- * Lightweight projection of an active `MJ: Record Digest Types` row used by entity record forms
- * to decide applicability and render on-demand generation options without N+1 queries.
+ * Lightweight cached summary of an active `MJ: Record Digest Types` row.
+ * Used by form toolbar actions, wildcard form panels, and the slide-in drawer to determine
+ * whether an entity has >= 1 configured digest type without issuing per-record queries.
  */
 export interface ActiveRecordDigestTypeSummary {
     ID: string;
     EntityID: string;
     TypeKey: string;
     Name: string;
-    Description: string;
+    Description: string | null;
+    Purpose: string;
     MaxCostUSD: number;
     TargetWords: number;
     SourceCount: number;
-}
-
-interface ProviderDigestTypeCacheEntry {
-    loaded: boolean;
-    loading: Promise<void> | null;
-    byEntityId: UUIDMap<ActiveRecordDigestTypeSummary[]>;
-    byTypeId: UUIDMap<ActiveRecordDigestTypeSummary>;
 }
 
 interface SimpleDigestTypeRow {
@@ -34,194 +23,225 @@ interface SimpleDigestTypeRow {
     EntityID: string;
     TypeKey: string;
     Name: string;
-    Description: string | null;
-    MaxCostUSD: number;
-    TargetWords: number;
+    Description?: string | null;
+    Purpose: string;
+    MaxCostUSD?: number | null;
+    TargetWords?: number | null;
     Status: string;
 }
 
-interface SimpleDigestTypeSourceRow {
-    ID: string;
+interface SimpleDigestSourceRow {
     RecordDigestTypeID: string;
     Enabled: boolean;
 }
 
-const providerCache = new WeakMap<IMetadataProvider, ProviderDigestTypeCacheEntry>();
+interface ProviderDigestTypeCacheEntry {
+    Loaded: boolean;
+    LoadingPromise: Promise<void> | null;
+    ByEntityId: Map<string, ActiveRecordDigestTypeSummary[]>;
+    ById: Map<string, ActiveRecordDigestTypeSummary>;
+}
+
+/**
+ * Provider- and principal-scoped cache (keyed by provider WeakMap -> principalKey) so
+ * switching authenticated users or metadata providers never leaks catalog entries across principals.
+ */
+const providerPrincipalCache = new WeakMap<IMetadataProvider, Map<string, ProviderDigestTypeCacheEntry>>();
+
+type DigestUpdatedListener = (event: { EntityID: string; RecordID: string }) => void;
+const digestUpdatedListeners = new Set<DigestUpdatedListener>();
+
+/** Subscribes to notifications emitted when a digest is generated, refreshed, or resolved in the drawer. */
+export function OnRecordDigestUpdated(listener: DigestUpdatedListener): () => void {
+    digestUpdatedListeners.add(listener);
+    return () => {
+        digestUpdatedListeners.delete(listener);
+    };
+}
+
+/** Notifies mounted form toolbar actions and wildcard form panels that a record's digest changed. */
+export function NotifyRecordDigestUpdated(entityId: string, recordId: string): void {
+    for (const listener of digestUpdatedListeners) {
+        try {
+            listener({ EntityID: entityId, RecordID: recordId });
+        } catch {
+            // Isolate listener errors
+        }
+    }
+}
+
+function normalizeId(id: string | null | undefined): string {
+    return (id ?? '').trim().toLowerCase();
+}
+
+function principalKeyForProvider(provider: IMetadataProvider): string {
+    const uid = provider.CurrentUser?.ID;
+    return uid ? normalizeId(uid) : 'anonymous';
+}
 
 function getOrCreateEntry(provider: IMetadataProvider): ProviderDigestTypeCacheEntry {
-    let entry = providerCache.get(provider);
+    let byPrincipal = providerPrincipalCache.get(provider);
+    if (!byPrincipal) {
+        byPrincipal = new Map<string, ProviderDigestTypeCacheEntry>();
+        providerPrincipalCache.set(provider, byPrincipal);
+    }
+    const pKey = principalKeyForProvider(provider);
+    let entry = byPrincipal.get(pKey);
     if (!entry) {
         entry = {
-            loaded: false,
-            loading: null,
-            byEntityId: new UUIDMap<ActiveRecordDigestTypeSummary[]>(),
-            byTypeId: new UUIDMap<ActiveRecordDigestTypeSummary>(),
+            Loaded: false,
+            LoadingPromise: null,
+            ByEntityId: new Map(),
+            ById: new Map(),
         };
-        providerCache.set(provider, entry);
+        byPrincipal.set(pKey, entry);
     }
     return entry;
 }
 
-function hydrateFromEngineRegistryIfAvailable(
-    provider: IMetadataProvider,
+function indexActiveTypes(
     entry: ProviderDigestTypeCacheEntry,
-): boolean {
-    const cachedTypes = BaseEngineRegistry.Instance.TryGetCachedRecords<MJRecordDigestTypeEntity>(
-        'MJ: Record Digest Types',
-        { unfilteredOnly: true },
-    );
-    if (!cachedTypes) {
-        return false;
-    }
-    const activeRows: SimpleDigestTypeRow[] = cachedTypes
-        .filter((t) => t.Status === 'Active')
-        .map((t) => ({
-            ID: t.ID,
-            EntityID: t.EntityID,
-            TypeKey: t.TypeKey,
-            Name: t.Name,
-            Description: t.Description,
-            MaxCostUSD: t.MaxCostUSD,
-            TargetWords: t.TargetWords,
-            Status: t.Status,
-        }));
-    indexDigestTypes(entry, activeRows, new UUIDMap<number>());
-    entry.loaded = true;
-    providerCache.set(provider, entry);
-    return true;
-}
-
-function indexDigestTypes(
-    entry: ProviderDigestTypeCacheEntry,
-    types: readonly SimpleDigestTypeRow[],
-    sourceCountByTypeId: UUIDMap<number>,
+    rows: readonly SimpleDigestTypeRow[],
+    sourceCountsByTypeId: Map<string, number>,
 ): void {
-    const byEntityId = new UUIDMap<ActiveRecordDigestTypeSummary[]>();
-    const byTypeId = new UUIDMap<ActiveRecordDigestTypeSummary>();
-    for (const row of types) {
+    entry.ByEntityId.clear();
+    entry.ById.clear();
+
+    for (const row of rows) {
+        if ((row.Status ?? '').trim().toLowerCase() !== 'active') {
+            continue;
+        }
         const summary: ActiveRecordDigestTypeSummary = {
             ID: row.ID,
             EntityID: row.EntityID,
             TypeKey: row.TypeKey,
             Name: row.Name,
-            Description: row.Description ?? '',
+            Description: row.Description ?? null,
+            Purpose: row.Purpose,
             MaxCostUSD: Number(row.MaxCostUSD ?? 0),
-            TargetWords: Number(row.TargetWords ?? 0),
-            SourceCount: sourceCountByTypeId.Get(row.ID) ?? 0,
+            TargetWords: Number(row.TargetWords ?? 450),
+            SourceCount: sourceCountsByTypeId.get(normalizeId(row.ID)) ?? 0,
         };
-        byTypeId.Set(row.ID, summary);
-        const existing = byEntityId.Get(row.EntityID) ?? [];
-        existing.push(summary);
-        byEntityId.Set(row.EntityID, existing);
+        const entityKey = normalizeId(row.EntityID);
+        const bucket = entry.ByEntityId.get(entityKey) ?? [];
+        bucket.push(summary);
+        entry.ByEntityId.set(entityKey, bucket);
+        entry.ById.set(normalizeId(row.ID), summary);
     }
-    entry.byEntityId = byEntityId;
-    entry.byTypeId = byTypeId;
+
+    for (const list of entry.ByEntityId.values()) {
+        list.sort((a, b) => a.Name.localeCompare(b.Name));
+    }
+    entry.Loaded = true;
 }
 
 /**
- * Returns cached active digest types for `entityId` synchronously, or `null` if the catalog has not
- * yet been fetched for `provider`. Returns `[]` once loaded when the entity has no digest types.
+ * Synchronous read of active `MJ: Record Digest Types` for an entity from the provider+principal cache.
+ * Returns `null` when the catalog has not been loaded yet for this provider and principal.
  */
 export function GetActiveDigestTypesForEntitySync(
-    provider: IMetadataProvider | null | undefined,
-    entityId: string | null | undefined,
+    provider: IMetadataProvider,
+    entityId: string,
 ): ActiveRecordDigestTypeSummary[] | null {
-    if (!provider || !entityId) {
-        return [];
-    }
     const entry = getOrCreateEntry(provider);
-    if (!entry.loaded && !hydrateFromEngineRegistryIfAvailable(provider, entry)) {
+    if (!entry.Loaded) {
         return null;
     }
-    return entry.byEntityId.Get(entityId) ?? [];
+    return entry.ByEntityId.get(normalizeId(entityId)) ?? [];
 }
 
-/**
- * Returns a cached active digest type by its `RecordDigestTypeID`, if loaded.
- */
+/** Synchronous lookup of a cached digest type by its ID. */
 export function GetCachedDigestTypeByIdSync(
-    provider: IMetadataProvider | null | undefined,
-    typeId: string | null | undefined,
-): ActiveRecordDigestTypeSummary | undefined {
-    if (!provider || !typeId) {
-        return undefined;
-    }
-    const entry = providerCache.get(provider);
-    return entry?.loaded ? entry.byTypeId.Get(typeId) : undefined;
-}
-
-/**
- * Loads the active `MJ: Record Digest Types` catalog once per provider (deduplicated across concurrent
- * forms and panels). Subsequent calls are an O(1) cache hit with zero network requests.
- */
-export async function EnsureDigestTypesLoaded(
-    provider: IMetadataProvider | null | undefined,
-): Promise<void> {
-    if (!provider) {
-        return;
-    }
-    const entry = getOrCreateEntry(provider);
-    if (entry.loaded) {
-        return;
-    }
-    if (entry.loading) {
-        return entry.loading;
-    }
-
-    entry.loading = loadDigestTypeCatalog(provider, entry);
-    try {
-        await entry.loading;
-    } finally {
-        entry.loading = null;
-    }
-}
-
-async function loadDigestTypeCatalog(
     provider: IMetadataProvider,
-    entry: ProviderDigestTypeCacheEntry,
-): Promise<void> {
-    try {
-        const rv = new RunView(provider as unknown as IRunViewProvider);
-        const [typesRes, sourcesRes] = await rv.RunViews([
-            {
-                EntityName: 'MJ: Record Digest Types',
-                Fields: ['ID', 'EntityID', 'TypeKey', 'Name', 'Description', 'MaxCostUSD', 'TargetWords', 'Status'],
-                ExtraFilter: "Status = 'Active'",
-                OrderBy: 'Name ASC',
-                ResultType: 'simple',
-            },
-            {
-                EntityName: 'MJ: Record Digest Type Sources',
-                Fields: ['ID', 'RecordDigestTypeID', 'Enabled'],
-                ExtraFilter: 'Enabled = 1',
-                ResultType: 'simple',
-            },
-        ]);
-
-        if (!typesRes.Success) {
-            return;
-        }
-
-        const sourceCounts = new UUIDMap<number>();
-        if (sourcesRes.Success) {
-            for (const src of (sourcesRes.Results ?? []) as SimpleDigestTypeSourceRow[]) {
-                sourceCounts.Set(src.RecordDigestTypeID, (sourceCounts.Get(src.RecordDigestTypeID) ?? 0) + 1);
-            }
-        }
-
-        indexDigestTypes(entry, (typesRes.Results ?? []) as SimpleDigestTypeRow[], sourceCounts);
-        entry.loaded = true;
-    } catch {
-        // Leave unloaded so a later retry can succeed if network was transiently unavailable
+    digestTypeId: string,
+): ActiveRecordDigestTypeSummary | null {
+    const entry = getOrCreateEntry(provider);
+    if (!entry.Loaded) {
+        return null;
     }
+    return entry.ById.get(normalizeId(digestTypeId)) ?? null;
+}
+
+/** Synchronous lookup of a cached digest type by entity + TypeKey. */
+export function GetCachedDigestTypeByKeySync(
+    provider: IMetadataProvider,
+    entityId: string,
+    typeKey: string,
+): ActiveRecordDigestTypeSummary | null {
+    const list = GetActiveDigestTypesForEntitySync(provider, entityId);
+    if (!list) {
+        return null;
+    }
+    const lower = typeKey.trim().toLowerCase();
+    return list.find((t) => t.TypeKey.toLowerCase() === lower || UUIDsEqual(t.ID, typeKey)) ?? null;
 }
 
 /**
- * Invalidates the per-provider digest types cache (used after authoring a new digest type or in tests).
+ * Ensures the active `MJ: Record Digest Types` catalog and enabled source counts are loaded once
+ * per `(provider, principal)` via `RunView.FromMetadataProvider(provider)`.
  */
-export function InvalidateDigestTypesCache(provider: IMetadataProvider | null | undefined): void {
-    if (!provider) {
+export async function EnsureDigestTypesLoaded(provider: IMetadataProvider): Promise<void> {
+    const entry = getOrCreateEntry(provider);
+    if (entry.Loaded) {
         return;
     }
-    providerCache.delete(provider);
+    if (entry.LoadingPromise) {
+        return entry.LoadingPromise;
+    }
+
+    const loadWork = (async (): Promise<void> => {
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const [typesRes, sourcesRes] = await rv.RunViews<SimpleDigestTypeRow | SimpleDigestSourceRow>([
+                {
+                    EntityName: 'MJ: Record Digest Types',
+                    Fields: ['ID', 'EntityID', 'TypeKey', 'Name', 'Description', 'Purpose', 'MaxCostUSD', 'TargetWords', 'Status'],
+                    ExtraFilter: `Status = 'Active'`,
+                    OrderBy: 'Name ASC',
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Record Digest Type Sources',
+                    Fields: ['RecordDigestTypeID', 'Enabled'],
+                    ExtraFilter: 'Enabled = 1',
+                    ResultType: 'simple',
+                },
+            ]);
+
+            const sourceCounts = new Map<string, number>();
+            const sourceRows = (sourcesRes?.Success ? sourcesRes.Results : []) as SimpleDigestSourceRow[];
+            for (const s of sourceRows) {
+                if (s.Enabled) {
+                    const k = normalizeId(s.RecordDigestTypeID);
+                    sourceCounts.set(k, (sourceCounts.get(k) ?? 0) + 1);
+                }
+            }
+
+            const typeRows = (typesRes?.Success ? typesRes.Results : []) as SimpleDigestTypeRow[];
+            indexActiveTypes(entry, typeRows, sourceCounts);
+        } catch (err) {
+            LogError(`EnsureDigestTypesLoaded failed: ${err instanceof Error ? err.message : String(err)}`);
+            entry.ByEntityId.clear();
+            entry.ById.clear();
+            entry.Loaded = false;
+        } finally {
+            entry.LoadingPromise = null;
+        }
+    })();
+
+    entry.LoadingPromise = loadWork;
+    return loadWork;
+}
+
+/**
+ * Invalidates the cached digest types catalog for a provider (all principals on that provider).
+ * Called after creating/modifying digest types in Studio and by tests.
+ */
+export function InvalidateDigestTypesCache(provider: IMetadataProvider): void {
+    providerPrincipalCache.delete(provider);
+}
+
+/** Helper to check whether a digest type matches an ID using UUID-safe comparison. */
+export function DigestTypeMatchesId(summary: ActiveRecordDigestTypeSummary, id: string): boolean {
+    return UUIDsEqual(summary.ID, id);
 }

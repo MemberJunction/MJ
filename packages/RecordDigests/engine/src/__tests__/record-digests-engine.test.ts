@@ -305,3 +305,39 @@ describe('Astra H13/M1 regression guards (entailment contradiction + SourceHash 
         expect(h1).not.toBe(h3);
     });
 });
+
+
+describe('Audience Intersection (C1) and Managed Artifact Visibility', () => {
+    it('C1: BuildAudiencePrincipal fails closed when ReaderRoleID cannot be resolved in provider.Roles', async () => {
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const mockProvider = { Roles: [{ ID: '11111111-1111-4111-8111-111111111111', Name: 'Sales' }] } as never;
+        expect(RecordDigestSecurityService.BuildAudiencePrincipal('99999999-9999-4999-8999-999999999999', mockProvider)).toBeNull();
+        const valid = RecordDigestSecurityService.BuildAudiencePrincipal('11111111-1111-4111-8111-111111111111', mockProvider);
+        expect(valid).not.toBeNull();
+        expect(valid?.Type).toBe('User');
+        expect(valid?.UserRoles?.length).toBe(1);
+    });
+
+    it('C1: ProjectRowForBuildAndAudience excludes rows when audience lacks CanRead even if BuildUser is Owner', async () => {
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const salesRoleId = '11111111-1111-4111-8111-111111111111';
+        const mockProvider = { Roles: [{ ID: salesRoleId, Name: 'Sales' }] } as never;
+        const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(salesRoleId, mockProvider)!;
+        const ownerUser = { ID: 'owner-1', Type: 'Owner', UserRoles: [] } as never;
+
+        const restrictedEntity = {
+            Name: 'Test Deals',
+            Fields: [],
+            GetUserPermisions: (u: { Type?: string }) => ({ CanRead: u.Type === 'Owner' }),
+        } as never;
+
+        const deniedRow = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+            mockProvider,
+            restrictedEntity,
+            { ID: 'd-1', SecretMargin: 42 },
+            ownerUser,
+            audienceUser,
+        );
+        expect(deniedRow).toBeNull();
+    });
+});

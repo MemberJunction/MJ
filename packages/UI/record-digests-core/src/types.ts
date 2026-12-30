@@ -108,6 +108,8 @@ export interface StudioSurfaceData {
     /** Explicit list of source identifiers (`SourceID` or `OwnerApp::SourceKey::Sequence`) actually toggled in this edit session (H15). */
     EditedSourceKeys?: string[];
     UninstalledApps: string[];
+    /** When false (default in production live mode), hides demo-only simulator buttons such as Simulate Uninstall. */
+    ShowDemoControls?: boolean;
 }
 
 export interface QueueSchedulePolicyRow {
@@ -126,7 +128,13 @@ export interface QueueSurfaceData {
     /** Optional plural unit label for histogram records (defaults to 'records'). */
     RecordUnitLabel?: string;
     ExecutionMode: string;
-    RunStatus: 'Running' | 'Paused' | 'Cancelled' | 'Completed';
+    RunStatus: 'Pending' | 'Running' | 'Paused' | 'Completed' | 'Failed' | 'Cancelled' | 'Idle';
+    /** Optional measured cost savings subtitle; null/undefined omits unmeasured estimates on live surfaces. */
+    EstimatedSavingsLabel?: string | null;
+    /** Optional measured worker/concurrency subtitle. */
+    WorkerMetricLabel?: string | null;
+    /** Optional measured queue health subtitle. */
+    HealthSubLabel?: string | null;
     ControlGeneration: number;
     ScopeLabel: string;
     ScheduleLabel: string;

@@ -9,7 +9,6 @@ import {
     IMetadataProvider,
     LogError,
     Metadata,
-    ProjectEntityValuesForUser,
     RunInEntityTransaction,
     RunView,
     UserInfo,
@@ -530,11 +529,24 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         const systemUser = await this.requireSystemUser(md);
         const lock = getDigestLock(md);
         if (input.RequestID) {
+            let resolvedRequestId: string | null = null;
+            let resolvedDocumentId: string | null = null;
             const probe = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
             if (await probe.Load(input.RequestID)) {
-                return lock.Run(`doc:${probe.DocumentID ?? input.RequestID}`, async () => {
+                resolvedRequestId = probe.ID;
+                resolvedDocumentId = probe.DocumentID;
+            } else {
+                const byIdem = await this.findRequestByIdempotency(caller.ID, input.RequestID.trim(), md, systemUser);
+                if (byIdem) {
+                    resolvedRequestId = byIdem.ID;
+                    resolvedDocumentId = byIdem.DocumentID;
+                }
+            }
+            if (resolvedRequestId) {
+                const targetReqId = resolvedRequestId;
+                return lock.Run(`doc:${resolvedDocumentId ?? targetReqId}`, async () => {
                     const req = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
-                    if ((await req.Load(input.RequestID!)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
+                    if ((await req.Load(targetReqId)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
                         if (req.Status === 'Pending' || req.Status === 'Joined') {
                             // H20: When linked to a digest generation, claim Cancelled on the digest FIRST so a racing
                             // Failed/Ready terminal claim can NEVER leave request=Cancelled + digest=Failed!
@@ -698,7 +710,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     typeCache.set(d.RecordDigestTypeID, dtype);
                 }
             }
-            if (!dtype || !RecordDigestSecurityService.UserHoldsRole(caller, dtype.ReaderRoleID)) {
+            if (!dtype || dtype.Status !== 'Active' || !RecordDigestSecurityService.UserHoldsRole(caller, dtype.ReaderRoleID)) {
                 continue;
             }
             if (input.DigestTypeKey && dtype.TypeKey.toLowerCase() !== input.DigestTypeKey.trim().toLowerCase() && !UUIDsEqual(dtype.ID, input.DigestTypeKey)) {
@@ -1091,8 +1103,12 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         let publicationCommitted = false;
 
         try {
-            // Load root record fields under BuildUser (with FLS projection)
-            const rootFields = await this.loadRootRecordFields(entityInfo.Name, input.RecordID, buildUser, provider);
+            // Enforce BuildUser ∩ ReaderRole audience intersection on root record fields (fail closed)
+            const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(digestType.ReaderRoleID, provider);
+            if (!audienceUser) {
+                throw new Error(`ReaderRoleID '${digestType.ReaderRoleID}' could not be resolved for audience intersection — failing closed`);
+            }
+            const rootFields = await this.loadRootRecordFields(entityInfo.Name, input.RecordID, buildUser, audienceUser, provider);
             const targetLabel = String(rootFields['Name'] ?? rootFields['Title'] ?? rootFields['Email'] ?? input.RecordID);
 
             const allEvidence: RecordDigestEvidenceItem[] = [];
@@ -2328,11 +2344,15 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     private async loadRootRecordFields(
         entityName: string,
         recordId: string,
-        user: UserInfo,
+        buildUser: UserInfo,
+        audienceUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<Record<string, unknown>> {
         const entityInfo = provider.EntityByName(entityName);
         if (!entityInfo) return {};
+        if (!entityInfo.GetUserPermisions(audienceUser).CanRead) {
+            throw new Error(`Configured ReaderRole audience lacks read access to root entity '${entityInfo.Name}' — failing closed`);
+        }
         const key = CompositeKey.FromURLSegment(entityInfo, recordId);
         const rv = RunView.FromMetadataProvider(provider);
         const res = await rv.RunView<Record<string, unknown>>(
@@ -2343,12 +2363,20 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 ResultType: 'simple',
                 BypassCache: true,
             },
-            user,
+            buildUser,
         );
         if (!res.Success || !res.Results || res.Results.length === 0) {
             return {};
         }
-        return ProjectEntityValuesForUser(provider, entityInfo, res.Results[0], user) ?? {};
+        return (
+            RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+                provider,
+                entityInfo,
+                res.Results[0],
+                buildUser,
+                audienceUser,
+            ) ?? {}
+        );
     }
 
     private async recordUnchangedRun(params: {

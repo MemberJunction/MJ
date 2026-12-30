@@ -8,6 +8,7 @@
 import { RunView } from '@memberjunction/core';
 import type { MJRecordDigestTypeSourceEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
+import { RecordDigestSecurityService } from '../RecordDigestSecurityService.js';
 import {
     ComputeEvidenceFingerprint,
     RecordDigestSourceProviderRegistry,
@@ -150,7 +151,8 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
         const excludedRecords = new Set((context.Profile.ExcludedRecordIDs ?? []).map((r) => r.trim().toLowerCase()));
         for (const row of res.Results) {
             const targetEntity = context.Provider.EntityByID(row.TargetEntityID);
-            if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead) {
+            const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(context.ReaderRoleID, context.Provider);
+            if (!audienceUser || !targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
                 continue;
             }
             if (excludedEntities.has(targetEntity.Name.toLowerCase())) {

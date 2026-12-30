@@ -1,197 +1,166 @@
 import '@angular/compiler';
-import { describe, expect, it, vi } from 'vitest';
-import type { MJProcessRunEntity, MJProcessScheduleStateEntity, MJRecordProcessEntity, ResourceData } from '@memberjunction/core-entities';
-import { BuildSyntheticICFWorkspaceState } from '@memberjunction/record-digests-core';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
+import { NavigationService } from '@memberjunction/ng-shared';
+import { RunView } from '@memberjunction/core';
+import {
+    MJProcessRunEntity,
+    MJProcessScheduleStateEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordProcessEntity,
+    RecordProcessPauseRunOperation,
+} from '@memberjunction/core-entities';
+import { AdminSystemDevComponent } from '../Admin/admin-system-dev.component';
+import { HealthObservatoryService } from '../HealthObservatory/services/health-observatory.service';
 import { RecordDigestStudioResourceComponent } from '../RecordDigests/record-digest-studio-resource.component';
 import {
     ALL_RECORD_PROCESS_WORK_TYPES,
+    MapProcessRunStatus,
     RecordProcessesQueueResourceComponent,
 } from '../RecordDigests/record-processes-queue-resource.component';
-import { AdminSystemDevComponent } from '../Admin/admin-system-dev.component';
+
+function createBaseMockProvider() {
+    return {
+        CurrentUser: { ID: 'user-owner-1', Name: 'Amelie Laurent', Type: 'Owner', IsActive: true },
+        Entities: [
+            { ID: 'ent-users', Name: 'MJ: Users' },
+            { ID: 'ent-orgs', Name: 'MJ: Organizations' },
+        ],
+        EntityByID: (id: string) =>
+            id === 'ent-users'
+                ? { ID: 'ent-users', Name: 'MJ: Users' }
+                : id === 'ent-orgs'
+                    ? { ID: 'ent-orgs', Name: 'MJ: Organizations' }
+                    : undefined,
+        EntityByName: (name: string) => (name === 'MJ: Users' ? { ID: 'ent-users', Name: 'MJ: Users' } : undefined),
+    };
+}
 
 describe('RecordDigestStudioResourceComponent (Knowledge Hub -> Digests)', () => {
-    it('returns display name and icon, routes record open, deep-links to Admin Record Processes, and round-trips ?typeKey', async () => {
-        const comp = Object.create(RecordDigestStudioResourceComponent.prototype) as RecordDigestStudioResourceComponent;
-        const priv = comp as unknown as {
-            cdr: { markForCheck: () => void };
-            navigationService: {
-                OpenEntityRecord: (entityName: string, key: unknown) => void;
-                SwitchToApp: (appId: string, navItem?: string, queryParams?: Record<string, string>) => Promise<void>;
-                SetAgentContext: (owner: unknown, ctx: Record<string, unknown>) => void;
-            };
-            UpdateQueryParams: (params: Record<string, string>) => void;
-            OnQueryParamsChanged: (params: Record<string, string>) => void;
-            liveSources: unknown[];
-        };
-        priv.cdr = { markForCheck: vi.fn() };
-        priv.liveSources = [];
-        const updateSpy = vi.fn();
-        const openSpy = vi.fn();
-        const switchSpy = vi.fn(async () => undefined);
-        priv.UpdateQueryParams = updateSpy;
-        priv.navigationService = {
-            OpenEntityRecord: openSpy,
-            SwitchToApp: switchSpy,
-            SetAgentContext: vi.fn(),
-        };
-        Object.defineProperty(comp, 'ProviderToUse', {
-            get: () => ({
-                Applications: [{ ID: 'admin-app-uuid', Name: 'Admin' }],
-                EntityByName: () => ({ PrimaryKeys: [{ Name: 'PersonKey' }], FirstPrimaryKey: { Name: 'PersonKey' } }),
-            }),
-        });
-        comp.WorkspaceState = BuildSyntheticICFWorkspaceState();
-        comp.LiveTypes = [
-            {
-                ID: '11111111-1111-4111-8111-111111111111',
-                TypeKey: 'common.person.professional',
-                Name: 'Professional Dossier',
-                Status: 'Active',
-                Revision: 2,
-                OwnerApp: 'core',
-                Entity: 'MJ_BizApps_Common: People',
-                MaxCostUSD: 0.35,
-                MaxDurationSeconds: 60,
-                MaxDepth: 2,
-                MaxRecords: 50,
-                TargetWords: 450,
-                ReaderRole: 'UI',
-            } as unknown as RecordDigestStudioResourceComponent['LiveTypes'][number],
-        ];
-
-        expect(await comp.GetResourceDisplayName({} as ResourceData)).toBe('Digests');
-        expect(await comp.GetResourceIconClass({} as ResourceData)).toBe('fa-solid fa-book-open-reader');
-
-        comp.OnDigestTypeSelected('common.person.professional');
-        expect(comp.SelectedTypeKey).toBe('common.person.professional');
-        expect(updateSpy).toHaveBeenCalledWith({ typeKey: 'common.person.professional' });
-
-        await comp.OpenBatchRuns();
-        expect(switchSpy).toHaveBeenCalledWith('admin-app-uuid', 'System & Dev', {
-            section: 'record-processes',
-            workType: 'Record Digest',
-        });
-
-        comp.OnRecordOpenRequested({ EntityName: 'Common: People', RecordID: 'rec-claire-1' });
-        expect(openSpy).toHaveBeenCalledTimes(1);
+    beforeEach(() => {
+        vi.restoreAllMocks();
     });
 
-    it('H15: does not advance digest type Revision when a source Save() fails and retains prior confirmed state', async () => {
+    it('H11: distinguishes two Digest Types sharing the same TypeKey across different entities via immutable ID', () => {
+        const provider = createBaseMockProvider();
+        const typeA = {
+            ID: '11111111-1111-4111-8111-111111111101',
+            EntityID: 'ent-users',
+            TypeKey: 'shared.executive.brief',
+            Name: 'Users Executive Brief',
+            OwnerApp: 'core',
+            Status: 'Active',
+            Revision: 2,
+            ReaderRoleID: 'role-sales',
+            MaxCostUSD: 0.35,
+            MaxDurationSeconds: 60,
+            MaxDepth: 2,
+            MaxRecords: 50,
+            TargetWords: 450,
+        } as unknown as MJRecordDigestTypeEntity;
+        const typeB = {
+            ID: '22222222-2222-4222-8222-222222222202',
+            EntityID: 'ent-orgs',
+            TypeKey: 'shared.executive.brief',
+            Name: 'Organizations Executive Brief',
+            OwnerApp: 'core',
+            Status: 'Active',
+            Revision: 3,
+            ReaderRoleID: 'role-sales',
+            MaxCostUSD: 0.4,
+            MaxDurationSeconds: 60,
+            MaxDepth: 2,
+            MaxRecords: 50,
+            TargetWords: 500,
+        } as unknown as MJRecordDigestTypeEntity;
+
         const comp = Object.create(RecordDigestStudioResourceComponent.prototype) as RecordDigestStudioResourceComponent;
-        const priv = comp as unknown as {
-            cdr: { markForCheck: () => void };
-            activeLiveDigestTypeId: string | null;
-        };
-        priv.cdr = { markForCheck: vi.fn() };
-        priv.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
-        const initialState = BuildSyntheticICFWorkspaceState();
-        comp.WorkspaceState = initialState;
+        Object.assign(comp, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: provider,
+            LiveTypes: [typeA, typeB],
+            liveSources: [],
+            AvailableRoles: [{ ID: 'role-sales', Name: 'Sales' }],
+            SelectedTypeId: '',
+            SelectedTypeKey: '',
+            WorkspaceState: { ActiveTab: 'studio', Dossier: {}, Studio: {}, Queue: {} },
+            selectionGeneration: 0,
+            navigationService: { SetAgentContext: vi.fn(), SetAgentClientTools: vi.fn() },
+            UpdateQueryParams: vi.fn(),
+        });
 
-        let dtypeSaved = false;
-        const dtype = {
-            ID: '11111111-1111-4111-8111-111111111111',
-            TypeKey: 'sales.prospect',
-            Revision: 4,
-            Load: vi.fn(async () => true),
-            Save: vi.fn(async () => {
-                dtypeSaved = true;
-                return true;
-            }),
-        };
-        const failingSource = {
-            ID: '22222222-2222-4222-8222-222222222222',
-            OwnerApp: 'bizapps-sales',
-            SourceKey: 'shared.profile',
-            Sequence: 1,
-            Enabled: false,
-            Save: vi.fn(async () => false),
-        };
-        const untouchedSource = {
-            ID: '33333333-3333-4333-8333-333333333333',
-            OwnerApp: 'bizapps-marketing',
-            SourceKey: 'shared.profile',
-            Sequence: 2,
-            Enabled: false,
-            Save: vi.fn(async () => true),
-        };
-
-        const mockProvider = {
-            GetEntityObject: vi.fn(async () => dtype),
-            RunView: vi.fn(async () => ({ Success: true, Results: [failingSource, untouchedSource] })),
-        };
-        Object.defineProperty(comp, 'ProviderToUse', { get: () => mockProvider });
-
-        const editedStudio = {
-            ...initialState.Studio,
-            Revision: 4,
-            Sources: [
-                {
-                    SourceID: '22222222-2222-4222-8222-222222222222',
-                    Sequence: 1,
-                    SourceKey: 'shared.profile',
-                    Kind: 'Plugin',
-                    OwnerApp: 'bizapps-sales',
-                    EngineLabel: 'Plugin',
-                    TrustGateLabel: 'High',
-                    LimitsLabel: 'max 10',
-                    Enabled: true,
-                },
-                {
-                    SourceID: '33333333-3333-4333-8333-333333333333',
-                    Sequence: 2,
-                    SourceKey: 'shared.profile',
-                    Kind: 'Plugin',
-                    OwnerApp: 'bizapps-marketing',
-                    EngineLabel: 'Plugin',
-                    TrustGateLabel: 'High',
-                    LimitsLabel: 'max 10',
-                    Enabled: false,
-                },
-            ],
-        };
-
-        await expect(comp.OnTypePolicySaved(editedStudio)).rejects.toThrow(/Failed saving source/i);
-        expect(untouchedSource.Save).not.toHaveBeenCalled();
-        expect(dtypeSaved).toBe(false);
-        expect(dtype.Revision).toBe(4);
-        expect(comp.WorkspaceState).toBe(initialState);
+        comp.OnDigestTypeSelectEvent({ target: { value: typeB.ID } } as unknown as Event);
+        expect(comp.SelectedTypeId).toBe(typeB.ID);
+        expect(comp.WorkspaceState.Studio.TargetEntityName).toBe('MJ: Organizations');
+        expect(comp.WorkspaceState.Studio.ShowDemoControls).toBe(false);
     });
 
-    it('H15: rejects stale snapshot save when server Revision advanced concurrently without overwriting concurrent source edits', async () => {
+    it('H10: requires ReaderRoleID before creating a new Draft Digest Type', () => {
         const comp = Object.create(RecordDigestStudioResourceComponent.prototype) as RecordDigestStudioResourceComponent;
-        const priv = comp as unknown as {
-            cdr: { markForCheck: () => void };
-            activeLiveDigestTypeId: string | null;
-        };
-        priv.cdr = { markForCheck: vi.fn() };
-        priv.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
-        const initialState = BuildSyntheticICFWorkspaceState();
-        comp.WorkspaceState = initialState;
+        Object.assign(comp, {
+            NewTypeName: 'Member Dossier',
+            NewTypeKey: 'common.member.dossier',
+            NewTypeEntityId: 'ent-users',
+            NewTypeReaderRoleId: '',
+            NewTypeMaxCostUSD: 0.35,
+            NewTypeTargetWords: 450,
+        });
+        expect(comp.CanSubmitNewType).toBe(false);
+        comp.NewTypeReaderRoleId = 'role-ui';
+        expect(comp.CanSubmitNewType).toBe(true);
+    });
 
-        const dtype = {
-            ID: '11111111-1111-4111-8111-111111111111',
-            TypeKey: 'sales.prospect',
-            Revision: 5,
-            Load: vi.fn(async () => true),
-            Save: vi.fn(async () => true),
-        };
-        const mockProvider = {
-            GetEntityObject: vi.fn(async () => dtype),
-            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
-        };
-        Object.defineProperty(comp, 'ProviderToUse', { get: () => mockProvider });
+    it('H12 & H13: rejects non-transactional save cleanly without mutating another selected type', async () => {
+        const provider = createBaseMockProvider(); // No CreateTransactionGroup
+        const typeA = {
+            ID: '11111111-1111-4111-8111-111111111101',
+            EntityID: 'ent-users',
+            TypeKey: 'type.a',
+            Name: 'Type A',
+            Revision: 1,
+        } as unknown as MJRecordDigestTypeEntity;
+        const comp = Object.create(RecordDigestStudioResourceComponent.prototype) as RecordDigestStudioResourceComponent;
+        Object.assign(comp, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: provider,
+            LiveTypes: [typeA],
+            liveSources: [],
+            activeDigestTypeEntity: typeA,
+            SelectedTypeId: typeA.ID,
+            selectionGeneration: 1,
+            StatusBanner: null,
+            StatusBannerTone: 'info',
+        });
 
-        const staleSnapshot = { ...initialState.Studio, Revision: 4 };
-        await expect(comp.OnTypePolicySaved(staleSnapshot)).rejects.toThrow(
-            /policy conflict: expected revision 4, but server is at revision 5/i,
-        );
-        expect(dtype.Save).not.toHaveBeenCalled();
-        expect(comp.WorkspaceState).toBe(initialState);
+        await comp.OnSavePolicy({
+            DisplayName: 'Type A',
+            TypeKey: 'type.a',
+            OwnerApp: 'core',
+            TargetEntityName: 'MJ: Users',
+            Status: 'Active',
+            Revision: 1,
+            MaxCostUSD: 0.35,
+            MaxDurationSeconds: 60,
+            MaxDepth: 2,
+            MaxRecords: 50,
+            TargetWords: 450,
+            AudienceLabel: 'Sales',
+            Sources: [],
+            UninstalledApps: [],
+        });
+
+        expect(comp.StatusBannerTone).toBe('error');
+        expect(comp.StatusBanner).toContain('CreateTransactionGroup');
     });
 });
 
 describe('RecordProcessesQueueResourceComponent (Admin -> System & Dev -> Record Processes)', () => {
-    it('covers all 8 RecordProcess WorkType values, hydrates ProcessScheduleState histogram, and filters generically', async () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('covers all 8 entity-derived WorkTypes and maps every real MJProcessRunEntity Status accurately (H19)', () => {
+        expect(ALL_RECORD_PROCESS_WORK_TYPES).toHaveLength(8);
         expect(ALL_RECORD_PROCESS_WORK_TYPES).toEqual([
             'Action',
             'Agent',
@@ -203,105 +172,151 @@ describe('RecordProcessesQueueResourceComponent (Admin -> System & Dev -> Record
             'Record Digest',
         ]);
 
-        const comp = Object.create(RecordProcessesQueueResourceComponent.prototype) as RecordProcessesQueueResourceComponent;
-        const priv = comp as unknown as {
-            cdr: { markForCheck: () => void };
-            navigationService: { SetAgentContext: (owner: unknown, ctx: Record<string, unknown>) => void };
-            UpdateQueryParams: (params: Record<string, string | null>) => void;
-            OnQueryParamsChanged: (params: Record<string, string>) => void;
-            allRuns: MJProcessRunEntity[];
-            allScheduleStates: MJProcessScheduleStateEntity[];
-        };
-        priv.cdr = { markForCheck: vi.fn() };
-        priv.navigationService = { SetAgentContext: vi.fn() };
-        const updateSpy = vi.fn();
-        priv.UpdateQueryParams = updateSpy;
-        comp.WorkspaceState = BuildSyntheticICFWorkspaceState();
-        comp.SelectedWorkType = 'All';
-        comp.SelectedProcessId = null;
+        expect(MapProcessRunStatus('Pending')).toBe('Pending');
+        expect(MapProcessRunStatus('Running')).toBe('Running');
+        expect(MapProcessRunStatus('Paused')).toBe('Paused');
+        expect(MapProcessRunStatus('Completed')).toBe('Completed');
+        expect(MapProcessRunStatus('Failed')).toBe('Failed');
+        expect(MapProcessRunStatus('Cancelled')).toBe('Cancelled');
+        expect(MapProcessRunStatus(null)).toBe('Idle');
+    });
 
-        const procInfer = {
+    it('H16, H17, H18, H19: preserves deferred ?processId= before hydration, leaves Cron histogram empty, and reloads authoritative DB state after Pause', async () => {
+        const provider = createBaseMockProvider();
+        const cronProc = {
             ID: 'aaaa1111-1111-4111-8111-111111111111',
-            Name: 'Weekly Lead Score Infer',
+            Name: 'Nightly Cron Inference',
             WorkType: 'Infer',
             ExecutionMode: 'Queue',
-            ScheduleMode: 'Evenly Spread Weekly',
-            MissedRunPolicy: 'RunOnce',
-            ScopeType: 'List',
-            ScopeList: 'Target Leads',
+            ScheduleMode: 'Cron',
+            EntityID: 'ent-users',
             RunCostCapUSD: 50,
             MaxConcurrency: 4,
+            MissedRunPolicy: 'Skip',
         } as unknown as MJRecordProcessEntity;
-
-        const procDigest = {
+        const digestProc = {
             ID: 'bbbb2222-2222-4222-8222-222222222222',
-            Name: 'Monthly Executive Dossiers',
+            Name: 'Monthly Executive Dossier',
             WorkType: 'Record Digest',
             ExecutionMode: 'Queue',
             ScheduleMode: 'Evenly Spread Monthly',
-            MissedRunPolicy: 'Skip',
-            ScopeType: 'View',
-            ScopeView: 'Active Members',
-            RunCostCapUSD: 120,
-            MaxConcurrency: 8,
+            EntityID: 'ent-users',
+            RunCostCapUSD: 125,
+            MaxConcurrency: 6,
+            MissedRunPolicy: 'RunOnce',
         } as unknown as MJRecordProcessEntity;
 
-        comp.AllProcesses = [procInfer, procDigest];
-        priv.allRuns = [
-            {
-                ID: 'cccc3333-3333-4333-8333-333333333333',
-                RecordProcessID: procInfer.ID,
-                ExecutionMode: 'Queue',
-                Status: 'Running',
-                ControlGeneration: 3,
-                ProcessedItems: 210,
-                TotalItemCount: 350,
-                UnchangedSkippedCount: 40,
-                ReviewHoldCount: 2,
-                SettledCostUSD: 12.5,
-                ReservedCostUSD: 1.5,
-                CostCapUSD: 50,
-                ErrorCount: 1,
-            } as unknown as MJProcessRunEntity,
-        ];
-        priv.allScheduleStates = [
-            {
-                RecordProcessID: procInfer.ID,
-                PeriodKey: '2026-W52',
-                SlotIndex: 0,
-                SlotCount: 7,
-                Status: 'Completed',
-                PlannedRecordCount: 50,
-                ProcessedRecordCount: 50,
-            } as unknown as MJProcessScheduleStateEntity,
-            {
-                RecordProcessID: procInfer.ID,
-                PeriodKey: '2026-W52',
-                SlotIndex: 1,
-                SlotCount: 7,
-                Status: 'Running',
-                PlannedRecordCount: 55,
-                ProcessedRecordCount: 30,
-            } as unknown as MJProcessScheduleStateEntity,
-        ];
+        let runStatus: MJProcessRunEntity['Status'] = 'Running';
+        let runGen = 2;
 
-        comp.SetWorkTypeFilter('Infer');
-        expect(comp.FilteredProcesses).toHaveLength(1);
-        expect(comp.WorkspaceState.Queue.ProcessName).toBe('Weekly Lead Score Infer');
-        expect(comp.WorkspaceState.Queue.WorkType).toBe('Infer');
-        expect(comp.WorkspaceState.Queue.SlotHistogram).toEqual([50, 55, 0, 0, 0, 0, 0]);
-        expect(comp.WorkspaceState.Queue.ActiveSlotIndex).toBe(1);
-        expect(updateSpy).toHaveBeenCalledWith({ workType: 'Infer', processId: procInfer.ID });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [cronProc, digestProc] })),
+            RunViews: vi.fn(async (paramsList: Array<{ EntityName: string; ExtraFilter?: string }>) =>
+                paramsList.map((p) => {
+                    if (p.EntityName === 'MJ: Process Runs') {
+                        const isDigest = p.ExtraFilter?.includes(digestProc.ID);
+                        return {
+                            Success: true,
+                            Results: isDigest
+                                ? [
+                                      {
+                                          ID: 'run-digest-1',
+                                          RecordProcessID: digestProc.ID,
+                                          Status: runStatus,
+                                          ControlGeneration: runGen,
+                                          TotalItemCount: 500,
+                                          ProcessedItems: 200,
+                                          UnchangedSkippedCount: 40,
+                                          ErrorCount: 1,
+                                          SettledCostUSD: 12.5,
+                                          ReservedCostUSD: 1.0,
+                                      },
+                                  ]
+                                : [],
+                        };
+                    }
+                    // Empty schedule states for Cron, 2 states for Digest
+                    const isDigest = p.ExtraFilter?.includes(digestProc.ID);
+                    return {
+                        Success: true,
+                        Results: isDigest
+                            ? [
+                                  { PeriodKey: '2026-12', SlotIndex: 0, SlotCount: 2, PlannedRecordCount: 0, ProcessedRecordCount: 0, ProcessRunID: 'run-digest-1', DispatchedAt: new Date() },
+                                  { PeriodKey: '2026-12', SlotIndex: 1, SlotCount: 2, PlannedRecordCount: 250, ProcessedRecordCount: 0, ProcessRunID: null, DispatchedAt: null },
+                              ] as unknown as MJProcessScheduleStateEntity[]
+                            : [],
+                    };
+                }),
+            ),
+        } as never);
 
-        // Query param round-trip switches WorkType to Record Digest
-        priv.OnQueryParamsChanged({ workType: 'Record Digest' });
-        expect(comp.SelectedWorkType).toBe('Record Digest');
-        expect(comp.WorkspaceState.Queue.ProcessName).toBe('Monthly Executive Dossiers');
+        const comp = Object.create(RecordProcessesQueueResourceComponent.prototype) as RecordProcessesQueueResourceComponent;
+        Object.assign(comp, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: provider,
+            AllProcesses: [],
+            FilteredProcesses: [],
+            SelectedWorkType: 'All',
+            SelectedProcessId: null,
+            HasLoadedOnce: false,
+            LoadError: null,
+            StatusBanner: null,
+            StatusBannerTone: 'info',
+            WorkspaceState: { ActiveTab: 'queue', Dossier: {}, Studio: {}, Queue: {} },
+            requestedWorkType: null,
+            requestedProcessId: null,
+            hasLiveQueryParams: false,
+            loadGeneration: 0,
+            detailGeneration: 0,
+            navigationService: { SetAgentContext: vi.fn(), SetAgentClientTools: vi.fn() },
+            UpdateQueryParams: vi.fn(),
+        });
+
+        // H16: Deliver deep-link ?processId= BEFORE initial RefreshData completes
+        (comp as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: string) => void }).OnQueryParamsChanged(
+            { processId: digestProc.ID },
+            'deeplink',
+        );
+        await comp.RefreshData();
+        expect(comp.SelectedProcessId).toBe(digestProc.ID);
+        // H18: Slot 0 hydrated from linked ProcessRun (500) rather than staying 0!
+        expect(comp.WorkspaceState.Queue.SlotHistogram).toEqual([500, 250]);
+
+        // Switch to Cron process -> H18 must render empty histogram (NOT 30 fake slots) and Idle status!
+        await (comp as unknown as { applyFilterAndSelection: (w: string, p: string | null, u: boolean) => Promise<void> })
+            .applyFilterAndSelection('Infer', cronProc.ID, false);
+        expect(comp.WorkspaceState.Queue.SlotHistogram).toEqual([]);
+        expect(comp.WorkspaceState.Queue.RunStatus).toBe('Idle');
+
+        // Switch back to digest process and dispatch Pause -> H19 reloads authoritative status & ControlGeneration from DB
+        await (comp as unknown as { applyFilterAndSelection: (w: string, p: string | null, u: boolean) => Promise<void> })
+            .applyFilterAndSelection('All', digestProc.ID, false);
+        vi.spyOn(RecordProcessPauseRunOperation.prototype, 'Execute').mockImplementation(async () => {
+            runStatus = 'Paused';
+            runGen = 3;
+            return { Success: true, Output: { status: 'Paused' } } as never;
+        });
+        await comp.OnQueueControl('Pause');
+        expect(comp.WorkspaceState.Queue.RunStatus).toBe('Paused');
+        expect(comp.WorkspaceState.Queue.ControlGeneration).toBe(3);
     });
 
-    it('is mounted in AdminSystemDevComponent right after execution-limits under Governance & Schema', () => {
-        const admin = Object.create(AdminSystemDevComponent.prototype) as AdminSystemDevComponent;
-        // Access Sections via class initializer simulation on a minimal instance check by inspecting source or prototype
-        expect(admin).toBeDefined();
+    it('H20: mounts Record Processes directly after Execution Limits inside AdminSystemDevComponent.Sections', () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: NavigationService, useValue: null },
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn(), detectChanges: vi.fn() } },
+                { provide: HealthObservatoryService, useValue: {} },
+            ],
+        });
+        const adminComp = runInInjectionContext(injector, () => new AdminSystemDevComponent());
+        const allIds = adminComp.Sections.map((s) => s.id);
+        const execIdx = allIds.indexOf('execution-limits');
+        const rpIdx = allIds.indexOf('record-processes');
+        expect(execIdx).toBeGreaterThanOrEqual(0);
+        expect(rpIdx).toBe(execIdx + 1);
+        const rpSection = adminComp.Sections[rpIdx];
+        expect(rpSection.source).toEqual({ kind: 'resource', driverClass: 'RecordProcessesQueueResource' });
+        expect(rpSection.group).toBe('Governance & Schema');
     });
 });

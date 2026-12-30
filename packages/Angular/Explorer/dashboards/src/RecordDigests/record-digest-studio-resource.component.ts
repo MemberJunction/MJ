@@ -5,7 +5,7 @@ import {
     OnInit,
     inject,
 } from '@angular/core';
-import { CompositeKey, type IRunViewProvider, RunView } from '@memberjunction/core';
+import { CompositeKey, RunView } from '@memberjunction/core';
 import {
     MJRecordDigestTypeEntity,
     MJRecordDigestTypeSourceEntity,
@@ -13,16 +13,24 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    BuildSyntheticICFWorkspaceState,
     type RecordDigestWorkspaceState,
     type StudioSurfaceData,
 } from '@memberjunction/record-digests-core';
 import type { RecordDigestOpenRecordEvent } from '@memberjunction/ng-record-digests';
+import { InvalidateDigestTypesCache } from '@memberjunction/ng-core-entity-forms';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
-const MAX_AGENT_CONTEXT_TYPES = 25; // Cap published agent-context digest type list to 25 entries per dashboards CLAUDE.md
+const MAX_AGENT_CONTEXT_TYPES = 25; // Cap published agent-context digest type list to 25 entries
 const DEFAULT_NEW_TYPE_MAX_COST_USD = 0.35; // Default per-digest USD budget when authoring a new digest type
 const DEFAULT_NEW_TYPE_TARGET_WORDS = 450; // Default narrative length in words for a new digest type
+const DEFAULT_NEW_TYPE_MAX_DURATION_SEC = 60; // Default runtime budget in seconds for a new digest type
+const DEFAULT_NEW_TYPE_MAX_DEPTH = 2; // Default FK traversal depth for a new digest type
+const DEFAULT_NEW_TYPE_MAX_RECORDS = 50; // Default evidence record budget for a new digest type
+
+interface SimpleRoleOption {
+    ID: string;
+    Name: string;
+}
 
 class PolicySaveMutex {
     private readonly tails = new Map<string, Promise<void>>();
@@ -50,13 +58,79 @@ class PolicySaveMutex {
 
 const globalPolicySaveMutex = new PolicySaveMutex();
 
+function buildEmptyWorkspaceState(): RecordDigestWorkspaceState {
+    return {
+        ActiveTab: 'studio',
+        Dossier: {
+            EntityName: '',
+            RecordID: '',
+            DisplayName: '',
+            Initials: '',
+            Subtitle: '',
+            SelectedDigestTypeKey: '',
+            DigestTypes: [],
+            Versions: [],
+            SelectedVersionNumber: 1,
+            ViewerAccessMode: 'full',
+            ShowDiff: false,
+            SelectedCitationNumber: 1,
+            Citations: [],
+            PendingDisambiguations: [],
+            RefreshProgressPct: null,
+            RefreshStageText: null,
+        },
+        Studio: {
+            DisplayName: '',
+            TypeKey: '',
+            OwnerApp: '',
+            TargetEntityName: '',
+            Status: 'Draft',
+            Revision: 1,
+            MaxCostUSD: DEFAULT_NEW_TYPE_MAX_COST_USD,
+            MaxDurationSeconds: DEFAULT_NEW_TYPE_MAX_DURATION_SEC,
+            MaxDepth: DEFAULT_NEW_TYPE_MAX_DEPTH,
+            MaxRecords: DEFAULT_NEW_TYPE_MAX_RECORDS,
+            TargetWords: DEFAULT_NEW_TYPE_TARGET_WORDS,
+            AudienceLabel: '',
+            Sources: [],
+            EditedSourceKeys: [],
+            UninstalledApps: [],
+            ShowDemoControls: false,
+        },
+        Queue: {
+            ProcessName: '',
+            ExecutionMode: 'Queue',
+            RunStatus: 'Idle',
+            ControlGeneration: 0,
+            ScopeLabel: '',
+            ScheduleLabel: '',
+            MissedRunPolicy: 'Skip',
+            ProcessedCount: 0,
+            TotalCount: 0,
+            DailySlotAverage: 0,
+            UnchangedSkippedCount: 0,
+            EstimatedSavingsUSD: 0,
+            SettledCostUSD: 0,
+            ReservedCostUSD: 0,
+            CostCapUSD: 0,
+            ActiveWorkerCount: 0,
+            RetriedCount: 0,
+            ReviewHoldCount: 0,
+            ActiveSlotIndex: 0,
+            SlotHistogram: [],
+            SchedulePolicies: [],
+        },
+    };
+}
+
 /**
  * Knowledge Hub -> `Digests` tab (`RecordDigestStudioResource`).
  *
  * Houses the Digest Types & Multi-App Sources Studio alongside `Feature Pipelines` and `Classify`:
- * - Multi-type switcher with `?typeKey=` query-param round-trip
- * - H15-hardened optimistic Revision CAS & transactional source allowlist persistence
- * - Create new `MJ: Record Digest Types` flow
+ * - Multi-type switcher keyed by immutable `RecordDigestType.ID` (distinguishes duplicate TypeKeys across entities)
+ * - `?typeId=` (primary) and `?typeKey=` (when uniquely resolvable) query-param round-trip
+ * - Atomic `TransactionGroup` Revision CAS & source allowlist persistence with per-type save serialization
+ * - Create new `MJ: Record Digest Types` flow requiring valid `TargetEntityID` and `ReaderRoleID` (defaults to Draft)
  * - Direct cross-link to `Admin -> System & Dev -> Record Processes` pre-filtered to `workType=Record Digest`
  *
  * SAFETY BOUNDARY (Agent Tools): exposes only read/navigation tools (`SelectDigestType`,
@@ -96,10 +170,12 @@ const globalPolicySaveMutex = new PolicySaveMutex();
                             <select
                                 id="rds-type-picker"
                                 class="rds-select"
-                                [value]="SelectedTypeKey"
+                                [value]="SelectedTypeId"
                                 (change)="OnDigestTypeSelectEvent($event)">
                                 @for (dt of LiveTypes; track dt.ID) {
-                                    <option [value]="dt.TypeKey" [selected]="dt.TypeKey === SelectedTypeKey">{{ dt.Name }} ({{ dt.TypeKey }})</option>
+                                    <option [value]="dt.ID" [selected]="IsSelectedDigestType(dt.ID)">
+                                        {{ FormatDigestTypeOptionLabel(dt) }}
+                                    </option>
                                 }
                             </select>
                             <button type="button" mjButton variant="secondary" size="sm" (click)="OpenSelectedTypeRecord()">
@@ -140,13 +216,36 @@ const globalPolicySaveMutex = new PolicySaveMutex();
                                 </select>
                             </div>
                             <div class="rds-field">
-                                <label for="rds-new-cost">Max Cost Cap (USD)</label>
+                                <label for="rds-new-role">Reader Audience Role</label>
+                                <select id="rds-new-role" [(ngModel)]="NewTypeReaderRoleId">
+                                    <option value="">Select reader role…</option>
+                                    @for (role of AvailableRoles; track role.ID) {
+                                        <option [value]="role.ID">{{ role.Name }}</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="rds-field">
+                                <label for="rds-new-purpose">Purpose</label>
+                                <input id="rds-new-purpose" type="text" [(ngModel)]="NewTypePurpose" placeholder="Account Brief" />
+                            </div>
+                            <div class="rds-field">
+                                <label for="rds-new-cost">Max Cost (USD)</label>
                                 <input id="rds-new-cost" type="number" step="0.05" min="0.05" [(ngModel)]="NewTypeMaxCostUSD" />
                             </div>
+                            <div class="rds-field">
+                                <label for="rds-new-words">Target Words</label>
+                                <input id="rds-new-words" type="number" step="50" min="100" [(ngModel)]="NewTypeTargetWords" />
+                            </div>
                         </div>
-                        <div class="rds-form-actions">
-                            <button type="button" mjButton variant="primary" size="sm" [disabled]="IsSavingNewType" (click)="CreateDigestType()">
-                                Create Digest Type
+                        <div class="rds-create-actions">
+                            <button
+                                type="button"
+                                mjButton
+                                variant="primary"
+                                size="sm"
+                                [disabled]="IsCreatingType || !CanSubmitNewType"
+                                (click)="CreateDigestType()">
+                                Create Draft Digest Type
                             </button>
                             <button type="button" mjButton variant="secondary" size="sm" (click)="ToggleCreateForm()">
                                 Cancel
@@ -155,174 +254,281 @@ const globalPolicySaveMutex = new PolicySaveMutex();
                     </section>
                 }
 
-                <mj-record-digest-workspace
-                    [State]="WorkspaceState"
-                    ActiveTab="studio"
-                    [HideSubnav]="true"
-                    [Mode]="WorkspaceMode"
-                    (TypePolicySaved)="OnTypePolicySaved($event)"
-                    (RecordOpenRequested)="OnRecordOpenRequested($event)"
-                />
+                @if (IsLoading && !HasLoadedOnce) {
+                    <div class="rds-state-card">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                        <span>Loading configured Record Digest Types…</span>
+                    </div>
+                } @else if (LoadError) {
+                    <div class="rds-state-card rds-state-card--error" role="alert">
+                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                        <span>{{ LoadError }}</span>
+                        <button type="button" mjButton variant="primary" size="sm" (click)="RefreshData()">
+                            Retry
+                        </button>
+                    </div>
+                } @else if (LiveTypes.length === 0) {
+                    <div class="rds-state-card">
+                        <i class="fa-solid fa-book-open-reader" aria-hidden="true"></i>
+                        <span>No Record Digest Types are configured yet. Click <strong>New Digest Type</strong> to create one.</span>
+                    </div>
+                } @else {
+                    <mj-record-digest-workspace
+                        [State]="WorkspaceState"
+                        [ActiveTab]="'studio'"
+                        [HideSubnav]="true"
+                        [Mode]="'live'"
+                        (TypePolicySaved)="OnSavePolicy($event)"
+                        (RecordOpenRequested)="OnRecordOpenRequested($event)">
+                    </mj-record-digest-workspace>
+                }
             </mj-page-body>
         </mj-page-layout>
     `,
     styleUrls: ['./record-digest-studio-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class RecordDigestStudioResourceComponent
-    extends BaseResourceComponent
-    implements OnInit
-{
+export class RecordDigestStudioResourceComponent extends BaseResourceComponent implements OnInit {
     private readonly cdr = inject(ChangeDetectorRef);
 
-    public WorkspaceState: RecordDigestWorkspaceState = {
-        ...BuildSyntheticICFWorkspaceState(),
-        ActiveTab: 'studio',
-    };
-    public WorkspaceMode: 'live' | 'preview' = 'preview';
-    public IsLoading = false;
+    public WorkspaceState: RecordDigestWorkspaceState = buildEmptyWorkspaceState();
     public LiveTypes: MJRecordDigestTypeEntity[] = [];
+    public AvailableEntities: Array<{ ID: string; Name: string }> = [];
+    public AvailableRoles: SimpleRoleOption[] = [];
+
+    /** Selected immutable `RecordDigestType.ID` (distinguishes duplicate TypeKeys across entities). */
+    public SelectedTypeId = '';
+    /** Convenience getter for the selected type's `TypeKey`. */
     public SelectedTypeKey = '';
+
+    public IsLoading = false;
+    public HasLoadedOnce = false;
+    public LoadError: string | null = null;
     public StatusBanner: string | null = null;
     public StatusBannerTone: 'info' | 'error' = 'info';
 
     public ShowCreateForm = false;
-    public IsSavingNewType = false;
+    public IsCreatingType = false;
     public NewTypeName = '';
     public NewTypeKey = '';
     public NewTypeEntityId = '';
+    public NewTypeReaderRoleId = '';
+    public NewTypePurpose = 'Account Brief';
     public NewTypeMaxCostUSD = DEFAULT_NEW_TYPE_MAX_COST_USD;
-    public AvailableEntities: Array<{ ID: string; Name: string }> = [];
+    public NewTypeTargetWords = DEFAULT_NEW_TYPE_TARGET_WORDS;
 
     private liveSources: MJRecordDigestTypeSourceEntity[] = [];
-    private activeLiveDigestTypeId: string | null = null;
+    private activeDigestTypeEntity: MJRecordDigestTypeEntity | null = null;
+    private requestedTypeId: string | null = null;
+    private requestedTypeKey: string | null = null;
+    private hasLiveQueryParams = false;
+    private selectionGeneration = 0;
+    private loadGeneration = 0;
 
-    public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
-        return 'Digests';
+    public get CanSubmitNewType(): boolean {
+        return Boolean(
+            this.NewTypeName.trim() &&
+            this.NewTypeKey.trim() &&
+            this.NewTypeEntityId.trim() &&
+            this.NewTypeReaderRoleId.trim() &&
+            Number(this.NewTypeMaxCostUSD) > 0 &&
+            Number(this.NewTypeTargetWords) > 0,
+        );
     }
 
-    public override async GetResourceIconClass(_data: ResourceData): Promise<string> {
-        return 'fa-solid fa-book-open-reader';
+    public IsSelectedDigestType(id: string): boolean {
+        return UUIDsEqual(id, this.SelectedTypeId);
     }
 
-    public override ngOnInit(): void {
+    public FormatDigestTypeOptionLabel(dt: MJRecordDigestTypeEntity): string {
+        const entName = this.ProviderToUse.EntityByID(dt.EntityID)?.Name;
+        return entName ? `${dt.Name} (${dt.TypeKey} · ${entName})` : `${dt.Name} (${dt.TypeKey})`;
+    }
+
+    public override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        const params = this.GetQueryParams();
-        if (params['typeKey']) {
-            this.SelectedTypeKey = params['typeKey'];
+        const cfg = (this.Data?.Configuration ?? {}) as Record<string, unknown>;
+        if (!this.hasLiveQueryParams) {
+            if (typeof cfg['typeId'] === 'string' && cfg['typeId'].trim()) {
+                this.requestedTypeId = cfg['typeId'].trim();
+            }
+            if (typeof cfg['typeKey'] === 'string' && cfg['typeKey'].trim()) {
+                this.requestedTypeKey = cfg['typeKey'].trim();
+            }
         }
-        this.loadAvailableEntities();
-        this.registerAgentTools();
+        this.AvailableEntities = [...this.ProviderToUse.Entities]
+            .map((e) => ({ ID: e.ID, Name: e.Name }))
+            .sort((a, b) => a.Name.localeCompare(b.Name));
+
+        this.registerStudioAgentTools();
+        await this.RefreshData();
         this.NotifyLoadComplete();
-        void this.RefreshData();
     }
 
-    protected override OnQueryParamsChanged(params: Record<string, string>): void {
-        const nextKey = params['typeKey'] ?? '';
-        if (nextKey && nextKey !== this.SelectedTypeKey) {
-            this.applySelectedDigestType(nextKey, false);
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.hasLiveQueryParams = true;
+        const incomingId = params['typeId']?.trim() || null;
+        const incomingKey = params['typeKey']?.trim() || null;
+        this.requestedTypeId = incomingId;
+        this.requestedTypeKey = incomingKey;
+
+        if (!this.HasLoadedOnce || this.LiveTypes.length === 0) {
+            return;
+        }
+        const resolved = this.resolveRequestedType();
+        if (resolved && !UUIDsEqual(resolved.ID, this.SelectedTypeId)) {
+            this.applySelectedDigestTypeById(resolved.ID, false);
+        } else if (!incomingId && !incomingKey && this.LiveTypes[0] && !UUIDsEqual(this.LiveTypes[0].ID, this.SelectedTypeId)) {
+            this.applySelectedDigestTypeById(this.LiveTypes[0].ID, false);
         }
     }
 
     public async RefreshData(): Promise<void> {
-        const provider = this.ProviderToUse;
-        if (!provider) {
-            return;
-        }
+        const gen = ++this.loadGeneration;
         this.IsLoading = true;
-        this.StatusBanner = null;
+        this.LoadError = null;
         this.cdr.markForCheck();
-
         try {
-            const rv = new RunView(provider as unknown as IRunViewProvider);
-            const [typesRes, sourcesRes] = await rv.RunViews([
-                { EntityName: 'MJ: Record Digest Types', ResultType: 'entity_object', OrderBy: 'Name ASC' },
-                { EntityName: 'MJ: Record Digest Type Sources', ResultType: 'entity_object', OrderBy: 'Sequence ASC' },
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const [typesRes, sourcesRes, rolesRes] = await rv.RunViews<MJRecordDigestTypeEntity | MJRecordDigestTypeSourceEntity | SimpleRoleOption>([
+                {
+                    EntityName: 'MJ: Record Digest Types',
+                    OrderBy: 'Name ASC',
+                    ResultType: 'entity_object',
+                },
+                {
+                    EntityName: 'MJ: Record Digest Type Sources',
+                    OrderBy: 'Sequence ASC',
+                    ResultType: 'entity_object',
+                },
+                {
+                    EntityName: 'MJ: Roles',
+                    Fields: ['ID', 'Name'],
+                    OrderBy: 'Name ASC',
+                    ResultType: 'simple',
+                },
             ]);
-
-            this.LiveTypes = typesRes.Success ? (typesRes.Results as MJRecordDigestTypeEntity[]) : [];
-            this.liveSources = sourcesRes.Success ? (sourcesRes.Results as MJRecordDigestTypeSourceEntity[]) : [];
-
-            const initial = this.resolveInitialType();
-            if (!initial) {
-                this.WorkspaceMode = 'preview';
-                this.activeLiveDigestTypeId = null;
-                this.SelectedTypeKey = this.WorkspaceState.Studio.TypeKey;
-            } else {
-                this.WorkspaceMode = 'live';
-                this.bindTypeToStudio(initial);
+            if (gen !== this.loadGeneration) {
+                return;
             }
-            this.publishAgentContext();
-        } catch {
-            this.WorkspaceMode = 'preview';
+            if (!typesRes?.Success) {
+                throw new Error(typesRes?.ErrorMessage || 'Unable to load Record Digest Types.');
+            }
+
+            this.LiveTypes = (typesRes.Results ?? []) as MJRecordDigestTypeEntity[];
+            this.liveSources = (sourcesRes?.Success ? sourcesRes.Results : []) as MJRecordDigestTypeSourceEntity[];
+            this.AvailableRoles = (rolesRes?.Success ? rolesRes.Results : []) as SimpleRoleOption[];
+            this.HasLoadedOnce = true;
+
+            if (this.LiveTypes.length === 0) {
+                this.SelectedTypeId = '';
+                this.SelectedTypeKey = '';
+                this.activeDigestTypeEntity = null;
+                this.WorkspaceState = buildEmptyWorkspaceState();
+                this.publishStudioAgentContext();
+                return;
+            }
+
+            const target = this.resolveRequestedType() ?? this.LiveTypes.find((t) => UUIDsEqual(t.ID, this.SelectedTypeId)) ?? this.LiveTypes[0];
+            this.applySelectedDigestTypeById(target.ID, false);
+        } catch (err) {
+            if (gen !== this.loadGeneration) {
+                return;
+            }
+            this.LiveTypes = [];
+            this.liveSources = [];
+            this.SelectedTypeId = '';
+            this.SelectedTypeKey = '';
+            this.activeDigestTypeEntity = null;
+            this.WorkspaceState = buildEmptyWorkspaceState();
+            this.LoadError = err instanceof Error ? err.message : String(err);
+            this.publishStudioAgentContext();
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (gen === this.loadGeneration) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
     public OnDigestTypeSelectEvent(event: Event): void {
         const selectEl = event.target as HTMLSelectElement | null;
         if (selectEl?.value) {
-            this.applySelectedDigestType(selectEl.value, true);
+            this.applySelectedDigestTypeById(selectEl.value, true);
         }
     }
 
-    public OnDigestTypeSelected(typeKey: string): void {
-        this.applySelectedDigestType(typeKey, true);
+    public OnDigestTypeSelected(typeIdOrKey: string): void {
+        const matched = this.findTypeByIdOrKey(typeIdOrKey);
+        if (matched) {
+            this.applySelectedDigestTypeById(matched.ID, true);
+        }
     }
 
     public ToggleCreateForm(): void {
         this.ShowCreateForm = !this.ShowCreateForm;
-        this.StatusBanner = null;
         this.cdr.markForCheck();
     }
 
     public async CreateDigestType(): Promise<void> {
-        const provider = this.ProviderToUse;
-        if (!provider || this.IsSavingNewType) {
+        if (!this.CanSubmitNewType || this.IsCreatingType) {
             return;
         }
-        const name = this.NewTypeName.trim();
-        const typeKey = this.NewTypeKey.trim();
-        if (!name || !typeKey || !this.NewTypeEntityId) {
-            this.setBanner('Display Name, Type Key, and Target Entity are required.', 'error');
+        const currentUserId = this.ProviderToUse.CurrentUser?.ID;
+        if (!currentUserId) {
+            this.setBanner('Cannot create a Digest Type without an authenticated user principal.', 'error');
             return;
         }
 
-        this.IsSavingNewType = true;
+        const maxCost = Number(this.NewTypeMaxCostUSD);
+        const targetWords = Math.round(Number(this.NewTypeTargetWords));
+        if (!Number.isFinite(maxCost) || maxCost <= 0 || !Number.isFinite(targetWords) || targetWords < 100) {
+            this.setBanner('Max Cost (USD) must be > 0 and Target Words must be >= 100.', 'error');
+            return;
+        }
+
+        this.IsCreatingType = true;
         this.cdr.markForCheck();
         try {
-            const entity = await provider.GetEntityObject<MJRecordDigestTypeEntity>(
+            const entity = await this.ProviderToUse.GetEntityObject<MJRecordDigestTypeEntity>(
                 'MJ: Record Digest Types',
-                provider.CurrentUser,
+                this.ProviderToUse.CurrentUser,
             );
-            entity.Name = name;
-            entity.TypeKey = typeKey;
+            entity.NewRecord();
+            entity.Name = this.NewTypeName.trim();
+            entity.TypeKey = this.NewTypeKey.trim();
             entity.EntityID = this.NewTypeEntityId;
-            entity.Purpose = 'Executive Briefing';
-            entity.TargetWords = DEFAULT_NEW_TYPE_TARGET_WORDS;
-            entity.MaxCostUSD = Number(this.NewTypeMaxCostUSD || DEFAULT_NEW_TYPE_MAX_COST_USD);
+            entity.ReaderRoleID = this.NewTypeReaderRoleId;
+            entity.Purpose = this.NewTypePurpose.trim() || 'Account Brief';
             entity.OwnerApp = 'core';
-            entity.Status = 'Active';
-            entity.RunAsUserID = provider.CurrentUser?.ID ?? '';
+            entity.Status = 'Draft';
+            entity.MaxCostUSD = maxCost;
+            entity.TargetWords = targetWords;
+            entity.MaxDurationSeconds = DEFAULT_NEW_TYPE_MAX_DURATION_SEC;
+            entity.MaxDepth = DEFAULT_NEW_TYPE_MAX_DEPTH;
+            entity.MaxRecords = DEFAULT_NEW_TYPE_MAX_RECORDS;
+            entity.RunAsUserID = currentUserId;
+            entity.Revision = 1;
 
             const saved = await entity.Save();
             if (!saved) {
-                this.setBanner(entity.LatestResult?.CompleteMessage ?? 'Failed to create digest type.', 'error');
-                return;
+                throw new Error(entity.LatestResult?.CompleteMessage || 'Failed to create Record Digest Type');
             }
 
+            InvalidateDigestTypesCache(this.ProviderToUse);
             this.ShowCreateForm = false;
             this.NewTypeName = '';
             this.NewTypeKey = '';
-            this.SelectedTypeKey = entity.TypeKey;
-            this.setBanner(`Created digest type '${entity.Name}'.`, 'info');
+            this.NewTypeReaderRoleId = '';
+            this.requestedTypeId = entity.ID;
+            this.requestedTypeKey = null;
+            this.setBanner(`Created Draft digest type '${entity.Name}'. Configure sources and set Status to Active when ready.`, 'info');
             await this.RefreshData();
+            this.UpdateQueryParams({ typeId: entity.ID, typeKey: null });
         } catch (err) {
             this.setBanner(err instanceof Error ? err.message : String(err), 'error');
         } finally {
-            this.IsSavingNewType = false;
+            this.IsCreatingType = false;
             this.cdr.markForCheck();
         }
     }
@@ -339,263 +545,345 @@ export class RecordDigestStudioResourceComponent
     }
 
     public OpenSelectedTypeRecord(): void {
-        if (!this.activeLiveDigestTypeId || !this.navigationService) {
+        if (!this.activeDigestTypeEntity || !this.navigationService) {
             return;
         }
         this.navigationService.OpenEntityRecord(
             'MJ: Record Digest Types',
-            CompositeKey.FromID(this.activeLiveDigestTypeId),
+            CompositeKey.FromID(this.activeDigestTypeEntity.ID),
         );
     }
 
     public OnRecordOpenRequested(event: RecordDigestOpenRecordEvent): void {
-        if (!event.EntityName || !event.RecordID || !this.ProviderToUse || !this.navigationService) {
+        if (!this.navigationService || !event.EntityName || !event.RecordID) {
             return;
         }
-        const entity = this.ProviderToUse.EntityByName(event.EntityName);
-        if (!entity) {
+        const entityInfo = this.ProviderToUse.EntityByName(event.EntityName);
+        if (!entityInfo) {
             return;
         }
-        const pkey = CompositeKey.FromURLSegment(entity, event.RecordID);
-        this.navigationService.OpenEntityRecord(event.EntityName, pkey);
+        this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromURLSegment(entityInfo, event.RecordID));
     }
 
-    public async OnTypePolicySaved(studio: StudioSurfaceData): Promise<void> {
+    public async OnSavePolicy(studio: StudioSurfaceData): Promise<void> {
         const provider = this.ProviderToUse;
-        if (!provider || !this.activeLiveDigestTypeId) {
+        const targetEntity = this.activeDigestTypeEntity;
+        if (!targetEntity) {
+            this.setBanner('No live Record Digest Type selected to save.', 'error');
             return;
         }
-        const targetTypeId = this.activeLiveDigestTypeId;
-        // H15: Serialize revision verification + source reads + transactional commit per digest type ID.
-        return globalPolicySaveMutex.Run(targetTypeId, async () => {
-            await this.executeTransactionalPolicySave(provider, targetTypeId, studio);
-        });
+
+        const digestTypeId = targetEntity.ID;
+        const saveSelectionGen = this.selectionGeneration;
+        const lockKey = `${provider.CurrentUser?.ID ?? 'anon'}:${digestTypeId}`;
+
+        try {
+            await globalPolicySaveMutex.Run(lockKey, async () => {
+                const expectedRev = Number(targetEntity.Revision ?? 1);
+                const { CommittedRevision, UpdatedSources } = await this.persistPolicyWithCas(
+                    provider,
+                    digestTypeId,
+                    expectedRev,
+                    studio,
+                );
+
+                // Reconcile confirmed Revision & source enabled flags into backing catalog (H13)
+                const liveType = this.LiveTypes.find((t) => UUIDsEqual(t.ID, digestTypeId));
+                if (liveType) {
+                    liveType.Revision = CommittedRevision;
+                }
+                const enabledById = new UUIDMap<boolean>();
+                for (const u of UpdatedSources) {
+                    enabledById.Set(u.ID, u.Enabled);
+                }
+                for (const s of this.liveSources) {
+                    if (UUIDsEqual(s.RecordDigestTypeID, digestTypeId) && enabledById.Has(s.ID)) {
+                        s.Enabled = enabledById.Get(s.ID) ?? s.Enabled;
+                    }
+                }
+                InvalidateDigestTypesCache(provider);
+
+                // Only update visible workspace if this digest type is still selected (H13)
+                if (saveSelectionGen === this.selectionGeneration && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
+                    const updatedType = liveType ?? targetEntity;
+                    this.activeDigestTypeEntity = updatedType;
+                    const updatedStudio = this.buildStudioSurfaceData(updatedType);
+                    this.WorkspaceState = {
+                        ...this.WorkspaceState,
+                        Studio: updatedStudio,
+                    };
+                    this.setBanner(`Saved '${updatedType.Name}' policy atomically (Rev ${CommittedRevision}).`, 'info');
+                }
+            });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (saveSelectionGen === this.selectionGeneration && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
+                this.setBanner(msg, 'error');
+            }
+        }
     }
 
-    private async executeTransactionalPolicySave(
-        provider: NonNullable<RecordDigestStudioResourceComponent['ProviderToUse']>,
-        targetTypeId: string,
+    /**
+     * Persists Digest Type revision increment and source allowlist changes atomically in a single
+     * server-side TransactionGroup (verified by `MJRecordDigestTypeServerEntity` Revision CAS).
+     * Rejects explicitly when transactional execution is unavailable — never falls back to partial writes.
+     */
+    private async persistPolicyWithCas(
+        provider: typeof this.ProviderToUse,
+        digestTypeId: string,
+        expectedRevision: number,
         studio: StudioSurfaceData,
-    ): Promise<void> {
-        const previousConfirmedState = this.WorkspaceState;
-        const dtype = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
-        if (!(await dtype.Load(targetTypeId))) {
-            throw new Error(`Record Digest Type '${targetTypeId}' could not be loaded`);
-        }
-
-        // H15: Optimistic concurrency check — reject stale snapshot saves.
-        if (Number(dtype.Revision ?? 1) !== Number(studio.Revision)) {
-            this.WorkspaceState = previousConfirmedState;
-            this.cdr.markForCheck();
+    ): Promise<{ CommittedRevision: number; UpdatedSources: Array<{ ID: string; Enabled: boolean }> }> {
+        const tgProvider = provider as unknown as {
+            CreateTransactionGroup?: () => Promise<{
+                Submit: () => Promise<boolean>;
+            }>;
+        };
+        if (typeof tgProvider.CreateTransactionGroup !== 'function') {
             throw new Error(
-                `Record Digest Type policy conflict: expected revision ${studio.Revision}, but server is at revision ${dtype.Revision}`,
+                'Atomic policy save requires a transactional provider (CreateTransactionGroup unavailable).',
             );
         }
 
-        const dirtySources = await this.collectDirtySourceMutations(provider, dtype.ID, studio, previousConfirmedState);
-        await this.commitPolicyChanges(provider, dtype, dirtySources, previousConfirmedState);
+        // Pre-submit revision check against live DB
+        const freshType = await provider.GetEntityObject<MJRecordDigestTypeEntity>(
+            'MJ: Record Digest Types',
+            provider.CurrentUser,
+        );
+        if (!(await freshType.Load(digestTypeId))) {
+            throw new Error(`Record Digest Type '${digestTypeId}' could not be loaded.`);
+        }
+        const liveRevision = Number(freshType.Revision ?? 1);
+        if (liveRevision !== expectedRevision) {
+            throw new Error(
+                `Policy conflict: expected revision ${expectedRevision}, but committed revision is ${liveRevision}. Refresh and retry.`,
+            );
+        }
+
+        const desiredByKey = new Map<string, boolean>();
+        for (const src of studio.Sources) {
+            desiredByKey.set(src.SourceKey.toLowerCase(), src.Enabled);
+        }
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const liveSourcesRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
+            EntityName: 'MJ: Record Digest Type Sources',
+            ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(digestTypeId)}'`,
+            ResultType: 'entity_object',
+        });
+        if (!liveSourcesRes.Success) {
+            throw new Error(liveSourcesRes.ErrorMessage || 'Failed to load digest type sources before save.');
+        }
+
+        const sourcesForType = liveSourcesRes.Results ?? [];
+        const updatedSources: Array<{ ID: string; Enabled: boolean }> = [];
+        const nextRevision = expectedRevision + 1;
+
+        const tg = await tgProvider.CreateTransactionGroup();
+        freshType.Revision = nextRevision;
+        freshType.TransactionGroup = tg as MJRecordDigestTypeEntity['TransactionGroup'];
+        if (!(await freshType.Save())) {
+            throw new Error(freshType.LatestResult?.CompleteMessage || 'Failed enrolling Digest Type revision update');
+        }
+
+        for (const srcEntity of sourcesForType) {
+            const desired = desiredByKey.get(srcEntity.SourceKey.toLowerCase());
+            if (typeof desired === 'boolean' && Boolean(srcEntity.Enabled) !== desired) {
+                srcEntity.Enabled = desired;
+                srcEntity.TransactionGroup = tg as MJRecordDigestTypeSourceEntity['TransactionGroup'];
+                if (!(await srcEntity.Save())) {
+                    throw new Error(
+                        srcEntity.LatestResult?.CompleteMessage || `Failed enrolling source '${srcEntity.SourceKey}'`,
+                    );
+                }
+                updatedSources.push({ ID: srcEntity.ID, Enabled: desired });
+            }
+        }
+
+        const committed = await tg.Submit();
+        if (!committed) {
+            throw new Error(
+                `Policy save conflict: revision ${expectedRevision} was modified concurrently. Refresh and retry.`,
+            );
+        }
+
+        return { CommittedRevision: nextRevision, UpdatedSources: updatedSources };
+    }
+
+    private resolveRequestedType(): MJRecordDigestTypeEntity | null {
+        if (this.requestedTypeId) {
+            const byId = this.LiveTypes.find((t) => UUIDsEqual(t.ID, this.requestedTypeId!));
+            if (byId) {
+                return byId;
+            }
+        }
+        if (this.requestedTypeKey) {
+            const lower = this.requestedTypeKey.toLowerCase();
+            const matches = this.LiveTypes.filter((t) => t.TypeKey.toLowerCase() === lower);
+            // Resolve ?typeKey= cleanly when uniquely resolvable (or fall back to first only if explicitly requested)
+            if (matches.length === 1) {
+                return matches[0];
+            }
+            if (matches.length > 1) {
+                this.setBanner(
+                    `Multiple Digest Types share TypeKey '${this.requestedTypeKey}'; select by specific entity or use ?typeId=.`,
+                    'info',
+                );
+                return matches[0];
+            }
+        }
+        return null;
+    }
+
+    private findTypeByIdOrKey(idOrKey: string): MJRecordDigestTypeEntity | null {
+        const trimmed = idOrKey.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const byId = this.LiveTypes.find((t) => UUIDsEqual(t.ID, trimmed));
+        if (byId) {
+            return byId;
+        }
+        const lower = trimmed.toLowerCase();
+        return this.LiveTypes.find((t) => t.TypeKey.toLowerCase() === lower) ?? null;
+    }
+
+    private applySelectedDigestTypeById(typeId: string, pushUrl: boolean): void {
+        const matched = this.LiveTypes.find((t) => UUIDsEqual(t.ID, typeId));
+        if (!matched) {
+            return;
+        }
+        this.selectionGeneration++;
+        this.SelectedTypeId = matched.ID;
+        this.SelectedTypeKey = matched.TypeKey;
+        this.activeDigestTypeEntity = matched;
 
         this.WorkspaceState = {
             ...this.WorkspaceState,
-            Studio: {
-                ...studio,
-                Revision: Number(dtype.Revision ?? studio.Revision + 1),
-                EditedSourceKeys: [],
-            },
+            ActiveTab: 'studio',
+            Studio: this.buildStudioSurfaceData(matched),
         };
-        this.setBanner(`Saved '${dtype.Name}' policy (Revision ${dtype.Revision}).`, 'info');
+
+        if (pushUrl) {
+            this.requestedTypeId = matched.ID;
+            this.requestedTypeKey = null;
+            this.UpdateQueryParams({ typeId: matched.ID, typeKey: null });
+        }
+        this.publishStudioAgentContext();
         this.cdr.markForCheck();
     }
 
-    private async collectDirtySourceMutations(
-        provider: NonNullable<RecordDigestStudioResourceComponent['ProviderToUse']>,
-        typeId: string,
-        studio: StudioSurfaceData,
-        previousConfirmedState: RecordDigestWorkspaceState,
-    ): Promise<Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean; nextEnabled: boolean }>> {
-        const rv = new RunView(provider as unknown as IRunViewProvider);
-        const srcRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
-            EntityName: 'MJ: Record Digest Type Sources',
-            ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(typeId)}'`,
-            ResultType: 'entity_object',
-        });
-        if (!srcRes.Success) {
-            this.WorkspaceState = previousConfirmedState;
-            this.cdr.markForCheck();
-            throw new Error(srcRes.ErrorMessage || 'Failed loading digest type sources');
-        }
-
-        const uiRowsById = new UUIDMap<StudioSurfaceData['Sources'][number]>();
-        const uiRowsByTuple = new Map<string, StudioSurfaceData['Sources'][number]>();
-        for (const r of studio.Sources) {
-            if (r.SourceID) {
-                uiRowsById.Set(r.SourceID, r);
-            }
-            uiRowsByTuple.set(`${r.OwnerApp} ${r.SourceKey} ${r.Sequence}`, r);
-        }
-
-        const explicitEditedIds = studio.EditedSourceKeys ? new UUIDSet(studio.EditedSourceKeys) : null;
-        const explicitEditedTokens = studio.EditedSourceKeys ? new Set(studio.EditedSourceKeys) : null;
-        const dirty: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean; nextEnabled: boolean }> = [];
-
-        for (const srcEntity of srcRes.Results ?? []) {
-            const uiRow =
-                uiRowsById.Get(srcEntity.ID) ??
-                uiRowsByTuple.get(`${srcEntity.OwnerApp} ${srcEntity.SourceKey} ${srcEntity.Sequence}`);
-            if (!uiRow) {
-                continue;
-            }
-            if (explicitEditedIds && explicitEditedTokens) {
-                const tupleToken = `${srcEntity.OwnerApp}::${srcEntity.SourceKey}::${srcEntity.Sequence}`;
-                if (!explicitEditedIds.Has(srcEntity.ID) && !explicitEditedTokens.has(tupleToken)) {
-                    continue;
-                }
-            }
-            if (srcEntity.Enabled !== uiRow.Enabled) {
-                dirty.push({ entity: srcEntity, prevEnabled: srcEntity.Enabled, nextEnabled: uiRow.Enabled });
-            }
-        }
-        return dirty;
-    }
-
-    private async commitPolicyChanges(
-        provider: NonNullable<RecordDigestStudioResourceComponent['ProviderToUse']>,
-        dtype: MJRecordDigestTypeEntity,
-        dirtySources: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean; nextEnabled: boolean }>,
-        previousConfirmedState: RecordDigestWorkspaceState,
-    ): Promise<void> {
-        const hasTxGroup = typeof (provider as { CreateTransactionGroup?: unknown }).CreateTransactionGroup === 'function';
-        if (hasTxGroup) {
-            const tg = await provider.CreateTransactionGroup();
-            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
-            dtype.TransactionGroup = tg;
-            if (!(await dtype.Save())) {
-                this.WorkspaceState = previousConfirmedState;
-                this.cdr.markForCheck();
-                throw new Error(`Failed queueing transactional revision bump for digest type '${dtype.TypeKey}'`);
-            }
-            for (const change of dirtySources) {
-                change.entity.Enabled = change.nextEnabled;
-                change.entity.TransactionGroup = tg;
-                if (!(await change.entity.Save())) {
-                    this.WorkspaceState = previousConfirmedState;
-                    this.cdr.markForCheck();
-                    throw new Error(`Failed queueing transactional save for source '${change.entity.SourceKey}'`);
-                }
-            }
-            if (!(await tg.Submit())) {
-                this.WorkspaceState = previousConfirmedState;
-                this.cdr.markForCheck();
-                throw new Error(`Transactional policy save failed for digest type '${dtype.TypeKey}'`);
-            }
-            return;
-        }
-
-        const committed: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean }> = [];
-        try {
-            for (const change of dirtySources) {
-                change.entity.Enabled = change.nextEnabled;
-                if (!(await change.entity.Save())) {
-                    throw new Error(
-                        change.entity.LatestResult?.CompleteMessage ??
-                            `Failed saving source '${change.entity.SourceKey}'`,
-                    );
-                }
-                committed.push({ entity: change.entity, prevEnabled: change.prevEnabled });
-            }
-            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
-            if (!(await dtype.Save())) {
-                throw new Error(
-                    dtype.LatestResult?.CompleteMessage ??
-                        `Failed saving revision bump for digest type '${dtype.TypeKey}'`,
-                );
-            }
-        } catch (err) {
-            for (const item of committed.reverse()) {
-                try {
-                    item.entity.Enabled = item.prevEnabled;
-                    await item.entity.Save();
-                } catch {
-                    // Best-effort rollback when TransactionGroup is unavailable
-                }
-            }
-            this.WorkspaceState = previousConfirmedState;
-            this.cdr.markForCheck();
-            throw err;
-        }
-    }
-
-    private resolveInitialType(): MJRecordDigestTypeEntity | undefined {
-        if (this.SelectedTypeKey) {
-            const matched = this.LiveTypes.find(
-                (t) => t.TypeKey.toLowerCase() === this.SelectedTypeKey.toLowerCase(),
-            );
-            if (matched) {
-                return matched;
-            }
-        }
-        const typeIdsWithSources = new UUIDSet(this.liveSources.map((s) => s.RecordDigestTypeID));
-        return this.LiveTypes.find((t) => typeIdsWithSources.Has(t.ID)) ?? this.LiveTypes[0];
-    }
-
-    private applySelectedDigestType(typeKey: string, syncUrl: boolean): void {
-        const match = this.LiveTypes.find((t) => t.TypeKey.toLowerCase() === typeKey.toLowerCase());
-        if (!match) {
-            return;
-        }
-        this.bindTypeToStudio(match);
-        if (syncUrl) {
-            this.UpdateQueryParams({ typeKey: match.TypeKey });
-        }
-        this.publishAgentContext();
-        this.cdr.markForCheck();
-    }
-
-    private bindTypeToStudio(dtype: MJRecordDigestTypeEntity): void {
-        this.activeLiveDigestTypeId = dtype.ID;
-        this.SelectedTypeKey = dtype.TypeKey;
-        const sources = this.liveSources
-            .filter((s) => UUIDsEqual(s.RecordDigestTypeID, dtype.ID))
-            .map((s) => ({
+    private buildStudioSurfaceData(matched: MJRecordDigestTypeEntity): StudioSurfaceData {
+        const matchedSources = this.liveSources.filter((s) => UUIDsEqual(s.RecordDigestTypeID, matched.ID));
+        const targetEntityName = this.ProviderToUse.EntityByID(matched.EntityID)?.Name ?? 'Entity';
+        const readerRoleName =
+            this.AvailableRoles.find((r) => UUIDsEqual(r.ID, matched.ReaderRoleID))?.Name ?? matched.ReaderRoleID;
+        return {
+            DisplayName: matched.Name,
+            TypeKey: matched.TypeKey,
+            OwnerApp: matched.OwnerApp,
+            TargetEntityName: targetEntityName,
+            Status: matched.Status,
+            Revision: Number(matched.Revision ?? 1),
+            MaxCostUSD: Number(matched.MaxCostUSD ?? DEFAULT_NEW_TYPE_MAX_COST_USD),
+            MaxDurationSeconds: Number(matched.MaxDurationSeconds ?? DEFAULT_NEW_TYPE_MAX_DURATION_SEC),
+            MaxDepth: Number(matched.MaxDepth ?? DEFAULT_NEW_TYPE_MAX_DEPTH),
+            MaxRecords: Number(matched.MaxRecords ?? DEFAULT_NEW_TYPE_MAX_RECORDS),
+            TargetWords: Number(matched.TargetWords ?? DEFAULT_NEW_TYPE_TARGET_WORDS),
+            AudienceLabel: readerRoleName,
+            Sources: matchedSources.map((s) => ({
                 SourceID: s.ID,
-                Sequence: s.Sequence,
+                Sequence: Number(s.Sequence ?? 100),
                 SourceKey: s.SourceKey,
                 Kind: s.Kind,
                 OwnerApp: s.OwnerApp,
                 EngineLabel: s.SourceEntity || s.Kind,
                 TrustGateLabel: s.TrustTier,
-                LimitsLabel: `max ${s.MaxRecords} rows`,
-                Enabled: s.Enabled,
-            }));
-
-        this.WorkspaceState = {
-            ...this.WorkspaceState,
-            ActiveTab: 'studio',
-            Studio: {
-                ...this.WorkspaceState.Studio,
-                TypeKey: dtype.TypeKey,
-                DisplayName: dtype.Name,
-                Status: dtype.Status,
-                Revision: dtype.Revision,
-                OwnerApp: dtype.OwnerApp,
-                TargetEntityName: dtype.Entity ?? this.WorkspaceState.Studio.TargetEntityName,
-                MaxCostUSD: dtype.MaxCostUSD,
-                MaxDurationSeconds: dtype.MaxDurationSeconds,
-                MaxDepth: dtype.MaxDepth,
-                MaxRecords: dtype.MaxRecords,
-                TargetWords: dtype.TargetWords,
-                AudienceLabel: dtype.ReaderRole ?? this.WorkspaceState.Studio.AudienceLabel,
-                Sources: sources,
-                EditedSourceKeys: [],
-            },
+                LimitsLabel: `max ${s.MaxRecords ?? DEFAULT_NEW_TYPE_MAX_RECORDS} rows`,
+                Enabled: Boolean(s.Enabled),
+            })),
+            EditedSourceKeys: [],
+            UninstalledApps: [],
+            ShowDemoControls: false,
         };
     }
 
-    private loadAvailableEntities(): void {
-        const entities = this.ProviderToUse?.Entities ?? [];
-        this.AvailableEntities = entities
-            .map((e) => ({ ID: e.ID, Name: e.Name }))
-            .sort((a, b) => a.Name.localeCompare(b.Name));
+    private registerStudioAgentTools(): void {
+        if (!this.navigationService) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'SelectDigestType',
+                Description: 'Switch the active Record Digest Type in the Knowledge Hub Digests Studio by ID or TypeKey',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        TypeId: { type: 'string', description: 'RecordDigestType.ID (preferred)' },
+                        TypeKey: { type: 'string', description: 'Digest type key (e.g., common.person.professional)' },
+                    },
+                },
+                Handler: async (params: Record<string, unknown>) => {
+                    const id = typeof params['TypeId'] === 'string' ? params['TypeId'] : '';
+                    const key = typeof params['TypeKey'] === 'string' ? params['TypeKey'] : '';
+                    const target = this.findTypeByIdOrKey(id || key);
+                    if (!target) {
+                        return { Success: false, ErrorMessage: 'Digest type not found' };
+                    }
+                    this.applySelectedDigestTypeById(target.ID, true);
+                    return { Success: true, Data: { TypeId: target.ID, TypeKey: target.TypeKey } };
+                },
+            },
+            {
+                Name: 'RefreshDigestTypes',
+                Description: 'Reload live Record Digest Types and Multi-App Sources from the database',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.RefreshData();
+                    return { Success: true, Data: { Count: this.LiveTypes.length, SelectedTypeId: this.SelectedTypeId, SelectedTypeKey: this.SelectedTypeKey } };
+                },
+            },
+            {
+                Name: 'OpenBatchRunsQueue',
+                Description: 'Navigate to Admin -> System & Dev -> Record Processes filtered to Record Digest batch runs',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.OpenBatchRuns();
+                    return { Success: true, Data: { Destination: 'Admin -> System & Dev -> Record Processes (workType=Record Digest)' } };
+                },
+            },
+            {
+                Name: 'OpenDigestTypeRecord',
+                Description: 'Open the full MJ: Record Digest Types entity form for the currently selected digest type',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    this.OpenSelectedTypeRecord();
+                    return { Success: true, Data: { Opened: Boolean(this.activeDigestTypeEntity), RecordId: this.activeDigestTypeEntity?.ID ?? null } };
+                },
+            },
+        ]);
+    }
+
+    private publishStudioAgentContext(): void {
+        if (!this.navigationService) {
+            return;
+        }
+        const typeIds = new UUIDSet(this.LiveTypes.map((t) => t.ID));
+        this.navigationService.SetAgentContext(this, {
+            Surface: 'KnowledgeHub.DigestsStudio',
+            SelectedTypeId: this.SelectedTypeId,
+            SelectedTypeKey: this.SelectedTypeKey,
+            SelectedRevision: this.activeDigestTypeEntity?.Revision ?? null,
+            DigestTypeCount: typeIds.Size,
+            DigestTypes: this.LiveTypes.slice(0, MAX_AGENT_CONTEXT_TYPES).map((t) => ({
+                ID: t.ID,
+                TypeKey: t.TypeKey,
+                Name: t.Name,
+                EntityName: this.ProviderToUse.EntityByID(t.EntityID)?.Name ?? t.EntityID,
+                Status: t.Status,
+                Revision: t.Revision,
+            })),
+        });
     }
 
     private setBanner(message: string, tone: 'info' | 'error'): void {
@@ -604,81 +892,16 @@ export class RecordDigestStudioResourceComponent
         this.cdr.markForCheck();
     }
 
-    private publishAgentContext(): void {
-        if (!this.navigationService) {
-            return;
-        }
-        this.navigationService.SetAgentContext(this, {
-            Surface: 'KnowledgeHub.Digests',
-            Mode: this.WorkspaceMode,
-            DigestTypeCount: this.LiveTypes.length,
-            SelectedTypeKey: this.SelectedTypeKey,
-            SelectedTypeName: this.WorkspaceState.Studio.DisplayName,
-            SelectedTypeRevision: this.WorkspaceState.Studio.Revision,
-            SourceCount: this.WorkspaceState.Studio.Sources.length,
-            AvailableDigestTypes: this.LiveTypes.slice(0, MAX_AGENT_CONTEXT_TYPES).map((t) => t.TypeKey),
-        });
+    public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
+        return 'Digests';
     }
 
-    private registerAgentTools(): void {
-        if (!this.navigationService) {
-            return;
-        }
-        this.navigationService.SetAgentClientTools(this, [
-            {
-                Name: 'SelectDigestType',
-                Description: 'Switch the active Record Digest Type displayed in Knowledge Hub Digests Studio.',
-                ParameterSchema: {
-                    type: 'object',
-                    properties: { TypeKey: { type: 'string', description: 'Digest TypeKey or Name' } },
-                    required: ['TypeKey'],
-                },
-                Handler: async (params: Record<string, unknown>) => {
-                    const key = typeof params['TypeKey'] === 'string' ? params['TypeKey'].trim() : '';
-                    const match = this.LiveTypes.find(
-                        (t) =>
-                            t.TypeKey.toLowerCase() === key.toLowerCase() ||
-                            t.Name.toLowerCase() === key.toLowerCase(),
-                    );
-                    if (!match) {
-                        return { Success: false, ErrorMessage: `Digest type '${key}' not found.` };
-                    }
-                    this.applySelectedDigestType(match.TypeKey, true);
-                    return { Success: true, Data: { TypeKey: match.TypeKey, Name: match.Name } };
-                },
-            },
-            {
-                Name: 'RefreshDigestTypes',
-                Description: 'Reload live Record Digest Types and Multi-App Sources metadata.',
-                ParameterSchema: { type: 'object', properties: {} },
-                Handler: async () => {
-                    await this.RefreshData();
-                    return { Success: true, Data: { DigestTypeCount: this.LiveTypes.length } };
-                },
-            },
-            {
-                Name: 'OpenBatchRunsQueue',
-                Description: 'Navigate to Admin -> System & Dev -> Record Processes filtered to Record Digest.',
-                ParameterSchema: { type: 'object', properties: {} },
-                Handler: async () => {
-                    await this.OpenBatchRuns();
-                    return { Success: true };
-                },
-            },
-            {
-                Name: 'OpenDigestTypeRecord',
-                Description: 'Open the currently selected Record Digest Type entity form for viewing.',
-                ParameterSchema: { type: 'object', properties: {} },
-                Handler: async () => {
-                    this.OpenSelectedTypeRecord();
-                    return { Success: true, Data: { DigestTypeID: this.activeLiveDigestTypeId } };
-                },
-            },
-        ]);
+    public async GetResourceIconClass(_data: ResourceData): Promise<string> {
+        return 'fa-solid fa-book-open-reader';
     }
 }
 
-/** Tree-shaking anchor retained by RecordDigestsDashboardsModule & manifests. */
+/** Tree-shaking anchor retained by DashboardsModule & manifests. */
 export function LoadRecordDigestStudioResource(): void {
     // Importing this module executes @RegisterClass(BaseResourceComponent, 'RecordDigestStudioResource').
 }

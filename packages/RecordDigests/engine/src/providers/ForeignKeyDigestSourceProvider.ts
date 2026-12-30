@@ -4,7 +4,8 @@
  * @module @memberjunction/record-digests-engine
  */
 
-import { CompositeKey, ProjectEntityValuesForUser } from '@memberjunction/core';
+import { CompositeKey } from '@memberjunction/core';
+import { RecordDigestSecurityService } from '../RecordDigestSecurityService.js';
 import type { MJRecordDigestTypeSourceEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { DependencyGraphWalker, type DependencyNode, type EdgePolicyDecision, type GraphEdgeCandidate } from '@memberjunction/record-graph';
@@ -119,6 +120,10 @@ export class ForeignKeyDigestSourceProvider implements IRecordDigestSourceProvid
             context.BuildUser,
         );
 
+        const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(context.ReaderRoleID, context.Provider);
+        if (!audienceUser) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
         const evidence: RecordDigestEvidenceItem[] = [];
         let examined = 0;
         const observedAtISO = new Date().toISOString();
@@ -136,7 +141,14 @@ export class ForeignKeyDigestSourceProvider implements IRecordDigestSourceProvid
             if (this.isExcluded(nodeEntity.Name, node.RecordKey.ToCompactURLSegment(), context)) continue;
 
             const rawData = (node.RecordData ?? {}) as Record<string, unknown>;
-            const flsProjected = ProjectEntityValuesForUser(context.Provider, nodeEntity, rawData, context.BuildUser) ?? {};
+            const flsProjected = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+                context.Provider,
+                nodeEntity,
+                rawData,
+                context.BuildUser,
+                audienceUser,
+            );
+            if (!flsProjected) continue;
             const allowedSubset = this.pickAllowedFields(flsProjected, context.AllowedFields);
             const excerpt = SanitizeUntrustedEvidenceText(this.formatRecordSummary(nodeEntity.Name, allowedSubset));
             if (!excerpt) continue;

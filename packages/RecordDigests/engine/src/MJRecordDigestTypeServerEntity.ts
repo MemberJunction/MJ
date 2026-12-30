@@ -1,6 +1,6 @@
 /**
  * @fileoverview Server-side entity subclass for `MJ: Record Digest Types` enforcing
- * atomic optimistic-concurrency Revision CAS inside every save / TransactionGroup (H15).
+ * atomic optimistic-concurrency Revision CAS inside every save / TransactionGroup.
  * @module @memberjunction/record-digests-engine
  */
 
@@ -11,12 +11,12 @@ import {
     type IMetadataProvider,
     RunInEntityTransaction,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJRecordDigestTypeEntity, MJRecordDigestTypeSourceEntity } from '@memberjunction/core-entities';
 
 /**
  * Prevents independent Studio clients from overwriting committed policy revisions or
- * regressing `Revision` backwards during concurrent `TransactionGroup` submissions (H15).
+ * regressing `Revision` backwards during concurrent `TransactionGroup` submissions.
  */
 @RegisterClass(BaseEntity, 'MJ: Record Digest Types')
 export class MJRecordDigestTypeServerEntity extends MJRecordDigestTypeEntity {
@@ -71,7 +71,7 @@ export class MJRecordDigestTypeServerEntity extends MJRecordDigestTypeEntity {
 }
 
 /**
- * Atomic server-side helper for updating Digest Type source policies with conditional Revision CAS (H15).
+ * Atomic server-side helper for updating Digest Type source policies with conditional Revision CAS.
  */
 export async function SaveDigestTypePolicyAtomic(params: {
     digestTypeId: string;
@@ -102,10 +102,20 @@ export async function SaveDigestTypePolicyAtomic(params: {
         if (!Array.isArray(rows) || rows.length !== 1) {
             throw new Error(`Record Digest Type policy conflict: expected revision ${expectedRevision} no longer matches committed revision`);
         }
+        if (contextUser && !entityInfo.GetUserPermisions(contextUser).CanUpdate) {
+            throw new Error(`Caller lacks update permission on 'MJ: Record Digest Types'`);
+        }
+        const srcEntityInfo = provider.EntityByName('MJ: Record Digest Type Sources');
+        if (contextUser && srcEntityInfo && !srcEntityInfo.GetUserPermisions(contextUser).CanUpdate) {
+            throw new Error(`Caller lacks update permission on 'MJ: Record Digest Type Sources'`);
+        }
         for (const upd of sourceUpdates) {
             const src = await provider.GetEntityObject<MJRecordDigestTypeSourceEntity>('MJ: Record Digest Type Sources', contextUser);
             if (!(await src.Load(upd.SourceID))) {
                 throw new Error(`Source '${upd.SourceID}' not found`);
+            }
+            if (!UUIDsEqual(src.RecordDigestTypeID, digestTypeId)) {
+                throw new Error(`Source '${upd.SourceID}' does not belong to Digest Type '${digestTypeId}'`);
             }
             src.Enabled = upd.Enabled;
             if (!(await src.Save())) {

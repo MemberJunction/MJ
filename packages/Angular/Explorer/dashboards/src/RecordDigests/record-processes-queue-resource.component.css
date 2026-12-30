@@ -59,3 +59,22 @@
     background: var(--mj-status-info-bg);
     color: var(--mj-status-info-text);
 }
+
+.rpq-state-card {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 40px 24px;
+    border-radius: 10px;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    color: var(--mj-text-secondary);
+    font-size: 13.5px;
+}
+
+.rpq-state-card--error {
+    background: var(--mj-status-error-bg);
+    border-color: var(--mj-status-error-border);
+    color: var(--mj-status-error-text);
+}

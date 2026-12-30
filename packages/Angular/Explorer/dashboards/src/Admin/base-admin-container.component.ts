@@ -562,6 +562,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         }
         const ref = this.contentHost.createComponent(reg.SubClass as Type<BaseResourceComponent>);
         const instance = ref.instance as BaseResourceComponent;
+        instance.Provider = this.ProviderToUse;
         instance.ParentTabId = this.getTabId();
         const baseCfg = (this.Data?.Configuration ?? {}) as Record<string, unknown>;
         const mergedCfg: Record<string, unknown> = {
