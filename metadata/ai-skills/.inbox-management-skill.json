@@ -120,6 +120,16 @@
           "primaryKey": {
             "ID": "33E5716A-D85B-4FD9-83BB-B6547F8ACF3A"
           }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Agent Inbox Briefing",
+            "Role": "Briefing"
+          },
+          "primaryKey": {
+            "ID": "6F1AD92D-2146-499E-9A07-BF738CDF415A"
+          }
         }
       ]
     },

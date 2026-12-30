@@ -340,7 +340,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
     else process.env[INBOX_HMAC_SECRET_ENV] = originalSecret;
   });
 
-  it('packages all 12 governed Inbox actions in Inbox Management skill, links Chief of Staff, and resolves every DriverClass', () => {
+  it('packages all 13 governed Inbox actions in Inbox Management skill, links Chief of Staff, and resolves every DriverClass', () => {
     const actionsMeta = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, 'metadata/actions/.inbox-actions.json'), 'utf8'),
     ) as Array<{ primaryKey: { ID: string }; fields: { Name: string; DriverClass: string; Status: string } }>;
@@ -348,7 +348,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
       fs.readFileSync(path.join(REPO_ROOT, 'metadata/ai-skills/.inbox-management-skill.json'), 'utf8'),
     ) as Array<{
       fields: { Name: string; Status: string; ActivationMode: string };
-      relatedEntities: { 'MJ: AI Skill Actions': Array<{ fields: { ActionID: string } }> };
+      relatedEntities: { 'MJ: AI Skill Actions': Array<{ fields: { ActionID: string; Role?: string } }> };
     }>;
     const linkMeta = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, 'metadata/ai-agent-skills/.chief-of-staff-inbox-management.json'), 'utf8'),
@@ -362,7 +362,7 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
       'utf8',
     );
 
-    expect(actionsMeta).toHaveLength(12);
+    expect(actionsMeta).toHaveLength(13);
     expect(skillMeta[0].fields.Name).toBe('Inbox Management');
     expect(skillMeta[0].fields.Status).toBe('Active');
     expect(skillMeta[0].fields.ActivationMode).toBe('Auto');
@@ -371,7 +371,9 @@ describe('Governed Inbox Management Skill & Action Contracts', () => {
     expect(linkMeta[0].fields.Status).toBe('Active');
 
     const skillRefs = skillMeta[0].relatedEntities['MJ: AI Skill Actions'].map((r) => r.fields.ActionID);
-    expect(skillRefs).toHaveLength(12);
+    expect(skillRefs).toHaveLength(13);
+    const briefingLink = skillMeta[0].relatedEntities['MJ: AI Skill Actions'].find((r) => r.fields.ActionID === '@lookup:MJ: Actions.Name=Get Agent Inbox Briefing');
+    expect(briefingLink?.fields.Role).toBe('Briefing');
 
     for (const action of actionsMeta) {
       expect(action.fields.Status).toBe('Active');

@@ -640,6 +640,8 @@ export class AssembleMyBriefingAction extends BaseAction {
                 ContextUser: parentParams.ContextUser,
                 Context: parentParams.Context,
                 Provider: parentParams.Provider,
+                Audience: parentParams.Audience,
+                IsStructuralAudience: parentParams.IsStructuralAudience,
                 SkipActionLog: false,
             });
             // Prevent unhandled rejection if the action rejects after the timeout has already won the race.
