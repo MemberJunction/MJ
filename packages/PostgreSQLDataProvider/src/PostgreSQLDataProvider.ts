@@ -2208,6 +2208,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Also accepts a declared column of no recorded length, and a foreign-key name that copies one.
+     * Their expressions return `text` on PostgreSQL however short the values are, so the length does
+     * not mark a large column here, as it does for a stored one.
+     */
+    protected override isTextSearchableType(field: EntityFieldInfo): boolean {
+        if (super.isTextSearchableType(field)) return true;
+        return field.Length === -1 && field.Type?.toLowerCase() === 'nvarchar' && field.DeclaredColumnRecord.Kind === 'Valid';
+    }
+
+    /**
      * Transforms user-provided SQL clauses (ExtraFilter, OrderBy) to quote
      * mixed-case identifiers and convert [bracket] notation for PostgreSQL.
      * Also coerces SQL Server bit literals (`= 1` / `= 0`) on boolean fields
