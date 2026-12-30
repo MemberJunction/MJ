@@ -3373,6 +3373,17 @@
             "lastModified": "2026-12-29T23:41:40.911Z",
             "checksum": "3e14b183f15ebae54d74c975f8f2dd8e118291f8866cf70737d5501f7ba4b953"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT265 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
+            "Sequence": 92,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "19F27361-6C2D-49B9-B0F9-39CCAD47CB37"
+          }
         }
       ]
     },

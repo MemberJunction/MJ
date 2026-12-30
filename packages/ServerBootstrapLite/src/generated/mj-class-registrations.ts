@@ -301,7 +301,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (672 classes)
+// @memberjunction/core-entities (679 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -476,10 +476,13 @@ import {
     MJAuthenticationProviderEntity,
     MJAuthorizationEntity,
     MJAuthorizationRoleEntity,
+    MJAvailabilityScheduleEntity,
     MJBrandEntity,
     MJBrandKitAssetEntity,
     MJBrandKitEntity,
     MJBrandKitVersionEntity,
+    MJCalendarAvailabilityAccountEntity,
+    MJCalendarAvailabilityProjectionEntity,
     MJCalendarEventLinkEntity,
     MJCalendarSyncStateEntity,
     MJClusterAnalysisClusterEntity,
@@ -835,6 +838,10 @@ import {
     MJScheduledJobEntity,
     MJScheduledJobRunEntity,
     MJScheduledJobTypeEntity,
+    MJSchedulingBookingEntity,
+    MJSchedulingEventTypeEntity,
+    MJSchedulingHostPoolEntity,
+    MJSchedulingHostPoolMemberEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
@@ -2071,7 +2078,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (87 classes)
+// @memberjunction/inbox-server (97 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2083,23 +2090,28 @@ import {
     DraftInboxReplyAction,
     ExecuteInboxProviderActionAction,
     ExplainInboxThreadTriageAction,
+    FindMutualMeetingTimesAction,
+    FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
+    InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
+    InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxFastDecisionTriageAction,
+    InboxFindMutualMeetingTimesServerOperation,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -2107,6 +2119,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
@@ -2125,8 +2138,10 @@ import {
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
     InboxRollbackTriagePlanServerOperation,
+    InboxSaveCalendarAvailabilityAccountServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSaveUserViewServerOperation,
@@ -2151,7 +2166,9 @@ import {
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
+    RescheduleOrCancelBookingAction,
     RollbackInboxTriagePlanAction,
+    ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
     SendInboxMessageAction,
@@ -2601,10 +2618,13 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAuthenticationProviderEntity,
     MJAuthorizationEntity,
     MJAuthorizationRoleEntity,
+    MJAvailabilityScheduleEntity,
     MJBrandEntity,
     MJBrandKitAssetEntity,
     MJBrandKitEntity,
     MJBrandKitVersionEntity,
+    MJCalendarAvailabilityAccountEntity,
+    MJCalendarAvailabilityProjectionEntity,
     MJCalendarEventLinkEntity,
     MJCalendarSyncStateEntity,
     MJClusterAnalysisClusterEntity,
@@ -2699,13 +2719,13 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDashboardEntity,
     MJDashboardEntityExtended,
     MJDashboardPartTypeEntity,
-    MJDashboardPermissionEntity,
-    MJDashboardPermissionEntityExtended,
-    MJDashboardUserPreferenceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJDashboardPermissionEntity,
+    MJDashboardPermissionEntityExtended,
+    MJDashboardUserPreferenceEntity,
     MJDashboardUserStateEntity,
     MJDataContextEntity,
     MJDataContextItemEntity,
@@ -2903,13 +2923,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
-    MJPrincipalGroupMemberEntity,
-    MJProcessRunDetailEntity,
-    MJProcessRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJPrincipalGroupMemberEntity,
+    MJProcessRunDetailEntity,
+    MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -2968,6 +2988,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJScheduledJobEntity,
     MJScheduledJobRunEntity,
     MJScheduledJobTypeEntity,
+    MJSchedulingBookingEntity,
+    MJSchedulingEventTypeEntity,
+    MJSchedulingHostPoolEntity,
+    MJSchedulingHostPoolMemberEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
@@ -3103,6 +3127,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     QueryPermissionProvider,
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
@@ -3110,10 +3138,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     LoopbackBridge,
     OpenAISipBridge,
     MJAIAgentEntityExtended,
@@ -3307,6 +3331,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetBusinessCentralDimensionsAction,
     GetBusinessCentralGLAccountsAction,
     GetBusinessCentralGeneralLedgerEntriesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     GetBusinessCentralSalesInvoicesAction,
     GetChartOfAccountsAction,
     GetCustomersAction,
@@ -3314,10 +3342,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
     GetQuickBooksDimensionsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
@@ -3511,6 +3535,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DiscoverStage,
     EmbedContentItemStage,
     EmbedStage,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     ExtractStage,
     FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
@@ -3518,10 +3546,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
@@ -3715,6 +3739,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
@@ -3722,10 +3750,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
@@ -3919,6 +3943,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ListConnectedChatChannelsAction,
     ListDashboardsAction,
     ListMCPToolsAction,
@@ -3926,10 +3954,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
@@ -4052,23 +4076,28 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DraftInboxReplyAction,
     ExecuteInboxProviderActionAction,
     ExplainInboxThreadTriageAction,
+    FindMutualMeetingTimesAction,
+    FindUnifiedAvailabilityAction,
     GetInboxThreadAction,
     GmailOAuthInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
+    InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
+    InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
     InboxExplainThreadTriageServerOperation,
     InboxFastDecisionTriageAction,
+    InboxFindMutualMeetingTimesServerOperation,
     InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
@@ -4076,6 +4105,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
@@ -4094,8 +4124,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
+    InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
     InboxRollbackTriagePlanServerOperation,
+    InboxSaveCalendarAvailabilityAccountServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSaveUserViewServerOperation,
@@ -4115,12 +4147,18 @@ const CLASS_REGISTRATIONS_8: any[] = [
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
     MJInboxAccountEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     MJInboxEntityLinkEntityServer,
     MJInboxMessageEntityServer,
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
+    RescheduleOrCancelBookingAction,
     RollbackInboxTriagePlanAction,
+    ScheduleCalendarInviteAction,
     SearchInboxMessagesAction,
     SemanticSpanEntityResolver,
     SendInboxMessageAction,
@@ -4130,10 +4168,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     CreateScheduledJobAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
@@ -4248,7 +4282,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1894;
+export const CLASS_REGISTRATIONS_COUNT = 1911;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT265 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
+    "Description": "3-Layer (Functional, Performance/Concurrency, Cyber/AuthZ) deterministic integration test verifying Stored Busy Projection across multiple accounts and scopes, OneOnOne/Collective slot calculation, Hold-First -> OTP Verify -> Two-Phase Commit -> Reschedule (self-conflict excluded) -> Cancel, parallel double-booking race protection via sorted sp_getapplock/pg_advisory_xact_lock, all 4 Governed AI Agent Scheduling Actions, PolicyRevision consent gate, and OwnerOnly zero-leak enforcement on both SQL Server and PostgreSQL.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 4 checks (USB1-USB4) pass on both SQL Server and PostgreSQL with zero double-bookings, zero OwnerOnly/title leakage, and strict PolicyRevision consent enforcement."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "unified-scheduling-booking"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "085509ef-f8cc-4977-9ab3-bf9bf854fe76"
+  },
+  "sync": {
+    "lastModified": "2026-12-30T02:55:32.239Z",
+    "checksum": "df7557ed6843c1f6edf9241f7d6dbe1a2b7b02c426f3857f55a80d546e0c8186"
+  }
+}

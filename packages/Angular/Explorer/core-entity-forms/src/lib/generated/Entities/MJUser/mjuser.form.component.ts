@@ -209,7 +209,14 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
             { sectionKey: 'mJInboxMessagesOwnerUserID', sectionName: 'Inbox Messages (Owner User ID)', isExpanded: false },
             { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false },
-            { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false }
+            { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false },
+            { sectionKey: 'mJSchedulingHostPools', sectionName: 'Scheduling Host Pools', isExpanded: false },
+            { sectionKey: 'mJCalendarAvailabilityProjections', sectionName: 'Calendar Availability Projections', isExpanded: false },
+            { sectionKey: 'mJSchedulingBookings', sectionName: 'Scheduling Bookings', isExpanded: false },
+            { sectionKey: 'mJSchedulingEventTypes', sectionName: 'Scheduling Event Types', isExpanded: false },
+            { sectionKey: 'mJSchedulingHostPoolMembers', sectionName: 'Scheduling Host Pool Members', isExpanded: false },
+            { sectionKey: 'mJAvailabilitySchedules', sectionName: 'Availability Schedules', isExpanded: false },
+            { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }
         ]);
     }
 }

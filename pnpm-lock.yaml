@@ -72,7 +72,7 @@ importers:
     devDependencies:
       '@analogjs/vite-plugin-angular':
         specifier: ^2.6.1
-        version: 2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
+        version: 2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
       '@angular/build':
         specifier: 21.2.23
         version: 21.2.23(74868f314bfe1454bc72d96c230cf905)
@@ -186,7 +186,7 @@ importers:
         version: 5.9.3
       vite-tsconfig-paths:
         specifier: ^5.1.4
-        version: 5.1.4(typescript@5.9.3)(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
+        version: 5.1.4(typescript@5.9.3)(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
@@ -9809,6 +9809,9 @@ importers:
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.7
         version: link:../../../UI/record-preview-core
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/scheduling-core
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -12936,6 +12939,9 @@ importers:
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.7
         version: link:../../PIIProtection/Core
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/scheduling-core
       '@memberjunction/search-engine':
         specifier: 6.3.0-edge.7
         version: link:../../SearchEngine
@@ -15763,6 +15769,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Explorer/workspace-initializer
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/scheduling-core
       '@okta/okta-auth-js':
         specifier: ^7.14.1
         version: 7.14.1(encoding@0.1.13)
@@ -16457,6 +16466,9 @@ importers:
       '@memberjunction/scheduling-base-types':
         specifier: 6.3.0-edge.7
         version: link:../Scheduling/base-types
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/scheduling-core
       '@memberjunction/scheduling-engine':
         specifier: 6.3.0-edge.7
         version: link:../Scheduling/engine
@@ -17733,6 +17745,12 @@ importers:
       '@memberjunction/record-preview-react':
         specifier: 6.3.0-edge.7
         version: link:../../UI/record-preview-react
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/scheduling-core
+      '@memberjunction/scheduling-react':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/scheduling-react
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/primitives-core
@@ -21129,6 +21147,61 @@ importers:
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.7
         version: link:../record-preview-core
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/scheduling-core:
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/scheduling-react:
+    dependencies:
+      '@memberjunction/scheduling-core':
+        specifier: 6.3.0-edge.7
+        version: link:../scheduling-core
     devDependencies:
       '@testing-library/react':
         specifier: ^16.3.3
@@ -38283,18 +38356,6 @@ snapshots:
     dependencies:
       '@jridgewell/gen-mapping': 0.3.13
       '@jridgewell/trace-mapping': 0.3.31
-
-  '@analogjs/vite-plugin-angular@2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
-    dependencies:
-      magic-string: 0.30.21
-      obug: 2.1.1
-      oxc-parser: 0.121.0
-      tinyglobby: 0.2.15
-      ts-morph: 21.0.1
-    optionalDependencies:
-      '@angular-devkit/build-angular': 21.2.23(e50ffb61e8b7c29a8453fe6246f833ac)
-      '@angular/build': 21.2.23(74868f314bfe1454bc72d96c230cf905)
-      vite: 7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
   '@analogjs/vite-plugin-angular@2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
     dependencies:
@@ -58270,17 +58331,6 @@ snapshots:
       - terser
       - tsx
       - yaml
-
-  vite-tsconfig-paths@5.1.4(typescript@5.9.3)(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)):
-    dependencies:
-      debug: 4.4.3(supports-color@5.5.0)
-      globrex: 0.1.2
-      tsconfck: 3.1.6(typescript@5.9.3)
-    optionalDependencies:
-      vite: 7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
-    transitivePeerDependencies:
-      - supports-color
-      - typescript
 
   vite-tsconfig-paths@5.1.4(typescript@5.9.3)(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)):
     dependencies:

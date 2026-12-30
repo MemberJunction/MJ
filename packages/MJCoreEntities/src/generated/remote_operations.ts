@@ -1272,6 +1272,22 @@ export interface GraphFindPathOutput {
     EndpointUnavailable?: boolean;
 }
 
+export interface InboxApprovePendingBookingInput {
+  BookingID: string;
+  ManageBaseUrl?: string;
+}
+
+export interface InboxApprovePendingBookingOutput {
+  Success: boolean;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  BookingID?: string;
+  Status?: string;
+  Revision?: number;
+  ExternalEventID?: string | null;
+  ConferenceURL?: string | null;
+}
+
 /** Input for `Inbox.ArchiveOrSnooze`. */
 export interface InboxArchiveOrSnoozeInput {
   ThreadID: string;
@@ -1317,6 +1333,29 @@ export interface InboxDiscardDraftInput {
   MessageID: string;
 }
 
+export interface InboxDispatchTeamBookingInput {
+  Title: string;
+  StartIso: string;
+  DurationMinutes: number;
+  InviteeName: string;
+  InviteeEmail: string;
+  HostUserIDs?: string[];
+  TimeZone?: string;
+  WriteAvailabilityAccountID?: string;
+  LocationMode?: string;
+  OperationKey?: string;
+}
+
+export interface InboxDispatchTeamBookingOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  BookingID?: string;
+  ExternalEventID?: string | null;
+  ConferenceURL?: string | null;
+  Status?: string;
+  Revision?: number;
+}
+
 /** Input for `Inbox.DraftReply`. */
 export interface InboxDraftReplyInput {
   ThreadID: string;
@@ -1334,6 +1373,30 @@ export interface InboxDraftReplyOutput {
   CautionsJSON?: string;
   PromptRunID?: string;
   ErrorMessage?: string;
+}
+
+export interface InboxFindMutualMeetingTimesInput {
+  ParticipantUserIDs: string[];
+  ExternalEmails?: string[];
+  StartIso: string;
+  EndIso: string;
+  DurationMinutes: number;
+  BufferMinutes?: number;
+  TimeZone?: string;
+}
+
+export interface InboxFindMutualMeetingTimesOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  Slots: Array<{
+    StartIso: string;
+    EndIso: string;
+    DurationMinutes: number;
+    Score: number;
+    Label: string;
+    Note: string;
+    EligibleHostUserIDs: string[];
+  }>;
 }
 
 /** Input for `Inbox.GetAgentSlotContributions`. */
@@ -1375,6 +1438,50 @@ export interface InboxGetThreadOutput {
   ReanchoredLinksJSON?: string;
   TagsJSON?: string;
   AudienceHash?: string;
+}
+
+export interface InboxGetUnifiedAvailabilityInput {
+  DateIso: string;
+  TimeZone?: string;
+  ParticipantUserIDs?: string[];
+  Perspective?: 'Owner' | 'Colleague';
+  DurationMinutes?: number;
+}
+
+export interface InboxGetUnifiedAvailabilityOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  DateIso: string;
+  TimeZone: string;
+  Perspective: 'Owner' | 'Colleague';
+  Accounts: Array<{
+    ID: string;
+    ProviderKey: string;
+    AccountIdentifier: string;
+    CalendarID: string;
+    DisplayName: string;
+    IncludeInFreeBusy: boolean;
+    AvailabilityScope: 'Both' | 'PublicOnly' | 'OwnerOnly';
+    ConflictCheckOnly: boolean;
+    IsDefaultWriteTarget: boolean;
+    HealthStatus: string;
+    LastSyncedAtIso: string | null;
+  }>;
+  BusyBlocks: Array<{
+    UserID: string;
+    StartIso: string;
+    EndIso: string;
+    Status: string;
+    Scope: string;
+  }>;
+  RecommendedSlots: Array<{
+    StartIso: string;
+    EndIso: string;
+    DurationMinutes: number;
+    Score: number;
+    Label: string;
+    Note: string;
+  }>;
 }
 
 /** Input for `Inbox.ListChannels`. */
@@ -1527,6 +1634,38 @@ export interface InboxResolveEntityHovercardOutput {
   DisplayName?: string;
   FieldsJSON?: string;
   Reason?: string;
+}
+
+export interface InboxRespondHostPoolConsentInput {
+  HostPoolID: string;
+  Decision: 'Accepted' | 'Revoked';
+}
+
+export interface InboxRespondHostPoolConsentOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  ConsentStatus?: 'Accepted' | 'Revoked';
+  ConsentedPolicyRevision?: number | null;
+}
+
+export interface InboxSaveCalendarAvailabilityAccountInput {
+  ID?: string;
+  ProviderKey: 'MSGraph' | 'Google' | 'CalDAV' | 'LocalJson';
+  AccountIdentifier: string;
+  CalendarID?: string;
+  DisplayName: string;
+  IncludeInFreeBusy: boolean;
+  AvailabilityScope: 'Both' | 'PublicOnly' | 'OwnerOnly';
+  ConflictCheckOnly?: boolean;
+  IsDefaultWriteTarget?: boolean;
+  BlockTentative?: boolean;
+  ShadowSyncConfigJSON?: string | null;
+}
+
+export interface InboxSaveCalendarAvailabilityAccountOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  AccountID?: string;
 }
 
 /** Input for `Inbox.SaveGovernancePolicy`. */
@@ -4521,6 +4660,22 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
 }
 
 // ============================================================
+// Inbox.ApprovePendingBooking — Inbox: Approve Pending Booking
+// ============================================================
+/**
+ * Inbox: Approve Pending Booking
+ * Approves and confirms a RequestOnly booking hold on behalf of an authorized host or organizer.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ApprovePendingBooking'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxApprovePendingBookingOperation extends BaseRemotableOperation<InboxApprovePendingBookingInput, InboxApprovePendingBookingOutput> {
+    public readonly OperationKey = "Inbox.ApprovePendingBooking";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_096aaec097b1574e";
+}
+
+// ============================================================
 // Inbox.ArchiveOrSnooze — Inbox: Archive Or Snooze
 // ============================================================
 /**
@@ -4585,6 +4740,22 @@ export class InboxDiscardDraftOperation extends BaseRemotableOperation<InboxDisc
 }
 
 // ============================================================
+// Inbox.DispatchTeamBooking — Inbox: Dispatch Team Booking
+// ============================================================
+/**
+ * Inbox: Dispatch Team Booking
+ * Dispatches an atomic two-phase calendar booking from the Unified Inbox Team Scheduling Assistant.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.DispatchTeamBooking'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxDispatchTeamBookingOperation extends BaseRemotableOperation<InboxDispatchTeamBookingInput, InboxDispatchTeamBookingOutput> {
+    public readonly OperationKey = "Inbox.DispatchTeamBooking";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d743da8be66b4c9a";
+}
+
+// ============================================================
 // Inbox.DraftReply — Inbox: Draft Reply
 // ============================================================
 /**
@@ -4598,6 +4769,22 @@ export class InboxDraftReplyOperation extends BaseRemotableOperation<InboxDraftR
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_4e1b6b81a30c94a4";
+}
+
+// ============================================================
+// Inbox.FindMutualMeetingTimes — Inbox: Find Mutual Meeting Times
+// ============================================================
+/**
+ * Inbox: Find Mutual Meeting Times
+ * Computes ranked mutual meeting windows across internal consented participants and optional external attendees.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.FindMutualMeetingTimes'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxFindMutualMeetingTimesOperation extends BaseRemotableOperation<InboxFindMutualMeetingTimesInput, InboxFindMutualMeetingTimesOutput> {
+    public readonly OperationKey = "Inbox.FindMutualMeetingTimes";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_b8fc239096edbdfb";
 }
 
 // ============================================================
@@ -4646,6 +4833,22 @@ export class InboxGetThreadOperation extends BaseRemotableOperation<InboxGetThre
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_e4f3a897c46969b0";
+}
+
+// ============================================================
+// Inbox.GetUnifiedAvailability — Inbox: Get Unified Availability
+// ============================================================
+/**
+ * Inbox: Get Unified Availability
+ * Returns the acting user's connected Calendar Availability Accounts, privacy-stripped projection blocks, and optional consented colleague lanes for the Unified Inbox Team Scheduler.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetUnifiedAvailability'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetUnifiedAvailabilityOperation extends BaseRemotableOperation<InboxGetUnifiedAvailabilityInput, InboxGetUnifiedAvailabilityOutput> {
+    public readonly OperationKey = "Inbox.GetUnifiedAvailability";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_de740bd7fff7a1d3";
 }
 
 // ============================================================
@@ -4790,6 +4993,38 @@ export class InboxResolveEntityHovercardOperation extends BaseRemotableOperation
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_36f8ad2a364c99ce";
+}
+
+// ============================================================
+// Inbox.RespondHostPoolConsent — Inbox: Respond Host Pool Consent
+// ============================================================
+/**
+ * Inbox: Respond Host Pool Consent
+ * Records explicit per-host consent (Accepted or Revoked) for the acting user on a Scheduling Host Pool Member row.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.RespondHostPoolConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxRespondHostPoolConsentOperation extends BaseRemotableOperation<InboxRespondHostPoolConsentInput, InboxRespondHostPoolConsentOutput> {
+    public readonly OperationKey = "Inbox.RespondHostPoolConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_47332615262b193b";
+}
+
+// ============================================================
+// Inbox.SaveCalendarAvailabilityAccount — Inbox: Save Calendar Availability Account
+// ============================================================
+/**
+ * Inbox: Save Calendar Availability Account
+ * Creates or updates a user's own Calendar Availability Account rule (IncludeInFreeBusy, AvailabilityScope, IsDefaultWriteTarget, ShadowSyncConfigJSON).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SaveCalendarAvailabilityAccount'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSaveCalendarAvailabilityAccountOperation extends BaseRemotableOperation<InboxSaveCalendarAvailabilityAccountInput, InboxSaveCalendarAvailabilityAccountOutput> {
+    public readonly OperationKey = "Inbox.SaveCalendarAvailabilityAccount";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_a09b5998f9ac55e3";
 }
 
 // ============================================================

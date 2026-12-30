@@ -4970,6 +4970,181 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Scheduling Host Pools Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingHostPools"
+        SectionName="Scheduling Host Pools"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingHostPools')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Host Pools','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Host Pools','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingHostPools')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingHostPools', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Calendar Availability Projections Section -->
+    <mj-collapsible-panel
+        SectionKey="mJCalendarAvailabilityProjections"
+        SectionName="Calendar Availability Projections"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJCalendarAvailabilityProjections')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Calendar Availability Projections','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Calendar Availability Projections','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJCalendarAvailabilityProjections')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJCalendarAvailabilityProjections', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Bookings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingBookings"
+        SectionName="Scheduling Bookings"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingBookings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Bookings','OrganizerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Bookings','OrganizerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingBookings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingBookings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Event Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingEventTypes"
+        SectionName="Scheduling Event Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingEventTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Event Types','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Event Types','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingEventTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingEventTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Host Pool Members Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingHostPoolMembers"
+        SectionName="Scheduling Host Pool Members"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingHostPoolMembers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Host Pool Members','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Host Pool Members','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingHostPoolMembers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingHostPoolMembers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Availability Schedules Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAvailabilitySchedules"
+        SectionName="Availability Schedules"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAvailabilitySchedules')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Availability Schedules','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Availability Schedules','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJAvailabilitySchedules')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAvailabilitySchedules', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Calendar Availability Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJCalendarAvailabilityAccounts"
+        SectionName="Calendar Availability Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJCalendarAvailabilityAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Calendar Availability Accounts','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Calendar Availability Accounts','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJCalendarAvailabilityAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJCalendarAvailabilityAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

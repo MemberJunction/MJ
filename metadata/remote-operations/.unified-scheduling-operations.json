@@ -1,0 +1,158 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: Get Unified Availability",
+      "OperationKey": "Inbox.GetUnifiedAvailability",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Returns the acting user's connected Calendar Availability Accounts, privacy-stripped projection blocks, and optional consented colleague lanes for the Unified Inbox Team Scheduler.",
+      "InputTypeName": "InboxGetUnifiedAvailabilityInput",
+      "InputTypeDefinition": "@file:types/inbox-get-unified-availability.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxGetUnifiedAvailabilityOutput",
+      "OutputTypeDefinition": "@file:types/inbox-get-unified-availability.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3bf2d8eb-efc6-4479-8198-6d4e8e93ced1"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:26.202Z",
+      "checksum": "0876531de9c7285f6344ff41bdfe76fd3c43fc0bb4a24f8a0b33ed1b22985741"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Find Mutual Meeting Times",
+      "OperationKey": "Inbox.FindMutualMeetingTimes",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Computes ranked mutual meeting windows across internal consented participants and optional external attendees.",
+      "InputTypeName": "InboxFindMutualMeetingTimesInput",
+      "InputTypeDefinition": "@file:types/inbox-find-mutual-meeting-times.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxFindMutualMeetingTimesOutput",
+      "OutputTypeDefinition": "@file:types/inbox-find-mutual-meeting-times.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "8331da30-4407-47da-b806-f283337abe75"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:26.211Z",
+      "checksum": "c4caf7353683244832eb3f04ec8e573e6eb7e3150ab9fa31aa1c13f10ccd32c9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Dispatch Team Booking",
+      "OperationKey": "Inbox.DispatchTeamBooking",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Dispatches an atomic two-phase calendar booking from the Unified Inbox Team Scheduling Assistant.",
+      "InputTypeName": "InboxDispatchTeamBookingInput",
+      "InputTypeDefinition": "@file:types/inbox-dispatch-team-booking.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxDispatchTeamBookingOutput",
+      "OutputTypeDefinition": "@file:types/inbox-dispatch-team-booking.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "015c39c9-65dd-4ce4-88bb-d2fb165dc196"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:26.222Z",
+      "checksum": "74767c0edfc5a47f882d2def8ddce76536644e86fd670c8959b7d5b5d77ff3a5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Save Calendar Availability Account",
+      "OperationKey": "Inbox.SaveCalendarAvailabilityAccount",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Creates or updates a user's own Calendar Availability Account rule (IncludeInFreeBusy, AvailabilityScope, IsDefaultWriteTarget, ShadowSyncConfigJSON).",
+      "InputTypeName": "InboxSaveCalendarAvailabilityAccountInput",
+      "InputTypeDefinition": "@file:types/inbox-save-calendar-availability-account.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSaveCalendarAvailabilityAccountOutput",
+      "OutputTypeDefinition": "@file:types/inbox-save-calendar-availability-account.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "c47dfdc3-0586-49a8-af9b-c57fca1685e9"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:26.231Z",
+      "checksum": "52f5e3f1dc416c793143e5e4c0c2d4e7b0f47fa316c565c78bb202a106cef7d6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Respond Host Pool Consent",
+      "OperationKey": "Inbox.RespondHostPoolConsent",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Records explicit per-host consent (Accepted or Revoked) for the acting user on a Scheduling Host Pool Member row.",
+      "InputTypeName": "InboxRespondHostPoolConsentInput",
+      "InputTypeDefinition": "@file:types/inbox-respond-host-pool-consent.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxRespondHostPoolConsentOutput",
+      "OutputTypeDefinition": "@file:types/inbox-respond-host-pool-consent.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "373cfde6-5277-4d16-af5c-433beac4a6ea"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:05:26.240Z",
+      "checksum": "e70d06646f714d9a522e8b99812a6b9bfe8cfce263c12dc103c067af71346ea4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Approve Pending Booking",
+      "OperationKey": "Inbox.ApprovePendingBooking",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Approves and confirms a RequestOnly booking hold on behalf of an authorized host or organizer.",
+      "InputTypeName": "InboxApprovePendingBookingInput",
+      "InputTypeDefinition": "@file:types/inbox-approve-pending-booking.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxApprovePendingBookingOutput",
+      "OutputTypeDefinition": "@file:types/inbox-approve-pending-booking.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "b1f4c7a9-8e2d-4c5a-9b3f-6d1e2f4a8c90"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:58:35.064Z",
+      "checksum": "e29766a9a410ef05ab631ca2c533d7c9b77cebae13c532200cffc8656c0a2821"
+    }
+  }
+]

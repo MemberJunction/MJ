@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T197 - Unified Inbox Multi-Account Availability Team Scheduler and Public Booking Links",
+    "Description": "Open the Inbox application in MJ Explorer, switch to the Scheduling & Booking tab, verify Unified Availability & Team Scheduler renders Claire Donovan's multi-account availability timeline with Owner View vs What Colleagues See privacy toggle, switch to Public & Team Booking Links (/book), verify One-on-One / Collective / Round-Robin modes and time slot picker render without console or runtime errors.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Inbox application in MJ Explorer, click the Scheduling & Booking tab in the top mode strip, verify the Unified Availability & Team Scheduler renders multi-account free/busy lanes and recommended mutual meeting windows, toggle What Colleagues See to confirm private event titles are hidden, then switch to the Public & Team Booking Links (/book) sub-tab and confirm the booking widget renders duration pills, timezone selector, and interactive open slots with zero errors.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t197@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"Inbox workspace opens and switches cleanly to the Scheduling & Booking tab\",\n    \"Unified Availability & Team Scheduler displays connected calendars, Owner vs Colleague privacy toggle, and ranked mutual slots\",\n    \"Public & Team Booking Links (/book) sub-tab displays host mode switcher, duration selector, timezone dropdown, and available slots\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 25
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,inbox,scheduling"
+  },
+  "primaryKey": {
+    "ID": "D6362FD5-C3DC-4078-845A-4E23ABDC9D5B"
+  }
+}

@@ -18,7 +18,7 @@ import { mj_core_schema } from '../../config.js';
 
 
 
-import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactRenditionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitVersionEntity, MJBrandKitEntity, MJBrandEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionListEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEngagementEventEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInboxAccountEntity, MJInboxAgentExtensionEntity, MJInboxCategoryEntity, MJInboxChannelTypeEntity, MJInboxEntityLinkEntity, MJInboxEntityResolverEntity, MJInboxGovernancePolicyEntity, MJInboxMessageEntity, MJInboxPromotionSinkEntity, MJInboxRuleEntity, MJInboxThreadEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJLiveKitRoomRegistryEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingChatMessageEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingRecordingSegmentEntity, MJMeetingWaitingRoomEntryEntity, MJMeetingEntity, MJMessagingAppAgentEntity, MJMessagingAppUserConversationEntity, MJMessagingAppEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPageDomainEntity, MJPageVersionEntity, MJPageWidgetTypeEntity, MJPageEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicEndpointEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRedactionModeEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedNotificationTargetEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJSplitTestAssignmentEntity, MJSplitTestGoalEntity, MJSplitTestGroupEntity, MJSplitTestRunObservationEntity, MJSplitTestRunScoreEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity, MJSplitTestEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTelemetryAuditLogEntity, MJTelemetryConfigEntity, MJTelemetryOutboundQueueEntity, MJTelemetryWatermarkEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTourLearningPathTourLinkEntity, MJTourLearningPathEntity, MJTourOverrideEntity, MJTourPrerequisiteEntity, MJTourRunStepEntity, MJTourRunEntity, MJTourStepPathEntity, MJTourStepTypeEntity, MJTourStepEntity, MJTourSurfaceTourEntity, MJTourSurfaceEntity, MJTourTriggerEntity, MJTourVersionEntity, MJTourEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserPushDeviceEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJVisitorEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkflowEnrollmentEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactRenditionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJAvailabilityScheduleEntity, MJBrandKitAssetEntity, MJBrandKitVersionEntity, MJBrandKitEntity, MJBrandEntity, MJCalendarAvailabilityAccountEntity, MJCalendarAvailabilityProjectionEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionListEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEngagementEventEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInboxAccountEntity, MJInboxAgentExtensionEntity, MJInboxCategoryEntity, MJInboxChannelTypeEntity, MJInboxEntityLinkEntity, MJInboxEntityResolverEntity, MJInboxGovernancePolicyEntity, MJInboxMessageEntity, MJInboxPromotionSinkEntity, MJInboxRuleEntity, MJInboxThreadEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJLiveKitRoomRegistryEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingChatMessageEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingRecordingSegmentEntity, MJMeetingWaitingRoomEntryEntity, MJMeetingEntity, MJMessagingAppAgentEntity, MJMessagingAppUserConversationEntity, MJMessagingAppEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPageDomainEntity, MJPageVersionEntity, MJPageWidgetTypeEntity, MJPageEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicEndpointEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRedactionModeEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchedulingBookingEntity, MJSchedulingEventTypeEntity, MJSchedulingHostPoolMemberEntity, MJSchedulingHostPoolEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedNotificationTargetEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJSplitTestAssignmentEntity, MJSplitTestGoalEntity, MJSplitTestGroupEntity, MJSplitTestRunObservationEntity, MJSplitTestRunScoreEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity, MJSplitTestEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTelemetryAuditLogEntity, MJTelemetryConfigEntity, MJTelemetryOutboundQueueEntity, MJTelemetryWatermarkEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTourLearningPathTourLinkEntity, MJTourLearningPathEntity, MJTourOverrideEntity, MJTourPrerequisiteEntity, MJTourRunStepEntity, MJTourRunEntity, MJTourStepPathEntity, MJTourStepTypeEntity, MJTourStepEntity, MJTourSurfaceTourEntity, MJTourSurfaceEntity, MJTourTriggerEntity, MJTourVersionEntity, MJTourEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserPushDeviceEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJVisitorEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkflowEnrollmentEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
     
 
 //****************************************************************************
@@ -26344,6 +26344,186 @@ export class MJAuthorizationResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Availability Schedules
+//****************************************************************************
+@ObjectType({ description: "Reusable per-user working-hours schedules with IANA timezone, weekly availability windows, date overrides, and daily/weekly booking caps." })
+export class MJAvailabilitySchedule_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true, description: "Display name of this availability schedule."}) 
+    @MaxLength(150)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Authoritative IANA timezone identifier for evaluating working windows and date caps."}) 
+    @MaxLength(100)
+    TimeZone?: string;
+        
+    @Field(() => Int, {nullable: true, description: "First day of week (0 = Sunday through 6 = Saturday)."}) 
+    WeekStartsOn?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this schedule is the owner default."}) 
+    IsDefault?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Optional maximum confirmed bookings allowed per host local day."}) 
+    MaxBookingsPerDay?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional maximum confirmed bookings allowed per host local week."}) 
+    MaxBookingsPerWeek?: number;
+        
+    @Field({nullable: true, description: "Typed JSON array of weekly working-hour intervals in local wall-clock time."}) 
+    WeeklyWindowsJSON?: string;
+        
+    @Field({nullable: true, description: "Optional typed JSON array of date-specific closed or replacement working windows."}) 
+    DateOverridesJSON?: string;
+        
+    @Field({nullable: true, description: "Lifecycle status: Active or Archived."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Availability Schedules
+//****************************************************************************
+@InputType()
+export class CreateMJAvailabilityScheduleInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    TimeZone?: string;
+
+    @Field(() => Int, { nullable: true })
+    WeekStartsOn?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerDay: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerWeek: number | null;
+
+    @Field({ nullable: true })
+    WeeklyWindowsJSON?: string;
+
+    @Field({ nullable: true })
+    DateOverridesJSON: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Availability Schedules
+//****************************************************************************
+@InputType()
+export class UpdateMJAvailabilityScheduleInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    TimeZone?: string;
+
+    @Field(() => Int, { nullable: true })
+    WeekStartsOn?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerDay?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerWeek?: number | null;
+
+    @Field({ nullable: true })
+    WeeklyWindowsJSON?: string;
+
+    @Field({ nullable: true })
+    DateOverridesJSON?: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Availability Schedules
+//****************************************************************************
+@Resolver(MJAvailabilitySchedule_)
+export class MJAvailabilityScheduleResolver extends ResolverBase {
+    @Mutation(() => MJAvailabilitySchedule_)
+    async CreateMJAvailabilitySchedule(
+        @Arg('input', () => CreateMJAvailabilityScheduleInput) input: CreateMJAvailabilityScheduleInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Availability Schedules', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJAvailabilitySchedule_)
+    async UpdateMJAvailabilitySchedule(
+        @Arg('input', () => UpdateMJAvailabilityScheduleInput) input: UpdateMJAvailabilityScheduleInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Availability Schedules', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJAvailabilitySchedule_)
+    async DeleteMJAvailabilitySchedule(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Availability Schedules', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Brand Kit Assets
 //****************************************************************************
 @ObjectType({ description: "A file in a brand kit, with usage guidance, license notes, and whether generation models may receive it as a reference." })
@@ -27070,6 +27250,418 @@ export class MJBrandResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Brands', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Calendar Availability Accounts
+//****************************************************************************
+@ObjectType({ description: "Per-user connected calendar availability rules controlling unified multi-account free/busy inclusion, colleague vs. public scope, booking write eligibility, and optional shadow sync configuration." })
+export class MJCalendarAvailabilityAccount_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserConnectedAccountID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    InboxAccountID?: string;
+        
+    @Field({nullable: true, description: "Calendar provider key: MSGraph, Google, CalDAV, or LocalJson."}) 
+    @MaxLength(64)
+    ProviderKey?: string;
+        
+    @Field({nullable: true, description: "Provider mailbox or account identifier used for calendar operations."}) 
+    @MaxLength(255)
+    AccountIdentifier?: string;
+        
+    @Field({nullable: true, description: "Calendar identifier within the provider account (default primary)."}) 
+    @MaxLength(255)
+    CalendarID?: string;
+        
+    @Field({nullable: true, description: "Human-friendly label for this calendar account (visible only to the owner)."}) 
+    @MaxLength(200)
+    DisplayName?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this calendar contributes privacy-stripped busy blocks to unified free/busy calculations."}) 
+    IncludeInFreeBusy?: boolean;
+        
+    @Field({nullable: true, description: "Controls who may include this account in free/busy checks: Both (colleagues and public links), PublicOnly (hides cadence from internal colleagues), or OwnerOnly."}) 
+    @MaxLength(20)
+    AvailabilityScope?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, calendar is used strictly for busy conflict checks and never accepts booking writes."}) 
+    ConflictCheckOnly?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Marks this calendar as the owner default write target for newly scheduled events."}) 
+    IsDefaultWriteTarget?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, Tentative events are projected as busy blocks."}) 
+    BlockTentative?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, Working Elsewhere events are projected as busy blocks."}) 
+    BlockWorkingElsewhere?: boolean;
+        
+    @Field({nullable: true, description: "Optional JSON configuration for opt-in Phase 5 busy-block shadow sync targeting another calendar account."}) 
+    ShadowSyncConfigJSON?: string;
+        
+    @Field({nullable: true, description: "Current synchronization health of the calendar source: Healthy, Stale, TokenExpired, or Error."}) 
+    @MaxLength(20)
+    HealthStatus?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when this account last refreshed its stored busy projection."}) 
+    LastSyncedAt?: Date;
+        
+    @Field({nullable: true, description: "Lifecycle status of this availability account: Active, Paused, or Disconnected."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Calendar Availability Accounts
+//****************************************************************************
+@InputType()
+export class CreateMJCalendarAvailabilityAccountInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID: string | null;
+
+    @Field({ nullable: true })
+    InboxAccountID: string | null;
+
+    @Field({ nullable: true })
+    ProviderKey?: string;
+
+    @Field({ nullable: true })
+    AccountIdentifier?: string;
+
+    @Field({ nullable: true })
+    CalendarID?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IncludeInFreeBusy?: boolean;
+
+    @Field({ nullable: true })
+    AvailabilityScope?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    ConflictCheckOnly?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefaultWriteTarget?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    BlockTentative?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    BlockWorkingElsewhere?: boolean;
+
+    @Field({ nullable: true })
+    ShadowSyncConfigJSON: string | null;
+
+    @Field({ nullable: true })
+    HealthStatus?: string;
+
+    @Field({ nullable: true })
+    LastSyncedAt: Date | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Calendar Availability Accounts
+//****************************************************************************
+@InputType()
+export class UpdateMJCalendarAvailabilityAccountInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID?: string | null;
+
+    @Field({ nullable: true })
+    InboxAccountID?: string | null;
+
+    @Field({ nullable: true })
+    ProviderKey?: string;
+
+    @Field({ nullable: true })
+    AccountIdentifier?: string;
+
+    @Field({ nullable: true })
+    CalendarID?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IncludeInFreeBusy?: boolean;
+
+    @Field({ nullable: true })
+    AvailabilityScope?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    ConflictCheckOnly?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefaultWriteTarget?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    BlockTentative?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    BlockWorkingElsewhere?: boolean;
+
+    @Field({ nullable: true })
+    ShadowSyncConfigJSON?: string | null;
+
+    @Field({ nullable: true })
+    HealthStatus?: string;
+
+    @Field({ nullable: true })
+    LastSyncedAt?: Date | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Calendar Availability Accounts
+//****************************************************************************
+@Resolver(MJCalendarAvailabilityAccount_)
+export class MJCalendarAvailabilityAccountResolver extends ResolverBase {
+    @Mutation(() => MJCalendarAvailabilityAccount_)
+    async CreateMJCalendarAvailabilityAccount(
+        @Arg('input', () => CreateMJCalendarAvailabilityAccountInput) input: CreateMJCalendarAvailabilityAccountInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Calendar Availability Accounts', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJCalendarAvailabilityAccount_)
+    async UpdateMJCalendarAvailabilityAccount(
+        @Arg('input', () => UpdateMJCalendarAvailabilityAccountInput) input: UpdateMJCalendarAvailabilityAccountInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Calendar Availability Accounts', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJCalendarAvailabilityAccount_)
+    async DeleteMJCalendarAvailabilityAccount(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Calendar Availability Accounts', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Calendar Availability Projections
+//****************************************************************************
+@ObjectType({ description: "Privacy-stripped stored busy projection windows (StartAt, EndAt, BusyStatus) refreshed on sync so public booking endpoints never call external calendar APIs live and never expose event titles or attendees." })
+export class MJCalendarAvailabilityProjection_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AvailabilityAccountID?: string;
+        
+    @Field({nullable: true, description: "UTC start instant of the projected busy window."}) 
+    StartAt?: Date;
+        
+    @Field({nullable: true, description: "UTC end instant of the projected busy window."}) 
+    EndAt?: Date;
+        
+    @Field({nullable: true, description: "Normalized free/busy status: Busy, Tentative, OOO, or Unverified."}) 
+    @MaxLength(20)
+    BusyStatus?: string;
+        
+    @Field({nullable: true, description: "Inherited scope from the source CalendarAvailabilityAccount (Both, PublicOnly, or OwnerOnly)."}) 
+    @MaxLength(20)
+    AvailabilityScope?: string;
+        
+    @Field({nullable: true, description: "Opaque SHA-256 hash identifying the source occurrence for idempotent upsert without storing external event IDs or titles."}) 
+    @MaxLength(64)
+    SourceHash?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when this projection row was last written."}) 
+    ProjectedAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Calendar Availability Projections
+//****************************************************************************
+@InputType()
+export class CreateMJCalendarAvailabilityProjectionInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    AvailabilityAccountID?: string;
+
+    @Field({ nullable: true })
+    StartAt?: Date;
+
+    @Field({ nullable: true })
+    EndAt?: Date;
+
+    @Field({ nullable: true })
+    BusyStatus?: string;
+
+    @Field({ nullable: true })
+    AvailabilityScope?: string;
+
+    @Field({ nullable: true })
+    SourceHash?: string;
+
+    @Field({ nullable: true })
+    ProjectedAt?: Date;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Calendar Availability Projections
+//****************************************************************************
+@InputType()
+export class UpdateMJCalendarAvailabilityProjectionInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    AvailabilityAccountID?: string;
+
+    @Field({ nullable: true })
+    StartAt?: Date;
+
+    @Field({ nullable: true })
+    EndAt?: Date;
+
+    @Field({ nullable: true })
+    BusyStatus?: string;
+
+    @Field({ nullable: true })
+    AvailabilityScope?: string;
+
+    @Field({ nullable: true })
+    SourceHash?: string;
+
+    @Field({ nullable: true })
+    ProjectedAt?: Date;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Calendar Availability Projections
+//****************************************************************************
+@Resolver(MJCalendarAvailabilityProjection_)
+export class MJCalendarAvailabilityProjectionResolver extends ResolverBase {
+    @Mutation(() => MJCalendarAvailabilityProjection_)
+    async CreateMJCalendarAvailabilityProjection(
+        @Arg('input', () => CreateMJCalendarAvailabilityProjectionInput) input: CreateMJCalendarAvailabilityProjectionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Calendar Availability Projections', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJCalendarAvailabilityProjection_)
+    async UpdateMJCalendarAvailabilityProjection(
+        @Arg('input', () => UpdateMJCalendarAvailabilityProjectionInput) input: UpdateMJCalendarAvailabilityProjectionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Calendar Availability Projections', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJCalendarAvailabilityProjection_)
+    async DeleteMJCalendarAvailabilityProjection(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Calendar Availability Projections', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -92769,6 +93361,1180 @@ export class MJScheduledJobResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Scheduled Jobs', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Scheduling Bookings
+//****************************************************************************
+@ObjectType({ description: "Authoritative scheduling booking and reservation hold ledger with DST-safe anchor timestamps, protected buffer windows, risk-based verification state, provider correlation IDs, and revision-bound capability tracking." })
+export class MJSchedulingBooking_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    EventTypeID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    HostPoolID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OrganizerUserID?: string;
+        
+    @Field({nullable: true, description: "JSON array of assigned internal host UserIDs locked for this booking."}) 
+    AssignedHostUserIDsJSON?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    WriteAvailabilityAccountID?: string;
+        
+    @Field({nullable: true, description: "Meeting title recorded on the booking and host calendar event."}) 
+    @MaxLength(255)
+    Title?: string;
+        
+    @Field({nullable: true, description: "UTC start instant of the booked meeting."}) 
+    StartAt?: Date;
+        
+    @Field({nullable: true, description: "UTC end instant of the booked meeting."}) 
+    EndAt?: Date;
+        
+    @Field({nullable: true, description: "UTC start instant including pre-buffer protection."}) 
+    ProtectedStartAt?: Date;
+        
+    @Field({nullable: true, description: "UTC end instant including post-buffer protection."}) 
+    ProtectedEndAt?: Date;
+        
+    @Field({nullable: true, description: "Authoritative IANA timezone anchored at booking creation for DST drift detection."}) 
+    @MaxLength(100)
+    AnchorTimeZone?: string;
+        
+    @Field({nullable: true, description: "Local wall-clock start timestamp (YYYY-MM-DDTHH:mm:ss) in AnchorTimeZone."}) 
+    @MaxLength(32)
+    LocalStart?: string;
+        
+    @Field(() => Int, {nullable: true, description: "UTC offset in minutes observed for AnchorTimeZone at booking time to detect tzdata DST law changes."}) 
+    BookingOffsetMinutes?: number;
+        
+    @Field({nullable: true, description: "Host local calendar date (YYYY-MM-DD) for fast daily booking cap queries."}) 
+    @MaxLength(10)
+    HostLocalDate?: string;
+        
+    @Field({nullable: true, description: "Primary invitee display name."}) 
+    @MaxLength(200)
+    InviteeName?: string;
+        
+    @Field({nullable: true, description: "Primary invitee email address."}) 
+    @MaxLength(255)
+    InviteeEmail?: string;
+        
+    @Field({nullable: true, description: "IANA timezone chosen by the invitee."}) 
+    @MaxLength(100)
+    InviteeTimeZone?: string;
+        
+    @Field({nullable: true, description: "Optional JSON array of additional verified guest emails."}) 
+    AdditionalGuestsJSON?: string;
+        
+    @Field({nullable: true, description: "Optional JSON object of submitted inline or linked intake form answers."}) 
+    IntakeAnswersJSON?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Booked meeting duration in minutes."}) 
+    DurationMinutes?: number;
+        
+    @Field({nullable: true, description: "Originating surface: PublicBooking, InboxScheduler, AgentAction, or TimePoll."}) 
+    @MaxLength(30)
+    Origin?: string;
+        
+    @Field({nullable: true, description: "Deterministic idempotency key preventing duplicate bookings and duplicate external calendar events."}) 
+    @MaxLength(128)
+    OperationKey?: string;
+        
+    @Field({nullable: true, description: "Booking lifecycle status: Held, PendingVerification, Confirming, Confirmed, Rescheduled, Cancelled, Expired, or Failed."}) 
+    @MaxLength(30)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Evaluated abuse-risk tier: Low, Elevated, or High."}) 
+    @MaxLength(20)
+    RiskLevel?: string;
+        
+    @Field({nullable: true, description: "Email verification state: NotRequired, Pending, Verified, or Failed."}) 
+    @MaxLength(20)
+    VerificationStatus?: string;
+        
+    @Field({nullable: true, description: "HMAC-SHA256 digest of the active 6-digit OTP verification code (never stored in plaintext)."}) 
+    @MaxLength(128)
+    VerificationCodeHash?: string;
+        
+    @Field({nullable: true, description: "UTC expiry timestamp for temporary reservation holds."}) 
+    HoldExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "Provider-assigned external calendar event ID used for idempotent updates and reschedule self-conflict exclusion."}) 
+    @MaxLength(500)
+    ExternalEventID?: string;
+        
+    @Field({nullable: true, description: "iCalendar UID shared across attendees for cross-calendar correlation and self-conflict exclusion."}) 
+    @MaxLength(500)
+    ICalUID?: string;
+        
+    @Field({nullable: true, description: "Provisioned video conference join URL (Teams, Google Meet, or MJ Meet)."}) 
+    @MaxLength(1000)
+    ConferenceURL?: string;
+        
+    @Field({nullable: true, description: "Asynchronous conferencing provisioning state: NotApplicable, Provisioned, PendingRetry, or Failed."}) 
+    @MaxLength(30)
+    ConferenceStatus?: string;
+        
+    @Field({nullable: true, description: "Optional reason recorded when a booking is cancelled."}) 
+    @MaxLength(500)
+    CancellationReason?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic booking revision incremented on every reschedule or cancel, automatically invalidating prior signed capability links."}) 
+    Revision?: number;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    EventType?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(150)
+    HostPool?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OrganizerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Bookings
+//****************************************************************************
+@InputType()
+export class CreateMJSchedulingBookingInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    EventTypeID: string | null;
+
+    @Field({ nullable: true })
+    HostPoolID: string | null;
+
+    @Field({ nullable: true })
+    OrganizerUserID?: string;
+
+    @Field({ nullable: true })
+    AssignedHostUserIDsJSON?: string;
+
+    @Field({ nullable: true })
+    WriteAvailabilityAccountID: string | null;
+
+    @Field({ nullable: true })
+    Title?: string;
+
+    @Field({ nullable: true })
+    StartAt?: Date;
+
+    @Field({ nullable: true })
+    EndAt?: Date;
+
+    @Field({ nullable: true })
+    ProtectedStartAt?: Date;
+
+    @Field({ nullable: true })
+    ProtectedEndAt?: Date;
+
+    @Field({ nullable: true })
+    AnchorTimeZone?: string;
+
+    @Field({ nullable: true })
+    LocalStart?: string;
+
+    @Field(() => Int, { nullable: true })
+    BookingOffsetMinutes?: number;
+
+    @Field({ nullable: true })
+    HostLocalDate?: string;
+
+    @Field({ nullable: true })
+    InviteeName?: string;
+
+    @Field({ nullable: true })
+    InviteeEmail?: string;
+
+    @Field({ nullable: true })
+    InviteeTimeZone?: string;
+
+    @Field({ nullable: true })
+    AdditionalGuestsJSON: string | null;
+
+    @Field({ nullable: true })
+    IntakeAnswersJSON: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationMinutes?: number;
+
+    @Field({ nullable: true })
+    Origin?: string;
+
+    @Field({ nullable: true })
+    OperationKey?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    RiskLevel?: string;
+
+    @Field({ nullable: true })
+    VerificationStatus?: string;
+
+    @Field({ nullable: true })
+    VerificationCodeHash: string | null;
+
+    @Field({ nullable: true })
+    HoldExpiresAt: Date | null;
+
+    @Field({ nullable: true })
+    ExternalEventID: string | null;
+
+    @Field({ nullable: true })
+    ICalUID: string | null;
+
+    @Field({ nullable: true })
+    ConferenceURL: string | null;
+
+    @Field({ nullable: true })
+    ConferenceStatus?: string;
+
+    @Field({ nullable: true })
+    CancellationReason: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Revision?: number;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Bookings
+//****************************************************************************
+@InputType()
+export class UpdateMJSchedulingBookingInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    EventTypeID?: string | null;
+
+    @Field({ nullable: true })
+    HostPoolID?: string | null;
+
+    @Field({ nullable: true })
+    OrganizerUserID?: string;
+
+    @Field({ nullable: true })
+    AssignedHostUserIDsJSON?: string;
+
+    @Field({ nullable: true })
+    WriteAvailabilityAccountID?: string | null;
+
+    @Field({ nullable: true })
+    Title?: string;
+
+    @Field({ nullable: true })
+    StartAt?: Date;
+
+    @Field({ nullable: true })
+    EndAt?: Date;
+
+    @Field({ nullable: true })
+    ProtectedStartAt?: Date;
+
+    @Field({ nullable: true })
+    ProtectedEndAt?: Date;
+
+    @Field({ nullable: true })
+    AnchorTimeZone?: string;
+
+    @Field({ nullable: true })
+    LocalStart?: string;
+
+    @Field(() => Int, { nullable: true })
+    BookingOffsetMinutes?: number;
+
+    @Field({ nullable: true })
+    HostLocalDate?: string;
+
+    @Field({ nullable: true })
+    InviteeName?: string;
+
+    @Field({ nullable: true })
+    InviteeEmail?: string;
+
+    @Field({ nullable: true })
+    InviteeTimeZone?: string;
+
+    @Field({ nullable: true })
+    AdditionalGuestsJSON?: string | null;
+
+    @Field({ nullable: true })
+    IntakeAnswersJSON?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationMinutes?: number;
+
+    @Field({ nullable: true })
+    Origin?: string;
+
+    @Field({ nullable: true })
+    OperationKey?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    RiskLevel?: string;
+
+    @Field({ nullable: true })
+    VerificationStatus?: string;
+
+    @Field({ nullable: true })
+    VerificationCodeHash?: string | null;
+
+    @Field({ nullable: true })
+    HoldExpiresAt?: Date | null;
+
+    @Field({ nullable: true })
+    ExternalEventID?: string | null;
+
+    @Field({ nullable: true })
+    ICalUID?: string | null;
+
+    @Field({ nullable: true })
+    ConferenceURL?: string | null;
+
+    @Field({ nullable: true })
+    ConferenceStatus?: string;
+
+    @Field({ nullable: true })
+    CancellationReason?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Revision?: number;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Scheduling Bookings
+//****************************************************************************
+@Resolver(MJSchedulingBooking_)
+export class MJSchedulingBookingResolver extends ResolverBase {
+    @Mutation(() => MJSchedulingBooking_)
+    async CreateMJSchedulingBooking(
+        @Arg('input', () => CreateMJSchedulingBookingInput) input: CreateMJSchedulingBookingInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Scheduling Bookings', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSchedulingBooking_)
+    async UpdateMJSchedulingBooking(
+        @Arg('input', () => UpdateMJSchedulingBookingInput) input: UpdateMJSchedulingBookingInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Scheduling Bookings', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJSchedulingBooking_)
+    async DeleteMJSchedulingBooking(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Scheduling Bookings', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Scheduling Event Types
+//****************************************************************************
+@ObjectType({ description: "Publishable booking event type served at /book/{profile}/{event} and embeddable via MJ Pages islands with durations, buffers, caps, risk-based verification, and optional MJ Forms intake." })
+export class MJSchedulingEventType_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    HostPoolID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    DefaultScheduleID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    PublicEndpointID?: string;
+        
+    @Field({nullable: true, description: "URL profile segment in /book/{profile}/{event}."}) 
+    @MaxLength(100)
+    ProfileSlug?: string;
+        
+    @Field({nullable: true, description: "URL event segment in /book/{profile}/{event}."}) 
+    @MaxLength(100)
+    EventSlug?: string;
+        
+    @Field({nullable: true, description: "Public display title of the booking event type."}) 
+    @MaxLength(200)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Public description shown to booking visitors."}) 
+    @MaxLength(1000)
+    Description?: string;
+        
+    @Field({nullable: true, description: "Booking host mode: OneOnOne, Collective, or RoundRobin."}) 
+    @MaxLength(20)
+    HostMode?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Default meeting duration in minutes."}) 
+    DefaultDurationMinutes?: number;
+        
+    @Field({nullable: true, description: "JSON array of allowed selectable durations in minutes (for example [15, 30, 45])."}) 
+    @MaxLength(200)
+    AllowedDurationsJSON?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Start-time slot grid increment in minutes."}) 
+    StartIncrementMinutes?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Conflict-only buffer minutes required before an adjacent busy event or booking (never clips working-hours start)."}) 
+    BufferBeforeMinutes?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Conflict-only buffer minutes required after an adjacent busy event or booking."}) 
+    BufferAfterMinutes?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum lead time in minutes required before a slot can be booked."}) 
+    MinimumNoticeMinutes?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Rolling forward booking horizon in calendar days."}) 
+    RollingHorizonDays?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional daily cap on confirmed bookings for this event type."}) 
+    MaxBookingsPerDay?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional weekly cap on confirmed bookings for this event type."}) 
+    MaxBookingsPerWeek?: number;
+        
+    @Field({nullable: true, description: "Meeting location/conferencing strategy: AutoConference, Teams, GoogleMeet, MJMeet, InPerson, Phone, or Custom."}) 
+    @MaxLength(30)
+    LocationMode?: string;
+        
+    @Field({nullable: true, description: "Optional physical address, phone number, or custom meeting location instructions."}) 
+    @MaxLength(500)
+    LocationDetails?: string;
+        
+    @Field({nullable: true, description: "Public visitor verification policy: RiskBased, AlwaysVerify, or RequestOnly."}) 
+    @MaxLength(20)
+    VerificationPolicy?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether public invitees may add additional guest email addresses."}) 
+    AllowGuests?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Maximum number of additional guest emails allowed when AllowGuests is enabled."}) 
+    MaxAdditionalGuests?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether invitees can reschedule confirmed bookings using signed revision-bound links."}) 
+    AllowReschedule?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether invitees can cancel confirmed bookings using signed revision-bound links."}) 
+    AllowCancel?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum notice in minutes required before start time for self-service reschedule or cancellation."}) 
+    ChangeNoticeMinutes?: number;
+        
+    @Field({nullable: true, description: "Optional typed JSON definition of lightweight inline intake questions."}) 
+    InlineQuestionsJSON?: string;
+        
+    @Field({nullable: true, description: "Optional soft reference ID to an MJ Forms definition (bizapps-forms) for rich intake and routing."}) 
+    @MaxLength(36)
+    LinkedFormID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic policy revision incremented on material booking policy edits."}) 
+    PolicyRevision?: number;
+        
+    @Field({nullable: true, description: "Publication lifecycle status: Draft, Published, Paused, or Archived."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(150)
+    HostPool?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(150)
+    DefaultSchedule?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Event Types
+//****************************************************************************
+@InputType()
+export class CreateMJSchedulingEventTypeInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    HostPoolID?: string;
+
+    @Field({ nullable: true })
+    DefaultScheduleID: string | null;
+
+    @Field({ nullable: true })
+    PublicEndpointID: string | null;
+
+    @Field({ nullable: true })
+    ProfileSlug?: string;
+
+    @Field({ nullable: true })
+    EventSlug?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    HostMode?: string;
+
+    @Field(() => Int, { nullable: true })
+    DefaultDurationMinutes?: number;
+
+    @Field({ nullable: true })
+    AllowedDurationsJSON?: string;
+
+    @Field(() => Int, { nullable: true })
+    StartIncrementMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    BufferBeforeMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    BufferAfterMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    MinimumNoticeMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    RollingHorizonDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerDay: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerWeek: number | null;
+
+    @Field({ nullable: true })
+    LocationMode?: string;
+
+    @Field({ nullable: true })
+    LocationDetails: string | null;
+
+    @Field({ nullable: true })
+    VerificationPolicy?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowGuests?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxAdditionalGuests?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowReschedule?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowCancel?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    ChangeNoticeMinutes?: number;
+
+    @Field({ nullable: true })
+    InlineQuestionsJSON: string | null;
+
+    @Field({ nullable: true })
+    LinkedFormID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    PolicyRevision?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Event Types
+//****************************************************************************
+@InputType()
+export class UpdateMJSchedulingEventTypeInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    HostPoolID?: string;
+
+    @Field({ nullable: true })
+    DefaultScheduleID?: string | null;
+
+    @Field({ nullable: true })
+    PublicEndpointID?: string | null;
+
+    @Field({ nullable: true })
+    ProfileSlug?: string;
+
+    @Field({ nullable: true })
+    EventSlug?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    HostMode?: string;
+
+    @Field(() => Int, { nullable: true })
+    DefaultDurationMinutes?: number;
+
+    @Field({ nullable: true })
+    AllowedDurationsJSON?: string;
+
+    @Field(() => Int, { nullable: true })
+    StartIncrementMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    BufferBeforeMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    BufferAfterMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    MinimumNoticeMinutes?: number;
+
+    @Field(() => Int, { nullable: true })
+    RollingHorizonDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerDay?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    MaxBookingsPerWeek?: number | null;
+
+    @Field({ nullable: true })
+    LocationMode?: string;
+
+    @Field({ nullable: true })
+    LocationDetails?: string | null;
+
+    @Field({ nullable: true })
+    VerificationPolicy?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowGuests?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxAdditionalGuests?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowReschedule?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowCancel?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    ChangeNoticeMinutes?: number;
+
+    @Field({ nullable: true })
+    InlineQuestionsJSON?: string | null;
+
+    @Field({ nullable: true })
+    LinkedFormID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    PolicyRevision?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Scheduling Event Types
+//****************************************************************************
+@Resolver(MJSchedulingEventType_)
+export class MJSchedulingEventTypeResolver extends ResolverBase {
+    @Mutation(() => MJSchedulingEventType_)
+    async CreateMJSchedulingEventType(
+        @Arg('input', () => CreateMJSchedulingEventTypeInput) input: CreateMJSchedulingEventTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Scheduling Event Types', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSchedulingEventType_)
+    async UpdateMJSchedulingEventType(
+        @Arg('input', () => UpdateMJSchedulingEventTypeInput) input: UpdateMJSchedulingEventTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Scheduling Event Types', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJSchedulingEventType_)
+    async DeleteMJSchedulingEventType(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Scheduling Event Types', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Scheduling Host Pool Members
+//****************************************************************************
+@ObjectType({ description: "Membership row linking an MJ user to a SchedulingHostPool with explicit per-host consent status and consented policy revision." })
+export class MJSchedulingHostPoolMember_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    HostPoolID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field({nullable: true, description: "Role in the pool: Organizer, RequiredHost, or PoolMember."}) 
+    @MaxLength(20)
+    HostRole?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    WriteAvailabilityAccountID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AvailabilityScheduleID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Relative assignment weight for Weighted RoundRobin distribution."}) 
+    Weight?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Priority rank for Priority distribution and deterministic tie-breaking (lower value = higher priority)."}) 
+    Priority?: number;
+        
+    @Field({nullable: true, description: "Explicit per-host consent status: Pending, Accepted, or Revoked. Unconsented hosts are never exposed in availability or booking."}) 
+    @MaxLength(20)
+    ConsentStatus?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Host pool policy revision that this member explicitly consented to; must match HostPool.PolicyRevision to be eligible."}) 
+    ConsentedPolicyRevision?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when the member accepted consent for the current policy revision."}) 
+    ConsentedAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent confirmed RoundRobin assignment for this host."}) 
+    LastAssignedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Cold-start baseline load seeded at pool average when a host joins or returns from OOO to avoid Day-1 lead flooding."}) 
+    ColdStartBaselineCount?: number;
+        
+    @Field({nullable: true, description: "Membership status: Active, Paused, or Removed."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(150)
+    HostPool?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(150)
+    AvailabilitySchedule?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Host Pool Members
+//****************************************************************************
+@InputType()
+export class CreateMJSchedulingHostPoolMemberInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    HostPoolID?: string;
+
+    @Field({ nullable: true })
+    UserID?: string;
+
+    @Field({ nullable: true })
+    HostRole?: string;
+
+    @Field({ nullable: true })
+    WriteAvailabilityAccountID: string | null;
+
+    @Field({ nullable: true })
+    AvailabilityScheduleID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Weight?: number;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ConsentStatus?: string;
+
+    @Field(() => Int, { nullable: true })
+    ConsentedPolicyRevision: number | null;
+
+    @Field({ nullable: true })
+    ConsentedAt: Date | null;
+
+    @Field({ nullable: true })
+    LastAssignedAt: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    ColdStartBaselineCount?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Host Pool Members
+//****************************************************************************
+@InputType()
+export class UpdateMJSchedulingHostPoolMemberInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    HostPoolID?: string;
+
+    @Field({ nullable: true })
+    UserID?: string;
+
+    @Field({ nullable: true })
+    HostRole?: string;
+
+    @Field({ nullable: true })
+    WriteAvailabilityAccountID?: string | null;
+
+    @Field({ nullable: true })
+    AvailabilityScheduleID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Weight?: number;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ConsentStatus?: string;
+
+    @Field(() => Int, { nullable: true })
+    ConsentedPolicyRevision?: number | null;
+
+    @Field({ nullable: true })
+    ConsentedAt?: Date | null;
+
+    @Field({ nullable: true })
+    LastAssignedAt?: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    ColdStartBaselineCount?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Scheduling Host Pool Members
+//****************************************************************************
+@Resolver(MJSchedulingHostPoolMember_)
+export class MJSchedulingHostPoolMemberResolver extends ResolverBase {
+    @Mutation(() => MJSchedulingHostPoolMember_)
+    async CreateMJSchedulingHostPoolMember(
+        @Arg('input', () => CreateMJSchedulingHostPoolMemberInput) input: CreateMJSchedulingHostPoolMemberInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Scheduling Host Pool Members', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSchedulingHostPoolMember_)
+    async UpdateMJSchedulingHostPoolMember(
+        @Arg('input', () => UpdateMJSchedulingHostPoolMemberInput) input: UpdateMJSchedulingHostPoolMemberInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Scheduling Host Pool Members', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJSchedulingHostPoolMember_)
+    async DeleteMJSchedulingHostPoolMember(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Scheduling Host Pool Members', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Scheduling Host Pools
+//****************************************************************************
+@ObjectType({ description: "Host pool grouping one or more consenting MJ users for OneOnOne, Collective, or RoundRobin scheduling." })
+export class MJSchedulingHostPool_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true, description: "Human-friendly name of the scheduling host pool."}) 
+    @MaxLength(150)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Optional description of this host pool purpose."}) 
+    @MaxLength(500)
+    Description?: string;
+        
+    @Field({nullable: true, description: "Allocation mode: OneOnOne, Collective (all hosts free), or RoundRobin (union of available hosts)."}) 
+    @MaxLength(20)
+    HostMode?: string;
+        
+    @Field({nullable: true, description: "RoundRobin assignment strategy: Balanced, Weighted, or Priority."}) 
+    @MaxLength(20)
+    DistributionPolicy?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Rolling lookback window in days used to compute RoundRobin fairness load."}) 
+    FairnessWindowDays?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic policy revision; incrementing this invalidates member consents until hosts re-accept."}) 
+    PolicyRevision?: number;
+        
+    @Field({nullable: true, description: "Lifecycle status: Active, Paused, or Archived."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Host Pools
+//****************************************************************************
+@InputType()
+export class CreateMJSchedulingHostPoolInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    HostMode?: string;
+
+    @Field({ nullable: true })
+    DistributionPolicy?: string;
+
+    @Field(() => Int, { nullable: true })
+    FairnessWindowDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    PolicyRevision?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Scheduling Host Pools
+//****************************************************************************
+@InputType()
+export class UpdateMJSchedulingHostPoolInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    HostMode?: string;
+
+    @Field({ nullable: true })
+    DistributionPolicy?: string;
+
+    @Field(() => Int, { nullable: true })
+    FairnessWindowDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    PolicyRevision?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Scheduling Host Pools
+//****************************************************************************
+@Resolver(MJSchedulingHostPool_)
+export class MJSchedulingHostPoolResolver extends ResolverBase {
+    @Mutation(() => MJSchedulingHostPool_)
+    async CreateMJSchedulingHostPool(
+        @Arg('input', () => CreateMJSchedulingHostPoolInput) input: CreateMJSchedulingHostPoolInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Scheduling Host Pools', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSchedulingHostPool_)
+    async UpdateMJSchedulingHostPool(
+        @Arg('input', () => UpdateMJSchedulingHostPoolInput) input: UpdateMJSchedulingHostPoolInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Scheduling Host Pools', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJSchedulingHostPool_)
+    async DeleteMJSchedulingHostPool(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Scheduling Host Pools', key, options, provider, userPayload, pubSub);
     }
     
 }

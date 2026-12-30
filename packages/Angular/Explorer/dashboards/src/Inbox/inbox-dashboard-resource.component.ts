@@ -24,6 +24,7 @@ import {
 import {
   MJInboxConnectedWorkspaceComponent,
   type InboxDocumentUrlProvider,
+  type InboxSchedulingSubView,
   type InboxWorkspaceNotificationEvent,
 } from '@memberjunction/ng-inbox-workspace';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -65,6 +66,9 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       [InitialView]="ActiveView"
       [InitialChannelID]="ActiveChannelID"
       [InitialThreadID]="SelectedThreadID"
+      [SchedulingOpen]="SchedulingOpen"
+      [SchedulingSubView]="SchedulingSubView"
+      (SchedulingModeChanged)="OnSchedulingModeChanged($event)"
       (RecordOpenRequested)="OnRecordOpenRequested($event)"
       (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsRequested($event)"
       (ViewStateChanged)="OnViewStateChanged($event)"
@@ -96,6 +100,8 @@ export class InboxDashboardResourceComponent
   public ActiveView: InboxViewKey = 'inbox';
   public ActiveChannelID: string | null = null;
   public SelectedThreadID: string | null = null;
+  public SchedulingOpen = false;
+  public SchedulingSubView: InboxSchedulingSubView = 'team';
   private lastWorkspaceData: InboxWorkspaceData | null = null;
 
   public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -144,6 +150,16 @@ export class InboxDashboardResourceComponent
     MJNotificationService.Instance.CreateSimpleNotification(event.Message, event.Style, 4500);
   }
 
+  public OnSchedulingModeChanged(event: { Open: boolean; SubView: InboxSchedulingSubView }): void {
+    this.SchedulingOpen = event.Open;
+    this.SchedulingSubView = event.SubView;
+    this.UpdateQueryParams({
+      view: event.Open ? 'scheduling' : (this.ActiveView === 'inbox' ? null : this.ActiveView),
+      schedView: event.Open && event.SubView !== 'team' ? event.SubView : null,
+    });
+    this.cdr.markForCheck();
+  }
+
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
@@ -185,7 +201,10 @@ export class InboxDashboardResourceComponent
   }
 
   private applyQueryParams(params: Record<string, string>): void {
-    this.ActiveView = ParseInboxViewKey(params['view']);
+    const rawView = params['view']?.trim().toLowerCase();
+    this.SchedulingOpen = rawView === 'scheduling';
+    this.SchedulingSubView = params['schedView']?.trim().toLowerCase() === 'booking' ? 'booking' : 'team';
+    this.ActiveView = this.SchedulingOpen ? 'inbox' : ParseInboxViewKey(params['view']);
     this.ActiveChannelID = params['channel']?.trim() || null;
     this.SelectedThreadID = params['thread']?.trim() || null;
   }
