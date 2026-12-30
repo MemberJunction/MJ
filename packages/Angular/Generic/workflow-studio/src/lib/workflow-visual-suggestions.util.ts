@@ -407,7 +407,13 @@ export function EvaluateWorkflowSuggestionStaleness(
             Reason: `Draft revision changed (${item.Operation.ExpectedRevision} -> ${draft.Revision}).`,
         };
     }
-    if (item.ExpectedRevisionHash && currentRevisionHash && item.ExpectedRevisionHash !== currentRevisionHash) {
+    if (
+        item.Source !== 'persisted' &&
+        item.Source !== 'room' &&
+        item.ExpectedRevisionHash &&
+        currentRevisionHash &&
+        item.ExpectedRevisionHash !== currentRevisionHash
+    ) {
         return {
             IsStale: true,
             Reason: 'Draft content changed since this suggestion was proposed.',

@@ -1,4 +1,5 @@
-import { MergeWorkflowDrafts, ParseStoredWorkflowVisualSuggestion, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { BuildWorkflowSuggestionTargetCanonicalPayload, MergeWorkflowDrafts, ParseStoredWorkflowVisualSuggestion, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { createHash } from 'node:crypto';
 import { ParseWorkflowDraftContent, ReadWorkflowDraftMap, WriteWorkflowDraftMap } from '@memberjunction/ai-core-plus';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -3079,5 +3080,73 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         });
         expect(staleRes.Success).toBe(false);
         expect(staleRes.ErrorCode).toBe('STALE_REVISION');
+    });
+
+    it('PR1-M07 C5-2b: agent-authored WorkflowToolLibrary suggestion stamped with ExpectedTargetHash (via shared L0 target payload) is accepted by MJServer ApplyServerReviewTransaction', async () => {
+        const wfId = 'cc780000-0000-4000-8000-000000000078';
+        const baseObj = {
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Agent Suggestion Flow', TypeConfiguration: null },
+            Base: {},
+            StepsByID: {
+                'step-1': { Name: 'Intake', StepType: 'Human', StartingStep: true, PositionX: 100, PositionY: 60, Width: 200, Height: 64 },
+            },
+            PathsByID: {},
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            VisualNodesByID: {
+                'step-1': { Position: { X: 100, Y: 60 }, Size: { Width: 200, Height: 64 } },
+            },
+            VisualSettings: { SchemaVersion: 1, Direction: 'TB' },
+        };
+        const replacement = JSON.stringify({
+            tool: 'set_visual_geometry',
+            input: { StepID: 'step-1', Geometry: { Position: { X: 240, Y: 160 } } },
+        });
+        // Exact hash produced by WorkflowToolLibrary.propose_suggestion (ComputeWorkflowSuggestionTargetHash)
+        const agentExpectedTargetHash = createHash('sha256')
+            .update(
+                BuildWorkflowSuggestionTargetCanonicalPayload(baseObj as unknown as WorkflowDraftDocument, {
+                    ProposedReplacement: replacement,
+                    AnchorKind: 'step',
+                    AnchorElementID: 'step-1',
+                }),
+                'utf8',
+            )
+            .digest('hex');
+
+        // Persist directly in ArtifactVersion.Configuration (exact path WorkflowToolLibrary writes without ApplyServerSuggestionProposal)
+        const config = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'sugg-agent-wftool-1',
+                    Domain: 'workflow',
+                    ArtifactID: wfId,
+                    Status: 'Pending',
+                    Anchor: { Domain: 'workflow', PageId: 'flow', ElementKind: 'step', ElementId: 'step-1' },
+                    ExpectedTargetHash: agentExpectedTargetHash,
+                    ProposedReplacement: replacement,
+                },
+            ],
+        });
+        const db = createInMemoryStorage(JSON.stringify(baseObj), undefined, config, { artifactId: wfId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(db.provider);
+
+        const res = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'sugg-agent-wftool-1',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(res.Success).toBe(true);
+        expect(res.Status).toBe('Accepted');
+        expect(JSON.parse(res.UpdatedContent!).VisualNodesByID['step-1'].Position).toEqual({ X: 240, Y: 160 });
     });
 });

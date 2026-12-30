@@ -549,4 +549,61 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
         expect(flowEditor.CanUndoDraft).toBe(false);
         expect(flowEditor.CanRedoDraft).toBe(false);
     });
+
+    it('PR1-M07 C5-2: server-stamped ExpectedRevisionHash on a persisted suggestion is NOT falsely marked Stale, keeps Accept enabled, and calls ReviewSuggestion without ProposedContent', async () => {
+        const serverStampedHash = 'a'.repeat(64);
+        const persistedConfig = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'sugg-server-stamped-1',
+                    Domain: 'workflow',
+                    Status: 'Pending',
+                    AuthorName: 'Claire Dubois',
+                    Rationale: 'Shift intake right',
+                    ExpectedRevisionHash: serverStampedHash,
+                    ProposedReplacement: JSON.stringify({
+                        tool: 'set_visual_geometry',
+                        input: { StepID: 'intake', Geometry: { Position: { X: 280, Y: 110 } } },
+                    }),
+                },
+            ],
+        });
+        const reviewSpy = vi.fn().mockResolvedValue({
+            HandledByServer: true,
+            Success: true,
+            Status: 'Accepted',
+            VersionSaved: true,
+            VersionID: 'v2',
+            VersionNumber: 2,
+        });
+        const { fixture, component, root } = setupVisualStudio({
+            configuration: persistedConfig,
+            reviewSuggestion: reviewSpy,
+        });
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        // Wait for async local revision hash to compute (different from serverStampedHash)
+        await vi.waitFor(() => expect((component as unknown as { currentRevisionHash: string | null }).currentRevisionHash).toBeTruthy());
+        fixture.detectChanges();
+
+        component.SwitchDrawerPanel('Visual Review');
+        fixture.detectChanges();
+
+        const found = component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sugg-server-stamped-1');
+        expect(found).toBeDefined();
+        expect(found!.IsStale).not.toBe(true);
+
+        const acceptBtn = root.querySelector('[data-ws-accept-sugg="sugg-server-stamped-1"]') as HTMLButtonElement | null;
+        if (acceptBtn) {
+            expect(acceptBtn.disabled).toBe(false);
+        }
+
+        await component.ReviewVisualSuggestion('sugg-server-stamped-1', 'accept');
+        expect(reviewSpy).toHaveBeenCalledTimes(1);
+        const callArgs = reviewSpy.mock.calls[0] as unknown[];
+        expect(callArgs[1]).toBe('sugg-server-stamped-1');
+        expect(callArgs[2]).toBe('accept');
+        const opts = (callArgs[3] ?? {}) as Record<string, unknown>;
+        expect(opts['ExpectedRevisionHash']).toBe(serverStampedHash);
+        expect(opts['ProposedContent']).toBeUndefined();
+    });
 });

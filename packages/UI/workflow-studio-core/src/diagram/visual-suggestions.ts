@@ -1,4 +1,21 @@
-import type { DiagramBadgeTone, DiagramEdgeRouting, DiagramPoint, DiagramSize, DiagramThemeBinding } from '@memberjunction/diagram-core';
+import { CanonicalDiagramKey, type DiagramBadgeTone, type DiagramEdgeRouting, type DiagramPoint, type DiagramSize, type DiagramThemeBinding } from '@memberjunction/diagram-core';
+
+function canonicalJsonValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalJsonValue);
+    if (value && typeof value === 'object') {
+        const sorted: Record<string, unknown> = {};
+        for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+            const v = (value as Record<string, unknown>)[k];
+            if (v !== undefined) sorted[k] = canonicalJsonValue(v);
+        }
+        return sorted;
+    }
+    return value;
+}
+
+function CanonicalDiagramJsonStringify(value: unknown): string {
+    return JSON.stringify(canonicalJsonValue(value));
+}
 import type { WorkflowDraftDocument } from '../types.js';
 import { ResolveWorkflowVisualKey } from './visual-identity.js';
 import { ApplyWorkflowVisualOperation } from './visual-operations.js';
@@ -656,4 +673,192 @@ export function ApplyStoredWorkflowVisualSuggestion(
         Operations: parsed.Operations ?? [],
         VisualPatch: visualPatch,
     };
+}
+
+export interface WorkflowSuggestionTargetPayloadOptions {
+    ProposedReplacement?: string | null;
+    AnchorKind?: string | null;
+    AnchorElementID?: string | null;
+    /** Optional predicate to recognize a full-draft replacement string. */
+    IsFullDraftReplacement?: (raw: string) => boolean;
+}
+
+function normalizeWorkflowDraftForCanonicalHash(draft: WorkflowDraftDocument): Record<string, unknown> {
+    const normalized: Record<string, unknown> = { ...(draft as unknown as Record<string, unknown>) };
+    for (const vk of WORKFLOW_VISUAL_ROOT_KEYS) {
+        const val = normalized[vk];
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+            const keys = Object.keys(val as Record<string, unknown>);
+            if (keys.length === 0 || (vk === 'VisualSettings' && keys.length === 1 && keys[0] === 'SchemaVersion')) {
+                delete normalized[vk];
+            }
+        }
+    }
+    return normalized;
+}
+
+function normalizeWorkflowAnchorKindForHash(rawKind: string | null | undefined): string {
+    const k = (rawKind ?? '').trim().toLowerCase();
+    if (k === 'step') return 'node';
+    if (k === 'path') return 'edge';
+    return k;
+}
+
+function findCaseInsensitiveRecordEntry(record: Record<string, unknown> | null | undefined, id: string): unknown {
+    if (!record || typeof record !== 'object') return null;
+    const key = ResolveWorkflowVisualKey(record, id);
+    return key ? (record[key] ?? null) : null;
+}
+
+function collectWorkflowAnchorSliceForHash(
+    draft: Record<string, unknown>,
+    kind: string,
+    elementId: string,
+): unknown {
+    if (kind === 'node') {
+        return {
+            Step: findCaseInsensitiveRecordEntry(draft['StepsByID'] as Record<string, unknown> | undefined, elementId),
+            VisualNode: findCaseInsensitiveRecordEntry(draft['VisualNodesByID'] as Record<string, unknown> | undefined, elementId),
+        };
+    }
+    if (kind === 'edge') {
+        return {
+            Path: findCaseInsensitiveRecordEntry(draft['PathsByID'] as Record<string, unknown> | undefined, elementId),
+            VisualEdge: findCaseInsensitiveRecordEntry(draft['VisualEdgesByID'] as Record<string, unknown> | undefined, elementId),
+        };
+    }
+    if (kind === 'group') {
+        return findCaseInsensitiveRecordEntry(draft['VisualGroupsByID'] as Record<string, unknown> | undefined, elementId);
+    }
+    if (kind === 'annotation') {
+        return findCaseInsensitiveRecordEntry(draft['VisualAnnotationsByID'] as Record<string, unknown> | undefined, elementId);
+    }
+    return null;
+}
+
+/**
+ * Shared L0 canonical target-hash payload builder for Workflow visual suggestions.
+ * Used identically by both WorkflowToolLibrary (propose_suggestion) and MJServer
+ * (ComputeSuggestionTargetHash) so agent-authored suggestions always match server
+ * acceptance checks (PR1-M07 C5-2b).
+ */
+export function BuildWorkflowSuggestionTargetCanonicalPayload(
+    draft: WorkflowDraftDocument,
+    options?: WorkflowSuggestionTargetPayloadOptions,
+): string {
+    const normalizedDraft = normalizeWorkflowDraftForCanonicalHash(draft);
+    const rawReplacement = typeof options?.ProposedReplacement === 'string' ? options.ProposedReplacement.trim() : '';
+    const anchorKind = normalizeWorkflowAnchorKindForHash(options?.AnchorKind);
+    const anchorId = typeof options?.AnchorElementID === 'string' ? options.AnchorElementID.trim() : '';
+
+    if (rawReplacement && options?.IsFullDraftReplacement?.(rawReplacement)) {
+        return CanonicalDiagramJsonStringify(normalizedDraft);
+    }
+
+    if (rawReplacement.startsWith('{') || rawReplacement.startsWith('[')) {
+        let parsedJson: unknown = null;
+        try {
+            parsedJson = JSON.parse(rawReplacement);
+        } catch {
+            parsedJson = null;
+        }
+        if (isRecord(parsedJson) && isVisualOverlayPatchObject(parsedJson)) {
+            const patchRes = parseOverlayPatch(parsedJson);
+            if (patchRes.Patch) {
+                const scopedTargets: Record<string, unknown> = {};
+                for (const [sectionKey, incoming] of Object.entries(patchRes.Patch)) {
+                    const currentSection = normalizedDraft[sectionKey] as Record<string, unknown> | undefined;
+                    if (sectionKey === 'VisualSettings') {
+                        scopedTargets[sectionKey] = currentSection ?? null;
+                    } else {
+                        const entryTargets: Record<string, unknown> = {};
+                        for (const entryKey of Object.keys(incoming)) {
+                            entryTargets[CanonicalDiagramKey(entryKey)] = findCaseInsensitiveRecordEntry(currentSection, entryKey);
+                        }
+                        scopedTargets[sectionKey] = entryTargets;
+                    }
+                }
+                if (anchorKind && anchorKind !== 'canvas' && anchorId && anchorId !== 'root') {
+                    scopedTargets['__anchor'] = {
+                        Kind: anchorKind,
+                        ElementID: CanonicalDiagramKey(anchorId),
+                        Target: collectWorkflowAnchorSliceForHash(normalizedDraft, anchorKind, anchorId),
+                    };
+                }
+                return CanonicalDiagramJsonStringify({
+                    Scope: 'workflow-visual-patch',
+                    Targets: scopedTargets,
+                });
+            }
+        }
+
+        const parsedTool = ParseStoredWorkflowVisualSuggestion(
+            {
+                ProposedReplacement: rawReplacement,
+                ...(anchorKind && anchorId ? { Anchor: { ElementKind: anchorKind, ElementID: anchorId } } : {}),
+            },
+            draft,
+        );
+        if (!parsedTool.Error && parsedTool.Operations && parsedTool.Operations.length > 0) {
+            const scopedToolTargets: Record<string, unknown> = {};
+            for (const op of parsedTool.Operations) {
+                if (op.Type === 'layout_workflow' || (op.Type === 'set_visual_direction' && op.Relayout)) {
+                    return CanonicalDiagramJsonStringify(normalizedDraft);
+                }
+                if (op.Type === 'set_visual_geometry') {
+                    scopedToolTargets[`node:${CanonicalDiagramKey(op.StepID)}`] = findCaseInsensitiveRecordEntry(
+                        normalizedDraft['VisualNodesByID'] as Record<string, unknown> | undefined,
+                        op.StepID,
+                    );
+                } else if (op.Type === 'set_visual_edge') {
+                    scopedToolTargets[`edge:${CanonicalDiagramKey(op.PathID)}`] = findCaseInsensitiveRecordEntry(
+                        normalizedDraft['VisualEdgesByID'] as Record<string, unknown> | undefined,
+                        op.PathID,
+                    );
+                } else if (op.Type === 'upsert_visual_group' || op.Type === 'remove_visual_group') {
+                    scopedToolTargets[`group:${CanonicalDiagramKey(op.GroupID)}`] = findCaseInsensitiveRecordEntry(
+                        normalizedDraft['VisualGroupsByID'] as Record<string, unknown> | undefined,
+                        op.GroupID,
+                    );
+                } else if (op.Type === 'upsert_visual_annotation' || op.Type === 'remove_visual_annotation') {
+                    scopedToolTargets[`annotation:${CanonicalDiagramKey(op.AnnotationID)}`] = findCaseInsensitiveRecordEntry(
+                        normalizedDraft['VisualAnnotationsByID'] as Record<string, unknown> | undefined,
+                        op.AnnotationID,
+                    );
+                } else if (op.Type === 'set_visual_direction' || op.Type === 'apply_workflow_theme') {
+                    scopedToolTargets['VisualSettings'] = normalizedDraft['VisualSettings'] ?? null;
+                }
+            }
+            if (anchorKind && anchorKind !== 'canvas' && anchorId && anchorId !== 'root') {
+                scopedToolTargets['__anchor'] = {
+                    Kind: anchorKind,
+                    ElementID: CanonicalDiagramKey(anchorId),
+                    Target: collectWorkflowAnchorSliceForHash(normalizedDraft, anchorKind, anchorId),
+                };
+            }
+            return CanonicalDiagramJsonStringify({
+                Scope: 'workflow-visual-tools',
+                Targets: scopedToolTargets,
+            });
+        }
+    }
+
+    if (anchorKind && anchorKind !== 'canvas' && anchorId && anchorId !== 'root') {
+        return CanonicalDiagramJsonStringify({
+            Scope: `workflow-${anchorKind}`,
+            ElementID: CanonicalDiagramKey(anchorId),
+            Target: collectWorkflowAnchorSliceForHash(normalizedDraft, anchorKind, anchorId),
+        });
+    }
+    if (anchorKind === 'canvas') {
+        return CanonicalDiagramJsonStringify({
+            Scope: 'workflow-visuals',
+            VisualNodesByID: normalizedDraft['VisualNodesByID'] ?? null,
+            VisualEdgesByID: normalizedDraft['VisualEdgesByID'] ?? null,
+            VisualGroupsByID: normalizedDraft['VisualGroupsByID'] ?? null,
+            VisualAnnotationsByID: normalizedDraft['VisualAnnotationsByID'] ?? null,
+            VisualSettings: normalizedDraft['VisualSettings'] ?? null,
+        });
+    }
+    return CanonicalDiagramJsonStringify(normalizedDraft);
 }

@@ -13,8 +13,9 @@ import {
     ExecuteWorkflowVisualTool,
     WORKFLOW_VISUAL_TOOL_NAMES,
 } from './workflow-visual-tools';
-import type {
-    WorkflowDraftDocument,
+import {
+    BuildWorkflowSuggestionTargetCanonicalPayload,
+    type WorkflowDraftDocument,
     WorkflowDraftPath,
     WorkflowDraftStep,
     WorkflowVisualAnnotationRow,
@@ -347,11 +348,12 @@ export function ComputeWorkflowSuggestionTargetHash(params: {
     AnchorElementKind?: string;
     AnchorElementId?: string;
 }): string {
-    const commands = parseWorkflowVisualCommandsFromReplacement(params.ProposedReplacement) ?? [];
-    const anchorKind = normalizeWorkflowKind(params.AnchorElementKind);
-    const anchorId = (params.AnchorElementId ?? '').trim();
-    const targets = collectWorkflowCommandTargetSlice(params.Draft, commands, anchorKind, anchorId);
-    return sha256Hex(CanonicalDiagramJsonStringify({ Scope: 'workflow-suggestion-target', Targets: targets }));
+    const canonicalPayload = BuildWorkflowSuggestionTargetCanonicalPayload(params.Draft, {
+        ProposedReplacement: params.ProposedReplacement,
+        AnchorKind: params.AnchorElementKind,
+        AnchorElementID: params.AnchorElementId,
+    });
+    return sha256Hex(canonicalPayload);
 }
 
 /** Validates a Workflow suggestion's anchor, target existence, and `originalSlice`, returning its expected target hash (§2.6, §4.3). */
