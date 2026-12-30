@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (681 classes)
+// @memberjunction/core-entities (682 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -629,6 +629,7 @@ import {
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -1564,14 +1565,15 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
-    MJRubricEvaluationScoreEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJRubricEvaluationScoreEntity,
     MJRubricScaleEntity,
     MJRubricScaleLevelEntity,
     MJRubricVersionEntity,
@@ -1771,11 +1773,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
     MediaStudioViewerComponent,
-    PdfArtifactViewerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
     SvgArtifactViewerComponent,
@@ -1835,7 +1837,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 844;
+export const CLASS_REGISTRATIONS_COUNT = 845;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
