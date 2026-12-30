@@ -1780,6 +1780,9 @@ export class InboxRemoteDataAdapter {
       if (!parsed || typeof parsed !== 'object') return null;
       return {
         Inbox: typeof parsed.Inbox === 'number' && Number.isFinite(parsed.Inbox) ? Math.max(0, parsed.Inbox) : 0,
+        ...(typeof parsed.InboxUnread === 'number' && Number.isFinite(parsed.InboxUnread)
+          ? { InboxUnread: Math.max(0, parsed.InboxUnread) }
+          : {}),
         NeedsReply: typeof parsed.NeedsReply === 'number' && Number.isFinite(parsed.NeedsReply) ? Math.max(0, parsed.NeedsReply) : 0,
         Starred: typeof parsed.Starred === 'number' && Number.isFinite(parsed.Starred) ? Math.max(0, parsed.Starred) : 0,
         Snoozed: typeof parsed.Snoozed === 'number' && Number.isFinite(parsed.Snoozed) ? Math.max(0, parsed.Snoozed) : 0,

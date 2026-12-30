@@ -207,6 +207,7 @@ describe('InboxServer AttachmentCount batching + HasAttachmentsOnly + Attachment
     ).mockResolvedValue([]);
     const viewCountsSpy = vi.spyOn(svc, 'GetViewCounts').mockResolvedValue({
       Inbox: 15,
+      InboxUnread: 4,
       NeedsReply: 3,
       Starred: 2,
       Snoozed: 1,

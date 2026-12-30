@@ -973,6 +973,8 @@ export interface InboxThreadSummaryParticipant extends InboxRecipient {
 /** Authoritative independent per-view counts scoped to the caller's accessible accounts and active channel/account filter. */
 export interface InboxViewCountsSummary {
   Inbox: number;
+  /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -8387,6 +8389,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   ): Promise<InboxViewCountsSummary> {
     const empty: InboxViewCountsSummary = {
       Inbox: 0,
+      InboxUnread: 0,
       NeedsReply: 0,
       Starred: 0,
       Snoozed: 0,
@@ -8459,6 +8462,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
+      { Key: 'InboxUnread', Extra: `${openClause} AND IsRead = 0` },
       { Key: 'NeedsReply', Extra: `${openClause} AND NeedsReply = 1` },
       { Key: 'Starred', Extra: `IsStarred = 1 AND Status <> 'Trash'` },
       { Key: 'Snoozed', Extra: snoozedClause },
