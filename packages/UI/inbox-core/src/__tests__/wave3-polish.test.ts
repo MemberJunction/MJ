@@ -598,12 +598,13 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
     }
   });
 
-  it('7. preserves authoritative Inbox count (50) when viewing Needs Reply and applies optimistic mutations cleanly', () => {
+  it('7. preserves authoritative Inbox unread badge & tooltip when viewing Needs Reply, hides 0 unread badge, and applies optimistic mutations cleanly', () => {
     const sample = makeSampleWorkspaceData();
     const data: InboxWorkspaceData = {
       ...sample,
       ViewCounts: {
         Inbox: 50,
+        InboxUnread: 6,
         NeedsReply: 7,
         Starred: 4,
         Snoozed: 2,
@@ -623,10 +624,25 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
         ...data,
         Threads: [data.Threads[0]!],
       });
-      const inboxCountEl = host.querySelector('[data-testid="inbox-view-inbox"] .mj-inbox-rail-count');
-      expect(inboxCountEl?.textContent).toBe('50');
+      const inboxNavBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-inbox"]');
+      const inboxCountEl = inboxNavBtn?.querySelector<HTMLElement>('.mj-inbox-rail-count');
+      expect(inboxCountEl?.textContent).toBe('6');
+      expect(inboxCountEl?.dataset['emphasis']).toBe('unread');
+      expect(inboxNavBtn?.title).toBe('6 unread · 50 total');
+      expect(host.querySelector('[data-testid="inbox-view-archive"] .mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-sent"] .mj-inbox-rail-count')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-view-attachments"] .mj-inbox-rail-count')).toBeNull();
 
-      const prevThread = { ...data.Threads[0]!, Status: 'Open' as const, IsStarred: false };
+      // When InboxUnread drops to 0, hide the Inbox left-rail badge completely while preserving tooltip
+      ctrl.UpdateData({
+        ...data,
+        ViewCounts: { ...data.ViewCounts!, InboxUnread: 0 },
+      });
+      const inboxZeroBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-inbox"]');
+      expect(inboxZeroBtn?.querySelector('.mj-inbox-rail-count')).toBeNull();
+      expect(inboxZeroBtn?.title).toBe('0 unread · 50 total');
+
+      const prevThread = { ...data.Threads[0]!, Status: 'Open' as const, IsRead: false, IsStarred: false };
       const archivedThread = { ...prevThread, Status: 'Archived' as const };
       const updated = ApplyThreadMutationToViewCounts(
         data.ViewCounts!,
@@ -634,6 +650,7 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
         archivedThread,
       );
       expect(updated.Inbox).toBe(49);
+      expect(updated.InboxUnread).toBe(5);
       expect(updated.Archive).toBe(121);
     } finally {
       ctrl.Destroy();

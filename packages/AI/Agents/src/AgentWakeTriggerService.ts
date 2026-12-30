@@ -140,6 +140,15 @@ export interface InboundUtilityMailboxEmailInput {
     identities?: MJAIBridgeAgentIdentityEntity[];
     /** Optional pre-loaded MJ users (for unit testing or `UserCache` injection). */
     users?: UserInfo[];
+    /**
+     * Whether provider SPF/DKIM/DMARC sender authentication passed for the From domain.
+     * Required (fail-closed) whenever `requireSenderAuth` is not explicitly `false`.
+     */
+    senderAuthVerified?: boolean;
+    /**
+     * Enforce provider sender authentication (defaults to `true` — fail-closed).
+     */
+    requireSenderAuth?: boolean;
     /** Optional clock override for deterministic tests. */
     now?: Date;
 }
@@ -562,6 +571,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             receivedAtISO: input.receivedAtISO,
             providerID: input.providerID,
             workstreamKey: input.workstreamKey,
+            requireSenderAuth: input.requireSenderAuth !== false,
+            senderAuthVerified: input.senderAuthVerified === true,
             systemContextUser: input.systemContextUser,
             metadataProvider: input.metadataProvider,
             identities: input.identities,

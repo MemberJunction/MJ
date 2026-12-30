@@ -1,40 +1,42 @@
 /**
  * Pure L1 Vanilla DOM Hierarchy Controller (`MJHierarchyController`).
- * Lifted from `ng-hierarchy-canvas` (`packages/Angular/Generic/hierarchy-canvas`):
- * renders rich `<foreignObject>` HTML node cards (`220px × 84px`) inside a `d3.zoom()`
- * pan/zoom SVG canvas with smooth cubic Bézier SVG link curves, auto-fit viewport (`FitToView`),
- * full top toolbar (Search + match badge, Orientation switcher, Expand/Collapse All,
- * Zoom In/Out/Fit), slide-out detail drawer, cycle guards, drag-and-drop & keyboard reparenting,
- * `HierarchySlotHooks` (`RenderNodeCard`, `RenderHierarchyNode`, `RenderDetailPanel`),
- * and a mandatory screen-reader `<table>` fallback.
  *
- * WCAG 2.1 AA keyboard equivalents:
- * - `ArrowDown` / `ArrowUp`: navigate visible nodes
- * - `ArrowRight` / `ArrowLeft`: expand / collapse node
- * - `Alt+ArrowUp`: promote node to its grandparent
- * - `Alt+ArrowRight`: indent node under its previous sibling
- * - `Enter` / `Space`: select node
+ * Delegates TB/LR placement, explicit Department/Division group sizing,
+ * obstacle-avoiding orthogonal link routing, viewport pan/zoom/fit math, and
+ * standalone SVG / browser Canvas 2D PNG exports to `@memberjunction/diagram-core`
+ * while preserving radial and focus semantics, rich `<foreignObject>` HTML node
+ * cards, custom `HierarchySlotHooks`, drag & keyboard reparenting, slide-out
+ * detail drawer, and WCAG 2.1 AA accessibility (§5.6).
  */
 
-import * as d3 from 'd3';
+import type { DiagramViewport } from '@memberjunction/diagram-core';
+import type { DiagramPngExportOptions } from '@memberjunction/diagram-core/dom';
 import {
+  AreHierarchyGroupDescriptorsEqual,
+  BuildRadialHierarchyLinkPath,
+  CenterHierarchyViewportOnNode,
+  ComputeHierarchyFitViewport,
+  HIERARCHY_DEPTH_ACCENT_TOKENS,
+  FormatDiagramViewportTransform,
   HierarchyLayoutEngine,
+  ZoomHierarchyViewportAtPoint,
+  type HierarchyGroupDescriptor,
   type HierarchyLayoutResult,
   type HierarchyNodeInput,
+  type PositionedHierarchyGroup,
   type PositionedHierarchyLink,
   type PositionedHierarchyNode,
 } from '../engines/hierarchy-layout.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { HierarchyOrientation, HierarchyViewConfigSpec } from '../types/display-config.js';
-import { IdsEqual } from '../utils/id-compare.util.js';
+import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
-  FocusElementWithClearance,
-  NextA11yId,
-  OpenAccessibleModalDialog,
   CreateSvgElement,
   MoveRovingFocus,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   ResolveRecordKey,
   SetRovingTabIndex,
   ShouldIgnoreItemKeydown,
@@ -47,14 +49,42 @@ import {
   type DisplaySlotHooks,
 } from './dom-controller-base.js';
 import {
+  AfterExportEventArgs,
   AfterNodeReparentEventArgs,
   AfterNodeSelectEventArgs,
   AfterNodeToggleEventArgs,
+  AfterViewportChangeEventArgs,
+  BeforeExportEventArgs,
   BeforeNodeReparentEventArgs,
   BeforeNodeSelectEventArgs,
   BeforeNodeToggleEventArgs,
+  BeforeViewportChangeEventArgs,
   type BaseDisplayEventMap,
+  type DisplayExportFormat,
 } from './dom-events.js';
+import {
+  BuildHierarchyExportFileName,
+  BuildHierarchyExportScene,
+  DownloadHierarchyExportFile,
+  ExportHierarchyAsPng,
+  ExportHierarchyAsSvg,
+  ResolveHierarchyExportTheme,
+  type HierarchyExportOptions,
+  type HierarchyPngExportResult,
+  type HierarchySvgExportResult,
+} from './hierarchy-export.js';
+
+export {
+  BuildHierarchyExportFileName,
+  BuildHierarchyExportScene,
+  DownloadHierarchyExportFile,
+  ExportHierarchyAsPng,
+  ExportHierarchyAsSvg,
+  ResolveHierarchyExportTheme,
+  type HierarchyExportOptions,
+  type HierarchyPngExportResult,
+  type HierarchySvgExportResult,
+};
 
 /** Optional Hierarchy DOM mount slots. */
 export interface HierarchySlotHooks extends DisplaySlotHooks {
@@ -81,9 +111,28 @@ export interface HierarchyEventMap extends BaseDisplayEventMap<HierarchyControll
   AfterNodeSelect: AfterNodeSelectEventArgs;
 }
 
+/** Reason describing why the hierarchy viewport changed. */
+export type HierarchyViewportChangeReason = 'pan' | 'zoom' | 'fit' | 'programmatic';
+
 /** Construction options for {@link MJHierarchyController}. */
 export interface MJHierarchyControllerOptions extends BaseDisplayControllerOptions<HierarchyViewConfigSpec> {
   Slots?: Partial<HierarchySlotHooks>;
+  /** Optional explicit host-supplied Department/Division group descriptors (never inferred from labels). */
+  Groups?: readonly HierarchyGroupDescriptor[];
+  /** Show toolbar Export SVG / Export PNG actions (default `true`). */
+  ShowExportActions?: boolean;
+  /** Show built-in toolbar (default `true`). */
+  ShowToolbar?: boolean;
+  /** Show orientation switcher inside toolbar (default `true`). */
+  ShowOrientationSwitcher?: boolean;
+  /** Optional radial ring step in pixels (default `130`). */
+  RadialStepPx?: number;
+  /** Optional callback invoked when the user clicks toolbar Export SVG or Export PNG. */
+  OnExportAction?: (format: 'svg' | 'png') => void;
+  /** Optional callback invoked when toolbar orientation switches. */
+  OnOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+  /** Optional callback invoked whenever pan, zoom, fit, or programmatic viewport transforms complete. */
+  OnViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
 }
 
 const DEFAULT_NODE_W = 220; // Rich HTML node card width inside <foreignObject>
@@ -91,18 +140,16 @@ const DEFAULT_NODE_H = 84; // Rich HTML node card height inside <foreignObject>
 const FALLBACK_VIEWPORT_W = 920; // Default viewport width when container has not yet laid out
 const FALLBACK_VIEWPORT_H = 540; // Default viewport height when container has not yet laid out
 const FIT_PADDING_PX = 48; // Margin around tree bounds when fitting to viewport
-const MIN_ZOOM_SCALE = 0.2; // Minimum D3 zoom scale for large org charts
-const MAX_ZOOM_SCALE = 2.5; // Maximum D3 zoom scale for close inspection
+const MIN_ZOOM_SCALE = 0.2; // Minimum interactive zoom scale for large org charts
+const MAX_ZOOM_SCALE = 2.5; // Maximum interactive zoom scale for close inspection
 const MAX_AUTO_FIT_SCALE = 1.05; // Cap auto-fit zoom so small trees never render oversized
 const ZOOM_BTN_STEP = 1.25; // Multiplicative step for toolbar ZoomIn / ZoomOut buttons
+const WHEEL_ZOOM_SENSITIVITY = 0.0015; // Gentle exponential wheel zoom factor matching diagram-core canvas
+const GROUP_CORNER_RADIUS_PX = 10; // Rounded corner radius on Department/Division SVG containers
+const GROUP_LABEL_INSET_X_PX = 12; // Left padding for group container header titles
+const GROUP_LABEL_BASELINE_Y_PX = 21; // Baseline offset for 12px group header titles inside 32px header
 
-const DEPTH_ACCENT_TOKENS: readonly string[] = [
-  'var(--mj-brand-primary)',
-  'var(--mj-status-info)',
-  'var(--mj-status-success)',
-  'var(--mj-status-warning)',
-  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
-];
+const DEPTH_ACCENT_TOKENS = HIERARCHY_DEPTH_ACCENT_TOKENS;
 
 const DEPTH_ICONS: readonly string[] = [
   'fa-solid fa-sitemap',
@@ -123,7 +170,7 @@ const DEFAULT_HIERARCHY_CONFIG: HierarchyViewConfigSpec = {
   collapsedNodeIds: [],
 };
 
-/** Pure L1 vanilla DOM Hierarchy controller with rich `<foreignObject>` cards and `d3.zoom()`. */
+/** Pure L1 vanilla DOM Hierarchy controller backed by `@memberjunction/diagram-core`. */
 export class MJHierarchyController extends BaseDisplayController<
   HierarchyViewConfigSpec,
   HierarchyControllerState,
@@ -135,16 +182,42 @@ export class MJHierarchyController extends BaseDisplayController<
   private collapsedNodeIds: Set<string>;
   private focusRecordId: string | null;
   private searchQuery: string = '';
+  private groupDescriptors: HierarchyGroupDescriptor[];
+  private showExportActions: boolean;
+  private showToolbar: boolean;
+  private showOrientationSwitcher: boolean;
+  private radialStepPx: number | undefined;
+  private onExportAction?: (format: 'svg' | 'png') => void;
+  private onOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+  private onViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
+
   private lastLayout: HierarchyLayoutResult | null = null;
   private draggingNodeId: string | null = null;
   private grabbedNodeId: string | null = null;
   private restoreSearchFocus: boolean = false;
   private detailNodeId: string | null = null;
   private canvasHostEl: HTMLElement | null = null;
-  private svgSelection: d3.Selection<SVGSVGElement, unknown, null, undefined> | null = null;
-  private zoomLayerSelection: d3.Selection<SVGGElement, unknown, null, undefined> | null = null;
-  private zoomBehavior: d3.ZoomBehavior<SVGSVGElement, unknown> | null = null;
-  private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
+  private svgEl: SVGSVGElement | null = null;
+  private zoomLayerEl: SVGGElement | null = null;
+  private viewport: DiagramViewport = { X: 0, Y: 0, Scale: 1 };
+  private hasAppliedInitialFit: boolean = false;
+  private panPointerId: number | null = null;
+  private panMoved: boolean = false;
+  private panStartedOnCard: boolean = false;
+  private suppressNextCardClick: boolean = false;
+  private panStartClientX: number = 0;
+  private panStartClientY: number = 0;
+  private panOriginX: number = 0;
+  private panOriginY: number = 0;
+  private readonly activePointers: Map<number, { ClientX: number; ClientY: number }> = new Map();
+  private pinchState: {
+    PointerIds: readonly [number, number];
+    InitialDistance: number;
+    InitialMidpointX: number;
+    InitialMidpointY: number;
+    InitialViewport: DiagramViewport;
+    Moved: boolean;
+  } | null = null;
 
   constructor(options: MJHierarchyControllerOptions = {}) {
     super(DEFAULT_HIERARCHY_CONFIG, options);
@@ -152,6 +225,14 @@ export class MJHierarchyController extends BaseDisplayController<
     this.orientation = this.config.orientation ?? 'top-to-bottom';
     this.collapsedNodeIds = new Set(this.config.collapsedNodeIds ?? []);
     this.focusRecordId = this.config.focusRecordId ?? null;
+    this.groupDescriptors = options.Groups ? [...options.Groups] : [];
+    this.showExportActions = options.ShowExportActions !== false;
+    this.showToolbar = options.ShowToolbar !== false;
+    this.showOrientationSwitcher = options.ShowOrientationSwitcher !== false;
+    this.radialStepPx = options.RadialStepPx;
+    this.onExportAction = options.OnExportAction;
+    this.onOrientationAction = options.OnOrientationAction;
+    this.onViewportChange = options.OnViewportChange;
     this.MountIfProvided(options.Container);
   }
 
@@ -160,13 +241,69 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   public set Orientation(value: HierarchyOrientation) {
+    if (value === this.orientation) return;
+    const prev = this.orientation;
     this.orientation = value;
     this.config = { ...this.config, orientation: value };
+    this.hasAppliedInitialFit = false;
     if (this.IsMounted) this.Refresh();
+    this.onOrientationAction?.(prev, value);
+  }
+
+  public get Groups(): readonly HierarchyGroupDescriptor[] {
+    return this.groupDescriptors;
+  }
+
+  public set Groups(value: readonly HierarchyGroupDescriptor[]) {
+    this.SetGroups(value);
   }
 
   public get Layout(): HierarchyLayoutResult | null {
     return this.lastLayout;
+  }
+
+  /** Current pan/zoom viewport computed via `@memberjunction/diagram-core`. */
+  public get Viewport(): DiagramViewport {
+    return { ...this.viewport };
+  }
+
+  /** Current formatted SVG transform attribute (`translate(x, y) scale(s)`). */
+  public get CanvasTransform(): string {
+    return FormatDiagramViewportTransform(this.viewport);
+  }
+
+  /** Updates explicit host-supplied Department/Division group descriptors without mutating selection or focus. */
+  public SetGroups(groups: readonly HierarchyGroupDescriptor[]): void {
+    const next = Array.isArray(groups) ? [...groups] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groupDescriptors, next)) {
+      return;
+    }
+    this.groupDescriptors = next;
+    if (this.IsMounted) this.Refresh();
+  }
+
+  /** Announces a status or error message through the shared WCAG live-region announcer. */
+  public AnnounceStatus(message: string, politeness: 'polite' | 'assertive' = 'polite'): void {
+    this.Announce(message, politeness);
+  }
+
+  /** Updates toolbar chrome visibility and radial spacing options. */
+  public SetChromeOptions(options: {
+    ShowExportActions?: boolean;
+    ShowToolbar?: boolean;
+    ShowOrientationSwitcher?: boolean;
+    RadialStepPx?: number;
+    OnExportAction?: (format: 'svg' | 'png') => void;
+    OnOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+    OnViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
+  }): void {
+    if (options.ShowExportActions !== undefined) this.showExportActions = options.ShowExportActions;
+    if (options.ShowToolbar !== undefined) this.showToolbar = options.ShowToolbar;
+    if (options.ShowOrientationSwitcher !== undefined) this.showOrientationSwitcher = options.ShowOrientationSwitcher;
+    if (options.RadialStepPx !== undefined) this.radialStepPx = options.RadialStepPx;
+    if (options.OnExportAction !== undefined) this.onExportAction = options.OnExportAction;
+    if (options.OnOrientationAction !== undefined) this.onOrientationAction = options.OnOrientationAction;
+    if (options.OnViewportChange !== undefined) this.onViewportChange = options.OnViewportChange;
   }
 
   /** Sets the real-time path search query (auto-expanding matching ancestors). */
@@ -192,7 +329,10 @@ export class MJHierarchyController extends BaseDisplayController<
       Title: `Move "${node.Name}" to parent`,
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
-      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      OnClose: () => {
+        untrackOverlay?.();
+        untrackOverlay = null;
+      },
       RestoreFocus: () => this.FocusItemOrContainer(nodeId),
       RenderBody: (body, dismiss) => {
         const selId = NextA11yId('hc-move-parent');
@@ -212,11 +352,16 @@ export class MJHierarchyController extends BaseDisplayController<
         body.appendChild(field);
 
         const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
-        const moveBtn = CreateHtmlElement(doc, 'button', {
-          type: 'button',
-          class: 'mj-a11y-action-btn',
-          'data-mj-move-confirm': nodeId,
-        }, 'Move');
+        const moveBtn = CreateHtmlElement(
+          doc,
+          'button',
+          {
+            type: 'button',
+            class: 'mj-a11y-action-btn',
+            'data-mj-move-confirm': nodeId,
+          },
+          'Move',
+        );
         const cancelBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Cancel');
         moveBtn.addEventListener('click', () => {
           const nextParent = sel.value.trim() || null;
@@ -236,6 +381,7 @@ export class MJHierarchyController extends BaseDisplayController<
   public SetFocusNode(nodeId: string | null): void {
     this.focusRecordId = nodeId;
     this.config = { ...this.config, focusRecordId: nodeId };
+    this.hasAppliedInitialFit = false;
     if (this.IsMounted) this.Refresh();
   }
 
@@ -302,6 +448,162 @@ export class MJHierarchyController extends BaseDisplayController<
     return true;
   }
 
+  /** Applies an explicit `DiagramViewport` directly (delegated from host or user gesture). */
+  public SetViewport(next: DiagramViewport, emitEvent: boolean = false): void {
+    const clampedScale = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, next.Scale));
+    const normalized: DiagramViewport = { X: next.X, Y: next.Y, Scale: clampedScale };
+    this.hasAppliedInitialFit = true;
+    this.applyViewport(normalized, emitEvent, 'programmatic');
+  }
+
+  /** Sets the zoom scale around the canvas center via `@memberjunction/diagram-core`. */
+  public SetZoomLevel(scale: number, emitEvent: boolean = true): DiagramViewport {
+    const { Width, Height } = this.getViewportSize();
+    const next = ZoomHierarchyViewportAtPoint(
+      this.viewport,
+      scale,
+      { X: Width / 2, Y: Height / 2 },
+      MIN_ZOOM_SCALE,
+      MAX_ZOOM_SCALE,
+    );
+    this.hasAppliedInitialFit = true;
+    this.applyViewport(next, emitEvent, 'zoom');
+    return { ...this.viewport };
+  }
+
+  /** Centers the viewport on a specific positioned hierarchy node. */
+  public CenterOnNode(nodeId: string): boolean {
+    const node = this.lastLayout?.Nodes.find((n) => IdsEqual(n.ID, nodeId));
+    if (!node) return false;
+    const { Width, Height } = this.getViewportSize();
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
+    const next = CenterHierarchyViewportOnNode(node, nodeW, nodeH, Width, Height, this.viewport.Scale);
+    this.hasAppliedInitialFit = true;
+    this.applyViewport(next, false, 'programmatic');
+    return true;
+  }
+
+  /** Fits all visible nodes and Department/Division groups into the viewport via `@memberjunction/diagram-core`. */
+  public FitViewport(emitEvent: boolean = true, preserveScale?: number): DiagramViewport | null {
+    if (!this.lastLayout || this.lastLayout.Nodes.length === 0) return null;
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
+    const { Width, Height } = this.getViewportSize();
+    const fitted = ComputeHierarchyFitViewport(this.lastLayout, Width, Height, {
+      NodeWidth: nodeW,
+      NodeHeight: nodeH,
+      Padding: FIT_PADDING_PX,
+      MinScale: MIN_ZOOM_SCALE,
+      MaxScale: MAX_AUTO_FIT_SCALE,
+      PreserveScale: preserveScale,
+    });
+    if (!fitted) return null;
+    this.hasAppliedInitialFit = true;
+    this.applyViewport(fitted, emitEvent, 'fit');
+    return { ...this.viewport };
+  }
+
+  /** Exports the active hierarchy scene as standalone stylesheet-free SVG via `@memberjunction/diagram-core`. */
+  public ExportSvg(options?: HierarchyExportOptions): HierarchySvgExportResult | null {
+    if (!this.lastLayout) return null;
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
+    return ExportHierarchyAsSvg(this.lastLayout, {
+      Title: this.ariaLabel,
+      NodeWidth: nodeW,
+      NodeHeight: nodeH,
+      RootElement: this.rootElement,
+      ...options,
+    });
+  }
+
+  /** Exports the active hierarchy scene as a browser Canvas 2D PNG via `@memberjunction/diagram-core/dom`. */
+  public async ExportPng(
+    options?: HierarchyExportOptions & DiagramPngExportOptions,
+  ): Promise<HierarchyPngExportResult | null> {
+    if (!this.lastLayout) return null;
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
+    return ExportHierarchyAsPng(this.lastLayout, {
+      Title: this.ariaLabel,
+      NodeWidth: nodeW,
+      NodeHeight: nodeH,
+      RootElement: this.rootElement,
+      ...options,
+    });
+  }
+
+  /**
+   * Exports and downloads the active hierarchy as a named SVG or PNG file via the
+   * shared L1 download helper, announcing failures assertively instead of swallowing them.
+   */
+  public async DownloadExport(format: 'svg' | 'png', fileName?: string): Promise<boolean> {
+    if (this.destroyed || !this.lastLayout) {
+      this.Announce(`${format.toUpperCase()} export failed: no hierarchy layout is available.`, 'assertive');
+      return false;
+    }
+    const targetName = fileName ?? BuildHierarchyExportFileName(this.ariaLabel, format);
+    const doc = this.rootElement?.ownerDocument;
+    if (format === 'svg') {
+      const before = new BeforeExportEventArgs(this, 'svg');
+      if (!this.EmitBefore('BeforeExport', before)) return false;
+      try {
+        const exported = this.ExportSvg();
+        const svg = exported?.Svg ?? '';
+        if (!svg) {
+          this.Announce('SVG export failed: empty SVG output.', 'assertive');
+          return false;
+        }
+        this.EmitAfter('AfterExport', new AfterExportEventArgs(this, 'svg', svg.length));
+        const downloaded = DownloadHierarchyExportFile(svg, 'image/svg+xml;charset=utf-8', targetName, doc);
+        if (!downloaded) {
+          this.Announce('SVG export failed: browser download API is unavailable.', 'assertive');
+          return false;
+        }
+        this.Announce(`Downloaded ${targetName} (${this.lastLayout.Nodes.length} hierarchy nodes).`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.Announce(`SVG export failed: ${msg}`, 'assertive');
+        return false;
+      }
+    }
+
+    try {
+      const png = await this.ExportPng();
+      if (!png || png.Bytes.byteLength === 0) {
+        this.Announce('PNG export failed: empty PNG output.', 'assertive');
+        return false;
+      }
+      const downloaded = DownloadHierarchyExportFile(png.Blob, png.MimeType, targetName, doc);
+      if (!downloaded) {
+        this.Announce('PNG export failed: browser download API is unavailable.', 'assertive');
+        return false;
+      }
+      this.Announce(`Downloaded ${targetName} (${png.Width}×${png.Height}).`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.Announce(`PNG export failed: ${msg}`, 'assertive');
+      return false;
+    }
+  }
+
+  public override Export(format: DisplayExportFormat): string {
+    if (format !== 'svg' || !this.lastLayout) {
+      return super.Export(format);
+    }
+    if (this.destroyed) return '';
+    const before = new BeforeExportEventArgs(this, 'svg');
+    if (!this.EmitBefore('BeforeExport', before)) return '';
+    const exported = this.ExportSvg();
+    const output = exported?.Svg ?? '';
+    this.EmitAfter('AfterExport', new AfterExportEventArgs(this, 'svg', output.length));
+    this.Announce(`Exported ${this.lastLayout.Nodes.length} hierarchy nodes as SVG.`);
+    return output;
+  }
+
   public override ExpandAll(): void {
     this.collapsedNodeIds.clear();
     this.config = { ...this.config, collapsedNodeIds: [] };
@@ -317,32 +619,20 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   public override FitToView(): void {
-    super.FitToView();
-    this.applyFitToViewTransform();
-    if (this.restoreSearchFocus) {
-      this.restoreSearchFocus = false;
-      const searchEl = this.contentElement?.querySelector<HTMLInputElement>('.mj-hc-search-input');
-      if (searchEl) {
-        searchEl.focus();
-        const len = searchEl.value.length;
-        try { searchEl.setSelectionRange(len, len); } catch { /* ignore */ }
-      }
-    }
+    this.FitViewport(true);
+    this.restoreSearchInputFocusIfRequested();
   }
 
   public override ZoomIn(): void {
-    super.ZoomIn();
-    this.scaleCanvasBy(ZOOM_BTN_STEP);
+    this.SetZoomLevel(this.viewport.Scale * ZOOM_BTN_STEP, true);
   }
 
   public override ZoomOut(): void {
-    super.ZoomOut();
-    this.scaleCanvasBy(1 / ZOOM_BTN_STEP);
+    this.SetZoomLevel(this.viewport.Scale / ZOOM_BTN_STEP, true);
   }
 
   public override ResetViewport(): void {
-    super.ResetViewport();
-    this.applyFitToViewTransform();
+    this.FitViewport(true);
   }
 
   public override GetState(): HierarchyControllerState {
@@ -356,9 +646,17 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   protected override OnConfigChange(): void {
-    this.orientation = this.config.orientation ?? 'top-to-bottom';
+    const nextOrientation = this.config.orientation ?? 'top-to-bottom';
+    if (nextOrientation !== this.orientation) {
+      this.hasAppliedInitialFit = false;
+    }
+    this.orientation = nextOrientation;
     this.collapsedNodeIds = new Set(this.config.collapsedNodeIds ?? []);
-    this.focusRecordId = this.config.focusRecordId ?? null;
+    const nextFocus = this.config.focusRecordId ?? null;
+    if (nextFocus !== this.focusRecordId) {
+      this.hasAppliedInitialFit = false;
+    }
+    this.focusRecordId = nextFocus;
   }
 
   protected override OnStateApply(state: Partial<HierarchyControllerState>): void {
@@ -369,12 +667,10 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   protected override CleanupBeforeRender(): void {
-    if (this.svgSelection) {
-      this.svgSelection.on('.zoom', null);
-    }
-    this.svgSelection = null;
-    this.zoomLayerSelection = null;
-    this.zoomBehavior = null;
+    this.panPointerId = null;
+    this.panMoved = false;
+    this.svgEl = null;
+    this.zoomLayerEl = null;
     this.canvasHostEl = null;
   }
 
@@ -396,6 +692,8 @@ export class MJHierarchyController extends BaseDisplayController<
       NodeHeight: nodeH,
       SiblingSpacing: this.config.siblingSpacing,
       LevelSpacing: this.config.levelSpacing,
+      RadialStepPx: this.radialStepPx,
+      Groups: this.groupDescriptors,
     });
     this.lastLayout = layout;
 
@@ -405,7 +703,9 @@ export class MJHierarchyController extends BaseDisplayController<
       'data-orientation': this.orientation,
     });
 
-    wrap.appendChild(this.renderToolbar(doc, layout));
+    if (this.showToolbar) {
+      wrap.appendChild(this.renderToolbar(doc, layout));
+    }
 
     const canvasHost = CreateHtmlElement(doc, 'div', { class: 'mj-hc-canvas-container' });
     this.canvasHostEl = canvasHost;
@@ -415,23 +715,164 @@ export class MJHierarchyController extends BaseDisplayController<
       role: 'group',
       'aria-label': `${this.ariaLabel} (${layout.Nodes.length} nodes)`,
     });
+    svg.style.touchAction = 'none';
+    this.svgEl = svg;
 
-    const svgSel = d3.select(svg);
-    this.svgSelection = svgSel;
-    const zoomLayer = svgSel.append('g').attr('class', 'mj-hc-zoom-layer');
-    this.zoomLayerSelection = zoomLayer;
+    const zoomLayer = CreateSvgElement(doc, 'g', { class: 'mj-hc-zoom-layer' });
+    this.zoomLayerEl = zoomLayer;
+    svg.appendChild(zoomLayer);
 
-    const matchedNodeSet = new Set(layout.Nodes.filter((n) => n.IsOnMatchPath || n.IsMatched).map((n) => n.ID));
-
-    const linksGroup = zoomLayer.append('g').attr('class', 'mj-hc-links');
-    for (const link of layout.Links) {
-      const isHighlight = matchedNodeSet.has(link.ParentID) && matchedNodeSet.has(link.ChildID);
-      linksGroup
-        .append('path')
-        .attr('class', `mj-hc-link${isHighlight ? ' mj-hc-link--highlight' : ''}`)
-        .attr('d', this.buildLinkPath(link, nodeW, nodeH));
+    if (layout.Groups.length > 0) {
+      zoomLayer.appendChild(this.renderGroupsLayer(doc, layout.Groups));
     }
 
+    zoomLayer.appendChild(this.renderLinksLayer(doc, layout, nodeW, nodeH));
+
+    if (layout.Groups.length > 0) {
+      zoomLayer.appendChild(this.renderGroupLabelsLayer(doc, layout.Groups));
+    }
+
+    const { nodesGroupEl, nodeEls } = this.renderNodesLayer(doc, layout, nodeW, nodeH);
+    zoomLayer.appendChild(nodesGroupEl);
+
+    this.attachViewportInteractions(svg);
+    SetRovingTabIndex(nodeEls, 0);
+    canvasHost.appendChild(svg);
+
+    const detailNode = this.detailNodeId ? layout.Nodes.find((n) => IdsEqual(n.ID, this.detailNodeId)) ?? null : null;
+    canvasHost.appendChild(this.renderDetailDrawer(doc, detailNode));
+
+    wrap.appendChild(canvasHost);
+    wrap.appendChild(this.buildAccessibleTable(doc, layout));
+    content.appendChild(wrap);
+
+    if (!this.hasAppliedInitialFit) {
+      this.FitViewport(false);
+    } else {
+      this.applyViewportTransformToDom();
+    }
+    this.restoreSearchInputFocusIfRequested();
+  }
+
+  private renderGroupsLayer(doc: Document, groups: readonly PositionedHierarchyGroup[]): SVGGElement {
+    const layer = CreateSvgElement(doc, 'g', {
+      class: 'mj-hc-groups',
+      'aria-hidden': 'true',
+    });
+
+    for (const group of groups) {
+      const container = CreateSvgElement(doc, 'g', {
+        class: `mj-hc-group mj-hc-group--${group.Kind}`,
+        'data-group-id': group.ID,
+        'data-group-kind': group.Kind,
+      });
+
+      const body = CreateSvgElement(doc, 'rect', {
+        class: 'mj-hc-group-box',
+        x: String(group.X),
+        y: String(group.Y),
+        width: String(group.Width),
+        height: String(group.Height),
+        rx: String(GROUP_CORNER_RADIUS_PX),
+        ry: String(GROUP_CORNER_RADIUS_PX),
+      });
+      body.style.fill = `color-mix(in srgb, ${group.AccentColor} 8%, var(--mj-bg-surface))`;
+      body.style.stroke = `color-mix(in srgb, ${group.AccentColor} 38%, var(--mj-border-default))`;
+      body.style.strokeWidth = '1.25';
+      container.appendChild(body);
+
+      const headerStrip = CreateSvgElement(doc, 'rect', {
+        class: 'mj-hc-group-header',
+        x: String(group.X),
+        y: String(group.Y),
+        width: String(group.Width),
+        height: String(group.HeaderHeight),
+        rx: String(GROUP_CORNER_RADIUS_PX),
+        ry: String(GROUP_CORNER_RADIUS_PX),
+      });
+      headerStrip.style.fill = `color-mix(in srgb, ${group.AccentColor} 14%, var(--mj-bg-surface))`;
+      container.appendChild(headerStrip);
+
+      layer.appendChild(container);
+    }
+
+    return layer;
+  }
+
+  private renderGroupLabelsLayer(doc: Document, groups: readonly PositionedHierarchyGroup[]): SVGGElement {
+    const layer = CreateSvgElement(doc, 'g', {
+      class: 'mj-hc-group-labels',
+      'aria-hidden': 'true',
+    });
+
+    for (const group of groups) {
+      const labelText = group.Subtitle ? `${group.Label} · ${group.Subtitle}` : group.Label;
+      if (!labelText) continue;
+      const approxWidth = Math.min(
+        Math.max(48, labelText.length * 7.2 + 16),
+        Math.max(48, group.Width - 16),
+      );
+      const backing = CreateSvgElement(doc, 'rect', {
+        class: 'mj-hc-group-label-bg',
+        'data-group-id': group.ID,
+        x: String(Number((group.X + 8).toFixed(1))),
+        y: String(Number((group.Y + 6).toFixed(1))),
+        width: String(Number(approxWidth.toFixed(1))),
+        height: '20',
+        rx: '4',
+        ry: '4',
+      });
+      backing.style.fill = 'var(--mj-bg-surface)';
+      backing.style.fillOpacity = '0.94';
+      layer.appendChild(backing);
+
+      const title = CreateSvgElement(doc, 'text', {
+        class: 'mj-hc-group-label',
+        'data-group-id': group.ID,
+        x: String(Number((group.X + GROUP_LABEL_INSET_X_PX).toFixed(1))),
+        y: String(Number((group.Y + GROUP_LABEL_BASELINE_Y_PX).toFixed(1))),
+      });
+      title.style.fill = 'var(--mj-text-primary)';
+      title.style.fontSize = '12px';
+      title.style.fontWeight = '600';
+      title.textContent = labelText;
+      layer.appendChild(title);
+    }
+
+    return layer;
+  }
+
+  private renderLinksLayer(
+    doc: Document,
+    layout: HierarchyLayoutResult,
+    nodeW: number,
+    nodeH: number,
+  ): SVGGElement {
+    const matchedNodeSet = new Set(layout.Nodes.filter((n) => n.IsOnMatchPath || n.IsMatched).map((n) => n.ID));
+    const linksGroup = CreateSvgElement(doc, 'g', { class: 'mj-hc-links' });
+    const routingMode = this.orientation === 'radial' ? 'straight' : 'orthogonal';
+
+    for (const link of layout.Links) {
+      const isHighlight = matchedNodeSet.has(link.ParentID) && matchedNodeSet.has(link.ChildID);
+      const pathD = this.resolveLinkPath(link, nodeW, nodeH);
+      const path = CreateSvgElement(doc, 'path', {
+        class: `mj-hc-link${isHighlight ? ' mj-hc-link--highlight' : ''}`,
+        d: pathD,
+        'data-link-key': `${link.ParentID}->${link.ChildID}`,
+        'data-routing': routingMode,
+      });
+      linksGroup.appendChild(path);
+    }
+
+    return linksGroup;
+  }
+
+  private renderNodesLayer(
+    doc: Document,
+    layout: HierarchyLayoutResult,
+    nodeW: number,
+    nodeH: number,
+  ): { nodesGroupEl: SVGGElement; nodeEls: HTMLElement[] } {
     const nodesGroupEl = CreateSvgElement(doc, 'g', {
       class: 'mj-hc-nodes',
       role: 'tree',
@@ -493,83 +934,332 @@ export class MJHierarchyController extends BaseDisplayController<
         this.populateDefaultNodeCard(doc, card, node);
       }
 
-      if (this.config.allowDragDropReparent) {
-        this.Listen(card, 'dragstart', (ev) => {
-          this.draggingNodeId = node.ID;
-          const de = ev as DragEvent;
-          de.dataTransfer?.setData('text/plain', node.ID);
-        });
-        this.Listen(card, 'dragover', (ev) => {
-          ev.preventDefault();
-          card.classList.add('drop-target');
-        });
-        this.Listen(card, 'dragleave', () => {
-          card.classList.remove('drop-target');
-        });
-        this.Listen(card, 'drop', (ev) => {
-          ev.preventDefault();
-          card.classList.remove('drop-target');
-          const de = ev as DragEvent;
-          const draggedId = this.draggingNodeId ?? de.dataTransfer?.getData('text/plain') ?? '';
-          this.draggingNodeId = null;
-          if (draggedId && !IdsEqual(draggedId, node.ID)) {
-            this.ReparentNode(draggedId, node.ID);
-          }
-        });
-        this.Listen(card, 'dragend', () => {
-          this.draggingNodeId = null;
-          card.classList.remove('drop-target');
-        });
-      }
-
-      this.Listen(card, 'click', (ev) => {
-        ev.stopPropagation();
-        this.SelectNode(node.ID);
-      });
-      this.Listen(card, 'dblclick', (ev) => {
-        ev.stopPropagation();
-        this.OpenDetailPanel(node.ID);
-      });
-      this.Listen(card, 'keydown', (ev) => this.handleNodeKeydown(ev as KeyboardEvent, node, layout.Nodes, nodeEls, idx));
-
+      this.wireNodeInteractions(card, node, layout.Nodes, nodeEls, idx);
       nodeEls.push(card);
       fo.appendChild(card);
       nodesGroupEl.appendChild(fo);
     });
 
-    const zoomLayerEl = zoomLayer.node();
-    if (zoomLayerEl) {
-      zoomLayerEl.appendChild(nodesGroupEl);
+    return { nodesGroupEl, nodeEls };
+  }
+
+  private wireNodeInteractions(
+    card: HTMLElement,
+    node: PositionedHierarchyNode,
+    allNodes: readonly PositionedHierarchyNode[],
+    nodeEls: HTMLElement[],
+    idx: number,
+  ): void {
+    if (this.config.allowDragDropReparent) {
+      this.Listen(card, 'dragstart', (ev) => {
+        this.draggingNodeId = node.ID;
+        const de = ev as DragEvent;
+        de.dataTransfer?.setData('text/plain', node.ID);
+      });
+      this.Listen(card, 'dragover', (ev) => {
+        ev.preventDefault();
+        card.classList.add('drop-target');
+      });
+      this.Listen(card, 'dragleave', () => {
+        card.classList.remove('drop-target');
+      });
+      this.Listen(card, 'drop', (ev) => {
+        ev.preventDefault();
+        card.classList.remove('drop-target');
+        const de = ev as DragEvent;
+        const draggedId = this.draggingNodeId ?? de.dataTransfer?.getData('text/plain') ?? '';
+        this.draggingNodeId = null;
+        if (draggedId && !IdsEqual(draggedId, node.ID)) {
+          this.ReparentNode(draggedId, node.ID);
+        }
+      });
+      this.Listen(card, 'dragend', () => {
+        this.draggingNodeId = null;
+        card.classList.remove('drop-target');
+      });
     }
 
-    const zoomBehavior = d3
-      .zoom<SVGSVGElement, unknown>()
-      .scaleExtent([MIN_ZOOM_SCALE, MAX_ZOOM_SCALE])
-      .on('zoom', (event: d3.D3ZoomEvent<SVGSVGElement, unknown>) => {
-        this.currentTransform = event.transform;
-        zoomLayer.attr('transform', event.transform.toString());
-      });
-    this.zoomBehavior = zoomBehavior;
-    svgSel.call(zoomBehavior);
+    this.Listen(card, 'click', (ev) => {
+      ev.stopPropagation();
+      if (this.suppressNextCardClick) {
+        this.suppressNextCardClick = false;
+        return;
+      }
+      this.SelectNode(node.ID);
+    });
+    this.Listen(card, 'dblclick', (ev) => {
+      ev.stopPropagation();
+      this.OpenDetailPanel(node.ID);
+    });
+    this.Listen(card, 'keydown', (ev) => this.handleNodeKeydown(ev as KeyboardEvent, node, allNodes, nodeEls, idx));
+  }
 
-    SetRovingTabIndex(nodeEls, 0);
-    canvasHost.appendChild(svg);
+  private attachViewportInteractions(svg: SVGSVGElement): void {
+    const CARD_PAN_THRESHOLD_PX = 5; // Movement threshold before a card-origin drag becomes a pan
+    this.activePointers.clear();
+    this.pinchState = null;
+    this.panPointerId = null;
+    this.panMoved = false;
+    this.panStartedOnCard = false;
+    this.suppressNextCardClick = false;
+    const capturedPointers = new Set<number>();
 
-    const detailNode = this.detailNodeId ? layout.Nodes.find((n) => IdsEqual(n.ID, this.detailNodeId)) ?? null : null;
-    canvasHost.appendChild(this.renderDetailDrawer(doc, detailNode));
+    const capturePointer = (pointerId: number): void => {
+      if (capturedPointers.has(pointerId)) return;
+      try {
+        svg.setPointerCapture?.(pointerId);
+        capturedPointers.add(pointerId);
+      } catch {
+        // Ignore in jsdom or synthetic pointer events
+      }
+    };
 
-    wrap.appendChild(canvasHost);
-    wrap.appendChild(
-      BuildAccessibleDataTable(
+    const releasePointer = (pointerId: number): void => {
+      if (!capturedPointers.has(pointerId)) return;
+      capturedPointers.delete(pointerId);
+      try {
+        svg.releasePointerCapture?.(pointerId);
+      } catch {
+        // Ignore in jsdom
+      }
+    };
+
+    const getMidpointInSvg = (
+      p1: { ClientX: number; ClientY: number },
+      p2: { ClientX: number; ClientY: number },
+    ): { X: number; Y: number; Distance: number } => {
+      const rect = svg.getBoundingClientRect?.();
+      const left = rect ? rect.left : 0;
+      const top = rect ? rect.top : 0;
+      const mx = (p1.ClientX + p2.ClientX) / 2 - left;
+      const my = (p1.ClientY + p2.ClientY) / 2 - top;
+      const dist = Math.hypot(p2.ClientX - p1.ClientX, p2.ClientY - p1.ClientY);
+      return { X: mx, Y: my, Distance: dist };
+    };
+
+    const startPinchFromActive = (): void => {
+      const entries = Array.from(this.activePointers.entries());
+      if (entries.length < 2) return;
+      const [id1, p1] = entries[0]!;
+      const [id2, p2] = entries[1]!;
+      capturePointer(id1);
+      capturePointer(id2);
+      const geom = getMidpointInSvg(p1, p2);
+      this.panPointerId = null;
+      this.panMoved = false;
+      this.panStartedOnCard = false;
+      this.pinchState = {
+        PointerIds: [id1, id2],
+        InitialDistance: Math.max(1, geom.Distance),
+        InitialMidpointX: geom.X,
+        InitialMidpointY: geom.Y,
+        InitialViewport: { ...this.viewport },
+        Moved: false,
+      };
+    };
+
+    this.Listen(svg, 'pointerdown', (ev) => {
+      const pe = ev as PointerEvent;
+      if (pe.pointerType === 'mouse' && pe.button !== 0) return;
+      const target = pe.target as Element | null;
+      if (target?.closest('button, input, select, a')) return;
+      const onCard = Boolean(target?.closest('.mj-node-card'));
+      if (onCard && pe.pointerType !== 'touch' && this.config.allowDragDropReparent) {
+        return;
+      }
+
+      if (this.activePointers.size >= 2 && !this.activePointers.has(pe.pointerId)) {
+        return;
+      }
+
+      this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
+      // For card-origin presses, defer setPointerCapture until movement exceeds CARD_PAN_THRESHOLD_PX
+      // so normal clicks and double-clicks still target the card in Chromium (C4-1).
+      if (!onCard) {
+        capturePointer(pe.pointerId);
+      }
+
+      if (this.activePointers.size === 1) {
+        this.pinchState = null;
+        this.panPointerId = pe.pointerId;
+        this.panMoved = false;
+        this.panStartedOnCard = onCard;
+        this.suppressNextCardClick = false;
+        this.panStartClientX = pe.clientX;
+        this.panStartClientY = pe.clientY;
+        this.panOriginX = this.viewport.X;
+        this.panOriginY = this.viewport.Y;
+      } else if (this.activePointers.size === 2) {
+        startPinchFromActive();
+      }
+    });
+
+    const handlePointerMove = (ev: Event): void => {
+      const pe = ev as PointerEvent;
+      if (!this.activePointers.has(pe.pointerId)) return;
+      this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
+
+      if (this.pinchState) {
+        const [id1, id2] = this.pinchState.PointerIds;
+        const p1 = this.activePointers.get(id1);
+        const p2 = this.activePointers.get(id2);
+        if (!p1 || !p2) return;
+        const geom = getMidpointInSvg(p1, p2);
+        const ratio = geom.Distance / this.pinchState.InitialDistance;
+        const targetScale =
+          this.pinchState.InitialViewport.Scale * (Number.isFinite(ratio) && ratio > 0 ? ratio : 1);
+        const panDx = geom.X - this.pinchState.InitialMidpointX;
+        const panDy = geom.Y - this.pinchState.InitialMidpointY;
+        const shiftedBase: DiagramViewport = {
+          X: this.pinchState.InitialViewport.X + panDx,
+          Y: this.pinchState.InitialViewport.Y + panDy,
+          Scale: this.pinchState.InitialViewport.Scale,
+        };
+        const next = ZoomHierarchyViewportAtPoint(
+          shiftedBase,
+          targetScale,
+          { X: geom.X, Y: geom.Y },
+          MIN_ZOOM_SCALE,
+          MAX_ZOOM_SCALE,
+        );
+        this.pinchState.Moved = true;
+        this.viewport = next;
+        this.hasAppliedInitialFit = true;
+        this.applyViewportTransformToDom();
+        return;
+      }
+
+      if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
+      const dx = pe.clientX - this.panStartClientX;
+      const dy = pe.clientY - this.panStartClientY;
+      if (this.panStartedOnCard && !this.panMoved) {
+        if (Math.hypot(dx, dy) < CARD_PAN_THRESHOLD_PX) {
+          return;
+        }
+        capturePointer(pe.pointerId);
+        this.suppressNextCardClick = true;
+      }
+      if (dx !== 0 || dy !== 0) {
+        this.panMoved = true;
+      }
+      this.viewport = {
+        X: this.panOriginX + dx,
+        Y: this.panOriginY + dy,
+        Scale: this.viewport.Scale,
+      };
+      this.hasAppliedInitialFit = true;
+      this.applyViewportTransformToDom();
+    };
+    this.Listen(svg, 'pointermove', handlePointerMove);
+
+    const endPointer = (ev: Event): void => {
+      const pe = ev as PointerEvent;
+      if (!this.activePointers.has(pe.pointerId)) return;
+      this.activePointers.delete(pe.pointerId);
+      releasePointer(pe.pointerId);
+
+      if (this.pinchState) {
+        const wasPinchMoved = this.pinchState.Moved;
+        this.pinchState = null;
+        if (this.activePointers.size === 1) {
+          const [remainingId, remainingPt] = Array.from(this.activePointers.entries())[0]!;
+          this.panPointerId = remainingId;
+          this.panMoved = false;
+          this.panStartedOnCard = false;
+          this.panStartClientX = remainingPt.ClientX;
+          this.panStartClientY = remainingPt.ClientY;
+          this.panOriginX = this.viewport.X;
+          this.panOriginY = this.viewport.Y;
+        }
+        if (wasPinchMoved) {
+          this.onViewportChange?.(this.Viewport, 'zoom');
+        }
+        return;
+      }
+
+      if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
+      const didMove = this.panMoved;
+      const wasOnCard = this.panStartedOnCard;
+      this.panPointerId = null;
+      this.panMoved = false;
+      this.panStartedOnCard = false;
+      if (didMove && wasOnCard) {
+        // Clear suppression on next macrotask if the trailing click lands on <svg> or never fires (C4-1)
+        const win = svg.ownerDocument?.defaultView;
+        if (win && typeof win.setTimeout === 'function') {
+          win.setTimeout(() => {
+            this.suppressNextCardClick = false;
+          }, 0);
+        }
+      }
+      if (didMove) {
+        this.onViewportChange?.(this.Viewport, 'pan');
+      }
+    };
+    this.Listen(svg, 'pointerup', endPointer);
+    this.Listen(svg, 'pointercancel', endPointer);
+    this.Listen(svg, 'click', () => {
+      if (this.suppressNextCardClick) {
+        this.suppressNextCardClick = false;
+      }
+    });
+
+    this.Listen(
+      svg,
+      'wheel',
+      (ev) => {
+        const we = ev as WheelEvent;
+        if (!Number.isFinite(we.deltaY) || we.deltaY === 0) return;
+        we.preventDefault();
+        const rect = svg.getBoundingClientRect?.();
+        const anchorX = rect ? we.clientX - rect.left : this.getViewportSize().Width / 2;
+        const anchorY = rect ? we.clientY - rect.top : this.getViewportSize().Height / 2;
+        const factor = Math.exp(-we.deltaY * WHEEL_ZOOM_SENSITIVITY);
+        const next = ZoomHierarchyViewportAtPoint(
+          this.viewport,
+          this.viewport.Scale * factor,
+          { X: anchorX, Y: anchorY },
+          MIN_ZOOM_SCALE,
+          MAX_ZOOM_SCALE,
+        );
+        this.hasAppliedInitialFit = true;
+        this.applyViewport(next, true, 'zoom');
+      },
+      { passive: false },
+    );
+  }
+
+  private buildAccessibleTable(doc: Document, layout: HierarchyLayoutResult): HTMLElement {
+    const groupLabelByNodeKey = new Map<string, string>();
+    for (const g of layout.Groups) {
+      for (const memberId of g.MemberNodeIds) {
+        const key = NormalizeIdKey(memberId);
+        const prev = groupLabelByNodeKey.get(key);
+        groupLabelByNodeKey.set(key, prev ? `${prev} / ${g.Label}` : g.Label);
+      }
+    }
+
+    if (layout.Groups.length > 0) {
+      return BuildAccessibleDataTable(
         doc,
         `${this.ariaLabel} hierarchy nodes`,
-        ['ID', 'Name', 'Parent', 'Depth'],
-        layout.Nodes.map((n) => [n.ID, n.Name, n.ParentKey ?? '(Root)', String(n.Depth)]),
-      ),
-    );
-    content.appendChild(wrap);
+        ['ID', 'Name', 'Parent', 'Group', 'Depth'],
+        layout.Nodes.map((n) => [
+          n.ID,
+          n.Name,
+          n.ParentKey ?? '(Root)',
+          groupLabelByNodeKey.get(NormalizeIdKey(n.ID)) ?? '—',
+          String(n.Depth),
+        ]),
+      );
+    }
 
-    this.applyFitToViewTransform();
+    return BuildAccessibleDataTable(
+      doc,
+      `${this.ariaLabel} hierarchy nodes`,
+      ['ID', 'Name', 'Parent', 'Depth'],
+      layout.Nodes.map((n) => [n.ID, n.Name, n.ParentKey ?? '(Root)', String(n.Depth)]),
+    );
   }
 
   private renderToolbar(doc: Document, layout: HierarchyLayoutResult): HTMLElement {
@@ -580,59 +1270,82 @@ export class MJHierarchyController extends BaseDisplayController<
     });
 
     if (this.config.showSearch !== false) {
-      const searchBox = CreateHtmlElement(doc, 'div', { class: 'mj-hc-search' });
-      searchBox.appendChild(
-        CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-magnifying-glass mj-hc-search-icon', 'aria-hidden': 'true' }),
-      );
-      const input = CreateHtmlElement(doc, 'input', {
-        type: 'search',
-        class: 'mj-hc-search-input',
-        placeholder: 'Search hierarchy...',
-        'aria-label': 'Search hierarchy nodes',
-        value: this.searchQuery,
-      });
-      this.Listen(input, 'input', () => {
-        this.SetSearchQuery(input.value);
-      });
-      searchBox.appendChild(input);
-
-      if (this.searchQuery.trim().length > 0) {
-        const clearBtn = CreateHtmlElement(
-          doc,
-          'button',
-          { type: 'button', class: 'mj-hc-clear-btn', 'aria-label': 'Clear search' },
-          '×',
-        );
-        this.Listen(clearBtn, 'click', () => this.SetSearchQuery(''));
-        searchBox.appendChild(clearBtn);
-        if (layout.MatchedNodeIds.length > 0) {
-          searchBox.appendChild(
-            CreateHtmlElement(doc, 'span', { class: 'mj-hc-match-badge' }, `${layout.MatchedNodeIds.length} found`),
-          );
-        }
-      }
-      toolbar.appendChild(searchBox);
+      this.appendSearchControls(doc, toolbar, layout);
     }
 
     if (this.focusRecordId) {
-      const focusedNode = layout.Nodes.find((n) => IdsEqual(n.ID, this.focusRecordId));
-      const pill = CreateHtmlElement(doc, 'div', { class: 'mj-hc-focus-pill' });
-      pill.appendChild(
-        CreateHtmlElement(doc, 'span', undefined, `Subtree: ${focusedNode?.Name ?? this.focusRecordId}`),
-      );
-      const resetBtn = CreateHtmlElement(
-        doc,
-        'button',
-        { type: 'button', class: 'mj-hc-reset-focus-btn' },
-        'View Full Hierarchy',
-      );
-      this.Listen(resetBtn, 'click', () => this.SetFocusNode(null));
-      pill.appendChild(resetBtn);
-      toolbar.appendChild(pill);
+      this.appendFocusPill(doc, toolbar, layout);
     }
 
     const actions = CreateHtmlElement(doc, 'div', { class: 'mj-hc-actions' });
+    if (this.showOrientationSwitcher) {
+      this.appendOrientationSwitcher(doc, actions);
+      actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+    }
+    this.appendExpandCollapseControls(doc, actions);
+    actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+    this.appendZoomControls(doc, actions);
 
+    if (this.showExportActions) {
+      actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+      this.appendExportControls(doc, actions);
+    }
+
+    toolbar.appendChild(actions);
+    return toolbar;
+  }
+
+  private appendSearchControls(doc: Document, toolbar: HTMLElement, layout: HierarchyLayoutResult): void {
+    const searchBox = CreateHtmlElement(doc, 'div', { class: 'mj-hc-search' });
+    searchBox.appendChild(
+      CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-magnifying-glass mj-hc-search-icon', 'aria-hidden': 'true' }),
+    );
+    const input = CreateHtmlElement(doc, 'input', {
+      type: 'search',
+      class: 'mj-hc-search-input',
+      placeholder: 'Search hierarchy...',
+      'aria-label': 'Search hierarchy nodes',
+      value: this.searchQuery,
+    });
+    this.Listen(input, 'input', () => {
+      this.SetSearchQuery(input.value, true);
+    });
+    searchBox.appendChild(input);
+
+    if (this.searchQuery.trim().length > 0) {
+      const clearBtn = CreateHtmlElement(
+        doc,
+        'button',
+        { type: 'button', class: 'mj-hc-clear-btn', 'aria-label': 'Clear search' },
+        '×',
+      );
+      this.Listen(clearBtn, 'click', () => this.SetSearchQuery(''));
+      searchBox.appendChild(clearBtn);
+      if (layout.MatchedNodeIds.length > 0) {
+        searchBox.appendChild(
+          CreateHtmlElement(doc, 'span', { class: 'mj-hc-match-badge' }, `${layout.MatchedNodeIds.length} found`),
+        );
+      }
+    }
+    toolbar.appendChild(searchBox);
+  }
+
+  private appendFocusPill(doc: Document, toolbar: HTMLElement, layout: HierarchyLayoutResult): void {
+    const focusedNode = layout.Nodes.find((n) => IdsEqual(n.ID, this.focusRecordId));
+    const pill = CreateHtmlElement(doc, 'div', { class: 'mj-hc-focus-pill' });
+    pill.appendChild(CreateHtmlElement(doc, 'span', undefined, `Subtree: ${focusedNode?.Name ?? this.focusRecordId}`));
+    const resetBtn = CreateHtmlElement(
+      doc,
+      'button',
+      { type: 'button', class: 'mj-hc-reset-focus-btn' },
+      'View Full Hierarchy',
+    );
+    this.Listen(resetBtn, 'click', () => this.SetFocusNode(null));
+    pill.appendChild(resetBtn);
+    toolbar.appendChild(pill);
+  }
+
+  private appendOrientationSwitcher(doc: Document, actions: HTMLElement): void {
     const orientGroup = CreateHtmlElement(doc, 'div', {
       class: 'mj-hc-seg-group',
       role: 'group',
@@ -658,8 +1371,9 @@ export class MJHierarchyController extends BaseDisplayController<
       orientGroup.appendChild(btn);
     }
     actions.appendChild(orientGroup);
-    actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+  }
 
+  private appendExpandCollapseControls(doc: Document, actions: HTMLElement): void {
     const expandAllBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
       class: 'mj-hc-tool-btn',
@@ -679,9 +1393,9 @@ export class MJHierarchyController extends BaseDisplayController<
     collapseAllBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-folder', 'aria-hidden': 'true' }));
     this.Listen(collapseAllBtn, 'click', () => this.CollapseAll());
     actions.appendChild(collapseAllBtn);
+  }
 
-    actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
-
+  private appendZoomControls(doc: Document, actions: HTMLElement): void {
     const zoomButtons: ReadonlyArray<{ Icon: string; Aria: string; Action: () => void }> = [
       { Icon: 'fa-solid fa-plus', Aria: 'Zoom in', Action: () => this.ZoomIn() },
       { Icon: 'fa-solid fa-minus', Aria: 'Zoom out', Action: () => this.ZoomOut() },
@@ -698,9 +1412,31 @@ export class MJHierarchyController extends BaseDisplayController<
       this.Listen(btn, 'click', zb.Action);
       actions.appendChild(btn);
     }
+  }
 
-    toolbar.appendChild(actions);
-    return toolbar;
+  private appendExportControls(doc: Document, actions: HTMLElement): void {
+    const exportButtons: ReadonlyArray<{ Format: 'svg' | 'png'; Icon: string; Aria: string; Title: string }> = [
+      { Format: 'svg', Icon: 'fa-solid fa-file-code', Aria: 'Export hierarchy as SVG', Title: 'Export SVG' },
+      { Format: 'png', Icon: 'fa-solid fa-image', Aria: 'Export hierarchy as PNG', Title: 'Export PNG' },
+    ];
+    for (const eb of exportButtons) {
+      const btn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-hc-tool-btn',
+        'data-mj-export': eb.Format,
+        'aria-label': eb.Aria,
+        title: eb.Title,
+      });
+      btn.appendChild(CreateHtmlElement(doc, 'i', { class: eb.Icon, 'aria-hidden': 'true' }));
+      this.Listen(btn, 'click', () => {
+        if (this.onExportAction) {
+          this.onExportAction(eb.Format);
+        } else {
+          void this.DownloadExport(eb.Format);
+        }
+      });
+      actions.appendChild(btn);
+    }
   }
 
   private populateDefaultNodeCard(doc: Document, card: HTMLElement, node: PositionedHierarchyNode): void {
@@ -755,14 +1491,23 @@ export class MJHierarchyController extends BaseDisplayController<
 
     const nodeActions = CreateHtmlElement(doc, 'div', { class: 'mj-node-actions' });
     if (this.config.allowDragDropReparent) {
-      const moveBtn = CreateHtmlElement(doc, 'button', {
-        type: 'button',
-        class: 'mj-node-action-btn',
-        tabindex: '-1',
-        'aria-label': `Move ${node.Name} to another parent`,
-        'data-mj-move-to-btn': node.ID,
-        title: 'Move to...',
-      }, 'Move');
+      const moveBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: 'mj-node-action-btn',
+          tabindex: '-1',
+          'aria-label': `Move ${node.Name} to another parent`,
+          'data-mj-move-to-btn': node.ID,
+          title: 'Move to...',
+        },
+        'Move',
+      );
+      moveBtn.style.width = 'auto';
+      moveBtn.style.padding = '0 5px';
+      moveBtn.style.whiteSpace = 'nowrap';
+      moveBtn.style.fontSize = '10px';
       this.Listen(moveBtn, 'click', (ev) => {
         ev.stopPropagation();
         this.OpenMoveNodeDialog(node.ID, moveBtn);
@@ -837,10 +1582,10 @@ export class MJHierarchyController extends BaseDisplayController<
       { Num: String(node.TotalDescendantCount), Label: 'Subtree' },
     ];
     for (const s of statItems) {
-      const card = CreateHtmlElement(doc, 'div', { class: 'mj-stat-card' });
-      card.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-num' }, s.Num));
-      card.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-label' }, s.Label));
-      stats.appendChild(card);
+      const statCard = CreateHtmlElement(doc, 'div', { class: 'mj-stat-card' });
+      statCard.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-num' }, s.Num));
+      statCard.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-label' }, s.Label));
+      stats.appendChild(statCard);
     }
     body.appendChild(stats);
 
@@ -874,76 +1619,70 @@ export class MJHierarchyController extends BaseDisplayController<
     return drawer;
   }
 
-  private buildLinkPath(link: PositionedHierarchyLink, nodeW: number, nodeH: number): string {
+  private resolveLinkPath(link: PositionedHierarchyLink, nodeW: number, nodeH: number): string {
+    if (link.PathD && link.PathD.length > 0) {
+      return link.PathD;
+    }
+    if (this.orientation === 'radial') {
+      return BuildRadialHierarchyLinkPath(link, nodeW, nodeH);
+    }
     if (this.orientation === 'left-to-right') {
       const sx = link.X1 + nodeW;
       const sy = link.Y1 + nodeH / 2;
       const tx = link.X2;
       const ty = link.Y2 + nodeH / 2;
       const mx = (sx + tx) / 2;
-      return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${mx.toFixed(1)} ${sy.toFixed(1)}, ${mx.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
-    }
-    if (this.orientation === 'radial') {
-      const sx = link.X1 + nodeW / 2;
-      const sy = link.Y1 + nodeH / 2;
-      const tx = link.X2 + nodeW / 2;
-      const ty = link.Y2 + nodeH / 2;
-      return `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+      return `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${mx.toFixed(1)} ${sy.toFixed(1)} L ${mx.toFixed(1)} ${ty.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
     }
     const sx = link.X1 + nodeW / 2;
     const sy = link.Y1 + nodeH;
     const tx = link.X2 + nodeW / 2;
     const ty = link.Y2;
     const my = (sy + ty) / 2;
-    return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${sx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+    return `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${sx.toFixed(1)} ${my.toFixed(1)} L ${tx.toFixed(1)} ${my.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
   }
 
-  private applyFitToViewTransform(): void {
-    if (!this.lastLayout || this.lastLayout.Nodes.length === 0 || !this.zoomLayerSelection) return;
-    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
-    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
-
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of this.lastLayout.Nodes) {
-      if (n.X < minX) minX = n.X;
-      if (n.Y < minY) minY = n.Y;
-      if (n.X + nodeW > maxX) maxX = n.X + nodeW;
-      if (n.Y + nodeH > maxY) maxY = n.Y + nodeH;
+  private applyViewport(
+    next: DiagramViewport,
+    emitEvent: boolean,
+    reason: HierarchyViewportChangeReason = 'programmatic',
+  ): void {
+    const previousScale = this.viewport.Scale;
+    if (emitEvent) {
+      const before = new BeforeViewportChangeEventArgs(this, previousScale, next.Scale);
+      if (!this.EmitBefore('BeforeViewportChange', before)) return;
     }
-
-    const { Width, Height } = this.getViewportSize();
-    const availW = Math.max(120, Width - FIT_PADDING_PX * 2);
-    const availH = Math.max(120, Height - FIT_PADDING_PX * 2);
-    const treeW = Math.max(1, maxX - minX);
-    const treeH = Math.max(1, maxY - minY);
-    const scale = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_AUTO_FIT_SCALE, Math.min(availW / treeW, availH / treeH)));
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    const tx = Width / 2 - centerX * scale;
-    const ty = Height / 2 - centerY * scale;
-
-    this.applyTransform(d3.zoomIdentity.translate(tx, ty).scale(scale));
-  }
-
-  private scaleCanvasBy(factor: number): void {
-    const { Width, Height } = this.getViewportSize();
-    const nextK = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, this.currentTransform.k * factor));
-    const ratio = nextK / this.currentTransform.k;
-    const tx = Width / 2 - (Width / 2 - this.currentTransform.x) * ratio;
-    const ty = Height / 2 - (Height / 2 - this.currentTransform.y) * ratio;
-    this.applyTransform(d3.zoomIdentity.translate(tx, ty).scale(nextK));
-  }
-
-  private applyTransform(transform: d3.ZoomTransform): void {
-    this.currentTransform = transform;
-    if (this.zoomLayerSelection) {
-      this.zoomLayerSelection.attr('transform', transform.toString());
+    this.viewport = { X: next.X, Y: next.Y, Scale: next.Scale };
+    this.zoom = next.Scale;
+    this.applyViewportTransformToDom();
+    this.onViewportChange?.(this.Viewport, reason);
+    if (emitEvent) {
+      this.EmitAfter('AfterViewportChange', new AfterViewportChangeEventArgs(this, next.Scale));
     }
-    if (this.svgSelection && this.zoomBehavior) {
-      this.svgSelection.property('__zoom', transform);
+  }
+
+  private applyViewportTransformToDom(): void {
+    const transform = FormatDiagramViewportTransform(this.viewport);
+    if (this.zoomLayerEl) {
+      this.zoomLayerEl.setAttribute('transform', transform);
+    }
+    if (this.rootElement) {
+      this.rootElement.style.setProperty('--mj-display-active-zoom', String(this.viewport.Scale));
+    }
+  }
+
+  private restoreSearchInputFocusIfRequested(): void {
+    if (!this.restoreSearchFocus) return;
+    this.restoreSearchFocus = false;
+    const searchEl = this.contentElement?.querySelector<HTMLInputElement>('.mj-hc-search-input');
+    if (searchEl) {
+      searchEl.focus();
+      const len = searchEl.value.length;
+      try {
+        searchEl.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection range errors on search inputs
+      }
     }
   }
 
