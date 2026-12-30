@@ -907,7 +907,7 @@ Run `mj sync push`, then `mj codegen`.
 
 Rules:
 
-- Declarations, also those in `additionalSchemaInfo.json`, take effect only in schemas CodeGen manages, so a column
+- Declarations, also those in `additionalSchemaInfo.json` and its value lists and `MaterializedBaseViews`, take effect only in schemas CodeGen manages, so a column
   on a core entity needs `__mj` taken out of `excludeSchemas`.
 - Every declaration is checked before any view is written. A view that fails keeps its old definition and fields.
 - CodeGen records what it applied in `EntityField.Configuration.DeclaredColumn`. While `NewColumns` is missing
@@ -918,11 +918,17 @@ Rules:
   must run CodeGen before starting the server. Until then each field row names a column the view does not have, so
   reads that list columns by name fail with "invalid column name".
 - An expression may query its entity's own table, not its own view.
+- SQL Server has no Boolean values, so CodeGen does not translate a condition used as one, such as `"Qty" > 0`, for it.
+  Give a `sqlserver` expression, for example `CAST(CASE WHEN [Qty] > 0 THEN 1 ELSE 0 END AS bit)`.
+- A name field someone pinned by hand (`IsNameField` on, `AutoUpdateIsNameField` off) stays the entity's name, and CodeGen
+  warns that a declared name yields to it. To use the declared one, set `IsNameField` to `false` for the pinned field
+  under `Fields`.
 - On SQL Server a text in an expression is written with the `N` prefix, so it is `nvarchar`. Where the bytes matter
   (`HASHBYTES`, `DATALENGTH`), cast it: `HASHBYTES('SHA2_256', CAST('x' AS varchar(10)))`.
 - To add columns to an entity you do not own, extend it with IS-A. See
   [Building Apps on MJ](../../guides/BUILDING_APPS_ON_MJ.md#adding-columns-to-an-entity-you-do-not-own).
-- A declared column is hidden from users who may not read its sources. See the
+- A declared column is hidden from users who may not read its sources, and from everyone when it reads an encrypted field
+  the API may not decrypt. See the
   [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md).
 
 Computed columns (`Computed: true`):

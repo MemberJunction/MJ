@@ -250,10 +250,16 @@ them, whether or not the declaring entity has field security on.
 | Other records of the own entity (a subquery on its table, or a field of the entity the author lists in `Sources`) | the field is denied, or the user can read only some of the entity's records |
 | A related entity | the user has no read permission, can read only some of its records (row filter or server-side record check), or an impersonation session may not read it |
 | A field of a related entity | the field is denied |
+| An encrypted field, of any entity | `AllowDecryptInAPI` is off. The column is then hidden from everyone |
 
 - Sources are followed through any number of links.
 - A column is hidden from **everyone** when its record is missing or unreadable, a source names an
   entity or field that no longer exists, or the chain of records loops.
+- **Encrypted sources.** The database calculates the column from what is stored: ciphertext, or clear
+  text in a row saved before the field was encrypted. The API masks only the encrypted field itself, so
+  a column that reads one the API may not decrypt is hidden, also when `SendEncryptedValue` is on. With
+  `AllowDecryptInAPI` on, the column is shown but still works on the ciphertext, so do not build a
+  declared column on an encrypted field.
 - IS-A children inherit: a child's copy of a parent column is hidden whenever the parent's is.
 - Ordinary foreign-key names keep their own rules.
 - Enforcement asks `EntityInfo.EffectiveReadFieldSecurityApplies` and

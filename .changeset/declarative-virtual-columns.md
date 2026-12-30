@@ -57,7 +57,9 @@
 Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
 
 - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
-- A declared column is hidden from users who may not read what it is built from.
+- A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+- A declared column is hidden from users who may not read what it is built from, and from everyone when it reads an encrypted field the API may not decrypt.
+- CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
 - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
 - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
 - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
