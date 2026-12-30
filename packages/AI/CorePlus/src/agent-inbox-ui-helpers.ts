@@ -146,7 +146,15 @@ export function BuildAgentEmailSuggestions(
     return candidates.slice(0, 3);
 }
 
-export type AgentChannelPresetKey = 'owner-private-tasks' | 'owner-draft-review' | 'owner-triage-only';
+/** Canonical MJ Action UUID for Get My Calendar Events and Availability (supports Operation='GetFreeBusy'). */
+export const ACTION_GET_MY_CALENDAR_AND_AVAILABILITY_ID = 'B6F29E01-4C11-4E8A-9B01-1A2B3C4D5E00';
+
+export type AgentChannelPresetKey =
+    | 'owner-private-tasks'
+    | 'owner-draft-review'
+    | 'owner-triage-only'
+    | 'colleague-free-busy'
+    | 'external-polite-decline';
 
 export interface AgentChannelRulePresetDefinition {
     readonly PresetKey: AgentChannelPresetKey;
@@ -156,6 +164,8 @@ export interface AgentChannelRulePresetDefinition {
     readonly AllowedSummary: string;
     readonly FilterJSON: string;
     readonly AllowedActionIDsJSON: string | null;
+    readonly BoundActionParamsJSON?: string | null;
+    readonly PoliteDeclineEnabled?: boolean;
     readonly RequiresApproval: boolean;
     readonly AllowExternalSend: boolean;
     readonly IsolationMode: 'HomeThread' | 'CleanContext';
@@ -241,6 +251,56 @@ export const AGENT_CHANNEL_RULE_PRESETS: ReadonlyArray<AgentChannelRulePresetDef
         MaxAgentTurnsPerThread: 1,
         MaxRepliesPerThreadPerHour: 5,
         DefaultDailySpendCapUSD: 1.0,
+    },
+    {
+        PresetKey: 'colleague-free-busy',
+        Title: "Colleagues — check when I'm free",
+        Subtitle: 'Authenticated colleagues on your configured org domains can ask for free/busy slots only',
+        AudienceLabel: 'Colleagues (configured domains)',
+        AllowedSummary: 'Checks calendar free/busy availability ONLY (event titles, descriptions, and attendees are locked off by bound parameters) in Clean Context — drafts replies for approval.',
+        FilterJSON: JSON.stringify({
+            logic: 'and',
+            filters: [
+                { field: 'Sender.IsColleague', operator: 'eq', value: true },
+                { field: 'Sender.IsAuthenticated', operator: 'eq', value: true },
+                { field: 'Message.HasQuotedOrForwardedText', operator: 'eq', value: false },
+            ],
+        }),
+        AllowedActionIDsJSON: JSON.stringify([ACTION_GET_MY_CALENDAR_AND_AVAILABILITY_ID]),
+        BoundActionParamsJSON: JSON.stringify({
+            [ACTION_GET_MY_CALENDAR_AND_AVAILABILITY_ID]: {
+                Operation: 'GetFreeBusy',
+            },
+        }),
+        RequiresApproval: true,
+        AllowExternalSend: false,
+        IsolationMode: 'CleanContext',
+        MaxAgentTurnsPerThread: 2,
+        MaxRepliesPerThreadPerHour: 4,
+        DefaultDailySpendCapUSD: 2.0,
+    },
+    {
+        PresetKey: 'external-polite-decline',
+        Title: 'External senders — polite decline (1/day)',
+        Subtitle: 'Authenticated external senders receive a fixed non-leaking decline at most once per 24h',
+        AudienceLabel: 'External senders (zero tools)',
+        AllowedSummary: 'Zero tools and zero model-written replies. Sends a fixed RFC 3834 template at most once per day to DKIM-verified senders; never replies to newsletters or bounces.',
+        FilterJSON: JSON.stringify({
+            logic: 'and',
+            filters: [
+                { field: 'Sender.TrustLevel', operator: 'eq', value: 'external' },
+                { field: 'Sender.IsAuthenticated', operator: 'eq', value: true },
+            ],
+        }),
+        AllowedActionIDsJSON: '[]',
+        BoundActionParamsJSON: null,
+        PoliteDeclineEnabled: true,
+        RequiresApproval: true,
+        AllowExternalSend: false,
+        IsolationMode: 'CleanContext',
+        MaxAgentTurnsPerThread: 1,
+        MaxRepliesPerThreadPerHour: 1,
+        DefaultDailySpendCapUSD: 0.25,
     },
 ];
 

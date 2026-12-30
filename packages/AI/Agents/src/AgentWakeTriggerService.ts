@@ -1,3 +1,4 @@
+import type { PoliteDeclineDispatchPayload, UnmatchedExternalReplyMode } from './helpers/AgentPoliteDeclineService';
 /**
  * @fileoverview Event-Driven Wake Trigger Service for Chief of Staff & Autonomous Agents.
  *
@@ -116,6 +117,10 @@ export interface UtilityMailboxIdentityConfiguration {
  * Input for routing an inbound email sent to an agent utility mailbox (e.g. `cos@company.com`).
  */
 export interface InboundUtilityMailboxEmailInput {
+    inboundHeaders?: Readonly<Record<string, string | null | undefined>> | null;
+    loopSuppressed?: boolean;
+    unmatchedExternalReplyMode?: UnmatchedExternalReplyMode;
+    sendPoliteDecline?: (payload: PoliteDeclineDispatchPayload) => Promise<void>;
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
     /** Verified sender email address (must match an active internal MJ User's `Email`). */
@@ -568,6 +573,10 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             subject: input.subject,
             bodyPreview: input.bodyPreview,
             messageID: input.messageID,
+            inboundHeaders: input.inboundHeaders,
+            loopSuppressed: input.loopSuppressed,
+            unmatchedExternalReplyMode: input.unmatchedExternalReplyMode,
+            sendPoliteDecline: input.sendPoliteDecline,
             receivedAtISO: input.receivedAtISO,
             providerID: input.providerID,
             workstreamKey: input.workstreamKey,

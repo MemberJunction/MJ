@@ -333,6 +333,7 @@ export { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './C
 export { ChiefOfStaffSimpleAgentViewComponent } from './ChiefOfStaff/chief-of-staff-simple-agent-view.component';
 export { ChiefOfStaffGuidedSetupWizardComponent, type GuidedSetupAgentOption, type GuidedSetupWizardSaveResult } from './ChiefOfStaff/chief-of-staff-guided-setup-wizard.component';
 export { ChiefOfStaffSetupHelperPanelComponent } from './ChiefOfStaff/chief-of-staff-setup-helper-panel.component';
+export { ChiefOfStaffRuleBuilderSimulatorComponent } from './ChiefOfStaff/chief-of-staff-rule-builder-simulator.component';
 export { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 export * from './ChiefOfStaff/chief-of-staff-agent-context';
 export * from './ChiefOfStaff/chief-of-staff-live-refresh';

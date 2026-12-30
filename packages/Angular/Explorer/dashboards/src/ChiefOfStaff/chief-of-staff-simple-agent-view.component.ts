@@ -510,6 +510,8 @@ export class ChiefOfStaffSimpleAgentViewComponent implements OnChanges {
             ruleEntity.IsActive = true;
             ruleEntity.FilterJSON = preset.FilterJSON;
             ruleEntity.AllowedActionIDsJSON = preset.AllowedActionIDsJSON;
+            ruleEntity.BoundActionParamsJSON = preset.BoundActionParamsJSON ?? null;
+            ruleEntity.PresetKey = preset.PresetKey;
             if (preset.AllowedActionIDsJSON === '[]') {
                 ruleEntity.AllowedSkillIDsJSON = '[]';
                 ruleEntity.AllowedSubAgentIDsJSON = '[]';

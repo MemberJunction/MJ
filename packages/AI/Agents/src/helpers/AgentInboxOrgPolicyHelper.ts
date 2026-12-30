@@ -2,6 +2,7 @@ import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import {
     AGENT_INBOX_ORG_POLICY_SETTING_NAME,
     AgentInboxOrgPolicyConfig,
+    IsColleagueSenderDomain,
     ParseAgentInboxOrgPolicyConfig,
 } from '@memberjunction/ai-core-plus';
 import type { AgentChannelSafetyLimits, EvaluateChannelSafetyResult } from '../AgentChannelSafetyGuard';
@@ -103,5 +104,35 @@ export async function ApplyAgentInboxOrgPolicyGate(
             OrgDailySpendCapUSD: effectiveOrgCap,
             PerSenderDailySpendCapUSD: effectiveSenderCap,
         },
+    };
+}
+
+
+/**
+ * Resolves whether an inbound sender qualifies as a colleague according to persisted
+ * org-wide `AgentInbox.OrgPoliciesJSON.ColleagueDomains` (default `[]`).
+ *
+ * Security invariant:
+ * - Unauthenticated senders NEVER qualify as colleagues (returns `false`).
+ * - Empty `ColleagueDomains` returns `false` (zero hardcoded domains).
+ * - Policy read errors fail closed to `false`.
+ */
+export async function ResolveColleagueStatusForSender(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    senderAddress: string | null | undefined,
+    senderAuthVerified: boolean,
+): Promise<{ IsColleague: boolean; ConfiguredDomains: ReadonlyArray<string> }> {
+    if (!senderAuthVerified) {
+        return { IsColleague: false, ConfiguredDomains: [] };
+    }
+    const loaded = await LoadAgentInboxOrgPolicy(provider, contextUser);
+    if (!loaded.Ok) {
+        return { IsColleague: false, ConfiguredDomains: [] };
+    }
+    const domains = loaded.Config.ColleagueDomains;
+    return {
+        IsColleague: IsColleagueSenderDomain(senderAddress, domains),
+        ConfiguredDomains: domains,
     };
 }

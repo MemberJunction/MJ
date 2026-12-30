@@ -1761,6 +1761,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         rule.IsActive = true;
         rule.FilterJSON = preset.FilterJSON;
         rule.AllowedActionIDsJSON = preset.AllowedActionIDsJSON;
+        rule.BoundActionParamsJSON = preset.BoundActionParamsJSON ?? null;
         rule.RequiresApproval = preset.RequiresApproval;
         rule.AllowExternalSend = preset.AllowExternalSend;
         rule.MaxAgentTurnsPerThread = preset.MaxAgentTurnsPerThread;

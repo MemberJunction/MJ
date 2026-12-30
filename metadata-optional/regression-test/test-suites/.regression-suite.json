@@ -3512,6 +3512,17 @@
         "primaryKey": {
           "ID": "F911AAF2-B024-420C-9E41-7D3DE9B43F3F"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T206 - Agent Inbox Rule Builder and Sample-Message Simulator",
+          "Sequence": 237,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1908D93A-0B27-4637-A843-C0828DADD02B"
+        }
       }
     ]
   },

@@ -526,6 +526,18 @@
                             type="button"
                             class="cos-subtab-btn"
                             role="tab"
+                            id="agent-tab-rules-simulator"
+                            [attr.aria-selected]="ActiveSubTab === 'rules-simulator'"
+                            aria-controls="agent-panel-rules-simulator"
+                            data-testid="agent-tab-rules-simulator"
+                            (click)="SetActiveSubTab('rules-simulator')">
+                            <i class="fa-solid fa-flask-vial"></i>
+                            Rules &amp; Simulator
+                        </button>
+                        <button
+                            type="button"
+                            class="cos-subtab-btn"
+                            role="tab"
                             id="agent-tab-connected-accounts"
                             [attr.aria-selected]="ActiveSubTab === 'connected-accounts'"
                             aria-controls="agent-panel-connected-accounts"
@@ -1473,6 +1485,25 @@
                         }
 
                         <!-- SUB-TAB 4: SHARING -->
+                        <!-- SUB-TAB 3B: ADVANCED RULES & SIMULATOR -->
+                        @if (ActiveSubTab === 'rules-simulator') {
+                            <div
+                                role="tabpanel"
+                                id="agent-panel-rules-simulator"
+                                aria-labelledby="agent-tab-rules-simulator">
+                                <mj-chief-of-staff-rule-builder-simulator
+                                    [Provider]="ProviderToUse"
+                                    [AgentID]="SelectedAgentID"
+                                    [AgentName]="SelectedAgentName"
+                                    [IsOwnedDerived]="IsSelectedAgentOwnedDerived"
+                                    [PolicyEntity]="PolicyEntity"
+                                    [PolicyChannelRows]="PolicyChannelRows"
+                                    (RulesChanged)="OnSimpleRulesUpdated()"
+                                    (BannerMessage)="OnSimpleBannerMessage($event)">
+                                </mj-chief-of-staff-rule-builder-simulator>
+                            </div>
+                        }
+
                         <!-- SUB-TAB 4: CONNECTED ACCOUNTS -->
                         @if (ActiveSubTab === 'connected-accounts') {
                             <div class="cos-subtab-panel" role="tabpanel" id="agent-panel-connected-accounts" aria-labelledby="agent-tab-connected-accounts">

@@ -264,3 +264,5 @@ export * from './artifact-tools/MediaToolLibrary';
 export * from './AgentChannelSafetyGuard';
 export * from './operations/my-agents-setup-turn.operation';
 export * from './operations/comms-turnkey-setup.operations';
+export * from './helpers/AgentInboxOrgPolicyHelper';
+export * from './helpers/AgentPoliteDeclineService';
