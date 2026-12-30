@@ -1,6 +1,8 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
+  DoCheck,
   Component,
   ElementRef,
   EventEmitter,
@@ -13,6 +15,7 @@ import {
   inject,
 } from '@angular/core';
 import { ArtifactPagePublishService, type PagePublishOptions } from '../../../services/artifact-page-publish.service';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { CompositeKey, LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
   type PublishArtifactToPageOutput,
@@ -21,9 +24,15 @@ import {
   MJBrandKitEntity,
   MJConversationDetailEntity,
   MJConversationEntity,
+  MediaStudioGetTTSCatalogOperation,
+  MediaStudioPreviewTTSVoiceOperation,
   type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import {
+  BuildTTSCatalogModelsFromRawRecords,
+  IsSafeAudioPreviewUrl,
+  ParseWaveformPeaksJson,
+  ParseWebVtt,
   BuildCanonicalMediaSuggestionRecord,
   CompareOrderKeys,
   ComputeMediaMasterTimeline,
@@ -63,11 +72,18 @@ import {
   type MediaSourceRef,
   type MediaSpeakerSpec,
   type MediaTimelineRangeAnchor,
+  type MediaStudioSuggestionItem,
+  type MediaTTSModelOption,
   type MediaTTSSettings,
   type MediaVideoFormat,
   type NormalizedMediaSuggestion,
   type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
+import {
+  MJMediaStudioController,
+  type MediaStudioControllerOptions,
+  type MediaTTSVoicePreviewRequest,
+} from '@memberjunction/artifacts-core/dom';
 import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
@@ -163,7 +179,7 @@ const UNRENDERED_PASSTHROUGH_STATUSES: ReadonlySet<string> = new Set([
   styleUrls: ['./media-studio.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MediaStudioComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class MediaStudioComponent extends BaseAngularComponent implements OnInit, AfterViewInit, DoCheck, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly pageService = inject(ArtifactPagePublishService);
   private readonly publishService = inject(MediaStudioPublishService);
@@ -187,7 +203,20 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private _viewMode: ArtifactViewerViewMode = 'edit';
   private _activeBrandKitsOverride: MediaBrandKitCandidate[] | null = null;
 
+  @ViewChild('studioHost', { static: true }) private studioHostRef?: ElementRef<HTMLDivElement>;
   @ViewChild('storagePlayer') public StoragePlayer?: MJStorageMediaPlayerComponent;
+  private studioController: MJMediaStudioController | null = null;
+  private studioMounted = false;
+  private ttsCatalogModels: MediaTTSModelOption[] = [];
+  private ttsLoading = false;
+  private ttsPreviewingKey: string | null = null;
+  private ttsStatusMessage: string | null = null;
+  private ttsStatusIsError = false;
+  private ttsPreviewAudio: HTMLAudioElement | null = null;
+  private ttsPreviewUrl: string | null = null;
+  private ttsPreviewSeq = 0;
+  private resolvedPlayerTracks: MediaTrack[] = [];
+  private lastTrackFileKey = '';
   @ViewChild('heroImage') public HeroImageRef?: ElementRef<HTMLImageElement>;
   @ViewChild('heroStage') public HeroStageRef?: ElementRef<HTMLElement>;
 
@@ -420,11 +449,26 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  ngAfterViewInit(): void {
+    this.mountStudioController();
+    void this.hydrateTTSCatalog();
+    void this.hydrateSignedPlayerTracks();
+  }
+
+  ngDoCheck(): void {
+    this.syncStudioController();
+    void this.hydrateSignedPlayerTracks();
+  }
+
   ngOnDestroy(): void {
     this.destroyed = true;
     this.assetMintSeq++;
     this.publishGovernanceSeq++;
     this.clearPendingDraftCommitTimer();
+    this.stopTTSPreviewAudio();
+    this.studioController?.Destroy();
+    this.studioController = null;
+    this.studioMounted = false;
   }
 
   @HostListener('window:resize')
@@ -1809,7 +1853,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (entry) {
       const targetMs = Math.round(entry.StartSeconds * 1000);
       this.CurrentPlayheadMs = targetMs;
-      this.StoragePlayer?.SeekToMs(targetMs);
+      (this.StoragePlayer ?? this.studioController)?.SeekToMs(targetMs);
     }
     this.SelectionChanged.emit({
       domain: 'media',
@@ -2225,7 +2269,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       if (typeof recomputed.ComputedStartSec === 'number') {
         const ms = Math.round(recomputed.ComputedStartSec * 1000);
         this.CurrentPlayheadMs = ms;
-        this.StoragePlayer?.SeekToMs(ms);
+        (this.StoragePlayer ?? this.studioController)?.SeekToMs(ms);
       }
     } else if (thread.Anchor.AnchorType === 'ImageRegion') {
       this.SelectedVariantID = thread.Anchor.VariantID;
@@ -2948,7 +2992,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         if (typeof recomputed.ComputedStartSec === 'number') {
           const ms = Math.round(recomputed.ComputedStartSec * 1000);
           this.CurrentPlayheadMs = ms;
-          this.StoragePlayer?.SeekToMs(ms);
+          (this.StoragePlayer ?? this.studioController)?.SeekToMs(ms);
         }
       }
     } else if (anchor.AnchorType === 'ImageRegion' || anchor.VariantID) {
@@ -3043,4 +3087,433 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.selfCommittedContents.add(serialized);
     this.ContentCommitted.emit(serialized);
   }
+
+  private mountStudioController(): void {
+    if (this.studioMounted || !this.studioHostRef?.nativeElement) {
+      return;
+    }
+    this.studioController = new MJMediaStudioController(this.buildStudioControllerOptions());
+    this.studioController.Mount(this.studioHostRef.nativeElement);
+    this.studioMounted = true;
+  }
+
+  private syncStudioController(): void {
+    if (!this.studioController || !this.studioMounted) {
+      return;
+    }
+    this.studioController.Update(this.buildStudioControllerOptions());
+  }
+
+  private mapSuggestionsForController(): MediaStudioSuggestionItem[] {
+    return this.Suggestions.map((s) => ({
+      SuggestionID: s.SuggestionID,
+      TargetKind: s.TargetKind === 'beat-slot' ? 'beat-slot' : s.TargetKind === 'narration-line' ? 'narration' : 'prompt',
+      AuthorName: s.AuthorName || 'Agent',
+      Rationale: s.Rationale,
+      OriginalValue: s.OriginalValue ?? '',
+      ProposedValue: s.ProposedValue ?? '',
+      Status: s.Status === 'Accepted' ? 'accepted' : s.Status === 'Rejected' ? 'rejected' : 'pending',
+    }));
+  }
+
+  private buildStudioControllerOptions(): MediaStudioControllerOptions {
+    const activePlayerTracks =
+      this.resolvedPlayerTracks.length > 0 ? this.resolvedPlayerTracks : this.InlineVideoTracks;
+    return {
+      Spec: this.Spec,
+      Readonly: this.Readonly,
+      IsRendering: this.StatusText.toLowerCase().includes('rendering'),
+      HasPlayableMedia: this.HasPlayableMedia,
+      ShowOpenInStudioButton: this.ShowOpenInStudioButton,
+      CanRequestDirectRender: this.CanRequestDirectRender,
+      CanSubmitImagePrompt: this.IsGenerationAvailable,
+      CanJumpToRenderInStudio: this.CanJumpToRenderInStudio,
+      PlayerTracks: activePlayerTracks,
+      TranscriptCues: this.TimelineTranscriptCues,
+      ImageVariantCardsOverride: this.ImageVariantCards,
+      BrandKitBadgeLabel: this.BrandKitBadgeLabel,
+      BrandKitPolicy: this.BrandKitPolicy,
+      BrandKitVoiceTone: this.BrandKitVoiceTone,
+      BrandKitTTSDefaults: this.BrandKitTTSDefaults,
+      TTSModels: this.ttsCatalogModels,
+      TTSLoading: this.ttsLoading,
+      TTSPreviewingKey: this.ttsPreviewingKey,
+      TTSStatusMessage: this.ttsStatusMessage,
+      TTSStatusIsError: this.ttsStatusIsError,
+      LastPublishBanner: this.LastPublishBanner,
+      StatusNotice: this.StatusNotice,
+      Suggestions: this.mapSuggestionsForController(),
+      CommentThreads: this.CommentThreads,
+      CommentError: this.CommentError,
+      SlotValidationErrors: this.SlotValidationErrors,
+      SelectedVideoFormat: this.SelectedVideoFormat,
+      SelectedBeatID: this.SelectedBeatID,
+      SelectedVariantID: this.SelectedVariantID,
+      CompareVariantID: this.CompareVariantID,
+      IsCompareMode: this.IsCompareMode,
+      IsPinCommentMode: this.IsPinCommentMode,
+      IsSuggestingMode: this.IsSuggestingMode,
+      PendingRegionPin: this.PendingRegionPin,
+      DraftPrompt: this.DraftPrompt,
+      DraftNegativePrompt: this.DraftNegativePrompt,
+      PromptEditMode: this.PromptEditMode,
+      DraftCommentLabel: this.DraftCommentLabel,
+      DraftCommentBody: this.DraftCommentBody,
+      OnSpecChange: (nextSpec, flush) => {
+        this.Spec = nextSpec;
+        if (flush) {
+          this.commitCurrentSpec();
+        } else {
+          this.scheduleDebouncedSpecCommit();
+        }
+        this.cdr.markForCheck();
+      },
+      OnSlotValueChange: (_beatId, slot, value, flush) => {
+        if (flush) {
+          this.UpdateBeatSlotValue(slot, value);
+          this.FlushPendingSpecCommit();
+        } else {
+          this.OnSlotDraftChange(slot, value);
+        }
+      },
+      OnAddBeatCopyLine: () => this.AddBeatOnScreenLine(),
+      OnUpdateBeatCopyLine: (_beatId, idx, value, flush) => {
+        if (flush) {
+          this.UpdateBeatOnScreenText(idx, value);
+          this.FlushPendingSpecCommit();
+        } else {
+          this.OnBeatOnScreenTextDraftChange(idx, value);
+        }
+      },
+      OnVideoNarrationEnabledChange: (enabled) => this.ToggleVideoNarrationEnabled(enabled),
+      OnTTSSettingsChange: (settings) => {
+        if (this.MediaKind === 'audio') this.OnAudioTTSSettingsChange(settings);
+        else this.OnVideoTTSSettingsChange(settings);
+      },
+      OnTTSSpeakersChange: (speakers) => this.OnAudioSpeakersChange(speakers),
+      OnAddAudioSpeaker: (name, voiceId) => {
+        this.NewSpeakerName = name;
+        this.NewSpeakerVoiceID = voiceId;
+        this.AddAudioSpeaker();
+      },
+      OnAddAudioLine: (beatId, text) => {
+        this.NewLineText = text;
+        this.AddAudioNarrationLine(beatId);
+      },
+      OnUpdateAudioLineText: (lineId, text, flush) => {
+        if (flush) {
+          this.UpdateAudioLineText(lineId, text);
+          this.FlushPendingSpecCommit();
+        } else {
+          this.OnAudioLineTextDraftChange(lineId, text);
+        }
+      },
+      OnUpdateAudioLineSpeaker: (lineId, speakerId) => this.UpdateAudioLineSpeaker(lineId, speakerId),
+      OnRequestRender: () => this.RequestRender(),
+      OnOpenInStudio: (openCopilot) => this.RequestOpenInVideoStudio(openCopilot),
+      OnOpenPublishModal: () => this.OpenPublishModal(),
+      OnOpenBrandKitPicker: () => this.OpenBrandKitPicker(),
+      OnOpenSourcePicker: () => this.OpenSourcePicker(),
+      OnRemoveSource: (sourceId) => this.RemoveSource(sourceId),
+      OnToggleSuggesting: () => this.ToggleSuggestingMode(),
+      OnAcceptSuggestion: (sug) => {
+        const match = this.Suggestions.find((x) => x.SuggestionID === sug.SuggestionID);
+        if (match) this.AcceptSuggestion(match);
+      },
+      OnRejectSuggestion: (sug) => {
+        const match = this.Suggestions.find((x) => x.SuggestionID === sug.SuggestionID);
+        if (match) this.RejectSuggestion(match);
+      },
+      OnSelectVideoFormat: (fmt) => this.SelectVideoFormat(fmt),
+      OnSelectBeat: (beatId) => this.OnBeatSelected(beatId),
+      OnSelectVariant: (variantId) => this.SelectImageVariant(variantId),
+      OnCompareVariant: (variantId) => this.SetCompareVariant(variantId),
+      OnToggleCompareMode: () => this.ToggleCompareMode(),
+      OnTogglePinCommentMode: () => this.TogglePinCommentMode(),
+      OnRegionPinPicked: (pin, bounds) => {
+        this.PendingRegionPin = pin;
+        if (bounds) {
+          this.HeroOverlayBounds = bounds;
+        }
+        this.cdr.markForCheck();
+      },
+      OnDraftPromptChange: (prompt, neg, mode) => {
+        this.DraftPrompt = prompt;
+        this.DraftNegativePrompt = neg;
+        this.PromptEditMode = mode;
+      },
+      OnImagePromptSubmit: () => {
+        this.SubmitImagePrompt();
+      },
+      OnPreviewTTSVoice: (req) => {
+        void this.previewTTSVoice(req);
+      },
+      OnDraftCommentChange: (label, body) => {
+        this.DraftCommentLabel = label;
+        this.DraftCommentBody = body;
+      },
+      OnSubmitComment: (c) => {
+        this.DraftCommentLabel = c.Label;
+        this.DraftCommentBody = c.Body;
+        if (c.Pin) this.PendingRegionPin = c.Pin;
+        void this.SubmitAnchoredComment();
+      },
+      OnResolveComment: (threadId) => {
+        const match = this.CommentThreads.find((t) => t.ThreadID === threadId);
+        if (match) void this.ToggleResolveComment(match);
+      },
+      OnPlayerTimeUpdate: (ms) => this.OnPlayerTimeUpdate(ms),
+    };
+  }
+
+  private async hydrateSignedPlayerTracks(): Promise<void> {
+    const fileId = this.MediaKind === 'audio' ? this.AudioFileID : this.SelectedVideoFileID;
+    const key = [
+      this.MediaKind ?? '',
+      fileId ?? '',
+      this.SidecarFileIds.PosterFileID ?? '',
+      this.SidecarFileIds.CaptionsFileID ?? '',
+      this.SidecarFileIds.PeaksFileID ?? '',
+    ].join('|');
+    if (key === this.lastTrackFileKey) return;
+    this.lastTrackFileKey = key;
+
+    if (!fileId || fileId.trim().startsWith('inline:') || !this.ProviderToUse) {
+      this.resolvedPlayerTracks = [];
+      this.syncStudioController();
+      return;
+    }
+
+    const seq = ++this.assetMintSeq;
+    try {
+      const [primary, poster, captions, peaksRes] = await Promise.all([
+        MintMediaAccessUrl(this.ProviderToUse, fileId),
+        this.SidecarFileIds.PosterFileID
+          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.PosterFileID)
+          : Promise.resolve(null),
+        this.SidecarFileIds.CaptionsFileID
+          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.CaptionsFileID)
+          : Promise.resolve(null),
+        this.SidecarFileIds.PeaksFileID
+          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.PeaksFileID)
+          : Promise.resolve(null),
+      ]);
+      if (this.destroyed || seq !== this.assetMintSeq) return;
+      if (!primary?.Success || !primary.Url) {
+        this.resolvedPlayerTracks = [];
+        this.syncStudioController();
+        return;
+      }
+
+      let peaks = primary.Peaks;
+      if (!peaks && peaksRes?.Success && peaksRes.Url && typeof fetch === 'function') {
+        try {
+          const r = await fetch(peaksRes.Url);
+          if (r.ok) {
+            const parsed = ParseWaveformPeaksJson(await r.text());
+            if (parsed) peaks = parsed;
+          }
+        } catch {
+          // Graceful fallback
+        }
+      }
+
+      if (captions?.Success && captions.Url && typeof fetch === 'function') {
+        try {
+          const r = await fetch(captions.Url);
+          if (r.ok) {
+            const cues = ParseWebVtt(await r.text());
+            if (cues.length > 0) this.TimelineTranscriptCues = cues;
+          }
+        } catch {
+          // Retain spec-derived transcript cues
+        }
+      }
+      if (this.destroyed || seq !== this.assetMintSeq) return;
+
+      this.resolvedPlayerTracks = [
+        {
+          Id: fileId,
+          Kind: this.MediaKind === 'audio' ? 'audio' : 'video',
+          Url: primary.Url,
+          ...(primary.MimeType ? { MimeType: primary.MimeType } : {}),
+          ...(poster?.Success && poster.Url ? { PosterUrl: poster.Url } : {}),
+          ...(captions?.Success && captions.Url
+            ? {
+                CaptionsUrl: captions.Url,
+                CaptionsLang: this.VideoSpec?.Video.Brief.Language || 'en',
+                CaptionsDefault: this.VideoSpec?.Video.CaptionsMode !== 'None',
+              }
+            : {}),
+          ...(peaks ? { Peaks: peaks } : {}),
+        },
+      ];
+      this.syncStudioController();
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal in test/offline environments
+    }
+  }
+
+  private async hydrateTTSCatalog(): Promise<void> {
+    this.ttsLoading = true;
+    this.syncStudioController();
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    try {
+      const op = new MediaStudioGetTTSCatalogOperation();
+      const res = await op.Execute(
+        { IncludeUnconfigured: true, RefreshVoices: true },
+        { provider: provider ?? undefined, user: user ?? undefined },
+      );
+      if (!this.destroyed && res.Success && res.Output?.Success && res.Output.Models.length > 0) {
+        this.ttsCatalogModels = res.Output.Models;
+        this.ttsLoading = false;
+        this.syncStudioController();
+        this.cdr.markForCheck();
+        return;
+      }
+    } catch {
+      // Fall back to AIEngineBase metadata
+    }
+    try {
+      await AIEngineBase.Instance.Config(false, user ?? undefined, provider ?? undefined);
+      if (!this.destroyed) {
+        const engine = AIEngineBase.Instance;
+        this.ttsCatalogModels = BuildTTSCatalogModelsFromRawRecords(
+          (engine.Models ?? []).map((model) => ({
+            ID: model.ID,
+            Name: model.Name,
+            Description: model.Description,
+            APIName: model.APIName,
+            AIModelType: model.AIModelType,
+            IsActive: model.IsActive,
+            PowerRank: model.PowerRank,
+            ActiveInferenceVendors: (model.ModelVendors ?? [])
+              .filter((mv) => mv?.Status === 'Active' && engine.IsInferenceProvider(mv))
+              .map((mv) => ({
+                VendorID: mv.VendorID,
+                VendorName: mv.Vendor,
+                DriverClass: mv.DriverClass,
+                APIName: mv.APIName,
+                Priority: mv.Priority,
+                IsConfigured: true,
+              })),
+          })),
+        );
+      }
+    } catch {
+      if (!this.destroyed) this.ttsCatalogModels = [];
+    } finally {
+      if (!this.destroyed) {
+        this.ttsLoading = false;
+        this.syncStudioController();
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private stopTTSPreviewAudio(): void {
+    this.ttsPreviewSeq += 1;
+    if (this.ttsPreviewAudio) {
+      this.ttsPreviewAudio.onended = null;
+      this.ttsPreviewAudio.onerror = null;
+      this.ttsPreviewAudio.pause();
+      this.ttsPreviewAudio.src = '';
+      this.ttsPreviewAudio = null;
+    }
+    if (this.ttsPreviewUrl) {
+      URL.revokeObjectURL(this.ttsPreviewUrl);
+      this.ttsPreviewUrl = null;
+    }
+    this.ttsPreviewingKey = null;
+  }
+
+  private async previewTTSVoice(request: MediaTTSVoicePreviewRequest): Promise<void> {
+    const key = request.SpeakerID ?? 'production';
+    if (this.ttsPreviewingKey === key) {
+      this.stopTTSPreviewAudio();
+      this.syncStudioController();
+      return;
+    }
+    this.stopTTSPreviewAudio();
+    const seq = this.ttsPreviewSeq;
+    this.ttsPreviewingKey = key;
+    this.ttsStatusMessage = null;
+    this.ttsStatusIsError = false;
+    this.syncStudioController();
+
+    const playUrl = (url: string, revoke: boolean): void => {
+      if (this.destroyed || seq !== this.ttsPreviewSeq) {
+        if (revoke) URL.revokeObjectURL(url);
+        return;
+      }
+      const audio = new Audio(url);
+      this.ttsPreviewAudio = audio;
+      if (revoke) this.ttsPreviewUrl = url;
+      audio.onended = () => {
+        if (seq === this.ttsPreviewSeq) {
+          this.stopTTSPreviewAudio();
+          this.syncStudioController();
+        }
+      };
+      audio.onerror = () => {
+        if (seq === this.ttsPreviewSeq) {
+          this.stopTTSPreviewAudio();
+          this.ttsStatusMessage = 'Audio preview playback failed.';
+          this.ttsStatusIsError = true;
+          this.syncStudioController();
+        }
+      };
+      void audio.play().catch(() => undefined);
+    };
+
+    if (request.PreviewUrl && IsSafeAudioPreviewUrl(request.PreviewUrl)) {
+      playUrl(request.PreviewUrl, false);
+      return;
+    }
+    if (!request.ModelID) {
+      this.stopTTSPreviewAudio();
+      this.ttsStatusMessage = 'Select an active TTS model to preview this voice.';
+      this.ttsStatusIsError = true;
+      this.syncStudioController();
+      return;
+    }
+    try {
+      const op = new MediaStudioPreviewTTSVoiceOperation();
+      const res = await op.Execute(
+        {
+          ModelID: request.ModelID,
+          ...(request.VendorID ? { VendorID: request.VendorID } : {}),
+          VoiceID: request.VoiceID,
+          Speed: request.Speed,
+          Stability: request.Stability,
+          SimilarityBoost: request.SimilarityBoost,
+          Style: request.Style,
+          UseSpeakerBoost: request.UseSpeakerBoost,
+          Instructions: request.Instructions,
+        },
+        { provider: this.ProviderToUse ?? undefined, user: this.ProviderToUse?.CurrentUser ?? undefined },
+      );
+      if (this.destroyed || seq !== this.ttsPreviewSeq) return;
+      if (!res.Success || !res.Output?.Success || !res.Output.AudioBase64) {
+        this.stopTTSPreviewAudio();
+        this.ttsStatusMessage = res.Output?.ErrorMessage || res.ErrorMessage || 'Preview synthesis failed.';
+        this.ttsStatusIsError = true;
+        this.syncStudioController();
+        return;
+      }
+      const binary = atob(res.Output.AudioBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: res.Output.MimeType || 'audio/mpeg' }));
+      playUrl(blobUrl, true);
+    } catch (err) {
+      this.stopTTSPreviewAudio();
+      this.ttsStatusMessage = err instanceof Error ? err.message : 'Preview synthesis failed.';
+      this.ttsStatusIsError = true;
+      this.syncStudioController();
+    }
+  }
+
 }
