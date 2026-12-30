@@ -62,7 +62,7 @@ function parseLeadingVttVoiceTag(bodyRaw: string): { speakerLabel?: string; text
   while (cursor < closeBracketIdx && bodyRaw[cursor] === '.') {
     cursor++;
     const tokenStart = cursor;
-    while (cursor < closeBracketIdx && !/s/.test(bodyRaw[cursor]) && bodyRaw[cursor] !== '.') {
+    while (cursor < closeBracketIdx && !/\s/.test(bodyRaw[cursor]) && bodyRaw[cursor] !== '.') {
       cursor++;
     }
     if (cursor === tokenStart) return null;
@@ -70,7 +70,7 @@ function parseLeadingVttVoiceTag(bodyRaw: string): { speakerLabel?: string; text
 
   // Must have at least one whitespace character separating tag/classes from speaker annotation.
   const wsStart = cursor;
-  while (cursor < closeBracketIdx && /s/.test(bodyRaw[cursor])) {
+  while (cursor < closeBracketIdx && /\s/.test(bodyRaw[cursor])) {
     cursor++;
   }
   if (cursor === wsStart || cursor >= closeBracketIdx) return null;
