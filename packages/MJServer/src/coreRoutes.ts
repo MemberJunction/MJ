@@ -43,13 +43,21 @@ import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRout
 import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { CreatePagesEdgeRouter, PAGES_BEACON_PATH, PAGES_MOUNT_PATH } from './pages/index.js';
+import { RegisterLiveSchedulingAdapters } from '@memberjunction/inbox-server';
+import {
+    CreateBookingApiRouter,
+    CreateBookingPageRouter,
+    BOOKING_API_MOUNT_PATH,
+    BOOKING_PAGE_MOUNT_PATH,
+} from './booking/index.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
     EventLoopStallMonitor,
     BuildHealthcheckPayload,
-    HasRecordAccessGrantDrift,
+    BuildHealthcheckRLSEnforcementStatus,
+    GetRecordAccessGrantDriftState,
     type HealthcheckRLSEnforcementStatus,
 } from './eventLoopStallMonitor.js';
 
@@ -76,22 +84,13 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
         return null;
     }
     const report = provider.LastRLSEnforcementHealthReport;
-    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
-    const hasGrantDrift = HasRecordAccessGrantDrift();
-
-    let status: HealthcheckRLSEnforcementStatus | null = null;
-    if (report && report.Status !== 'healthy') {
-        status = { status: report.Status, mode: report.Mode };
-    } else if (runtimeDriftCount > 0) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    } else if (hasGrantDrift) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    }
-
-    if (status && hasGrantDrift) {
-        status.grantDriftDetected = true;
-    }
-    return status;
+    return BuildHealthcheckRLSEnforcementStatus({
+        ReportStatus: report?.Status ?? null,
+        ReportMode: report?.Mode ?? null,
+        RolloutMode: provider.RLSEnforcementRolloutConfig.Mode,
+        RuntimeDriftCount: provider.GetRLSEntitiesNeedingReconciliation().length,
+        GrantDriftState: GetRecordAccessGrantDriftState(),
+    });
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
@@ -128,6 +127,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     log.LogIf('verbose', `[Comms] Public webhook/tracking/unsubscribe routes registered at ${ApiRoute('/comms')}`);
 
     mountPagesPublic(app, log);
+    mountBookingPublic(app, log);
 
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
     app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
@@ -170,6 +170,28 @@ function mountPagesPublic(app: Application, log: RouteLog): void {
         ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
     }));
     log.LogIf('verbose', `[Pages] Public page SSR routes registered at ${ApiRoute(PAGES_MOUNT_PATH)}/:slug and ${ApiRoute(PAGES_MOUNT_PATH)}/domain/:hostname`);
+}
+
+/**
+ * Public & Team Booking Links (`/book/:profile/:event`) and public booking API (`/booking/v1/*`).
+ * Strictly separated from `/meet/*` (guest meeting join routes). Anonymous slot reads query ONLY
+ * the Stored Busy Projection (`MJ: Calendar Availability Projections`), never live Graph/Google APIs.
+ */
+function mountBookingPublic(app: Application, log: RouteLog): void {
+    // Composition root (Opus 5.6 H10): register live CommunicationEngine-backed calendar & OTP/approval adapters at startup
+    RegisterLiveSchedulingAdapters();
+    const bookingOpts = {
+        ApiBaseUrl: ApiRoute(BOOKING_API_MOUNT_PATH),
+        PublicBookingBaseUrl: ApiRoute(BOOKING_PAGE_MOUNT_PATH, { absolute: true }),
+        TurnstileSiteKey: process.env['MJ_TURNSTILE_SITE_KEY']?.trim() || undefined,
+        ContextUserForLookup: process.env['MJ_SCHEDULING_PUBLIC_USER'] ?? process.env['MJ_PAGES_CONTEXT_USER'],
+    };
+    app.use(ApiRoute(BOOKING_PAGE_MOUNT_PATH), CreateBookingPageRouter(bookingOpts));
+    app.use(ApiRoute(BOOKING_API_MOUNT_PATH), CreateBookingApiRouter(bookingOpts));
+    log.LogIf(
+        'verbose',
+        `[Booking] Public booking routes registered at ${ApiRoute(BOOKING_PAGE_MOUNT_PATH)}/:profile/:event and ${ApiRoute(BOOKING_API_MOUNT_PATH)}/v1/*`,
+    );
 }
 
 function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: RouteLog): void {

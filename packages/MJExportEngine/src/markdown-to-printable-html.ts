@@ -4,7 +4,9 @@
  * MJ Explorer. It holds no scripts and loads nothing from outside the page.
  */
 
+import { IsProtectedDiagramArtifactBlock } from '@memberjunction/artifacts-core';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
+import { ResolveProtectedDiagramEmbedForExport } from './diagram-embed-export.js';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import { IsHtmlCommentLine } from './markdown-export';
 import {
@@ -223,7 +225,26 @@ function buildBlockHtml(block: DocumentBlockSpec, resolve: ViewerBlockResolver, 
     parts.push(`<p><em>Live MJ Block (${escapeHtml(block.Kind)})</em></p>`);
   }
   if (Issue) parts.push(`<p><em>${escapeHtml(Issue.Message)}</em></p>`);
-  if (Result) parts.push(blockPictureHtml(safe, Result));
+  if (IsProtectedDiagramArtifactBlock(block)) {
+    const resolved = ResolveProtectedDiagramEmbedForExport(safe, Result, {
+      HostArtifactID: options?.HostArtifactID,
+      Strict: options?.Strict,
+      VerifyFrozenSnapshot: options?.VerifyFrozenSnapshot,
+    });
+    if (resolved.SvgMarkup) {
+      const caption = resolved.SummaryLines.join(' · ');
+      parts.push(
+        `<figure class="mj-print-diagram" role="img" aria-label="${escapeHtml(block.Title || resolved.LeafType || 'Diagram')}">` +
+        `${resolved.SvgMarkup}` +
+        (caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : '') +
+        `</figure>`,
+      );
+    } else if (!Issue && resolved.BlockedReason) {
+      parts.push(`<p><em>${escapeHtml(resolved.BlockedReason)}</em></p>`);
+    }
+  } else if (Result) {
+    parts.push(blockPictureHtml(safe, Result));
+  }
   if (block.Kind !== 'Artifact' && Result?.Columns.length) {
     parts.push(blockRowsTableHtml(Result.Columns, Result.Rows));
   } else if (block.Kind !== 'Artifact' && block.Mode !== 'Frozen' && options?.LiveBlockNote) {

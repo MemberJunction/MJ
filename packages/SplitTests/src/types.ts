@@ -234,7 +234,7 @@ export interface CreateAndPartitionInput {
   Description?: string | null;
   /** Optional parent `MJ: Split Test Groups` ID for cross-channel carryover. */
   SplitTestGroupID?: string | null;
-  /** Target surface kind (`Page`, `Email`, `Prompt`, `Agent`, `Tour`, `Checkout`, `Custom`). */
+  /** Target surface kind (`Page`, `Email`, `Prompt`, `Agent`, `Tour`, `Checkout`, `Form`, `Custom`). */
   TargetKind: MJSplitTestEntity['TargetKind'];
   /** Optional polymorphic owner entity ID. */
   OwnerEntityID?: string | null;

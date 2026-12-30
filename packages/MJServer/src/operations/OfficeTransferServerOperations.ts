@@ -24,6 +24,7 @@ import {
     type LibraryImportFolderOutput,
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
+import { DiagramTransferEngine } from './diagram-transfer.js';
 import { LibraryTransferEngine } from './LibraryTransferEngine.js';
 import { OfficeArchiveRoundTripEngine } from './OfficeArchiveRoundTripEngine.js';
 
@@ -53,6 +54,9 @@ export class ArtifactImportDocumentServerOperation extends ArtifactImportDocumen
         provider: IMetadataProvider,
         user: UserInfo
     ): Promise<ArtifactImportDocumentOutput> {
+        if (DiagramTransferEngine.Instance.CanImportAsDiagram(input.FileName, input.Base64Bytes)) {
+            return DiagramTransferEngine.Instance.ImportSingleDiagramArtifact(input, provider, user);
+        }
         return OfficeArchiveRoundTripEngine.Instance.ImportSingleArtifact(
             {
                 FileName: input.FileName,
@@ -91,6 +95,9 @@ export class ArtifactExportDocumentServerOperation extends ArtifactExportDocumen
         provider: IMetadataProvider,
         user: UserInfo
     ): Promise<ArtifactExportDocumentOutput> {
+        if (await DiagramTransferEngine.Instance.CanExportAsDiagram(input.ArtifactID, provider, user)) {
+            return DiagramTransferEngine.Instance.ExportSingleDiagramArtifact(input, provider, user);
+        }
         return OfficeArchiveRoundTripEngine.Instance.ExportSingleArtifact(
             {
                 ArtifactID: input.ArtifactID,
@@ -125,19 +132,21 @@ export class LibraryExportCollectionServerOperation extends LibraryExportCollect
         user: UserInfo,
         context?: RemoteOpServerContext
     ): Promise<LibraryExportCollectionOutput> {
-        return LibraryTransferEngine.Instance.ExportLibraryArchive(
+        const emitProgress = (processed: number, total: number, message: string): void => {
+            context?.emitProgress?.({
+                OperationKey: this.OperationKey,
+                Processed: processed,
+                Total: total,
+                Status: 'Running',
+                Message: message,
+            });
+        };
+        return DiagramTransferEngine.Instance.ExportLibraryCollectionWithDiagrams(
             input,
             provider,
             user,
-            (processed, total, message) => {
-                context?.emitProgress?.({
-                    OperationKey: this.OperationKey,
-                    Processed: processed,
-                    Total: total,
-                    Status: 'Running',
-                    Message: message,
-                });
-            }
+            (officeInput, onProg) => LibraryTransferEngine.Instance.ExportLibraryArchive(officeInput, provider, user, onProg),
+            emitProgress,
         );
     }
 }
@@ -163,19 +172,21 @@ export class LibraryImportFolderServerOperation extends LibraryImportFolderOpera
         user: UserInfo,
         context?: RemoteOpServerContext
     ): Promise<LibraryImportFolderOutput> {
-        return LibraryTransferEngine.Instance.ImportLibraryFolder(
+        const emitProgress = (processed: number, total: number, message: string): void => {
+            context?.emitProgress?.({
+                OperationKey: this.OperationKey,
+                Processed: processed,
+                Total: total,
+                Status: 'Running',
+                Message: message,
+            });
+        };
+        return DiagramTransferEngine.Instance.ImportLibraryFolderWithDiagrams(
             input,
             provider,
             user,
-            (processed, total, message) => {
-                context?.emitProgress?.({
-                    OperationKey: this.OperationKey,
-                    Processed: processed,
-                    Total: total,
-                    Status: 'Running',
-                    Message: message,
-                });
-            }
+            (officeInput, onProg) => LibraryTransferEngine.Instance.ImportLibraryFolder(officeInput, provider, user, onProg),
+            emitProgress,
         );
     }
 }

@@ -267,5 +267,40 @@ describe('OpenAIAudioGenerator — capability reporting', () => {
             }),
             expect.anything(),
         );
+        // tts-1 does not support instructions and must not receive a hardcoded cheerful override.
+        const sent = speechCreate.mock.calls[0][0] as Record<string, unknown>;
+        expect(sent['instructions']).toBeUndefined();
+    });
+
+    it('forwards instructions on gpt-4o-mini-tts when explicitly supplied and omits them when unset', async () => {
+        await makeGenerator().CreateSpeech({
+            text: 'Quarterly revenue grew twelve percent.',
+            voice: 'coral',
+            model_id: 'gpt-4o-mini-tts',
+            instructions: 'Warm, authoritative executive briefing',
+        });
+        expect(speechCreate.mock.calls[0][0]).toEqual(
+            expect.objectContaining({
+                model: 'gpt-4o-mini-tts',
+                voice: 'coral',
+                instructions: 'Warm, authoritative executive briefing',
+            }),
+        );
+
+        speechCreate.mockClear();
+        await makeGenerator().CreateSpeech({
+            text: 'Neutral delivery without explicit instructions.',
+            voice: 'sage',
+            model_id: 'gpt-4o-mini-tts',
+        });
+        const sentWithoutInstructions = speechCreate.mock.calls[0][0] as Record<string, unknown>;
+        expect(sentWithoutInstructions['instructions']).toBeUndefined();
+    });
+
+    it('lists the full modern OpenAI TTS voice catalog including coral, sage, and marin', async () => {
+        const voices = await makeGenerator().GetVoices();
+        const ids = voices.map((v) => v.id);
+        expect(ids).toEqual(expect.arrayContaining(['alloy', 'coral', 'sage', 'onyx', 'marin', 'cedar']));
+        expect(voices.length).toBeGreaterThanOrEqual(13);
     });
 });

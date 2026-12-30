@@ -1807,3 +1807,6 @@ export * from './geminiDecision';
 
 // Export speech-to-text driver
 export * from './models/geminiSpeechToText';
+
+// Export text-to-speech driver
+export * from './models/geminiAudio';

@@ -44,12 +44,16 @@ const CONTENT_HASH_HEX_LENGTH = 16; // 64-bit SHA-256 prefix matching other Arti
 export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     {
         name: 'get_media_project',
+        Mutates: false,
+        Permission: 'read',
         description:
             'Passive read returning the structured MediaProjectSpec summary, Brand Kit metadata, derived timeline (for Video/Audio), or iterations/variants/annotations (for Image). Never triggers paid rendering, TTS, or image generation.',
         inputSchema: { type: 'object', properties: {} },
     },
     {
         name: 'set_brief',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Updates the project Title and modality-specific creative/production brief (Image.CreativeBrief, Video.Brief, or Audio.Brief). Does not trigger rendering or generation.',
         inputSchema: {
@@ -63,6 +67,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'upsert_beat',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Inserts or updates a narrative beat/chapter in a Video or Audio production using fractional OrderKey and integer tick duration. Does not trigger rendering or TTS.',
         inputSchema: {
@@ -84,6 +90,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'update_beat_slots',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Updates typed editable SlotValues on a Video Production beat slotted module (MJVideo.OnFrame) without invoking LLMs or triggering paid rendering.',
         inputSchema: {
@@ -99,6 +107,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_narration_line',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Creates or updates a spoken narration line on a Video or Audio production timeline. Strictly passive text/timing update — never invokes paid TTS.',
         inputSchema: {
@@ -122,25 +132,66 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_speaker',
+        Mutates: true,
+        Permission: 'edit',
         description:
-            'Creates, updates, or soft-deletes a voice speaker (Provider, VoiceID, optional SpeakingRate) on a Video or Audio production. Never invokes paid TTS.',
+            'Creates, updates, or soft-deletes a voice speaker (TTS model, vendor, Provider, VoiceID, optional tuning) on a Video or Audio production. Never invokes paid TTS.',
         inputSchema: {
             type: 'object',
             properties: {
                 speakerId: { type: 'string', description: 'Stable SpeakerID (generated when omitted).' },
                 name: { type: 'string', description: 'Human-readable speaker name (e.g. "Host", "Narrator").' },
                 role: { type: 'string' },
-                provider: { type: 'string', description: 'TTS provider name (e.g. "ElevenLabs", "OpenAI").' },
+                provider: { type: 'string', description: 'TTS provider name (e.g. "ElevenLabs", "OpenAI", "Google").' },
                 voiceId: { type: 'string', description: 'Provider-specific voice identifier.' },
+                voiceName: { type: 'string', description: 'Optional human-readable voice display name.' },
+                ttsModelId: { type: 'string', description: 'Optional MJ: AI Models.ID pinning the TTS model for this speaker.' },
+                ttsModelName: { type: 'string', description: 'Optional display name matching ttsModelId.' },
+                ttsVendorId: { type: 'string', description: 'Optional MJ: AI Vendors.ID when multiple vendors serve the model.' },
+                ttsVendorName: { type: 'string', description: 'Optional display name matching ttsVendorId.' },
                 language: { type: 'string' },
                 speakingRate: { type: 'number', exclusiveMinimum: 0 },
+                stability: { type: 'number', minimum: 0, maximum: 1 },
+                similarityBoost: { type: 'number', minimum: 0, maximum: 1 },
+                style: { type: 'number', minimum: 0, maximum: 1 },
+                useSpeakerBoost: { type: 'boolean' },
+                instructions: { type: 'string', description: 'Optional delivery/tone instructions for instruction-capable TTS models.' },
                 deletedAt: { type: ['string', 'null'] },
                 expectedRevisionHash: { type: 'string' },
             },
         },
     },
     {
+        name: 'set_narration_settings',
+        Mutates: true,
+        Permission: 'edit',
+        description:
+            'Configures production-level TTS model, vendor, voice, Brand Kit inheritance, and audio tuning settings on a Video or Audio production without invoking paid TTS.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                inheritFromBrandKit: { type: 'boolean', description: 'When true, inherit default voice/model from the active Brand Kit.' },
+                ttsModelId: { type: 'string', description: 'MJ: AI Models.ID for the chosen active TTS model.' },
+                ttsModelName: { type: 'string' },
+                ttsVendorId: { type: 'string', description: 'Optional preferred MJ: AI Vendors.ID.' },
+                ttsVendorName: { type: 'string' },
+                provider: { type: 'string' },
+                voiceId: { type: 'string' },
+                voiceName: { type: 'string' },
+                speed: { type: 'number', minimum: 0.5, maximum: 2.0 },
+                stability: { type: 'number', minimum: 0, maximum: 1 },
+                similarityBoost: { type: 'number', minimum: 0, maximum: 1 },
+                style: { type: 'number', minimum: 0, maximum: 1 },
+                useSpeakerBoost: { type: 'boolean' },
+                instructions: { type: 'string' },
+                expectedRevisionHash: { type: 'string' },
+            },
+        },
+    },
+    {
         name: 'propose_image_iteration',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Records a planned image generation or edit prompt iteration in Image.IterationsById without executing paid image generation. Call request_rendition explicitly to render.',
         inputSchema: {
@@ -160,6 +211,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'select_image_variant',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Marks a generated Image Production variant as the active selection (`IsSelected = true`) and optionally records review notes or label. Never triggers paid generation or publishing.',
         inputSchema: {
@@ -175,6 +228,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'set_brand_kit',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Pins or clears the BrandKitID (and optional BrandKitVersionID / BrandConstraints) on the Media production.',
         inputSchema: {
@@ -190,6 +245,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'add_region_annotation',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Pins a normalized [0..1] region annotation (point or bounding box) onto an active Image Production variant for visual review or @Agent feedback.',
         inputSchema: {
@@ -210,6 +267,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'request_rendition',
+        Mutates: true,
+        Permission: 'edit',
         description:
             'Explicitly requests a paid rendition (Image generation/edit, Video render, or Audio briefing export) through the registered Media runtime host after validating the spec and Brand Kit policy.',
         inputSchema: {
@@ -224,6 +283,8 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
     },
     {
         name: 'validate_media_project',
+        Mutates: false,
+        Permission: 'read',
         description:
             'Passive read validating the MediaProjectSpec against schema, 512 KiB size cap, zero-base64/zero-HTML rules, fractional OrderKeys, and Phase 1 audio duration bounds. Never triggers paid rendering.',
         inputSchema: { type: 'object', properties: {} },
@@ -547,6 +608,21 @@ export function BuildInitialMediaContent(
     return { content: JSON.stringify(spec, null, 2), mimeType: entry.MimeType };
 }
 
+function readUnitRangeNumber(
+    raw: ArtifactJsonValue | undefined,
+    fieldName: string,
+    toolName: string,
+): { Value?: number; Error?: string } {
+    if (raw === undefined) {
+        return {};
+    }
+    const num = ReadMediaToolNumber(raw);
+    if (num === undefined || num < 0 || num > 1) {
+        return { Error: `${toolName} ${fieldName} must be a finite number between 0 and 1.` };
+    }
+    return { Value: num };
+}
+
 /** Applies the `set_speaker` tool mutation on Video or Audio productions and invalidates stale line audio when voice settings change. */
 export function ApplySetSpeakerMutation(
     spec: MediaProjectSpec,
@@ -561,14 +637,19 @@ export function ApplySetSpeakerMutation(
     const speakerId = ReadMediaToolString(input.speakerId) ?? `speaker-${randomUUID().slice(0, 8)}`;
     const existing = speakersById[speakerId];
     const name = ReadMediaToolString(input.name) ?? existing?.Name ?? speakerId;
-    const provider = ReadMediaToolString(input.provider) ?? existing?.Provider;
+    const ttsModelId = ReadMediaToolString(input.ttsModelId) ?? existing?.TTSModelID;
+    const ttsModelName = ReadMediaToolString(input.ttsModelName) ?? existing?.TTSModelName;
+    const ttsVendorId = ReadMediaToolString(input.ttsVendorId) ?? existing?.TTSVendorID;
+    const ttsVendorName = ReadMediaToolString(input.ttsVendorName) ?? existing?.TTSVendorName;
+    const provider = ReadMediaToolString(input.provider) ?? ttsVendorName ?? existing?.Provider;
     const voiceId = ReadMediaToolString(input.voiceId) ?? existing?.VoiceID;
+    const voiceName = ReadMediaToolString(input.voiceName) ?? existing?.VoiceName;
 
-    if (!provider || !voiceId) {
+    if ((!provider && !ttsModelId) || !voiceId) {
         return {
             success: false,
             data: null,
-            errorMessage: 'set_speaker requires non-empty provider and voiceId.',
+            errorMessage: 'set_speaker requires non-empty provider (or ttsModelId) and voiceId.',
         };
     }
 
@@ -581,21 +662,47 @@ export function ApplySetSpeakerMutation(
         };
     }
 
+    const stability = readUnitRangeNumber(input.stability, 'stability', 'set_speaker');
+    if (stability.Error) return { success: false, data: null, errorMessage: stability.Error };
+    const similarityBoost = readUnitRangeNumber(input.similarityBoost, 'similarityBoost', 'set_speaker');
+    if (similarityBoost.Error) return { success: false, data: null, errorMessage: similarityBoost.Error };
+    const style = readUnitRangeNumber(input.style, 'style', 'set_speaker');
+    if (style.Error) return { success: false, data: null, errorMessage: style.Error };
+    const useSpeakerBoost = typeof input.useSpeakerBoost === 'boolean' ? input.useSpeakerBoost : undefined;
+    const instructions = ReadMediaToolString(input.instructions);
+
     const voiceChanged =
         Boolean(existing) &&
-        (existing.Provider !== provider ||
+        (existing.Provider !== (provider ?? '') ||
             existing.VoiceID !== voiceId ||
-            (speakingRate !== undefined && speakingRate !== existing.SpeakingRate));
+            (ttsModelId !== undefined && ttsModelId !== existing.TTSModelID) ||
+            (ttsVendorId !== undefined && ttsVendorId !== existing.TTSVendorID) ||
+            (speakingRate !== undefined && speakingRate !== existing.SpeakingRate) ||
+            (stability.Value !== undefined && stability.Value !== existing.Stability) ||
+            (similarityBoost.Value !== undefined && similarityBoost.Value !== existing.SimilarityBoost) ||
+            (style.Value !== undefined && style.Value !== existing.Style) ||
+            (useSpeakerBoost !== undefined && useSpeakerBoost !== existing.UseSpeakerBoost) ||
+            (instructions !== undefined && instructions !== existing.Instructions));
 
     const nextSpeaker: MediaSpeakerSpec = {
         ...(existing ?? {}),
         SpeakerID: speakerId,
         Name: name,
-        Provider: provider,
+        Provider: provider ?? '',
         VoiceID: voiceId,
+        ...(voiceName !== undefined ? { VoiceName: voiceName } : {}),
+        ...(ttsModelId !== undefined ? { TTSModelID: ttsModelId } : {}),
+        ...(ttsModelName !== undefined ? { TTSModelName: ttsModelName } : {}),
+        ...(ttsVendorId !== undefined ? { TTSVendorID: ttsVendorId } : {}),
+        ...(ttsVendorName !== undefined ? { TTSVendorName: ttsVendorName } : {}),
         ...(ReadMediaToolString(input.role) !== undefined ? { Role: ReadMediaToolString(input.role) } : {}),
         ...(ReadMediaToolString(input.language) !== undefined ? { Language: ReadMediaToolString(input.language) } : {}),
         ...(speakingRate !== undefined ? { SpeakingRate: speakingRate } : {}),
+        ...(stability.Value !== undefined ? { Stability: stability.Value } : {}),
+        ...(similarityBoost.Value !== undefined ? { SimilarityBoost: similarityBoost.Value } : {}),
+        ...(style.Value !== undefined ? { Style: style.Value } : {}),
+        ...(useSpeakerBoost !== undefined ? { UseSpeakerBoost: useSpeakerBoost } : {}),
+        ...(instructions !== undefined ? { Instructions: instructions } : {}),
         ...(input.deletedAt !== undefined
             ? { DeletedAt: typeof input.deletedAt === 'string' ? input.deletedAt : null }
             : {}),
@@ -617,6 +724,64 @@ export function ApplySetSpeakerMutation(
 
     return FinalizeValidatedMediaMutation(spec, {
         speaker: nextSpeaker,
+        ttsInvoked: false,
+    });
+}
+
+/** Applies the `set_narration_settings` tool mutation on Video or Audio productions and invalidates stale line audio. */
+export function ApplySetNarrationSettingsMutation(
+    spec: MediaProjectSpec,
+    input: ArtifactToolArgs,
+): ArtifactToolResult {
+    if (spec.MediaKind === 'image') {
+        return { success: false, data: null, errorMessage: 'set_narration_settings is only valid for Video or Audio productions.' };
+    }
+    const speed = ReadMediaToolNumber(input.speed);
+    if (input.speed !== undefined && (speed === undefined || speed < 0.5 || speed > 2.0)) {
+        return { success: false, data: null, errorMessage: 'set_narration_settings speed must be between 0.5 and 2.0.' };
+    }
+    const stability = readUnitRangeNumber(input.stability, 'stability', 'set_narration_settings');
+    if (stability.Error) return { success: false, data: null, errorMessage: stability.Error };
+    const similarityBoost = readUnitRangeNumber(input.similarityBoost, 'similarityBoost', 'set_narration_settings');
+    if (similarityBoost.Error) return { success: false, data: null, errorMessage: similarityBoost.Error };
+    const style = readUnitRangeNumber(input.style, 'style', 'set_narration_settings');
+    if (style.Error) return { success: false, data: null, errorMessage: style.Error };
+
+    const targetContainer = spec.MediaKind === 'video' ? spec.Video : spec.Audio;
+    const prev = targetContainer.NarrationSettings ?? {};
+    const nextVendorName = ReadMediaToolString(input.ttsVendorName) ?? ReadMediaToolString(input.provider);
+    const next = {
+        ...prev,
+        ...(typeof input.inheritFromBrandKit === 'boolean' ? { InheritFromBrandKit: input.inheritFromBrandKit } : {}),
+        ...(ReadMediaToolString(input.ttsModelId) !== undefined ? { TTSModelID: ReadMediaToolString(input.ttsModelId) } : {}),
+        ...(ReadMediaToolString(input.ttsModelName) !== undefined ? { TTSModelName: ReadMediaToolString(input.ttsModelName) } : {}),
+        ...(ReadMediaToolString(input.ttsVendorId) !== undefined ? { TTSVendorID: ReadMediaToolString(input.ttsVendorId) } : {}),
+        ...(nextVendorName !== undefined ? { TTSVendorName: nextVendorName } : {}),
+        ...(ReadMediaToolString(input.voiceId) !== undefined ? { VoiceID: ReadMediaToolString(input.voiceId) } : {}),
+        ...(ReadMediaToolString(input.voiceName) !== undefined ? { VoiceName: ReadMediaToolString(input.voiceName) } : {}),
+        ...(speed !== undefined ? { Speed: speed } : {}),
+        ...(stability.Value !== undefined ? { Stability: stability.Value } : {}),
+        ...(similarityBoost.Value !== undefined ? { SimilarityBoost: similarityBoost.Value } : {}),
+        ...(style.Value !== undefined ? { Style: style.Value } : {}),
+        ...(typeof input.useSpeakerBoost === 'boolean' ? { UseSpeakerBoost: input.useSpeakerBoost } : {}),
+        ...(ReadMediaToolString(input.instructions) !== undefined ? { Instructions: ReadMediaToolString(input.instructions) } : {}),
+    };
+
+    const changed = JSON.stringify(prev) !== JSON.stringify(next);
+    targetContainer.NarrationSettings = next;
+
+    if (changed) {
+        const lineMetaById = targetContainer.LineMetaById;
+        for (const meta of Object.values(lineMetaById)) {
+            if (!meta || meta.DeletedAt) continue;
+            delete meta.AudioFileID;
+            delete meta.StagedPath;
+            delete meta.DurationTicks;
+        }
+    }
+
+    return FinalizeValidatedMediaMutation(spec, {
+        narrationSettings: next,
         ttsInvoked: false,
     });
 }

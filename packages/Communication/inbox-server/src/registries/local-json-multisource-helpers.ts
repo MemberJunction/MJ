@@ -15,13 +15,14 @@ import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   DetectMeetingJoinProvider,
+  InferAttachmentMimeType,
   ExtractMeetingJoinUrlFromText,
   ValidateSafeMeetingJoinUrl,
   type InboxMeetingInviteModel,
   type InboxMeetingResponseStatus,
 } from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
-import type { InboxChannelCapabilities, InboxComposeTarget } from './base-channel-provider.js';
+import type { InboxChannelCapabilities, InboxComposeTarget, PersistedInboxAttachmentMetadata } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
 /** Virtual source kinds supported by {@link LocalJsonMultiSourceInboxProvider}. */
@@ -47,6 +48,7 @@ export interface LocalJsonNormalizedItem {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string | null;
+  Attachments?: PersistedInboxAttachmentMetadata[];
   SentAt?: Date | null;
   ReceivedAt?: Date | null;
   IsRead: boolean;
@@ -151,6 +153,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Teams':
       return {
@@ -177,6 +180,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Calendar':
       return {
@@ -203,6 +207,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Email':
     default:
@@ -234,6 +239,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsProviderSearch: true,
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
+        SupportsSnoozeFolderMirror: true,
       };
   }
 }
@@ -321,6 +327,18 @@ function mapEmailMessages(
       Subject: m.Subject || '(No Subject)',
       BodyPlainText: m.Body ?? '',
       BodyHTML: m.HTMLBody ?? null,
+      ...(m.Attachments && m.Attachments.length > 0
+        ? {
+            Attachments: m.Attachments.map((a) => ({
+              ID: a.ID,
+              FileName: a.FileName,
+              ContentType: InferAttachmentMimeType(a.FileName, a.ContentType),
+              SizeBytes: a.SizeBytes,
+              IsInline: false,
+              AttachmentKind: 'File' as const,
+            })),
+          }
+        : {}),
       SentAt: m.SentAt ? new Date(m.SentAt) : null,
       ReceivedAt: eventDate,
       IsRead: m.Direction === 'Outbound' ? true : Boolean(m.IsRead),
@@ -328,6 +346,7 @@ function mapEmailMessages(
       ExtraMetadata: {
         source: 'Email',
         folder: m.Folder,
+        ...(m.Folder?.trim() ? { sourceFolderId: m.Folder.trim() } : {}),
         isStarred: Boolean(m.IsStarred),
         attachments: (m.Attachments ?? []).map((a) => ({
           id: a.ID,

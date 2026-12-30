@@ -53,7 +53,8 @@ export class MJAIPromptFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false },
             { sectionKey: 'mJInboxGovernancePoliciesDefaultTriagePromptID', sectionName: 'Inbox Governance Policies (Default Triage Prompt ID)', isExpanded: false },
             { sectionKey: 'mJInboxGovernancePoliciesDefaultDraftPromptID', sectionName: 'Inbox Governance Policies (Default Draft Prompt ID)', isExpanded: false },
-            { sectionKey: 'mJInboxGovernancePoliciesDefaultEntityLinkPromptID', sectionName: 'Inbox Governance Policies (Default Entity Link Prompt ID)', isExpanded: false }
+            { sectionKey: 'mJInboxGovernancePoliciesDefaultEntityLinkPromptID', sectionName: 'Inbox Governance Policies (Default Entity Link Prompt ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false }
         ]);
     }
 }

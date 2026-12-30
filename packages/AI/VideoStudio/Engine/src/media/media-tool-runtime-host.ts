@@ -814,6 +814,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                         requestedFormat,
                         specCopy.BrandKitID ?? null,
                         specCopy.BrandKitVersionID ?? null,
+                        specCopy.Audio.NarrationSettings ?? null,
                         specCopy.Audio.IncludeCaptions !== false,
                         specCopy.Audio.IncludeWaveformPeaks !== false,
                         mixPlan,
@@ -1141,10 +1142,27 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 meta.SpeakerID && spec.Audio.SpeakersById[meta.SpeakerID] && !spec.Audio.SpeakersById[meta.SpeakerID].DeletedAt
                     ? spec.Audio.SpeakersById[meta.SpeakerID]
                     : undefined;
-            const speaker =
-                explicitSpeaker && explicitSpeaker.Provider?.trim() && explicitSpeaker.VoiceID?.trim()
+            const ns = spec.Audio.NarrationSettings;
+            const inheritBrandKit = ns?.InheritFromBrandKit === true;
+            const baseSpeaker =
+                explicitSpeaker && explicitSpeaker.VoiceID?.trim() && (explicitSpeaker.Provider?.trim() || explicitSpeaker.TTSModelID?.trim())
                     ? explicitSpeaker
                     : defaultSpeaker;
+            const speaker: MediaSpeakerSpec = {
+                ...baseSpeaker,
+                ...(inheritBrandKit ? {} : {
+                    ...(baseSpeaker.TTSModelID ? {} : ns?.TTSModelID ? { TTSModelID: ns.TTSModelID } : {}),
+                    ...(baseSpeaker.TTSModelName ? {} : ns?.TTSModelName ? { TTSModelName: ns.TTSModelName } : {}),
+                    ...(baseSpeaker.TTSVendorID ? {} : ns?.TTSVendorID ? { TTSVendorID: ns.TTSVendorID } : {}),
+                    ...(baseSpeaker.TTSVendorName ? {} : ns?.TTSVendorName ? { TTSVendorName: ns.TTSVendorName } : {}),
+                    ...(baseSpeaker.SpeakingRate !== undefined ? {} : ns?.Speed !== undefined ? { SpeakingRate: ns.Speed } : {}),
+                    ...(baseSpeaker.Stability !== undefined ? {} : ns?.Stability !== undefined ? { Stability: ns.Stability } : {}),
+                    ...(baseSpeaker.SimilarityBoost !== undefined ? {} : ns?.SimilarityBoost !== undefined ? { SimilarityBoost: ns.SimilarityBoost } : {}),
+                    ...(baseSpeaker.Style !== undefined ? {} : ns?.Style !== undefined ? { Style: ns.Style } : {}),
+                    ...(baseSpeaker.UseSpeakerBoost !== undefined ? {} : ns?.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: ns.UseSpeakerBoost } : {}),
+                    ...(baseSpeaker.Instructions ? {} : ns?.Instructions ? { Instructions: ns.Instructions } : {}),
+                }),
+            };
 
             const displayText = spec.Audio.NarrationLinesById[meta.LineID]?.trim() ?? '';
             const stagedDigest = ExtractStemDigestFromFileName(meta.StagedPath);
@@ -1164,8 +1182,15 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                         Text: explicitSpokenText,
                         VoiceID: speaker.VoiceID,
                         Provider: speaker.Provider,
+                        ...(speaker.TTSModelID ? { ModelID: speaker.TTSModelID } : {}),
+                        ...(speaker.TTSVendorID ? { VendorID: speaker.TTSVendorID } : {}),
                         Pronunciation: `${(pronunciationNotes ?? '').trim()}|${spokenNormalized.SpokenText}`,
                         Speed: speaker.SpeakingRate,
+                        ...(speaker.Stability !== undefined ? { Stability: speaker.Stability } : {}),
+                        ...(speaker.SimilarityBoost !== undefined ? { SimilarityBoost: speaker.SimilarityBoost } : {}),
+                        ...(speaker.Style !== undefined ? { Style: speaker.Style } : {}),
+                        ...(speaker.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: speaker.UseSpeakerBoost } : {}),
+                        ...(speaker.Instructions ? { Instructions: speaker.Instructions } : {}),
                         OutputFormat: NARRATION_OUTPUT_FORMAT,
                     });
                     if (spokenDigest !== stagedDigest) {
@@ -1192,8 +1217,15 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Text: effectiveSpeechText,
                 VoiceID: speaker.VoiceID,
                 Provider: speaker.Provider,
+                ...(speaker.TTSModelID ? { ModelID: speaker.TTSModelID } : {}),
+                ...(speaker.TTSVendorID ? { VendorID: speaker.TTSVendorID } : {}),
                 Pronunciation: pronunciationSig,
                 Speed: speaker.SpeakingRate,
+                ...(speaker.Stability !== undefined ? { Stability: speaker.Stability } : {}),
+                ...(speaker.SimilarityBoost !== undefined ? { SimilarityBoost: speaker.SimilarityBoost } : {}),
+                ...(speaker.Style !== undefined ? { Style: speaker.Style } : {}),
+                ...(speaker.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: speaker.UseSpeakerBoost } : {}),
+                ...(speaker.Instructions ? { Instructions: speaker.Instructions } : {}),
                 OutputFormat: NARRATION_OUTPUT_FORMAT,
             });
             const canonicalStagedPath = `audio/${FormatNarrationStemFileName(expectedDigest)}`;
@@ -1246,14 +1278,27 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 }
             }
 
-            const pendingList = toSynthesizeBySpeaker.get(speaker.SpeakerID) ?? [];
+            const speakerBatchKey = JSON.stringify([
+                speaker.SpeakerID,
+                speaker.TTSModelID ?? '',
+                speaker.TTSVendorID ?? '',
+                speaker.Provider ?? '',
+                speaker.VoiceID ?? '',
+                speaker.SpeakingRate ?? null,
+                speaker.Stability ?? null,
+                speaker.SimilarityBoost ?? null,
+                speaker.Style ?? null,
+                speaker.UseSpeakerBoost ?? null,
+                speaker.Instructions ?? '',
+            ]);
+            const pendingList = toSynthesizeBySpeaker.get(speakerBatchKey) ?? [];
             pendingList.push({
                 Meta: meta,
                 Speaker: speaker,
                 EffectiveSpeechText: effectiveSpeechText,
                 ExpectedDigest: expectedDigest,
             });
-            toSynthesizeBySpeaker.set(speaker.SpeakerID, pendingList);
+            toSynthesizeBySpeaker.set(speakerBatchKey, pendingList);
         }
 
         if (toSynthesizeBySpeaker.size === 0) {
@@ -1310,6 +1355,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                         Enabled: true,
                         Provider: speaker.Provider,
                         VoiceID: speaker.VoiceID,
+                        ...(speaker.TTSModelID ? { ModelID: speaker.TTSModelID } : {}),
+                        ...(speaker.TTSModelName ? { ModelName: speaker.TTSModelName } : {}),
+                        ...(speaker.TTSVendorID ? { VendorID: speaker.TTSVendorID } : {}),
+                        ...(speaker.TTSVendorName ? { VendorName: speaker.TTSVendorName } : {}),
+                        ...(typeof speaker.SpeakingRate === 'number' ? { Speed: speaker.SpeakingRate } : {}),
+                        ...(typeof speaker.Stability === 'number' ? { Stability: speaker.Stability } : {}),
+                        ...(typeof speaker.SimilarityBoost === 'number' ? { SimilarityBoost: speaker.SimilarityBoost } : {}),
+                        ...(typeof speaker.Style === 'number' ? { Style: speaker.Style } : {}),
+                        ...(typeof speaker.UseSpeakerBoost === 'boolean' ? { UseSpeakerBoost: speaker.UseSpeakerBoost } : {}),
+                        ...(speaker.Instructions ? { Instructions: speaker.Instructions } : {}),
                         Script: pendingItems.map((item) => ({
                             Key: item.Meta.LineID,
                             BeatKey: item.Meta.BeatID,
@@ -1330,11 +1385,18 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Provider: request.Provider,
                 ArtifactID: request.ArtifactID,
                 AgentRunID: request.AgentRunID,
+                ...(speaker.TTSModelID ? { ModelID: speaker.TTSModelID } : {}),
+                ...(speaker.TTSVendorID ? { VendorID: speaker.TTSVendorID } : {}),
                 ...(request.CancellationToken ? { CancellationToken: request.CancellationToken } : {}),
                 ...(pronunciationNotes ? { PronunciationNotes: pronunciationNotes } : {}),
                 ...(typeof speaker.SpeakingRate === 'number' && speaker.SpeakingRate > 0
                     ? { Speed: speaker.SpeakingRate }
                     : {}),
+                ...(typeof speaker.Stability === 'number' ? { Stability: speaker.Stability } : {}),
+                ...(typeof speaker.SimilarityBoost === 'number' ? { SimilarityBoost: speaker.SimilarityBoost } : {}),
+                ...(typeof speaker.Style === 'number' ? { Style: speaker.Style } : {}),
+                ...(typeof speaker.UseSpeakerBoost === 'boolean' ? { UseSpeakerBoost: speaker.UseSpeakerBoost } : {}),
+                ...(speaker.Instructions ? { Instructions: speaker.Instructions } : {}),
                 StemCache: stemCache,
                 RequireDurableStorage: true,
             });

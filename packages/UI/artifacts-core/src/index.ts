@@ -28,6 +28,14 @@ export * from './office/xlsx-comment-sync-adapter.js';
 export * from './office/pptx-patch-adapter.js';
 export * from './office/docx-open-xml-adapter.js';
 export * from './office/odf-open-document-adapter.js';
+export * from './diagram/archive-adapter.js';
+export * from './diagram/capabilities.js';
+export * from './diagram/project-for-freeze.js';
+export * from './diagram/scene-fallback-png.js';
+export * from './diagram/pptx-vector-embed.js';
+export * from './diagram/card-spec.js';
+export * from './diagram/review.js';
+export * from './diagram/brand-adapter.js';
 export * from './sheets/spreadsheet-host-adapter.js';
 export * from './sheets/spreadsheet-financial-stats.js';
 export * from './sheets/spreadsheet-engine.js';
@@ -45,6 +53,8 @@ export * from './slides/slide-markdown.js';
 export * from './slides/slide-deck-engine.js';
 export * from './collab/collab-types.js';
 export * from './collab/collab-helpers.js';
+export * from './collab/diagram-crdt-codec.js';
+export * from './collab/diagram-presence.js';
 export * from './collab/yjs-crdt-codec.js';
 export * from './context-menus/context-menu.types.js';
 export * from './context-menus/context-menu-position.util.js';
@@ -64,5 +74,28 @@ export * from './media/media-timeline.js';
 export * from './media/media-validator.js';
 export * from './media/media-anchors.js';
 export * from './media/brand-kit-policy.js';
-export * from './diagram/diagram-crdt-codec.js';
-export * from './diagram/diagram-freeze-projection.js';
+export * from './media/tts-catalog.js';
+export {
+  DIAGRAM_HANDLE_PINS_MAP,
+  DIAGRAM_HANDLE_BADGES_MAP,
+  HasStructuredDiagram,
+  PopulateDiagramCrdt as PopulateErdLiveDiagramCrdt,
+  ReadDiagramFromCrdt as ReadErdLiveDiagramFromCrdt,
+  ReconstructDiagramJsonFromCrdt as ReconstructErdLiveDiagramJsonFromCrdt,
+  ValidateDiagramCrdt as ValidateErdLiveDiagramCrdt,
+  ApplyDiagramOperationsToCrdt as ApplyErdLiveDiagramOperationsToCrdt,
+  ComputeDiagramContentChanges as ComputeErdLiveDiagramContentChanges,
+} from './diagram/diagram-crdt-codec.js';
+export {
+  MAX_FROZEN_DIAGRAM_CHARS,
+  MAX_FROZEN_DIAGRAM_UTF8_BYTES,
+  FROZEN_DIAGRAM_RESTRICTED_CARD_LABEL,
+  type FrozenDiagramIdentity,
+  type FrozenDiagramScenePayload,
+  ProjectDiagramForFreeze as ProjectDiagramSceneForFreeze,
+  ValidateFrozenDiagramScenePayload,
+  ProjectDiagramJsonForFreeze,
+} from './diagram/diagram-freeze-projection.js';
+export * from './media/media-player-types.js';
+export * from './media/media-player-state.js';
+export * from './media/media-studio-state.js';

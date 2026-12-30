@@ -80,7 +80,7 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Runtime: { class: 'slow', typicalSeconds: 120, note: 'full schema introspection; scales with table count' },
   },
   bump: {
-    Summary: 'Bump the version across workspace package.json files.',
+    Summary: 'Bump MemberJunction versions across workspace package.json files and pnpm-workspace.yaml overrides.',
     Runtime: { class: 'fast' },
   },
   bundle: {

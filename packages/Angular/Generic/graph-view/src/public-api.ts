@@ -11,3 +11,6 @@ export * from './lib/models/graph-models';
 
 // Events
 export * from './lib/events/graph-events';
+
+// Pure allowlisted graph-to-diagram projection utilities
+export * from './lib/utils/graph-diagram-projection.util';

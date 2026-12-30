@@ -6,7 +6,9 @@
   "mjUILayer": "L0",
   "mjUILayerExports": {
     ".": "L0",
-    "./dom": "L1"
+    "./dom": "L1",
+    "./formats": "L0",
+    "./layout-job": "L0"
   },
   "sideEffects": [
     "*.css"
@@ -29,7 +31,19 @@
     },
     "./diagram-canvas.css": "./styles/diagram-canvas.css",
     "./standalone.css": "./styles/standalone.css",
-    "./styles/*": "./styles/*"
+    "./styles/*": "./styles/*",
+    "./formats": {
+      "types": "./dist/formats/index.d.ts",
+      "default": "./dist/formats/index.js"
+    },
+    "./presets": {
+      "types": "./dist/presets/index.d.ts",
+      "default": "./dist/presets/index.js"
+    },
+    "./layout-job": {
+      "types": "./dist/layout-job.d.ts",
+      "default": "./dist/layout-job.js"
+    }
   },
   "scripts": {
     "clean": "rimraf dist",
@@ -57,7 +71,8 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^1.1.8",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.7"
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
+    "saxes": "^6.0.0"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

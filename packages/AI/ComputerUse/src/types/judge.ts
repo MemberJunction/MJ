@@ -173,6 +173,11 @@ export class StepRecord {
      * failure classification. App-agnostic — derived from pixels only.
      */
     public ScreenshotHash: string = '';
+    /**
+     * True when the post-action screenshot decoded to the exact same RGBA pixels
+     * as the pre-action screenshot. Undefined when either frame was not captured.
+     */
+    public PostActionScreenshotIdentical?: boolean;
     /** The controller's reasoning for this step */
     public ControllerReasoning: string = '';
     /** Browser actions the controller requested */

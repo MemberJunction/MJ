@@ -53,6 +53,8 @@ export interface RubricEvaluationStore {
         aiPromptRunId?: string | null;
         evaluatorName?: string | null;
         metadata?: unknown;
+        /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+        supersedesEvaluationId?: string | null;
     }): Promise<RubricEvaluationRecord>;
     submit(evaluationId: string, answers: RubricAnswer[]): Promise<RubricScoreResult>;
     fail(evaluationId: string, errorMessage: string): Promise<RubricEvaluationRecord>;
@@ -86,6 +88,8 @@ export interface EvaluateParams {
     settings?: RubricEvaluatorSettings;
     /** Replaces the engine's services for this call, one by one. */
     services?: RubricEvaluatorServices;
+    /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+    supersedesEvaluationId?: string | null;
 }
 
 export interface EvaluateRecordInput {
@@ -116,6 +120,8 @@ export interface EvaluateRecordInput {
      * stored row. Self-check uses this because FinalPayload is written later.
      */
     content?: RubricSubjectContent;
+    /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+    supersedesEvaluationId?: string | null;
 }
 
 export interface EvaluateRecordResult {
@@ -300,6 +306,7 @@ export class RubricEngine {
             settings,
             services: input.agent ? { Agent: input.agent } : undefined,
             content: input.content,
+            supersedesEvaluationId: input.supersedesEvaluationId ?? null,
             loadRecord: input.content ? undefined : async (entityName, recordId) => {
                 const rows = await this.records.rows(entityName, `ID=${sqlLiteral(recordId)}`);
                 if (!rows[0]) throw new Error('subject not found or not readable');
@@ -433,6 +440,7 @@ export class RubricEngine {
             aiPromptRunId: run?.aiPromptRunId ?? null,
             evaluatorName: evaluator.EvaluatorName,
             metadata: { Evaluator: evaluatorMetadata },
+            ...(params.supersedesEvaluationId ? { supersedesEvaluationId: params.supersedesEvaluationId } : {}),
         };
     }
 
@@ -474,7 +482,8 @@ export class RubricEngine {
         const levels = scaleIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Scale Levels', `ScaleID IN (${scaleIds.map(sqlLiteral).join(', ')})`);
         const criterionIds = criteria.map(row => text(row.ID)).filter(id => id.length > 0);
         const anchors = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`);
-        return SnapshotFromRows({ version, rubricId: text(version.RubricID), criteria, anchors, bands, scales, levels });
+        const examples = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`, 'Sequence');
+        return SnapshotFromRows({ version, rubricId: text(version.RubricID), criteria, anchors, examples, bands, scales, levels });
     }
 
     /**

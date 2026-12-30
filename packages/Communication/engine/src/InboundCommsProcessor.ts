@@ -31,6 +31,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BaseCommunicationProvider,
+    EvaluateInboundLoopSuppression,
     GetMessageMessage,
     ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
@@ -258,16 +259,26 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
 
         let lastResult: ProcessInboundWorkItemResult | null = null;
         for (const item of resolvedItems.Items) {
-            lastResult = await this.processSingleResolvedMessage(
-                payload,
-                item.ProviderMessageID,
-                item.RawMessage,
-                contextUser,
-                md,
-                options
-            );
-            if (!lastResult.Success) {
-                return lastResult;
+            const deliveryTargets = this.resolveDeliveryRecipients(payload, item.RawMessage);
+            const targetsToRoute = deliveryTargets.length > 0 ? deliveryTargets : [''];
+            for (const targetRecipient of targetsToRoute) {
+                const perTargetMsgId =
+                    payload.Channel === 'Email' && targetRecipient
+                        ? `${item.ProviderMessageID}::rcpt:${targetRecipient}`
+                        : item.ProviderMessageID;
+                lastResult = await this.processSingleResolvedMessage(
+                    payload,
+                    perTargetMsgId,
+                    item.RawMessage,
+                    targetRecipient,
+                    deliveryTargets,
+                    contextUser,
+                    md,
+                    options
+                );
+                if (!lastResult.Success) {
+                    return lastResult;
+                }
             }
         }
 
@@ -289,6 +300,8 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         payload: CommsInboundWorkPayload,
         providerMessageId: string,
         rawMsg: GetMessageMessage,
+        resolvedDeliveryRecipient: string,
+        allDeliveryRecipients: readonly string[],
         contextUser: UserInfo,
         md: IMetadataProvider,
         options?: ProcessInboundWorkItemOptions
@@ -318,20 +331,31 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         }
 
         const from = NormalizeInboundAddress(payload.Channel, rawMsg.From);
-        const to = NormalizeInboundAddress(payload.Channel, rawMsg.To || notification.Identifier);
+        const to =
+            resolvedDeliveryRecipient ||
+            NormalizeInboundAddress(payload.Channel, notification.Identifier || rawMsg.To);
         const subject = rawMsg.Subject?.trim() || null;
         const body = rawMsg.Body ?? '';
         const threadKey = rawMsg.ThreadID?.trim() || null;
         const receivedAtISO = payload.ReceivedAtISO || new Date().toISOString();
-        const attachments: InboundCommsAttachment[] =
-            payload.ProviderKey.toLowerCase() === 'twilio'
-                ? ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined)
-                : [];
+        const attachments = this.extractInboundAttachments(payload);
         const rawDataRecord = notification.RawData as Record<string, unknown> | undefined;
         const senderAuth =
             payload.Channel === 'Email'
-                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord)
+                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord, rawMsg.Headers)
                 : { Verified: false, Detail: null };
+        const loopSuppression =
+            payload.Channel === 'Email'
+                ? EvaluateInboundLoopSuppression({
+                      Headers: rawMsg.Headers,
+                      FromAddress: from,
+                      RecipientAddresses: to ? [to] : [],
+                      EnvelopeFrom:
+                          typeof rawDataRecord?.['envelopeFrom'] === 'string'
+                              ? rawDataRecord['envelopeFrom']
+                              : undefined,
+                  })
+                : { Suppressed: false, Reason: null };
 
         // 2. Ensure sender endpoint exists for SMS compliance & tracking, then create/reuse 'In-Progress' log.
         const senderEndpoint =
@@ -382,6 +406,17 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             CommunicationLogID: logId,
             SenderAuthVerified: payload.Channel === 'Email' ? senderAuth.Verified : undefined,
             SenderAuthDetail: senderAuth.Detail,
+            ...(allDeliveryRecipients.length > 0 ? { DeliveryRecipients: allDeliveryRecipients } : {}),
+            ...(rawMsg.ToRecipients ? { ToRecipients: rawMsg.ToRecipients } : {}),
+            ...(rawMsg.CCRecipients ? { CCRecipients: rawMsg.CCRecipients } : {}),
+            ...(rawMsg.HTMLBody ? { HTMLBody: rawMsg.HTMLBody } : {}),
+            ...(rawMsg.InternetMessageID ? { InternetMessageID: rawMsg.InternetMessageID } : {}),
+            ...(rawMsg.InReplyTo ? { InReplyTo: rawMsg.InReplyTo } : {}),
+            ...(rawMsg.References ? { References: rawMsg.References } : {}),
+            ...(rawMsg.Headers ? { Headers: rawMsg.Headers } : {}),
+            ...(loopSuppression.Suppressed
+                ? { LoopSuppressed: true, LoopSuppressionReason: loopSuppression.Reason }
+                : {}),
         };
 
         // 3. Handle SMS compliance keywords (STOP / HELP / START) BEFORE routing to any agent.
@@ -424,6 +459,25 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             }
         }
 
+        // 3b. Deterministic RFC 3834 bounce/auto-reply/bulk/self-loop suppression: store only, zero wake.
+        if (loopSuppression.Suppressed) {
+            await this.markInboundLogComplete(logEntity);
+            return {
+                Success: true,
+                Deduplicated: false,
+                CommunicationLogID: logId,
+                HandledByCompliance: false,
+                ComplianceAction: null,
+                ComplianceReplyText: null,
+                Message: normalizedMessage,
+                RouteResult: {
+                    Routed: false,
+                    ReasonCode: 'LOOP_SUPPRESSED',
+                    Message: loopSuppression.Reason ?? 'Automated or loop inbound email suppressed.',
+                },
+            };
+        }
+
         // 4. Route normalized message through registered router callback (e.g. AgentWakeTriggerService).
         //    If routing throws, log remains 'In-Progress' so retry will NOT be deduplicated away!
         const router = options?.router ?? this._routerCallback;
@@ -443,7 +497,60 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         };
     }
 
-    private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {
+    private resolveDeliveryRecipients(
+        payload: CommsInboundWorkPayload,
+        rawMsg: GetMessageMessage
+    ): string[] {
+        const notification = payload.Notification;
+        if (payload.Channel === 'Email') {
+            const recipients: string[] = [];
+            const seen = new Set<string>();
+            const addAddr = (raw: string | undefined): void => {
+                if (!raw) {
+                    return;
+                }
+                const normalized = NormalizeInboundAddress('Email', raw);
+                if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    recipients.push(normalized);
+                }
+            };
+            if (Array.isArray(notification.DeliveryRecipients) && notification.DeliveryRecipients.length > 0) {
+                for (const rcpt of notification.DeliveryRecipients) {
+                    addAddr(rcpt);
+                }
+            } else if (notification.Identifier) {
+                addAddr(notification.Identifier);
+            } else if (rawMsg.To) {
+                addAddr(rawMsg.To);
+            }
+            return recipients;
+        }
+        const single = NormalizeInboundAddress(payload.Channel, rawMsg.To || notification.Identifier);
+        return single ? [single] : [];
+    }
+
+    private extractInboundAttachments(payload: CommsInboundWorkPayload): InboundCommsAttachment[] {
+        const notification = payload.Notification;
+        if (Array.isArray(notification.StoredAttachments) && notification.StoredAttachments.length > 0) {
+            return notification.StoredAttachments.map((att) => ({
+                FileID: att.FileID,
+                FileName: att.FileName,
+                ContentType: att.ContentType,
+                SizeBytes: att.SizeBytes,
+                Sha256Hex: att.Sha256Hex,
+                ...(att.ContentID ? { ContentID: att.ContentID } : {}),
+                ...(att.Blocked ? { Blocked: true } : {}),
+                ...(att.BlockedReason ? { BlockedReason: att.BlockedReason } : {}),
+            }));
+        }
+        if (payload.ProviderKey.toLowerCase() === 'twilio') {
+            return ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined);
+        }
+        return [];
+    }
+
+        private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {
         if (!logEntity || logEntity.Status === 'Complete') {
             return;
         }
@@ -470,6 +577,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         // Inline delivery (Twilio SMS/MMS, SendGrid Inbound Parse)
         if (notification.Message) {
             const msgId =
+                notification.Message.InternetMessageID?.trim() ||
                 (notification.MessageIDs && notification.MessageIDs[0]?.trim()) ||
                 notification.Message.ExternalSystemRecordID?.trim() ||
                 (typeof notification.RawData?.['MessageSid'] === 'string'

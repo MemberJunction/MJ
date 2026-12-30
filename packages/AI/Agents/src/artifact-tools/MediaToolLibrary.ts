@@ -50,6 +50,7 @@ import {
     type MediaVideoFormat,
 } from '@memberjunction/artifacts-core';
 import {
+    ApplySetNarrationSettingsMutation,
     ApplySetSpeakerMutation,
     CheckMediaOptimisticRevision,
     ComputeMediaContentHash,
@@ -158,6 +159,8 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
                     return this.handleSetNarrationLine(spec, input);
                 case 'set_speaker':
                     return ApplySetSpeakerMutation(spec, input);
+                case 'set_narration_settings':
+                    return ApplySetNarrationSettingsMutation(spec, input);
                 case 'propose_image_iteration':
                     return this.handleProposeImageIteration(spec, input);
                 case 'select_image_variant':

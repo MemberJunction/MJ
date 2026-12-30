@@ -60,6 +60,7 @@ export interface InboxUserSettings {
     AutoSyncIntervalSeconds: number;
     SyncTagsToSource: boolean;
     WriteCorrelationIdToSource: boolean;
+    MirrorSnoozeToFolder: boolean;
   };
   Triage: {
     SteeringInstructions: string;
@@ -99,6 +100,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     AutoSyncIntervalSeconds: DEFAULT_USER_SETTINGS_AUTO_SYNC_SECONDS,
     SyncTagsToSource: true,
     WriteCorrelationIdToSource: true,
+    MirrorSnoozeToFolder: false,
   }),
   Triage: Object.freeze({
     SteeringInstructions: '',
@@ -114,6 +116,7 @@ export function ParseInboxUserSettings(
   raw: string | null | undefined,
   legacyLayoutRaw?: string | null,
   legacySteeringRaw?: string | null,
+  standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
   const base: InboxUserSettings = {
     Version: 1,
@@ -180,6 +183,17 @@ export function ParseInboxUserSettings(
           if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
             base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
           }
+          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
+            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
+          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
+          }
+        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
         }
         const triage = parsed['Triage'] as Record<string, unknown> | undefined;
         if (triage && typeof triage === 'object') {
@@ -268,6 +282,10 @@ export function ParseInboxUserSettings(
         if (typeof writeCorr === 'boolean') {
           base.Sync.WriteCorrelationIdToSource = writeCorr;
         }
+        const mirrorSnooze = leg['MirrorSnoozeToFolder'] ?? leg['mirrorSnoozeToFolder'];
+        if (typeof mirrorSnooze === 'boolean') {
+          base.Sync.MirrorSnoozeToFolder = mirrorSnooze;
+        }
       }
     } catch {
       // Keep defaults on malformed legacy layout JSON.
@@ -276,6 +294,12 @@ export function ParseInboxUserSettings(
 
   if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
     base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_USER_SETTINGS_STEERING_CHARS);
+  }
+
+  if (typeof standaloneMirrorSnoozeRaw === 'string') {
+    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
   }
 
   return base;

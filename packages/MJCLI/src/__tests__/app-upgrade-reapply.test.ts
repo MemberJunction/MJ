@@ -10,7 +10,12 @@ import type { UpgradeOptions } from '@memberjunction/open-app-engine';
 const upgradeCalls: UpgradeOptions[] = [];
 
 vi.mock('@memberjunction/open-app-engine', () => ({
+    NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     UpgradeApp: vi.fn(async (options: UpgradeOptions) => {
+        upgradeCalls.push(options);
+        return { Success: true, AppName: options.AppName, Version: '1.0.0' };
+    }),
+    UpgradeAppPackages: vi.fn(async (options: UpgradeOptions) => {
         upgradeCalls.push(options);
         return { Success: true, AppName: options.AppName, Version: '1.0.0' };
     }),
@@ -21,7 +26,8 @@ vi.mock('../lib/derived-security.js', () => ({
     ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => true),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
-    BuildOrchestratorContext: vi.fn(async () => ({})),
+    BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+    BuildPackageStepContext: vi.fn(() => ({ RepoRoot: '/repo' })),
     CloseConnectionPool: vi.fn(async () => undefined),
 }));
 

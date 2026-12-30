@@ -91,7 +91,8 @@ export function ToCalendarEvent(raw: GraphEvent): CalendarEvent {
         Attendees: (raw.attendees ?? []).map(toAttendee).filter((a): a is CalendarEventAttendee => a !== null),
         IsCancelled: raw.isCancelled === true,
         OnlineMeetingUrl: raw.onlineMeeting?.joinUrl ?? raw.onlineMeetingUrl ?? null,
-        LastModified: raw.lastModifiedDateTime ? new Date(raw.lastModifiedDateTime) : null
+        LastModified: raw.lastModifiedDateTime ? new Date(raw.lastModifiedDateTime) : null,
+        ...(raw.sensitivity === 'private' || raw.sensitivity === 'confidential' ? { IsPrivate: true } : {})
     };
 }
 

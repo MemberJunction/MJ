@@ -83,6 +83,39 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'release_lock',
     'propose_suggestion',
     'review_suggestion',
+    // DiagramToolLibrary & Workflow visual tools
+    'add_node',
+    'update_node',
+    'delete_node',
+    'add_edge',
+    'update_edge',
+    'delete_edge',
+    'add_group',
+    'update_group',
+    'delete_group',
+    'add_annotation',
+    'update_annotation',
+    'delete_annotation',
+    'upsert_card',
+    'remove_card',
+    'add_page',
+    'update_page',
+    'delete_page',
+    'upsert_layer',
+    'delete_layer',
+    'align_nodes',
+    'distribute_nodes',
+    'apply_brand_kit',
+    'import_diagram',
+    'set_visual_geometry',
+    'set_visual_edge',
+    'upsert_visual_group',
+    'remove_visual_group',
+    'upsert_visual_annotation',
+    'remove_visual_annotation',
+    'layout_workflow',
+    'apply_workflow_theme',
+    'import_flowchart',
     // WorkflowToolLibrary
     'add_step', 'update_step', 'remove_step', 'connect_steps', 'update_path', 'remove_path',
     'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
@@ -92,6 +125,7 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'update_beat_slots',
     'set_narration_line',
     'set_speaker',
+    'set_narration_settings',
     'propose_image_iteration',
     'select_image_variant',
     'set_brand_kit',
@@ -109,7 +143,6 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'auto_layout',
     'AutoLayout',
 ]);
-
 /** Payload emitted whenever an agent artifact mutation tool updates an artifact's content. */
 export interface ArtifactLiveMutationEvent {
     artifactId: string;
@@ -181,10 +214,18 @@ export type ArtifactAgentPresencePhase = 'enter' | 'working' | 'settled' | 'exit
  */
 export interface ArtifactAgentTargetLocation {
     /** Viewer domain for deterministic coordinate mapping. */
-    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'media' | 'generic';
+    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'diagram' | 'media' | 'generic';
     StepID?: string;
     PathID?: string;
     Field?: string;
+    /** Diagram target page ID (or `'flow'` for Workflow). */
+    PageID?: string;
+    /** Diagram target layer ID. */
+    LayerID?: string;
+    /** Diagram target element kind (`'node' | 'edge' | 'group' | 'annotation' | 'page' | 'layer' | 'canvas'`). */
+    ElementKind?: string;
+    /** Optional diagram-space coordinate for canvas-level operations. */
+    Point?: { X: number; Y: number };
     /** Media target beat/chapter ID (`MediaBeatSpec.BeatID`). */
     BeatID?: string;
     /** Media target narration line ID (`MediaNarrationLineMeta.LineID`). */
@@ -302,7 +343,10 @@ export function ResolvePresenceDomain(artifactTypeName: string | undefined): Art
     if (normalized === 'presentation' || normalized === 'slides' || normalized === 'slide deck') {
         return 'slides';
     }
-    if (normalized === 'workflow') return 'workflow';
+    if (normalized === 'workflow' || normalized === 'workflows') return 'workflow';
+    if (normalized === 'diagram' || normalized === 'diagrams' || normalized === 'mj diagram' || normalized === 'flowchart') {
+        return 'diagram';
+    }
     if (
         normalized === 'media' ||
         normalized === 'image production' ||
@@ -339,11 +383,26 @@ export function ExtractAgentTargetLocation(
         case 'document':
             return extractDocumentLocation(toolName, input, contentStr, toolData);
         case 'workflow': {
-            const text = (v: ArtifactJsonValue | undefined) => typeof v === 'string' ? v : undefined;
+            const text = (v: ArtifactJsonValue | undefined) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
             const changed = input.Changes && typeof input.Changes === 'object' ? Object.keys(input.Changes)[0] : undefined;
-            return { Domain: 'workflow', StepID: text(input.StepID ?? input.stepId), PathID: text(input.PathID ?? input.pathId),
-                Field: text(input.Field ?? input.field) ?? changed };
+            const stepId = text(input.StepID ?? input.stepId);
+            const pathId = text(input.PathID ?? input.pathId);
+            const groupId = text(input.GroupID ?? input.groupId);
+            const annId = text(input.AnnotationID ?? input.annotationId);
+            const elementId = stepId ?? pathId ?? groupId ?? annId;
+            const elementKind = stepId ? 'step' : pathId ? 'path' : groupId ? 'group' : annId ? 'annotation' : undefined;
+            return {
+                Domain: 'workflow',
+                PageID: 'flow',
+                StepID: stepId,
+                PathID: pathId,
+                ElementID: elementId,
+                ElementKind: elementKind,
+                Field: text(input.Field ?? input.field) ?? changed,
+            };
         }
+        case 'diagram':
+            return extractDiagramLocation(toolName, input, toolData);
         case 'media': {
             const text = (v: ArtifactJsonValue | undefined) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
             return {
@@ -415,12 +474,47 @@ export function FormatAgentActionSummary(
         apply_theme: 'Applying deck theme',
         update_deck_metadata: 'Updating deck metadata',
         generate_deck_from_markdown: 'Building presentation',
+        add_node: 'Adding diagram node',
+        update_node: 'Updating diagram node',
+        delete_node: 'Removing diagram node',
+        add_edge: 'Connecting diagram nodes',
+        update_edge: 'Updating diagram connector',
+        delete_edge: 'Removing diagram connector',
+        add_group: 'Adding diagram group',
+        update_group: 'Updating diagram group',
+        delete_group: 'Removing diagram group',
+        add_annotation: 'Adding diagram annotation',
+        update_annotation: 'Updating diagram annotation',
+        delete_annotation: 'Removing diagram annotation',
+        upsert_card: 'Binding diagram card',
+        remove_card: 'Removing diagram card',
+        add_page: 'Adding diagram page',
+        update_page: 'Updating diagram page',
+        delete_page: 'Removing diagram page',
+        upsert_layer: 'Updating diagram layer',
+        delete_layer: 'Removing diagram layer',
+        auto_layout: 'Auto-laying out diagram',
+        align_nodes: 'Aligning diagram nodes',
+        distribute_nodes: 'Distributing diagram nodes',
+        apply_brand_kit: 'Applying Brand Kit',
+        import_diagram: 'Importing diagram',
+        export_diagram: 'Exporting diagram',
+        set_visual_geometry: 'Updating workflow step layout',
+        set_visual_edge: 'Updating workflow edge routing',
+        upsert_visual_group: 'Updating workflow phase group',
+        remove_visual_group: 'Removing workflow phase group',
+        upsert_visual_annotation: 'Updating workflow note',
+        remove_visual_annotation: 'Removing workflow note',
+        layout_workflow: 'Laying out workflow',
+        apply_workflow_theme: 'Applying workflow theme',
+        import_flowchart: 'Importing flowchart',
         get_media_project: 'Inspecting media project',
         set_brief: 'Updating media brief',
         upsert_beat: 'Updating timeline beat',
         update_beat_slots: 'Updating beat slots',
         set_narration_line: 'Updating narration line',
         set_speaker: 'Configuring media speaker',
+        set_narration_settings: 'Updating narration TTS settings',
         propose_image_iteration: 'Proposing image iteration',
         select_image_variant: 'Selecting image variant',
         set_brand_kit: 'Setting Brand Kit',
@@ -455,6 +549,13 @@ function formatLocationSuffix(loc?: ArtifactAgentTargetLocation): string {
         if (loc.BlockID) return loc.BlockID;
         if (typeof loc.StartLine === 'number') return `Line ${loc.StartLine}`;
     }
+    if (loc.Domain === 'diagram' || loc.Domain === 'workflow') {
+        const parts: string[] = [];
+        if (loc.PageID) parts.push(loc.PageID);
+        if (loc.ElementKind && loc.ElementID) parts.push(`${loc.ElementKind}:${loc.ElementID}`);
+        else if (loc.ElementID) parts.push(loc.ElementID);
+        if (parts.length > 0) return parts.join(' / ');
+    }
     if (loc.Domain === 'media') {
         if (loc.BeatID) return `Beat ${loc.BeatID}`;
         if (loc.VariantID) return `Variant ${loc.VariantID}`;
@@ -462,6 +563,54 @@ function formatLocationSuffix(loc?: ArtifactAgentTargetLocation): string {
         if (loc.LineID) return `Line ${loc.LineID}`;
     }
     return '';
+}
+
+function extractDiagramLocation(
+    toolName: string,
+    input: ArtifactToolArgs,
+    toolData?: ArtifactToolArgs | null
+): ArtifactAgentTargetLocation {
+    const str = (v: ArtifactJsonValue | undefined): string | undefined =>
+        typeof v === 'string' && v.trim() ? v.trim() : undefined;
+    const obj = (v: ArtifactJsonValue | undefined): ArtifactToolArgs | undefined =>
+        v && typeof v === 'object' && !Array.isArray(v) ? (v as ArtifactToolArgs) : undefined;
+
+    const nested = obj(input.node) ?? obj(input.edge) ?? obj(input.group) ?? obj(input.annotation) ?? obj(input.page) ?? obj(input.layer);
+    const pageId = str(input.pageId ?? input.PageID ?? nested?.PageID ?? nested?.pageId);
+    const layerId = str(input.layerId ?? input.LayerID ?? nested?.LayerID ?? nested?.layerId);
+
+    const changedIds = Array.isArray(toolData?.changedIds)
+        ? toolData.changedIds.filter((c): c is string => typeof c === 'string')
+        : [];
+    const elementId =
+        str(input.id ?? input.nodeId ?? input.annotationId ?? input.groupId ?? nested?.ID) ??
+        changedIds[0];
+
+    let elementKind = str(input.kind);
+    if (!elementKind) {
+        if (toolName.includes('node') || input.nodeId) elementKind = 'node';
+        else if (toolName.includes('edge')) elementKind = 'edge';
+        else if (toolName.includes('group')) elementKind = 'group';
+        else if (toolName.includes('annotation') || input.annotationId) elementKind = 'annotation';
+        else if (toolName.includes('page')) elementKind = 'page';
+        else if (toolName.includes('layer')) elementKind = 'layer';
+        else elementKind = 'canvas';
+    }
+
+    const posObj = obj(nested?.Position);
+    const point =
+        posObj && typeof posObj.X === 'number' && typeof posObj.Y === 'number' && Number.isFinite(posObj.X) && Number.isFinite(posObj.Y)
+            ? { X: posObj.X, Y: posObj.Y }
+            : undefined;
+
+    return {
+        Domain: 'diagram',
+        ...(pageId ? { PageID: pageId } : {}),
+        ...(layerId ? { LayerID: layerId } : {}),
+        ElementKind: elementKind,
+        ...(elementId ? { ElementID: elementId } : {}),
+        ...(point ? { Point: point } : {}),
+    };
 }
 
 function extractSpreadsheetLocation(

@@ -222,3 +222,12 @@ export {
     VideoStudioSetupHealthServerOperation,
     type SetupHealthPromptPreviewRunner,
 } from './operations/setup-health.operation.js';
+
+export {
+    DEFAULT_TTS_PREVIEW_TEXT,
+    LoadMediaStudioTTSOperations,
+    MAX_TTS_PREVIEW_TEXT_CHARS,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
+    ResetMediaStudioTTSVoiceCache,
+} from './operations/tts-catalog.operation.js';

@@ -17,6 +17,8 @@ COPY patches ./patches
 COPY packages/AI/CorePlus/scripts ./packages/AI/CorePlus/scripts
 COPY packages/FinancialMath ./packages/FinancialMath
 COPY packages/MarkdownCore ./packages/MarkdownCore
+COPY packages/UI/primitives-core ./packages/UI/primitives-core
+COPY packages/UI/diagram-core ./packages/UI/diagram-core
 COPY packages/UI/artifacts-core ./packages/UI/artifacts-core
 COPY packages/AI/VideoStudio/Core ./packages/AI/VideoStudio/Core
 COPY packages/AI/VideoStudio/RenderWorker ./packages/AI/VideoStudio/RenderWorker
@@ -24,6 +26,8 @@ COPY packages/AI/VideoStudio/RenderWorker ./packages/AI/VideoStudio/RenderWorker
 RUN pnpm install --frozen-lockfile --config.allow-unused-patches=true --filter @memberjunction/video-studio-render-worker... \
   && pnpm --filter @memberjunction/financial-math run build \
   && pnpm --filter @memberjunction/markdown-core run build \
+  && pnpm --filter @memberjunction/ui-primitives-core run build:core \
+  && pnpm --filter @memberjunction/diagram-core run build \
   && pnpm --filter @memberjunction/artifacts-core run build \
   && pnpm --filter @memberjunction/video-studio-core run build \
   && pnpm --filter @memberjunction/video-studio-render-worker run build \

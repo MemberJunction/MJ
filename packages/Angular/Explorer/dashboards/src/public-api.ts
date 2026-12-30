@@ -373,3 +373,6 @@ export * from './Notetaker';
 export * from './Inbox';
 export { InboxDashboardsModule } from './inbox-dashboards.module';
 
+// Record Digests Explorer Resource
+export * from './RecordDigests';
+export { RecordDigestsDashboardsModule } from './record-digests-dashboards.module';

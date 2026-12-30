@@ -106,6 +106,37 @@
                     }
                   </div>
                 </div>
+                <div class="anchor-box" aria-label="Graded examples">
+                  <div class="box-title">
+                    Graded examples (Patch edit — include short-strong &amp; long-weak pairs)
+                    <button mjButton variant="outline" size="sm" type="button" (click)="OnAddExample(node)">Add graded example</button>
+                  </div>
+                  @for (example of node.examples ?? []; track $index; let idx = $index) {
+                    <div class="example-item">
+                      @if (Levels(node).length > 0) {
+                        <label>Score level
+                          <select [value]="example.scaleLevelId ?? ''" (change)="OnExampleLevel(node, idx, $event)">
+                            <option value="">Select level</option>
+                            @for (level of Levels(node); track level.id) {
+                              <option [value]="level.id">{{ level.label }}</option>
+                            }
+                          </select>
+                        </label>
+                      } @else {
+                        <label>Numeric score
+                          <input type="number" step="0.1" [value]="example.numericValue ?? ''" (change)="OnExampleNumeric(node, idx, $event)" />
+                        </label>
+                      }
+                      <label class="stack-field">Sample answer
+                        <textarea [value]="example.sampleAnswer" (change)="OnExampleText(node, idx, 'sampleAnswer', $event)"></textarea>
+                      </label>
+                      <label class="stack-field">Rationale
+                        <textarea [value]="example.rationale" (change)="OnExampleText(node, idx, 'rationale', $event)"></textarea>
+                      </label>
+                      <button mjButton variant="outline" size="sm" type="button" (click)="OnRemoveExample(node, idx)">Remove example</button>
+                    </div>
+                  }
+                </div>
               }
               <label class="stack-field">Description <textarea [value]="node.description ?? ''" (change)="OnText(node, 'description', $event)"></textarea></label>
               <label class="stack-field">Guidance <textarea [value]="node.guidance ?? ''" (change)="OnText(node, 'guidance', $event)"></textarea></label>
@@ -151,6 +182,14 @@
                     <p><span class="eyebrow">{{ level.label }}</span> {{ Anchor(node, level.id) || '—' }}</p>
                   }
                 </div>
+                @if ((node.examples ?? []).length > 0) {
+                  <div class="anchor-box">
+                    <div class="box-title">Graded examples</div>
+                    @for (example of node.examples ?? []; track $index) {
+                      <p><span class="eyebrow">{{ ExampleScoreLabel(node, example) }}</span> {{ example.sampleAnswer }} — <em>{{ example.rationale }}</em></p>
+                    }
+                  </div>
+                }
               }
               <p><span class="eyebrow">Description</span> {{ node.description || '—' }}</p>
               <p><span class="eyebrow">Guidance</span> {{ node.guidance || '—' }}</p>

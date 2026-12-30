@@ -29,7 +29,8 @@
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
-    "@memberjunction/templates": "6.3.0-edge.7"
+    "@memberjunction/templates": "6.3.0-edge.7",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@types/node": "^24.10.11",

@@ -24,6 +24,7 @@ import { VideoStudioDashboardsModule } from './video-studio-dashboards.module';
 import { PagesDashboardsModule } from './pages-dashboards.module';
 import { WebStudioDashboardsModule } from './web-studio-dashboards.module';
 import { InboxDashboardsModule } from './inbox-dashboards.module';
+import { RecordDigestsDashboardsModule } from './record-digests-dashboards.module';
 // Existing standalone modules
 import { MCPModule } from './MCP';
 import { IntegrationModule } from './Integration/integration.module';
@@ -71,6 +72,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     PagesDashboardsModule,
     WebStudioDashboardsModule,
     InboxDashboardsModule,
+    RecordDigestsDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)
@@ -108,6 +110,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     PagesDashboardsModule,
     WebStudioDashboardsModule,
     InboxDashboardsModule,
+    RecordDigestsDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)

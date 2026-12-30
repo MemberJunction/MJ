@@ -13,7 +13,7 @@ import { RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
-    ComputeDiagramContentChanges,
+    ComputeErdLiveDiagramContentChanges,
     FROZEN_DIAGRAM_RESTRICTED_CARD_LABEL,
     ProjectDiagramJsonForFreeze,
     ValidateFrozenDiagramScenePayload,
@@ -84,7 +84,7 @@ async function checkDiagramDiffAndFrozenSnapshots(): Promise<void> {
             },
         ],
     });
-    const changes = ComputeDiagramContentChanges(baseJson, editedJson);
+    const changes = ComputeErdLiveDiagramContentChanges(baseJson, editedJson);
     AssertEqual(changes.ChangedNodeIDs.length, 1, 'ComputeDiagramContentChanges must detect moved node');
 
     // Frozen DiagramScene projection strips live bindings, masks live cards, and validates outer selectors fail-closed

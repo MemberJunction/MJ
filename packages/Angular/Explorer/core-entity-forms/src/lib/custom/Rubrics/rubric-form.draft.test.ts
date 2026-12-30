@@ -48,6 +48,9 @@ describe('rubric author draft', () => {
         expect(form).not.toMatch(/\.Set\(/);
         expect(form).not.toMatch(/\.Get\(/);
         expect(form).toContain('MJRubricCriterionEntity');
+        expect(form).toContain('MJRubricCriterionExampleEntity');
+        expect(form).toContain('saveExamples');
+        expect(form).toContain("'MJ: Rubric Criterion Examples'");
         expect(form).toContain('requireSave');
         expect(form).toContain('result.Success');
         expect(form).toContain('row.Delete()');

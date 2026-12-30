@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     BuildDiagramObstacleRects,
+    BuildDiagramScene,
     BuildRoundedOrthogonalPath,
     ComputeCurvedRoute,
     ComputeDiagramEdgeRoute,
@@ -10,6 +11,7 @@ import {
     ComputeStraightRoute,
     DiagramIdSet,
     DiagramRouteCache,
+    ExportDiagramToSvg,
     ResolveDiagramPortPoint,
     ResolveEdgeEndpointGeometry,
     SegmentIntersectsRect,
@@ -19,6 +21,7 @@ import {
     type DiagramNode,
     type DiagramObstacleRect,
     type DiagramPoint,
+    type DiagramRect,
 } from '../index.js';
 
 function rectBox(r: DiagramObstacleRect): DiagramInflatedBox {
@@ -794,6 +797,71 @@ describe('Diagram Edge Routing Engine (L0)', () => {
                 const inside = bx > 200.1 && bx < 299.9 && by > 0.1 && by < 99.9;
                 expect(inside).toBe(false);
             }
+        }
+    });
+
+    it('separates sibling labels on uncached parallel curved and straight edges and matches cached placement (F-2)', () => {
+        const rectsDisjoint = (a: DiagramRect, b: DiagramRect): boolean =>
+            a.X + a.Width <= b.X || b.X + b.Width <= a.X || a.Y + a.Height <= b.Y || b.Y + b.Height <= a.Y;
+
+        for (const routing of ['curved', 'straight'] as const) {
+            const doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: `parallel-labels-${routing}`,
+                Title: `Parallel ${routing} labels`,
+                Direction: 'horizontal',
+                DefaultRouting: routing,
+                Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [
+                    { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                    { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Decide', Position: { X: 600, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                ],
+                Edges: [
+                    { ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Approve', Routing: routing },
+                    { ID: 'e2', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Reject', Routing: routing },
+                    { ID: 'e3', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Escalate', Routing: routing },
+                ],
+            };
+
+            const estimateLabelSize = (lbl: string) => ({ Width: Math.max(40, lbl.length * 7 + 12), Height: 22 });
+            const uncached = ComputeDiagramRoutes(doc, { EstimateLabelSize: estimateLabelSize });
+            const cached = ComputeDiagramRoutes(doc, { Cache: new DiagramRouteCache(), EstimateLabelSize: estimateLabelSize });
+
+            const uncachedRoutes = ['e1', 'e2', 'e3'].map((id) => uncached.Get(id)!);
+            const cachedRoutes = ['e1', 'e2', 'e3'].map((id) => cached.Get(id)!);
+
+            // Uncached parallel edges must receive distinct, non-overlapping label positions
+            const distinctXs = new Set(uncachedRoutes.map((r) => r.LabelPoint.X));
+            expect(distinctXs.size).toBe(3);
+            for (let i = 0; i < uncachedRoutes.length; i++) {
+                expect(uncachedRoutes[i]!.LabelOverlapsObstacle).toBe(false);
+                // Cached and uncached label placement must agree identically
+                expect(uncachedRoutes[i]!.LabelPoint).toEqual(cachedRoutes[i]!.LabelPoint);
+                expect(uncachedRoutes[i]!.LabelRect).toEqual(cachedRoutes[i]!.LabelRect);
+                for (let j = i + 1; j < uncachedRoutes.length; j++) {
+                    expect(rectsDisjoint(uncachedRoutes[i]!.LabelRect, uncachedRoutes[j]!.LabelRect)).toBe(true);
+                }
+            }
+
+            // BuildDiagramScene and ExportDiagramToSvg must also keep sibling labels separated
+            const scene = BuildDiagramScene(doc);
+            const sceneBoxes = scene.Edges.map((e) => e.LabelBounds!);
+            expect(sceneBoxes).toHaveLength(3);
+            for (let i = 0; i < sceneBoxes.length; i++) {
+                for (let j = i + 1; j < sceneBoxes.length; j++) {
+                    expect(rectsDisjoint(sceneBoxes[i]!, sceneBoxes[j]!)).toBe(true);
+                }
+            }
+
+            const svg = ExportDiagramToSvg(doc, { UseSemanticTokens: false });
+            const labelCoords = ['Approve', 'Reject', 'Escalate'].map((word) => {
+                const match = svg.match(new RegExp(`<text[^>]*x="([^"]+)"[^>]*y="([^"]+)"[^>]*>${word}</text>`));
+                expect(match).not.toBeNull();
+                return `${match![1]},${match![2]}`;
+            });
+            expect(new Set(labelCoords).size).toBe(3);
         }
     });
 });
