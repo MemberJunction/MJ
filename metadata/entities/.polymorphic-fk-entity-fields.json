@@ -2389,6 +2389,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:36:22.152Z",
+            "checksum": "2d62ba83cdb33ccc11fb4fd7ac931fe79a558bfbf3902ef1ea0a6be1daab0533"
           }
         }
       ]

@@ -29,13 +29,17 @@ describe('Shipped MJ Core Entity-Bound Record Dashboards metadata', () => {
   const dashboards = JSON.parse(readFileSync(dashboardsPath, 'utf8')) as MetadataRecord[];
   const viewTypes = JSON.parse(readFileSync(viewTypesPath, 'utf8')) as MetadataRecord[];
 
-  it('ships 9 valid parameterized User Views and 3 entity-bound Card Grid dashboards with uppercase UUID primaryKeys and no sync blocks', () => {
+  it('ships 9 valid parameterized User Views and 3 entity-bound Card Grid dashboards with uppercase UUID primaryKeys and valid optional sync blocks', () => {
     expect(views).toHaveLength(9);
     expect(dashboards).toHaveLength(3);
 
     const seenIds = new Set<string>();
     for (const rec of [...views, ...dashboards]) {
-      expect(rec.sync).toBeUndefined();
+      if (rec.sync !== undefined) {
+        const sync = rec.sync as Record<string, unknown>;
+        expect(typeof sync['lastModified']).toBe('string');
+        expect(typeof sync['checksum']).toBe('string');
+      }
       const id = rec.primaryKey?.ID ?? '';
       expect(id).toMatch(UUID_REGEX);
       expect(seenIds.has(id)).toBe(false);

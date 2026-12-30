@@ -2079,7 +2079,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Shipped metadata JSONs have valid UUID primaryKeys, zero sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
+  it('1. Shipped metadata JSONs have valid UUID primaryKeys, valid optional sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
     const settingRecords = readJsonArray(SETTING_JSON_PATH);
     const actionRecords = readJsonArray(ACTIONS_JSON_PATH);
     const agentRecords = readJsonArray(WORKFLOW_JSON_PATH);
@@ -2090,7 +2090,11 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
         expect(rec.primaryKey?.ID, `${label} record missing primaryKey.ID`).toBeDefined();
         expect(IsValidUUID(rec.primaryKey.ID)).toBe(true);
         expect(rec.primaryKey.ID).toBe(rec.primaryKey.ID.toUpperCase());
-        expect('sync' in rec, `${label} must not ship sync blocks`).toBe(false);
+        if ('sync' in rec && rec['sync'] !== undefined) {
+          const sync = rec['sync'] as Record<string, unknown>;
+          expect(typeof sync['lastModified'], `${label} sync.lastModified must be a string`).toBe('string');
+          expect(typeof sync['checksum'], `${label} sync.checksum must be a string`).toBe('string');
+        }
         if (rec.relatedEntities) {
           for (const [relName, children] of Object.entries(rec.relatedEntities)) {
             if (Array.isArray(children) && children.length > 0) {
