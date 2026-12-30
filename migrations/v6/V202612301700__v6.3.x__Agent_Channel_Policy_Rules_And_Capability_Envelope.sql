@@ -84,6 +84,118 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @level2type = N'COLUMN', @level2name = N'IsolationMode';
 GO
 
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Unique identifier for the agent channel policy rule.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'ID';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Foreign key to the parent agent user policy communication channel.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'AgentUserPolicyCommunicationChannelID';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Human-readable name describing this channel policy rule.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'Name';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Optional plain-English explanation of when this rule matches and what it permits.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'Description';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Deterministic sort order used when displaying and evaluating channel policy rules.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'RuleOrder';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'When 1, this rule participates in channel policy evaluation; inactive rules are ignored.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'IsActive';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'AllowedSubAgentIDsJSON';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'AllowedSkillIDsJSON';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'BoundActionParamsJSON';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'When 1, side-effect actions and external replies require explicit owner approval before executing.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'RequiresApproval';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'When 1, permits external outbound delivery without manual approval when also permitted by org policy.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'AllowExternalSend';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'MaxAgentTurnsPerThread';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Maximum outbound replies permitted on a single thread within any rolling one-hour window.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'MaxRepliesPerThreadPerHour';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Optional daily AI spend ceiling in USD for runs matched under this rule.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'DailySpendCapUSD';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Optional per-sender daily AI spend ceiling in USD to contain inbound floods.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'PerSenderDailySpendCapUSD';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Optional starter preset identifier linking this rule to a ready-made plain-English template.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelPolicyRule',
+    @level2type = N'COLUMN', @level2name = N'PresetKey';
+GO
+
 -- 3. Durable multi-pod rate, loop-breaker, and daily spend ledger for agent channels
 CREATE TABLE [${flyway:defaultSchema}].[AIAgentChannelRateLedger] (
     [ID]             UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_AIAgentChannelRateLedger_ID] DEFAULT (NEWSEQUENTIALID()),
@@ -125,6 +237,83 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @value = N'Durable multi-pod ledger tracking agent channel turn loops, hourly thread reply counts, per-sender/agent/org daily spend ceilings, and polite-decline rate limits.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Unique identifier for the channel rate ledger bucket row.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'ID';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Foreign key to the AI Agent whose channel activity is metered in this ledger row.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'AgentID';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Foreign key to the owning User for this agent channel ledger bucket.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'OwnerUserID';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Communication channel key (for example email or sms) scoped to this rate bucket.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'ChannelKey';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'BucketType';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'BucketKey';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Inclusive UTC start timestamp of this fixed rate or spend window.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'WindowStart';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Exclusive UTC end timestamp of this fixed rate or spend window.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'WindowEnd';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Cumulative count of metered turns, replies, or polite declines recorded in this window.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'EventCount';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Cumulative AI spend in USD recorded in this window.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'SpendUSD';
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'AIAgentChannelRateLedger',
+    @level2type = N'COLUMN', @level2name = N'AlertSentAt';
 GO
 
 
@@ -538,7 +727,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'ID',
             'ID',
-            NULL,
+            'Unique identifier for the agent channel policy rule.',
             'uniqueidentifier',
             16,
             0,
@@ -601,7 +790,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'AgentUserPolicyCommunicationChannelID',
             'Agent User Policy Communication Channel ID',
-            NULL,
+            'Foreign key to the parent agent user policy communication channel.',
             'uniqueidentifier',
             16,
             0,
@@ -664,7 +853,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'Name',
             'Name',
-            NULL,
+            'Human-readable name describing this channel policy rule.',
             'nvarchar',
             400,
             0,
@@ -727,7 +916,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'Description',
             'Description',
-            NULL,
+            'Optional plain-English explanation of when this rule matches and what it permits.',
             'nvarchar',
             -1,
             0,
@@ -790,7 +979,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'RuleOrder',
             'Rule Order',
-            NULL,
+            'Deterministic sort order used when displaying and evaluating channel policy rules.',
             'int',
             4,
             10,
@@ -853,7 +1042,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'IsActive',
             'Is Active',
-            NULL,
+            'When 1, this rule participates in channel policy evaluation; inactive rules are ignored.',
             'bit',
             1,
             1,
@@ -1042,7 +1231,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'AllowedSubAgentIDsJSON',
             'Allowed Sub Agent I Ds JSON',
-            NULL,
+            'JSON array of allowed Sub-Agent IDs for matching inbound turns; empty or NULL grants zero sub-agents.',
             'nvarchar',
             -1,
             0,
@@ -1105,7 +1294,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'AllowedSkillIDsJSON',
             'Allowed Skill I Ds JSON',
-            NULL,
+            'JSON array of allowed AI Skill IDs for matching inbound turns; empty or NULL grants zero skills.',
             'nvarchar',
             -1,
             0,
@@ -1168,7 +1357,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'BoundActionParamsJSON',
             'Bound Action Params JSON',
-            NULL,
+            'Optional JSON map of server-enforced parameter bindings pinned onto specific allowed actions.',
             'nvarchar',
             -1,
             0,
@@ -1231,7 +1420,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'RequiresApproval',
             'Requires Approval',
-            NULL,
+            'When 1, side-effect actions and external replies require explicit owner approval before executing.',
             'bit',
             1,
             1,
@@ -1294,7 +1483,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'AllowExternalSend',
             'Allow External Send',
-            NULL,
+            'When 1, permits external outbound delivery without manual approval when also permitted by org policy.',
             'bit',
             1,
             1,
@@ -1357,7 +1546,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'MaxAgentTurnsPerThread',
             'Max Agent Turns Per Thread',
-            NULL,
+            'Maximum consecutive autonomous agent turns permitted on a single thread before loop-breaker halts.',
             'int',
             4,
             10,
@@ -1420,7 +1609,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'MaxRepliesPerThreadPerHour',
             'Max Replies Per Thread Per Hour',
-            NULL,
+            'Maximum outbound replies permitted on a single thread within any rolling one-hour window.',
             'int',
             4,
             10,
@@ -1483,7 +1672,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'DailySpendCapUSD',
             'Daily Spend Cap USD',
-            NULL,
+            'Optional daily AI spend ceiling in USD for runs matched under this rule.',
             'decimal',
             9,
             12,
@@ -1546,7 +1735,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'PerSenderDailySpendCapUSD',
             'Per Sender Daily Spend Cap USD',
-            NULL,
+            'Optional per-sender daily AI spend ceiling in USD to contain inbound floods.',
             'decimal',
             9,
             12,
@@ -1672,7 +1861,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8AE982BD-7F52-4D36-8E65-3122BC1AB5AB'),
             'PresetKey',
             'Preset Key',
-            NULL,
+            'Optional starter preset identifier linking this rule to a ready-made plain-English template.',
             'nvarchar',
             120,
             0,
@@ -1924,7 +2113,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'ID',
             'ID',
-            NULL,
+            'Unique identifier for the channel rate ledger bucket row.',
             'uniqueidentifier',
             16,
             0,
@@ -1987,7 +2176,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'AgentID',
             'Agent ID',
-            NULL,
+            'Foreign key to the AI Agent whose channel activity is metered in this ledger row.',
             'uniqueidentifier',
             16,
             0,
@@ -2050,7 +2239,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'OwnerUserID',
             'Owner User ID',
-            NULL,
+            'Foreign key to the owning User for this agent channel ledger bucket.',
             'uniqueidentifier',
             16,
             0,
@@ -2113,7 +2302,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'ChannelKey',
             'Channel Key',
-            NULL,
+            'Communication channel key (for example email or sms) scoped to this rate bucket.',
             'nvarchar',
             80,
             0,
@@ -2176,7 +2365,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'BucketType',
             'Bucket Type',
-            NULL,
+            'Ledger bucket category (ThreadAgentTurns, ThreadHourlyReplies, SenderDailySpend, AgentDailySpend, OrgDailySpend, or PoliteDeclineDaily).',
             'nvarchar',
             80,
             0,
@@ -2239,7 +2428,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'BucketKey',
             'Bucket Key',
-            NULL,
+            'Normalized scope identifier within BucketType (such as thread ID, sender address, or agent ID).',
             'nvarchar',
             640,
             0,
@@ -2302,7 +2491,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'WindowStart',
             'Window Start',
-            NULL,
+            'Inclusive UTC start timestamp of this fixed rate or spend window.',
             'datetimeoffset',
             10,
             34,
@@ -2365,7 +2554,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'WindowEnd',
             'Window End',
-            NULL,
+            'Exclusive UTC end timestamp of this fixed rate or spend window.',
             'datetimeoffset',
             10,
             34,
@@ -2428,7 +2617,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'EventCount',
             'Event Count',
-            NULL,
+            'Cumulative count of metered turns, replies, or polite declines recorded in this window.',
             'int',
             4,
             10,
@@ -2491,7 +2680,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'SpendUSD',
             'Spend USD',
-            NULL,
+            'Cumulative AI spend in USD recorded in this window.',
             'decimal',
             9,
             12,
@@ -2554,7 +2743,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '333E82C7-BE34-4FF4-A51A-C71CFC79146A'),
             'AlertSentAt',
             'Alert Sent At',
-            NULL,
+            'UTC timestamp when an owner cap-breach alert was sent for this bucket, preventing duplicate alerts.',
             'datetimeoffset',
             10,
             34,

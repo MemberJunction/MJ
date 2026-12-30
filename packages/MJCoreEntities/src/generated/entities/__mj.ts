@@ -2276,6 +2276,42 @@ export class MJAIAgentCategoryEntity extends BaseEntity<MJAIAgentCategoryEntityT
 
 
 /**
+ * Channel-definition-level presentation/chrome config.
+ *
+ * Stored as a JSON object in the `UIConfig` column of the `MJ: AI Agent Channels` entity.
+ * CodeGen emits a strongly-typed `UIConfigObject` accessor on `AIAgentChannelEntity`
+ * that returns `MJAIAgentChannelEntity_IChannelUIConfig | null`.
+ *
+ * Distinct from the channel's `ConfigSchema` column, which validates the *per-session*
+ * `AIAgentSessionChannel.Config` state-of-record. This bag is the channel-definition's
+ * own UI chrome, read in-memory by the host when rendering channel tabs and placing the
+ * channel's surface. Extensible with no DB change — add future chrome fields here.
+ */
+export interface MJAIAgentChannelEntity_IChannelUIConfig {
+    /** Human label for the tab/chrome. Null → fall back to the channel's Name. */
+    DisplayName?: string | null;
+    /** Optional group for clustering channels in the UI. Null → ungrouped. */
+    GroupName?: string | null;
+    /** Chrome accent. Prefer a semantic design-token name (e.g. "--mj-brand-primary"); hex allowed but discouraged. */
+    Color?: string | null;
+    /** Font Awesome class, e.g. "fa-solid fa-satellite-dish". */
+    Icon?: string | null;
+    /** Display order within a group/list. */
+    SortOrder?: number | null;
+    /**
+     * Where the channel's surface shows when a call starts: "stage" fills the call, "pip" floats in a
+     * picture-in-picture box over it, "tab" sits on its tab in the side panel, "hidden" shows nowhere until
+     * the user moves it. Null → "tab". The user's own move wins over this, when AllowedPlacements allows it.
+     */
+    Placement?: 'stage' | 'pip' | 'tab' | 'hidden' | null;
+    /**
+     * Where the user may move the channel's surface. Null or empty → anywhere. A Placement missing from
+     * this list is replaced by the first placement listed here.
+     */
+    AllowedPlacements?: Array<'stage' | 'pip' | 'tab' | 'hidden'> | null;
+}
+
+/**
  * MJ: AI Agent Channel Policy Rules - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: AIAgentChannelPolicyRule
@@ -24751,6 +24787,11 @@ export interface MJAIModelTypeEntity_RealtimeTurnDetectionSettings {
      */
     SilenceDurationMs?: number;
     /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
+    /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
      */
@@ -25625,6 +25666,11 @@ export interface MJAIModelVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -26692,6 +26738,11 @@ export interface MJAIModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -28485,6 +28536,11 @@ export interface MJAIPromptModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -31525,6 +31581,11 @@ export interface MJAIPromptEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -35248,6 +35309,11 @@ export interface MJAIVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -78052,6 +78118,23 @@ export interface MJEntityEntity_IEntitySubtypeSelectorConfig {
      * manually. Defaults to `false`.
      */
     AutoEnsureOnSave?: boolean;
+
+    /**
+     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
+     * family:
+     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
+     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
+     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
+     *   `ValidateRequiredSubtype` to forbid `null`).
+     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
+     *   role model, where deleting a child leaves the parent intact).
+     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
+     *   whenever the selector resolves to an entity that is not attached.
+     *
+     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
+     * with a non-empty {@link Path}. Defaults to `false`.
+     */
+    RequireResolvedSubtype?: boolean;
 
     /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
