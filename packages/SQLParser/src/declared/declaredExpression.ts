@@ -12,6 +12,7 @@ import type {
 } from './declaredTypes.js';
 import { ExpressionStop, Refuse, Unreadable, type Expr } from './expressionTree.js';
 import { ListColumnMarkers } from './columnMarkers.js';
+import { CheckConditionPlaces } from './conditionPlaces.js';
 import { PLATFORM_FACTS } from './platformFacts.js';
 import { PortabilityCheck } from './portability.js';
 import { ExpressionRenderer, type RenderTarget } from './renderer.js';
@@ -147,6 +148,7 @@ class ParsedExpression implements DeclaredExpression {
         }
         const check = new PortabilityCheck(options.Platform, column => options.ColumnKind(column));
         check.Check(this.tree);
+        if (!PLATFORM_FACTS[options.Platform].HasBooleanLiterals) CheckConditionPlaces(this.tree, options.Platform);
         return {
             ...target,
             CastType: type => check.CastType(type),

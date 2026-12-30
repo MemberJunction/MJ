@@ -1,3 +1,4 @@
+import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 import type { DeclaredTableName } from './declaredTypes.js';
 
 /** The typed tree a declared expression is read into. Every part of it was understood. */
@@ -149,6 +150,11 @@ export class ExpressionStop extends Error {
 
 export function Refuse(reason: string): never {
     throw new ExpressionStop('refused', reason);
+}
+
+/** Refuses a translation, and asks for the author's own expression instead. */
+export function RefuseOn(target: DatabasePlatform, what: string): never {
+    return Refuse(`${what} does not mean the same on ${target}; add an expression for that platform`);
 }
 
 export function Unreadable(reason: string): never {

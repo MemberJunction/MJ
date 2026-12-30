@@ -178,3 +178,52 @@ describe('expressions that cannot be translated', () => {
         expect(result).toEqual({ IsValid: true, Reason: null, SQL: "e.[FirstName] + N' ' + e.[LastName]" });
     });
 });
+
+describe('conditions, which SQL Server does not have as values', () => {
+    it.each([
+        '"Qty" > 0',
+        '("Qty" > 0)',
+        'NOT ("Qty" = 1)',
+        '"Qty" IS NULL',
+        '"Qty" IN (1, 2)',
+        '"Qty" BETWEEN 1 AND 2',
+        '"Qty" = 1 OR "Qty" = 2',
+        'EXISTS (SELECT 1 FROM roles)',
+        'NOT EXISTS (SELECT 1 FROM roles)',
+        'CASE WHEN "Qty" = 1 THEN "Qty" > 0 END',
+        'CASE WHEN "Qty" = 1 THEN 1 ELSE "Qty" > 0 END',
+        'CASE "Qty" > 0 WHEN "Qty" = 1 THEN 1 END',
+        'COALESCE("Qty" > 0, "Qty" = 1)',
+        '(SELECT COUNT("Rank" > 0) FROM roles)',
+        '("Qty" > 0) = ("Qty" > 1)',
+        '("Qty" > 0) IS NULL',
+        '(SELECT "Rank" > 0 FROM roles)',
+        '(SELECT 1 FROM roles GROUP BY "Rank" > 0)',
+        '(SELECT x.b FROM (SELECT "Rank" > 0 AS b FROM roles) x)',
+    ])('refuses %s', sql => {
+        const reason = 'a condition used as a value does not mean the same on sqlserver; add an expression for that platform';
+        expect(render(sql, 'postgresql', 'sqlserver')).toMatchObject({ IsValid: false, Reason: reason });
+    });
+
+    it.each(['CASE WHEN "IsActive" THEN 1 END', 'CASE WHEN NOT "IsActive" THEN 1 END', 'CASE WHEN "Qty" = 1 AND "IsActive" THEN 1 END', '(SELECT COUNT(*) FROM roles WHERE "IsActive")'])(
+        'refuses a value used as a condition: %s', sql => {
+            expect(render(sql, 'postgresql', 'sqlserver')).toMatchObject({ IsValid: false, Reason: expect.stringContaining('a value used as a condition') });
+        });
+
+    it.each([
+        ['CASE WHEN "Qty" > 0 THEN 1 ELSE 0 END', 'CASE WHEN e.[Qty] > 0 THEN 1 ELSE 0 END'],
+        ['CASE WHEN "Qty" > 0 AND NOT ("Qty" = 5 OR "Qty" IS NULL) THEN 1 END', 'CASE WHEN e.[Qty] > 0 AND NOT (e.[Qty] = 5 OR e.[Qty] IS NULL) THEN 1 END'],
+    ])('keeps %s', (sql, expected) => {
+        expect(sqlOf(sql, 'postgresql', 'sqlserver')).toBe(expected);
+    });
+
+    it.each([
+        '(SELECT COUNT(*) FROM roles r JOIN apps a ON a."ID" = r."AppID" WHERE r."Rank" > 0)',
+        '(SELECT COUNT(*) FROM roles GROUP BY "Rank" HAVING COUNT(*) > 1)',
+        'CASE WHEN EXISTS (SELECT * FROM roles WHERE "Rank" IN (1, 2)) THEN 1 END',
+        'CASE WHEN NOT EXISTS (SELECT 1 FROM roles) THEN 1 END',
+        'CASE "Qty" WHEN 1 THEN 2 END',
+    ])('keeps conditions where they are conditions: %s', sql => {
+        expect(render(sql, 'postgresql', 'sqlserver')).toMatchObject({ IsValid: true });
+    });
+});

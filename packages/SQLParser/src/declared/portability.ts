@@ -1,7 +1,7 @@
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 import type { DeclaredColumnKind, DeclaredRenderOptions } from './declaredTypes.js';
 import { PLATFORM_FACTS } from './platformFacts.js';
-import { Refuse, type CallExpr, type CastExpr, type CastType, type ColumnExpr, type Expr, type QueryExpr, type SelectTree } from './expressionTree.js';
+import { RefuseOn, type CallExpr, type CastExpr, type CastType, type ColumnExpr, type Expr, type QueryExpr, type SelectTree } from './expressionTree.js';
 
 /** A column kind, plus NULL, which fits any of them. */
 type Kind = DeclaredColumnKind | 'null' | 'unknown';
@@ -144,7 +144,7 @@ export class PortabilityCheck {
     }
 
     private refuse(what: string): never {
-        return Refuse(`${what} does not mean the same on ${this.target}; add an expression for that platform`);
+        return RefuseOn(this.target, what);
     }
 
     private literal(type: 'string' | 'number' | 'bool' | 'null', text: string): Kind {
