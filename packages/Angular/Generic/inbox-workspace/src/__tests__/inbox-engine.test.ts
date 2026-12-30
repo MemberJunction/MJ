@@ -101,6 +101,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
     const provider = makeProvider('user-counts');
     InboxEngine.SetCachedViewCounts(provider, null, {
       Inbox: 50,
+      InboxUnread: 8,
       NeedsReply: 7,
       Starred: 4,
       Snoozed: 2,
@@ -110,6 +111,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
     });
     InboxEngine.SetCachedViewCounts(provider, 'ch-teams', {
       Inbox: 12,
+      InboxUnread: 3,
       NeedsReply: 3,
       Starred: 1,
       Snoozed: 0,
@@ -119,6 +121,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
     });
     InboxEngine.SetCachedViewCounts(provider, 'ch-outlook', {
       Inbox: 38,
+      InboxUnread: 5,
       NeedsReply: 4,
       Starred: 3,
       Snoozed: 2,
@@ -127,23 +130,26 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
       Attachments: 7,
     });
 
-    const before = makeThread('thr-t1', { ChannelTypeID: 'ch-teams', Status: 'Open', NeedsReply: true });
+    const before = makeThread('thr-t1', { ChannelTypeID: 'ch-teams', Status: 'Open', IsRead: false, NeedsReply: true });
     const after = { ...before, Status: 'Archived' as const };
     InboxEngine.ApplyThreadMutationToCachedCounts(provider, before, after);
 
     expect(InboxEngine.GetCachedViewCounts(provider, null)).toMatchObject({
       Inbox: 49,
+      InboxUnread: 7,
       NeedsReply: 6,
       Archive: 121,
     });
     expect(InboxEngine.GetCachedViewCounts(provider, 'ch-teams')).toMatchObject({
       Inbox: 11,
+      InboxUnread: 2,
       NeedsReply: 2,
       Archive: 6,
     });
     // Unrelated Outlook channel counts MUST remain untouched!
     expect(InboxEngine.GetCachedViewCounts(provider, 'ch-outlook')).toMatchObject({
       Inbox: 38,
+      InboxUnread: 5,
       NeedsReply: 4,
       Archive: 115,
     });

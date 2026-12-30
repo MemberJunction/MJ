@@ -1754,7 +1754,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           // the ones no browser session asked for.
           recordData:
             beEvent.type === 'save' && MayBroadcastRecordData(entityName, beEvent.baseEntity.EntityInfo)
-              // fls-guard: MayBroadcastRecordData refuses FLS entities and Record Changes
+              // fls-guard: MayBroadcastRecordData refuses entities with restricted fields and Record Changes
               ? JSON.stringify(beEvent.baseEntity.GetAll())
               : undefined,
         };
@@ -2452,6 +2452,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   // Notification delivery providers from mj.config.cjs (env vars and defaults apply when unset)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
+  NotificationEngine.EmailSenderID = configInfo.notifications?.emailSenderId;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
 
@@ -3415,6 +3416,7 @@ export type {
 } from './auth/magicLink/index.js';
 export * from './publicEdge/index.js';
 export * from './pages/index.js';
+export * from './booking/index.js';
 export { VerifyHostAssertion } from './realtimeWidget/host-identity.js';
 export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget/host-identity.js';
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';
@@ -3463,12 +3465,15 @@ export {
 } from './services/WorkflowEnrollmentLifecycle.js';
 export type { WorkflowEnrollmentLifecycle, WorkflowEnrollmentLifecycleOptions } from './services/WorkflowEnrollmentLifecycle.js';
 export {
+    AGENT_WAKE_IMMEDIATE_HANDLER_KEY,
+    AgentWakeImmediateWorkHandler,
     CommsActivityWorkHandler,
     CommsDispatchWorkHandler,
     CommsInboundWorkHandler,
     CommsRenderWorkHandler,
     COMMS_INBOUND_HANDLER_KEY,
 } from './services/CommsWorkQueueHandlers.js';
+export type { AgentWakeImmediateWorkPayload } from './services/CommsWorkQueueHandlers.js';
 export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
 export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 

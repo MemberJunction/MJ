@@ -66,6 +66,61 @@ function createFixtureDocument(): DiagramDocument {
 }
 
 describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
+    it('accepts a host-provided layout preview in controlled mode without moving a locked layer', () => {
+        const doc = createFixtureDocument();
+        doc.Pages = [{ ID: 'p', Name: 'Main', Order: 0 }];
+        doc.Layers = ['fixed', 'open'].map((ID, Order) => ({
+            ID, Order, PageID: 'p', Name: ID, Locked: ID === 'fixed', Visible: true,
+        }));
+        doc.Groups[0]!.LayerID = 'fixed';
+        const store = new DiagramDocumentStore(doc);
+        const ctrl = new MJDiagramCanvasController(document.createElement('div'), { Controlled: true, Document: doc });
+        try {
+            const original = ctrl.ExportJson();
+            const preview = store.PreviewAutoLayout({ Direction: 'vertical' });
+            expect(ctrl.CanUndo).toBe(false);
+            ctrl.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(preview)), { PreserveHistory: true });
+            expect(ctrl.Document.Groups).toEqual(store.Document.Groups);
+            expect(ctrl.Document.Nodes.slice(0, 2)).toEqual(store.Document.Nodes.slice(0, 2));
+            expect(ctrl.Document.Nodes[2]!.Position).not.toEqual(store.Document.Nodes[2]!.Position);
+            expect(ctrl.CanUndo).toBe(true);
+            ctrl.On('BeforeDocumentMutation', e => ctrl.SetDocument(e.ProposedDocument, { PreserveHistory: true }));
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document).toEqual(store.Document);
+            expect(ctrl.ExportJson()).toBe(original);
+            expect(ctrl.CanUndo).toBe(false);
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
+    it('keeps hidden and locked layers intact on Ctrl+A followed by Delete', () => {
+        const doc = createFixtureDocument();
+        doc.Pages = [{ ID: 'p', Name: 'Main', Order: 0 }];
+        doc.Layers = ['locked', 'hidden', 'open'].map((ID, Order) => ({
+            ID, Order, PageID: 'p', Name: ID, Locked: ID === 'locked', Visible: ID !== 'hidden',
+        }));
+        doc.Groups[0]!.LayerID = 'locked';
+        doc.Nodes[2]!.LayerID = 'hidden';
+        doc.Nodes.push({ ...doc.Nodes[2]!, ID: 'editable', LayerID: 'open' });
+        doc.Edges[0]!.LayerID = 'locked';
+        doc.Edges[1]!.LayerID = 'hidden';
+        const host = document.createElement('div');
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc });
+        try {
+            const root = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+            expect(ctrl.Selection).toMatchObject({ NodeIDs: ['editable'], GroupIDs: [], EdgeIDs: [] });
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+            expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(['n1', 'n2', 'n3']);
+            expect(ctrl.Document.Edges).toHaveLength(2);
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document.Nodes).toHaveLength(4);
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
     it('renders swimlanes, stencils, routed SVG paths, label pills, toolbar, palette, and minimap', () => {
         const host = document.createElement('div');
         document.body.appendChild(host);
@@ -887,7 +942,7 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             expect(items).toHaveLength(2);
             const secondKey = items[1]!.dataset['stencilKey']!;
             const stage = host.querySelector<HTMLElement>('.mj-diagram-stage')!;
-            const dropEv = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+            const dropEv = new MouseEvent('drop', { bubbles: true, cancelable: true }) as DragEvent;
             Object.defineProperty(dropEv, 'dataTransfer', {
                 value: { types: ['application/x-mj-diagram-stencil'], getData: () => secondKey },
             });
@@ -1009,6 +1064,13 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
                 ...baseNoDefaults,
                 Metadata: JSON.parse('{"__proto__":{"rev":2}}') as Record<string, unknown>,
             };
+            // Schema 2 rejects prototype keys before changing the current document or history.
+            expect(() => c4.SetDocument(protoDoc1, { PreserveHistory: false })).toThrow(/unsafe/);
+            expect(() => c4.SetDocument(protoDoc2, { PreserveHistory: true })).toThrow(/unsafe/);
+            expect(c4.CanRedo).toBe(true);
+            // Continue exercising changes to own properties shadowing Object.prototype.
+            protoDoc1.Metadata = { toString: { rev: 1 } };
+            protoDoc2.Metadata = { toString: { rev: 2 } };
             c4.SetDocument(protoDoc1, { PreserveHistory: false });
             expect(c4.CanUndo).toBe(false);
             c4.SetDocument(protoDoc2, { PreserveHistory: true });
@@ -1548,6 +1610,171 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             } finally {
                 cCtrl.Destroy();
             }
+        }
+    });
+});
+
+it.each([undefined, 1, 2])('keeps controlled history on an unchanged schema %s echo', SchemaVersion => {
+    const doc = { ...createFixtureDocument(), SchemaVersion };
+    if (SchemaVersion !== 2) Object.assign(doc.Nodes[0]!, { AccentColor: 'invalid!', Extra: true });
+    const controller = new MJDiagramCanvasController(document.createElement('div'), { Document: doc, Controlled: true });
+    try {
+        const echo = () => controller.SetDocument(structuredClone(doc), { PreserveHistory: true });
+        echo();
+        expect([controller.CanUndo, controller.CanRedo]).toEqual([false, false]);
+        controller.On('BeforeDocumentMutation', e => controller.SetDocument(e.ProposedDocument, { PreserveHistory: true }));
+        controller.AutoLayout('vertical');
+        expect(controller.Undo()).toBe(true);
+        echo();
+        expect([controller.CanUndo, controller.CanRedo]).toEqual([false, true]);
+    } finally {
+        controller.Destroy();
+    }
+});
+
+describe('controlled paint order and JSON history', () => {
+    function controlled() {
+        const doc = createFixtureDocument();
+        doc.Nodes.pop();
+        doc.Edges.pop();
+        const controller = new MJDiagramCanvasController(document.createElement('div'), { Document: doc, Controlled: true });
+        controller.On('BeforeDocumentMutation', e => {
+            controller.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument)), { PreserveHistory: true });
+        });
+        return controller;
+    }
+
+    function addNode(controller: MJDiagramCanvasController) {
+        const doc = controller.Document;
+        const added = { ...doc.Nodes[0]!, ID: 'm3', Label: 'Added', Ports: [] };
+        controller.SetDocument({ ...doc, Nodes: [...doc.Nodes, added] }, { PreserveHistory: true });
+    }
+
+    it('keeps a host addition above its peers in the live document, SVG and JSON', () => {
+        const controller = controlled();
+        try {
+            addNode(controller);
+            const order = ['n1', 'n2', 'm3'];
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(order);
+            expect(Array.from(controller.ExportSvg().matchAll(/data-node-id="([^"]+)"/g), m => m[1])).toEqual(order);
+            expect(ImportDiagramFromJson(controller.ExportJson()).Nodes.map(n => n.ID)).toEqual(order);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('keeps a palette addition on top when the host echoes its own unranked copy', () => {
+        const root = document.createElement('div');
+        const template = createFixtureDocument().Nodes[0]!;
+        let host = ImportDiagramFromJson(JSON.stringify({
+            ID: 'legacy', Nodes: ['z', 'a'].map(ID => ({ ...template, ID, GroupID: null, Ports: [] })), Edges: [], Groups: [],
+        }));
+        const ctrl = new MJDiagramCanvasController(root, { Document: host, Controlled: true });
+        const accept = (doc: DiagramDocument) => {
+            host = doc;
+            ctrl.SetDocument(host, { PreserveHistory: true });
+        };
+        ctrl.On('BeforeNodeAdd', e => accept({ ...host, Nodes: [...host.Nodes, e.Node] }));
+        ctrl.On('BeforeDocumentMutation', e => accept(ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument))));
+        try {
+            root.querySelector<HTMLButtonElement>('[data-stencil-kind="process"]')!.click();
+            const order = ['z', 'a', host.Nodes[2]!.ID];
+            const rank = ctrl.Document.Nodes[2]!.ZIndex;
+            expect(rank).toBeGreaterThanOrEqual(ctrl.Document.Nodes[1]!.ZIndex!);
+            const checkOrder = () => {
+                expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(order);
+                const rendered = root.querySelectorAll<HTMLElement>('.mj-diagram-node');
+                expect(Array.from(rendered, n => n.dataset.nodeId)).toEqual(order);
+                expect(rendered[2]!.style.zIndex).toBe(String(rank));
+                expect(Array.from(ctrl.ExportSvg().matchAll(/data-node-id="([^"]+)"/g), m => m[1])).toEqual(order);
+                expect(ImportDiagramFromJson(ctrl.ExportJson()).Nodes.map(n => n.ID)).toEqual(order);
+            };
+            checkOrder();
+            accept({ ...host, Title: 'Renamed' });
+            checkOrder();
+            expect(ctrl.Undo()).toBe(true);
+            checkOrder();
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(['z', 'a']);
+            expect(ctrl.Redo()).toBe(true);
+            checkOrder();
+            expect(ctrl.Redo()).toBe(true);
+            expect(ctrl.Document.Title).toBe('Renamed');
+            checkOrder();
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
+    it('undoes a rename and an addition through JSON acknowledgements without looping', () => {
+        const controller = controlled();
+        try {
+            addNode(controller);
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: doc.Nodes.map(n => n.ID === 'm3' ? { ...n, Label: 'Edited' } : n) },
+                { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document.Nodes.find(n => n.ID === 'm3')?.Label).toBe('Added');
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(['n1', 'n2']);
+            expect(controller.CanUndo).toBe(false);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Nodes.at(-1)?.Label).toBe('Edited');
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('recognizes additions in a same-length replacement and restores original implicit order on undo', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            const added = { ...doc.Nodes[0]!, ID: 'm3' };
+            controller.SetDocument({ ...doc, Nodes: [doc.Nodes[1]!, added], Edges: [] }, { PreserveHistory: true });
+            expect(ImportDiagramFromJson(controller.ExportJson()).Nodes.map(n => n.ID)).toEqual(['n2', 'm3']);
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document).toEqual(doc);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('does not record a wire reorder after an explicit z-index edit', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ZIndex: 5 }, doc.Nodes[1]!] }, { PreserveHistory: true });
+            const saved = ImportDiagramFromJson(ExportDiagramToJson(controller.Document));
+            expect(saved.Nodes.map(n => n.ID)).toEqual(['n2', 'n1']);
+            controller.SetDocument(saved, { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document).toEqual(doc);
+            expect(controller.CanUndo).toBe(false);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('acknowledges undo and redo of snapshots with explicit z-indices', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ZIndex: 5 }, doc.Nodes[1]!] }, { PreserveHistory: true });
+            const edited = controller.Document;
+            controller.SetDocument({ ...edited, Title: 'New' }, { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.CanRedo).toBe(true);
+            controller.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(edited)), { PreserveHistory: true });
+            expect(controller.CanRedo).toBe(true);
+            expect(controller.Undo()).toBe(true);
+            expect(controller.CanUndo).toBe(false);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(['n2', 'n1']);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Title).toBe('New');
+        } finally {
+            controller.Destroy();
         }
     });
 });

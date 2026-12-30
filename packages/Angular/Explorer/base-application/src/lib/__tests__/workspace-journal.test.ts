@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WorkspaceConfiguration } from '../interfaces/workspace-configuration.interface';
 import {
+  BrowserSessionWorkspaceJournalStorage,
   ShouldUseWorkspaceJournal,
   WorkspaceJournal,
   WorkspaceJournalEntry,
@@ -22,6 +23,7 @@ vi.mock('@memberjunction/core', () => ({
   EntitySaveOptions: class { SkipOldValuesCheck = false; },
   LogError: vi.fn(),
   LogStatus: vi.fn(),
+  IsSharedAnonymousUserID: (id: string | null | undefined) => (id ?? '').toLowerCase() === '273910df-28f1-45c1-a8f8-6e9ad8e5f008',
 }));
 
 /** A minimal stand-in for MJWorkspaceEntity: Save() stamps a new server __mj_UpdatedAt. */
@@ -538,5 +540,127 @@ describe('WorkspaceStateManager.Initialize — PrepareConfiguration', () => {
     await m.Initialize('user-1', { PrepareConfiguration: () => { throw new Error('boom'); } });
     expect(m.GetConfiguration()?.activeTabId).toBe('a');
     err.mockRestore();
+  });
+});
+
+describe('WorkspaceJournal — session scope', () => {
+  const entry = (userId: string, tab: string): WorkspaceJournalEntry => ({
+    Version: 1, UserID: userId, WorkspaceID: null, BaseUpdatedAt: null, Configuration: config([tab], tab)
+  });
+
+  it('keeps one scope\'s snapshot from another scope of the same user', () => {
+    const storage = new MemoryStorage();
+    let scope: string | null = 'session-a';
+    const journal = new WorkspaceJournal(() => storage, () => scope);
+    journal.Write(entry('shared-user', 'first-visitor'));
+
+    scope = 'session-b';
+    expect(journal.Read('shared-user')).toBeNull();
+    journal.Write(entry('shared-user', 'second-visitor'));
+
+    scope = 'session-a';
+    expect(journal.Read('shared-user')?.Configuration.tabs.map(t => t.id)).toEqual(['first-visitor']);
+  });
+
+  it('uses the unscoped key when no scope is given', () => {
+    const storage = new MemoryStorage();
+    new WorkspaceJournal(() => storage).Write(entry('user-1', 'a'));
+    expect([...storage.data.keys()]).toEqual([WorkspaceJournal.KeyFor('user-1')]);
+  });
+});
+
+describe('BrowserSessionWorkspaceJournalStorage', () => {
+  it('is the browser tab\'s sessionStorage, not localStorage', () => {
+    const session = new MemoryStorage();
+    vi.stubGlobal('sessionStorage', session);
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      expect(BrowserSessionWorkspaceJournalStorage()).toBe(session);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('WorkspaceStateManager — anonymous magic-link sessions', () => {
+  const anonymousUserId = '273910df-28f1-45c1-a8f8-6e9ad8e5f008';
+
+  beforeEach(() => {
+    engineState.constrained = false;
+    engineState.workspaces = [];
+  });
+
+  function anonymousManager(local: MemoryStorage, tab: MemoryStorage): { m: WorkspaceStateManager; getEntityObject: ReturnType<typeof vi.fn> } {
+    const m = managerWith(local);
+    m.SharedUserJournal = new WorkspaceJournal(() => tab);
+    const getEntityObject = vi.fn(async () => new FakeWorkspace());
+    m.Provider = {
+      CurrentUser: { ID: anonymousUserId },
+      GetEntityObject: getEntityObject,
+    } as unknown as WorkspaceStateManager['Provider'];
+    return { m, getEntityObject };
+  }
+
+  it('never creates a workspace row, and boots with a default configuration', async () => {
+    const { m, getEntityObject } = anonymousManager(new MemoryStorage(), new MemoryStorage());
+    await m.Initialize(anonymousUserId);
+    expect(getEntityObject).not.toHaveBeenCalled();
+    expect(m.GetConfiguration()?.tabs).toEqual([]);
+  });
+
+  it('ignores a workspace row another visitor saved under the shared user, and never saves it', async () => {
+    const shared = new FakeWorkspace();
+    shared.UserID = anonymousUserId;
+    shared.Configuration = JSON.stringify(config(['someone-elses-record'], 'someone-elses-record'));
+    engineState.workspaces = [shared];
+    const { m } = anonymousManager(new MemoryStorage(), new MemoryStorage());
+
+    await m.Initialize(anonymousUserId);
+    m.UpdateConfiguration(config(['mine'], 'mine'));
+    await m.FlushPendingSave();
+
+    expect(m.GetConfiguration()?.tabs.map(t => t.id)).toEqual(['mine']);
+    expect(shared.Save).not.toHaveBeenCalled();
+  });
+
+  it('keeps its tabs in the tab-scoped journal only, so a refresh restores them and the shared browser journal stays empty', async () => {
+    const local = new MemoryStorage();
+    const tab = new MemoryStorage();
+    const first = anonymousManager(local, tab).m;
+    await first.Initialize(anonymousUserId);
+    first.UpdateConfiguration(config(['mine'], 'mine'));
+
+    expect(local.data.size, 'nothing written to the browser-wide journal').toBe(0);
+    const reloaded = anonymousManager(local, tab).m;
+    await reloaded.Initialize(anonymousUserId);
+    expect(reloaded.GetConfiguration()?.tabs.map(t => t.id)).toEqual(['mine']);
+  });
+
+  it('a second visitor who signs in later in the same tab does not get the first visitor\'s tabs', async () => {
+    const local = new MemoryStorage();
+    const tab = new MemoryStorage();
+    let session = 'first-invite';
+    const first = anonymousManager(local, tab).m;
+    first.SharedUserJournal = new WorkspaceJournal(() => tab, () => session);
+    await first.Initialize(anonymousUserId);
+    first.UpdateConfiguration(config(['first-visitors-record'], 'first-visitors-record'));
+
+    session = 'second-invite';
+    const second = anonymousManager(local, tab).m;
+    second.SharedUserJournal = new WorkspaceJournal(() => tab, () => session);
+    await second.Initialize(anonymousUserId);
+
+    expect(second.GetConfiguration()?.tabs).toEqual([]);
+  });
+
+  it('a named user still loads and saves their own workspace row', async () => {
+    const ws = new FakeWorkspace();
+    ws.Configuration = JSON.stringify(config(['a'], 'a'));
+    engineState.workspaces = [ws];
+    const m = managerWith(new MemoryStorage());
+    await m.Initialize('user-1');
+    m.UpdateConfiguration(config(['a', 'b'], 'b'));
+    await m.FlushPendingSave();
+    expect(ws.Save).toHaveBeenCalledTimes(1);
   });
 });

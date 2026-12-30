@@ -1,4 +1,9 @@
-import type { WorkflowDraftDocument, WorkflowDraftStep, WorkflowObject } from '@memberjunction/workflow-studio-core';
+import {
+    ValidateWorkflowVisualRoots,
+    type WorkflowDraftDocument,
+    type WorkflowDraftStep,
+    type WorkflowObject,
+} from '@memberjunction/workflow-studio-core';
 import type { AgentSpec, AgentStep, AgentActionSpec, AgentStepPath } from '../agent-spec';
 
 // Only fields with a corresponding writer are authorable. In particular an incoming document
@@ -173,10 +178,24 @@ export function RequirePublishableFields(d: WorkflowDraftDocument): void {
             'Base',
             'Losses',
             'Unsupported',
+            'VisualNodesByID',
+            'VisualEdgesByID',
+            'VisualGroupsByID',
+            'VisualAnnotationsByID',
+            'VisualSettings',
         ],
         'draft'
     );
     requireFields(d.Agent, agentFields, 'agent');
+    if (d.Agent.TypeConfiguration) {
+        const cfg = readObject(d.Agent.TypeConfiguration);
+        if (Object.hasOwn(cfg, 'paths')) throw new Error('Use PathsByID for workflow path settings.');
+        if (Object.hasOwn(cfg, 'diagram')) throw new Error('Use lifted visual roots for workflow diagram overlays.');
+    }
+    const visualErrors = ValidateWorkflowVisualRoots(d, { StrictReferences: false }).filter((issue) => issue.Severity === 'error');
+    if (visualErrors.length) {
+        throw new Error(visualErrors.map((issue) => issue.Message).join('\n'));
+    }
     if (d.Agent.Status !== undefined && !Object.hasOwn(status, d.Agent.Status)) throw new Error('Invalid workflow status.');
     for (const step of Object.values(d.StepsByID)) validateStep(step);
     for (const p of Object.values(d.PathsByID))

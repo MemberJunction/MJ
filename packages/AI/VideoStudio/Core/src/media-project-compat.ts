@@ -29,6 +29,7 @@ import {
   type MediaSlottedBeatModuleSpec,
   type MediaSourceRef,
   type MediaSpeakerSpec,
+  type MediaTTSSettings,
   type VideoImportedBeatGrid,
   type VideoImportedBeatSpan,
   type VideoImportedCueTimestamp,
@@ -392,6 +393,49 @@ function buildExactImportedLineTiming(
   return hasAny ? exact : undefined;
 }
 
+function extractNarrationSettingsFromVideoSpec(
+  narration: VideoNarrationSpec | undefined,
+): MediaTTSSettings | undefined {
+  if (!narration) {
+    return undefined;
+  }
+  const hasExtended =
+    narration.InheritFromBrandKit !== undefined ||
+    narration.ModelID !== undefined ||
+    narration.ModelName !== undefined ||
+    narration.VendorID !== undefined ||
+    narration.VendorName !== undefined ||
+    narration.VoiceName !== undefined ||
+    narration.Speed !== undefined ||
+    narration.Stability !== undefined ||
+    narration.SimilarityBoost !== undefined ||
+    narration.Style !== undefined ||
+    narration.UseSpeakerBoost !== undefined ||
+    narration.Instructions !== undefined;
+  if (!hasExtended) {
+    return undefined;
+  }
+  return {
+    ...(narration.InheritFromBrandKit !== undefined ? { InheritFromBrandKit: narration.InheritFromBrandKit } : {}),
+    ...(narration.ModelID !== undefined ? { TTSModelID: narration.ModelID } : {}),
+    ...(narration.ModelName !== undefined ? { TTSModelName: narration.ModelName } : {}),
+    ...(narration.VendorID !== undefined ? { TTSVendorID: narration.VendorID } : {}),
+    ...(narration.VendorName !== undefined
+      ? { TTSVendorName: narration.VendorName }
+      : narration.Provider
+        ? { TTSVendorName: narration.Provider }
+        : {}),
+    ...(narration.VoiceID ? { VoiceID: narration.VoiceID } : {}),
+    ...(narration.VoiceName !== undefined ? { VoiceName: narration.VoiceName } : {}),
+    ...(narration.Speed !== undefined ? { Speed: narration.Speed } : {}),
+    ...(narration.Stability !== undefined ? { Stability: narration.Stability } : {}),
+    ...(narration.SimilarityBoost !== undefined ? { SimilarityBoost: narration.SimilarityBoost } : {}),
+    ...(narration.Style !== undefined ? { Style: narration.Style } : {}),
+    ...(narration.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: narration.UseSpeakerBoost } : {}),
+    ...(narration.Instructions !== undefined ? { Instructions: narration.Instructions } : {}),
+  };
+}
+
 function convertVideoAudio(
   audio: VideoAudioSpec,
   firstBeatSpanByKey: ReadonlyMap<string, ConvertedBeatSpan>,
@@ -407,6 +451,7 @@ function convertVideoAudio(
   CueTimestampsByTrackId: Record<string, VideoImportedCueTimestamp>;
   MusicBeatGridByTrackId: Record<string, VideoImportedBeatGrid>;
   NarrationEnabled?: boolean;
+  NarrationSettings?: MediaTTSSettings;
 } {
   const speakersById: Record<string, MediaSpeakerSpec> = {};
   const narrationLinesById: Record<string, string> = {};
@@ -416,6 +461,7 @@ function convertVideoAudio(
   const lineTimingById: Record<string, VideoImportedLineTiming> = {};
   const cueTimestampsByTrackId: Record<string, VideoImportedCueTimestamp> = {};
   const musicBeatGridByTrackId: Record<string, VideoImportedBeatGrid> = {};
+  const narrationSettings = extractNarrationSettingsFromVideoSpec(audio.Narration);
 
   if (audio.Narration) {
     speakersById[PRIMARY_NARRATOR_SPEAKER_ID] = {
@@ -424,6 +470,17 @@ function convertVideoAudio(
       Role: 'Narrator',
       Provider: audio.Narration.Provider,
       VoiceID: audio.Narration.VoiceID,
+      ...(audio.Narration.VoiceName !== undefined ? { VoiceName: audio.Narration.VoiceName } : {}),
+      ...(audio.Narration.ModelID !== undefined ? { TTSModelID: audio.Narration.ModelID } : {}),
+      ...(audio.Narration.ModelName !== undefined ? { TTSModelName: audio.Narration.ModelName } : {}),
+      ...(audio.Narration.VendorID !== undefined ? { TTSVendorID: audio.Narration.VendorID } : {}),
+      ...(audio.Narration.VendorName !== undefined ? { TTSVendorName: audio.Narration.VendorName } : {}),
+      ...(audio.Narration.Speed !== undefined ? { SpeakingRate: audio.Narration.Speed } : {}),
+      ...(audio.Narration.Stability !== undefined ? { Stability: audio.Narration.Stability } : {}),
+      ...(audio.Narration.SimilarityBoost !== undefined ? { SimilarityBoost: audio.Narration.SimilarityBoost } : {}),
+      ...(audio.Narration.Style !== undefined ? { Style: audio.Narration.Style } : {}),
+      ...(audio.Narration.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: audio.Narration.UseSpeakerBoost } : {}),
+      ...(audio.Narration.Instructions !== undefined ? { Instructions: audio.Narration.Instructions } : {}),
     };
 
     const usedLineIds = new Set<string>();
@@ -558,6 +615,7 @@ function convertVideoAudio(
     CueTimestampsByTrackId: cueTimestampsByTrackId,
     MusicBeatGridByTrackId: musicBeatGridByTrackId,
     ...(audio.Narration?.Enabled !== undefined ? { NarrationEnabled: audio.Narration.Enabled } : {}),
+    ...(narrationSettings !== undefined ? { NarrationSettings: narrationSettings } : {}),
   };
 }
 
@@ -678,6 +736,9 @@ export function VideoGenerationSpecToMediaProjectSpec(
     ImportedTiming: importedTiming,
     CaptionsMode: spec.Audio.Captions,
     ...(audioConverted.NarrationEnabled !== undefined ? { NarrationEnabled: audioConverted.NarrationEnabled } : {}),
+    ...(audioConverted.NarrationSettings !== undefined
+      ? { NarrationSettings: structuredClone(audioConverted.NarrationSettings) }
+      : {}),
     ...(spec.StateList !== undefined ? { StateList: [...spec.StateList] } : {}),
     Style: structuredClone(spec.Style) as unknown as Record<string, unknown>,
     AssetsMeta: {
@@ -1282,8 +1343,9 @@ function reconstructVideoAudio(
   const activeLineMetas = collectActiveNarrationLines(mediaSpec, timeline, onDroppedField);
   const speaker = selectPrimaryNarratorSpeaker(mediaSpec, activeLineMetas, onDroppedField);
 
+  const ns = mediaSpec.Video.NarrationSettings;
   let narration: VideoNarrationSpec | undefined;
-  if (speaker || activeLineMetas.length > 0) {
+  if (speaker || activeLineMetas.length > 0 || ns !== undefined) {
     const script: NarrationLine[] = activeLineMetas.map((meta) => {
       const preservedStartTicks = preservedTiming?.LineStartTicksById[meta.LineID];
       const preservedLineTiming = preservedTiming?.LineTimingById?.[meta.LineID];
@@ -1331,10 +1393,36 @@ function reconstructVideoAudio(
       };
     });
 
+    const modelId = ns?.TTSModelID ?? speaker?.TTSModelID;
+    const modelName = ns?.TTSModelName ?? speaker?.TTSModelName;
+    const vendorId = ns?.TTSVendorID ?? speaker?.TTSVendorID;
+    const vendorName = ns?.TTSVendorName ?? speaker?.TTSVendorName;
+    const voiceId = ns?.VoiceID ?? speaker?.VoiceID ?? '';
+    const voiceName = ns?.VoiceName ?? speaker?.VoiceName;
+    const provider = ns?.TTSVendorName ?? speaker?.Provider ?? '';
+    const speed = ns?.Speed ?? speaker?.SpeakingRate;
+    const stability = ns?.Stability ?? speaker?.Stability;
+    const similarityBoost = ns?.SimilarityBoost ?? speaker?.SimilarityBoost;
+    const style = ns?.Style ?? speaker?.Style;
+    const useSpeakerBoost = ns?.UseSpeakerBoost ?? speaker?.UseSpeakerBoost;
+    const instructions = ns?.Instructions ?? speaker?.Instructions;
+
     narration = {
       ...(mediaSpec.Video.NarrationEnabled !== undefined ? { Enabled: mediaSpec.Video.NarrationEnabled } : {}),
-      VoiceID: speaker?.VoiceID ?? '',
-      Provider: speaker?.Provider ?? '',
+      ...(ns?.InheritFromBrandKit !== undefined ? { InheritFromBrandKit: ns.InheritFromBrandKit } : {}),
+      ...(modelId !== undefined ? { ModelID: modelId } : {}),
+      ...(modelName !== undefined ? { ModelName: modelName } : {}),
+      ...(vendorId !== undefined ? { VendorID: vendorId } : {}),
+      ...(vendorName !== undefined ? { VendorName: vendorName } : {}),
+      VoiceID: voiceId,
+      ...(voiceName !== undefined ? { VoiceName: voiceName } : {}),
+      Provider: provider,
+      ...(speed !== undefined ? { Speed: speed } : {}),
+      ...(stability !== undefined ? { Stability: stability } : {}),
+      ...(similarityBoost !== undefined ? { SimilarityBoost: similarityBoost } : {}),
+      ...(style !== undefined ? { Style: style } : {}),
+      ...(useSpeakerBoost !== undefined ? { UseSpeakerBoost: useSpeakerBoost } : {}),
+      ...(instructions !== undefined ? { Instructions: instructions } : {}),
       Script: script,
     };
   }

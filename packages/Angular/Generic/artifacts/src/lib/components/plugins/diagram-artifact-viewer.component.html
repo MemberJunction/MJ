@@ -1,16 +1,95 @@
-<div class="mj-diagram-artifact-viewer" [ngClass]="cssClass">
-  @if (ParseError) {
-    <div class="diagram-error-state" role="alert">
-      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-      <div class="diagram-error-copy">
-        <strong>Unable to render Diagram artifact</strong>
-        <span>{{ ParseError }}</span>
-      </div>
+<div class="mj-dav" data-testid="diagram-artifact-viewer" [ngClass]="cssClass">
+  @if (IsHistoricalVersion) {
+    <div class="mj-dav__banner" data-testid="diagram-historical-banner">
+      <i class="fa-solid fa-clock-rotate-left"></i>
+      <span>Viewing historical version v{{ artifactVersion.VersionNumber }} (read-only)</span>
     </div>
-  } @else {
+  } @else if (LiveSyncStatusBanner; as syncMsg) {
+    <div
+      class="mj-dav__banner"
+      [class.mj-dav__banner--warning]="AccessRevoked || IsMultiUserConflictPause"
+      role="status"
+      data-testid="diagram-collab-status-banner"
+    >
+      <i
+        class="fa-solid"
+        [class.fa-lock]="AccessRevoked"
+        [class.fa-triangle-exclamation]="IsMultiUserConflictPause && !AccessRevoked"
+        [class.fa-rotate]="!AccessRevoked && !IsMultiUserConflictPause"
+      ></i>
+      <span>{{ syncMsg }}</span>
+    </div>
+  }
+
+  @if (ExportError) {
+    <div class="mj-dav__banner mj-dav__banner--error" role="alert" data-testid="diagram-export-error-banner">
+      <i class="fa-solid fa-circle-exclamation"></i>
+      <span class="mj-dav__banner-text">{{ ExportError }}</span>
+      <button
+        type="button"
+        class="mj-dav__banner-dismiss"
+        aria-label="Dismiss export error"
+        data-testid="diagram-export-error-dismiss"
+        (click)="OnDismissExportDiagnostics()"
+      >
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+  } @else if (ExportDiagnostics.length > 0) {
+    <div class="mj-dav__banner mj-dav__banner--warning" role="status" data-testid="diagram-export-diagnostics-banner">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <ul class="mj-dav__diag-list">
+        @for (diag of ExportDiagnostics; track diag.Code + ':' + diag.Message) {
+          <li [attr.data-diagnostic-code]="diag.Code" [attr.data-diagnostic-severity]="diag.Severity">
+            <strong>{{ diag.Severity === 'loss' ? 'Fidelity loss' : 'Warning' }} ({{ diag.Code }}):</strong>
+            {{ diag.Message }}
+          </li>
+        }
+      </ul>
+      <button
+        type="button"
+        class="mj-dav__banner-dismiss"
+        aria-label="Dismiss export notices"
+        data-testid="diagram-export-diagnostics-dismiss"
+        (click)="OnDismissExportDiagnostics()"
+      >
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+  }
+
+  @if (LoadError) {
+    <div class="mj-dav__error" role="alert" data-testid="diagram-load-error">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span>{{ LoadError }}</span>
+    </div>
+  } @else if (StudioDocument; as doc) {
+    @if (ShowImportPanel) {
+      <div class="mj-dav__import-overlay" data-testid="diagram-import-modal">
+        <mj-diagram-import
+          [ReadOnly]="EffectiveReadOnly"
+          [ExternalError]="ImportError"
+          (ImportConfirmed)="OnImportConfirmed($event)"
+          (Cancelled)="ShowImportPanel = false; ImportError = null"
+        />
+      </div>
+    }
+
     <mj-diagram-studio
-      [Document]="RenderDocument"
+      [Document]="doc"
       [ReadOnly]="EffectiveReadOnly"
+      [CanSuggest]="CanProposeSuggestions"
+      [ViewMode]="StudioViewMode"
+      [Appearance]="Appearance"
+      [BrandTheme]="BrandTheme"
+      [Collaborators]="Collaborators"
+      [Suggestions]="Suggestions"
+      [CardDisplays]="CardDisplays"
+      [ActivePageID]="ActivePageID"
+      [CanUndo]="CanUndo || CanHostUndo"
+      [CanRedo]="CanRedo || CanHostRedo"
+      [ShowShareAction]="EffectiveShowShareAction"
+      [LayoutWorkerFactory]="WorkerFactory"
       [Schemas]="AuthorizedSchemas"
       [SchemaDrift]="SchemaDrift"
       [LiveMetadataSnapshot]="LiveMetadataSnapshot"
@@ -27,10 +106,23 @@
       [InspectedRecord]="InspectedRecord"
       [ParkedDecorationIDs]="ParkedDecorationIDs"
       [ViewerLabel]="ViewerLabel"
+      (OperationsRequested)="OnOperationsRequested($event)"
+      (NavigationRequested)="OnStudioNavigation($event)"
+      (CommentRequested)="OnCommentRequested($event)"
+      (ReviewRequested)="OnStudioReview($event)"
+      (ExportRequested)="OnStudioExport($event)"
+      (ImportRequested)="OnOpenImport()"
+      (ShareRequested)="OnShareRequested()"
+      (UndoRequested)="OnUndo()"
+      (RedoRequested)="OnRedo()"
+      (ActivePageChanged)="OnActivePageChanged($event)"
+      (AppearanceChanged)="OnAppearanceChanged($event)"
+      (ViewModeChanged)="StudioViewMode = $event"
+      (PresenceActivity)="OnStudioPresenceActivity($event)"
+      (ViewportChanged)="OnStudioViewportChanged($event)"
       (AfterAddSchemaEntities)="OnAfterAddSchemaEntities($event)"
       (AfterApplySchemaRefresh)="OnAfterApplySchemaRefresh($event)"
       (AfterExportDiagram)="OnAfterExportDiagram($event)"
-      (OperationsRequested)="OnStudioOperationRequested($event)"
       (DocumentChanged)="OnStudioDocumentChanged($event)"
       (ElementActivated)="OnElementActivated($event)"
       (RecordNavigationRequested)="OnRecordNavigationRequested($event)"
@@ -41,8 +133,38 @@
       (TogglePinRequested)="OnTogglePin($event)"
       (SnapToParentRequested)="OnSnapToParent($event)"
       (VisibilityChanged)="OnVisibilityChanged($event)"
-      (UndoRequested)="OnHostUndoRequested()"
-      (RedoRequested)="OnHostRedoRequested()">
+    >
+      @if (SoloOfflineStatusLabel; as soloMsg) {
+        <span
+          studioToolbarExtra
+          class="mj-dav__solo-pill"
+          role="status"
+          data-testid="diagram-solo-status-pill"
+          [title]="soloMsg"
+        >
+          <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+          <span>Solo mode</span>
+        </span>
+      }
+      <div studioReviewRail>
+        <mj-diagram-review
+          [Suggestions]="Suggestions"
+          [Threads]="Threads"
+          [KnownElementIDs]="KnownElementIDs"
+          [ThreadAnchorMetadata]="ThreadAnchorMetadata"
+          [ErrorMessage]="ReviewError"
+          [ReadOnly]="EffectiveReadOnly"
+          [CanComment]="!IsHistoricalVersion"
+          [CanResolveThreads]="!EffectiveReadOnly"
+          [ActiveAnchorKey]="ActiveAnchorKey"
+          [ActiveAnchorMetadata]="ActiveAnchorMetadata"
+          [ActiveAnchorLabel]="ActiveAnchorLabel"
+          [CurrentTargetHash]="CurrentRevisionHash"
+          (ReviewAction)="OnReviewAction($event)"
+          (CommentSubmitted)="OnCommentSubmitted($event)"
+          (ThreadResolveToggled)="OnThreadResolveToggled($event)"
+        />
+      </div>
     </mj-diagram-studio>
   }
 </div>

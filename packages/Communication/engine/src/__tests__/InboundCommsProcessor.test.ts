@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BuildInboundLogIngressAttestation,
+    BuildSignedAgentOutboundEmailHeaders,
     ClassifySmsComplianceKeyword,
+    ComputeAgentOriginHeaderValue,
     EvaluateInboundEmailSenderAuth,
     ExtractTwilioMediaAttachments,
     InboundCommsProcessor,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    VerifyAgentOriginHeaderValue,
     VerifyInboundLogIngressAttestation,
 } from '../index';
 
@@ -491,5 +494,591 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
                 process.env.MJ_COMMS_HMAC_SECRET = prevHmac;
             }
         }
+    });
+
+    it('routes on envelope.to DeliveryRecipients (even when CCed) to every agent while preserving To/CC headers and StoredAttachments', async () => {
+        const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const routedMessages: Array<Record<string, unknown>> = [];
+
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Communication Logs') {
+                    const match = savedLogs.find((l) => params.ExtraFilter?.includes(`'${String(l.ProviderMessageID)}'`));
+                    return { Success: true, Results: match ? [match] : [] };
+                }
+                if (params.EntityName === 'MJ: Communication Endpoints') {
+                    return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                }
+                if (params.EntityName === 'MJ: Communication Provider Message Types') {
+                    return { Success: true, Results: [{ ID: PMT_ID }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async (msg) => {
+            routedMessages.push(msg as unknown as Record<string, unknown>);
+            return { Routed: true, ReasonCode: 'ROUTED', Message: 'ok' };
+        });
+
+        const payload = {
+            ProviderKey: 'sendgrid',
+            CommunicationProviderID: PROVIDER_ID,
+            CredentialID: null,
+            BaseMessageTypeID: EMAIL_TYPE_ID,
+            Channel: 'Email' as const,
+            ReceivedAtISO: '2026-12-30T10:00:00Z',
+            Notification: {
+                Kind: 'message' as const,
+                ChangeType: 'created' as const,
+                MessageIDs: ['<multi-rcpt-1@icf-demo.org>'],
+                Identifier: 'assistant@agents.icf-demo.org',
+                DeliveryRecipients: ['assistant@agents.icf-demo.org', 'analyst@agents.icf-demo.org'],
+                StoredAttachments: [
+                    {
+                        FileID: 'file-pdf-1',
+                        FileName: 'brief.pdf',
+                        ContentType: 'application/pdf',
+                        SizeBytes: 1234,
+                        Sha256Hex: 'a'.repeat(64),
+                    },
+                ],
+                Message: {
+                    From: 'Alex <alex@icf-demo.org>',
+                    To: 'client@morecheese.example',
+                    ToRecipients: ['client@morecheese.example'],
+                    CCRecipients: ['assistant@agents.icf-demo.org', 'analyst@agents.icf-demo.org'],
+                    Subject: 'Review project timeline',
+                    Body: 'Please coordinate next steps.',
+                    InternetMessageID: '<multi-rcpt-1@icf-demo.org>',
+                    InReplyTo: '<parent-0@icf-demo.org>',
+                    References: ['<parent-0@icf-demo.org>'],
+                    Headers: {
+                        'message-id': '<multi-rcpt-1@icf-demo.org>',
+                        'auto-submitted': 'no',
+                    },
+                },
+                RawData: {
+                    SPF: 'pass',
+                    dkim: '{@icf-demo.org : pass}',
+                    envelopeFrom: 'alex@icf-demo.org',
+                },
+            },
+        };
+
+        const res = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(payload, systemUser, {
+            provider: md,
+            router: routerSpy,
+        });
+        expect(res.Success).toBe(true);
+        expect(routerSpy).toHaveBeenCalledTimes(2);
+        expect(routedMessages.map((m) => m.To)).toEqual([
+            'assistant@agents.icf-demo.org',
+            'analyst@agents.icf-demo.org',
+        ]);
+        expect(routedMessages[0].ToRecipients).toEqual(['client@morecheese.example']);
+        expect(routedMessages[0].CCRecipients).toEqual(['assistant@agents.icf-demo.org', 'analyst@agents.icf-demo.org']);
+        expect(routedMessages[0].SenderAuthVerified).toBe(true);
+        expect(routedMessages[0].Attachments).toEqual([
+            {
+                FileID: 'file-pdf-1',
+                FileName: 'brief.pdf',
+                ContentType: 'application/pdf',
+                SizeBytes: 1234,
+                Sha256Hex: 'a'.repeat(64),
+            },
+        ]);
+
+        // Re-delivering the exact same webhook deduplicates BOTH recipients
+        const dupRes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(payload, systemUser, {
+            provider: md,
+            router: routerSpy,
+        });
+        expect(dupRes.Success).toBe(true);
+        expect(dupRes.Deduplicated).toBe(true);
+        expect(routerSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('stores two identical replies with distinct Message-IDs separately and deduplicates repeated deliveries', async () => {
+        const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Communication Logs') {
+                    const match = savedLogs.find((l) => params.ExtraFilter?.includes(`'${String(l.ProviderMessageID)}'`));
+                    return { Success: true, Results: match ? [match] : [] };
+                }
+                if (params.EntityName === 'MJ: Communication Endpoints') {
+                    return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                }
+                if (params.EntityName === 'MJ: Communication Provider Message Types') {
+                    return { Success: true, Results: [{ ID: PMT_ID }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async () => ({ Routed: true, ReasonCode: 'ROUTED', Message: 'ok' }));
+        const makePayload = (msgId: string) => ({
+            ProviderKey: 'sendgrid',
+            CommunicationProviderID: PROVIDER_ID,
+            CredentialID: null,
+            BaseMessageTypeID: EMAIL_TYPE_ID,
+            Channel: 'Email' as const,
+            ReceivedAtISO: '2026-12-30T10:05:00Z',
+            Notification: {
+                Kind: 'message' as const,
+                ChangeType: 'created' as const,
+                MessageIDs: [msgId],
+                Identifier: 'assistant@agents.icf-demo.org',
+                DeliveryRecipients: ['assistant@agents.icf-demo.org'],
+                Message: {
+                    From: 'alex@icf-demo.org',
+                    To: 'assistant@agents.icf-demo.org',
+                    Subject: 'Re: Status',
+                    Body: 'Sounds good.',
+                    InternetMessageID: msgId,
+                },
+                RawData: { SPF: 'pass', dkim: '{@icf-demo.org : pass}' },
+            },
+        });
+
+        const r1 = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(makePayload('<reply-a@icf-demo.org>'), systemUser, { provider: md, router: routerSpy });
+        const r2 = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(makePayload('<reply-b@icf-demo.org>'), systemUser, { provider: md, router: routerSpy });
+        const r2Dup = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(makePayload('<reply-b@icf-demo.org>'), systemUser, { provider: md, router: routerSpy });
+
+        expect(r1.Deduplicated).toBe(false);
+        expect(r2.Deduplicated).toBe(false);
+        expect(r2Dup.Deduplicated).toBe(true);
+        expect(savedLogs).toHaveLength(2);
+        expect(routerSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('suppresses RFC 3834 auto-replies, bounces, and mailing lists (stores log, zero router wake) and signs/verifies X-MJ-Agent-Origin', async () => {
+        const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Communication Endpoints') return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                if (params.EntityName === 'MJ: Communication Provider Message Types') return { Success: true, Results: [{ ID: PMT_ID }] };
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async () => ({ Routed: true, ReasonCode: 'ROUTED', Message: 'ok' }));
+
+        const autoRes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'sendgrid',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: EMAIL_TYPE_ID,
+                Channel: 'Email',
+                ReceivedAtISO: '2026-12-30T10:10:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['<ooo-1@icf-demo.org>'],
+                    Identifier: 'assistant@agents.icf-demo.org',
+                    DeliveryRecipients: ['assistant@agents.icf-demo.org'],
+                    Message: {
+                        From: 'alex@icf-demo.org',
+                        To: 'assistant@agents.icf-demo.org',
+                        Subject: 'Automatic reply: Out of Office',
+                        Body: 'I am away until Monday.',
+                        InternetMessageID: '<ooo-1@icf-demo.org>',
+                        Headers: { 'auto-submitted': 'auto-replied' },
+                    },
+                    RawData: { SPF: 'pass', dkim: '{@icf-demo.org : pass}' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+
+        expect(autoRes.Success).toBe(true);
+        expect(autoRes.Message?.LoopSuppressed).toBe(true);
+        expect(autoRes.RouteResult?.Routed).toBe(false);
+        expect(autoRes.RouteResult?.ReasonCode).toBe('LOOP_SUPPRESSED');
+        expect(routerSpy).not.toHaveBeenCalled();
+        expect(savedLogs).toHaveLength(1);
+        expect(savedLogs[0].Status).toBe('Complete');
+
+        // Signed X-MJ-Agent-Origin round-trip + tamper rejection
+        const secret = 'test-agent-origin-hmac-secret';
+        const headers = BuildSignedAgentOutboundEmailHeaders({
+            MessageID: '<agent-out-1@agents.icf-demo.org>',
+            InReplyTo: '<parent-1@icf-demo.org>',
+            References: ['<parent-1@icf-demo.org>'],
+            AgentID: 'agent-uuid-1',
+            ThreadHash: 'thread-hash-abc',
+            HmacSecret: secret,
+        });
+        expect(headers['Auto-Submitted']).toBe('auto-replied');
+        expect(headers['X-Auto-Response-Suppress']).toBe('All');
+        const verified = VerifyAgentOriginHeaderValue(headers['X-MJ-Agent-Origin'], secret);
+        expect(verified).toEqual({ Valid: true, AgentID: 'agent-uuid-1', ThreadHash: 'thread-hash-abc' });
+
+        // Tampering with agentId or secret fails verification
+        const forged = ComputeAgentOriginHeaderValue('agent-uuid-2', 'thread-hash-abc', 'wrong-secret');
+        expect(VerifyAgentOriginHeaderValue(forged, secret).Valid).toBe(false);
+        expect(VerifyAgentOriginHeaderValue(headers['X-MJ-Agent-Origin'].replace('agent-uuid-1', 'agent-uuid-9'), secret).Valid).toBe(false);
+    });
+
+    it('deduplicates Email deliveries identically whether grouped with other recipients or delivered solo, and scopes self-send suppression per recipient', async () => {
+        const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const routedTo: string[] = [];
+
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Communication Logs') {
+                    const match = savedLogs.find((l) => params.ExtraFilter?.includes(`'${String(l.ProviderMessageID)}'`));
+                    return { Success: true, Results: match ? [match] : [] };
+                }
+                if (params.EntityName === 'MJ: Communication Endpoints') return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                if (params.EntityName === 'MJ: Communication Provider Message Types') return { Success: true, Results: [{ ID: PMT_ID }] };
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => {
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async (msg) => {
+            routedTo.push(msg.To);
+            return { Routed: true, ReasonCode: 'ROUTED', Message: 'ok' };
+        });
+
+        // 1. Grouped delivery of <group-msg-1@icf-demo.org> to [agentA, agentB]
+        await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'sendgrid',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: EMAIL_TYPE_ID,
+                Channel: 'Email',
+                ReceivedAtISO: '2026-12-30T11:00:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['<group-msg-1@icf-demo.org>'],
+                    Identifier: 'agenta@agents.icf-demo.org',
+                    DeliveryRecipients: ['agenta@agents.icf-demo.org', 'agentb@agents.icf-demo.org'],
+                    Message: {
+                        From: 'alex@icf-demo.org',
+                        To: 'agenta@agents.icf-demo.org, agentb@agents.icf-demo.org',
+                        Subject: 'Grouped delivery',
+                        Body: 'Hello both',
+                        InternetMessageID: '<group-msg-1@icf-demo.org>',
+                    },
+                    RawData: { SPF: 'pass', dkim: '{@icf-demo.org : pass}' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(routedTo).toEqual(['agenta@agents.icf-demo.org', 'agentb@agents.icf-demo.org']);
+
+        // 2. Solo redelivery of the exact same Message-ID to ONLY [agentA] MUST deduplicate cleanly!
+        const soloRedelivery = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'sendgrid',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: EMAIL_TYPE_ID,
+                Channel: 'Email',
+                ReceivedAtISO: '2026-12-30T11:00:05Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['<group-msg-1@icf-demo.org>'],
+                    Identifier: 'agenta@agents.icf-demo.org',
+                    DeliveryRecipients: ['agenta@agents.icf-demo.org'],
+                    Message: {
+                        From: 'alex@icf-demo.org',
+                        To: 'agenta@agents.icf-demo.org, agentb@agents.icf-demo.org',
+                        Subject: 'Grouped delivery',
+                        Body: 'Hello both',
+                        InternetMessageID: '<group-msg-1@icf-demo.org>',
+                    },
+                    RawData: { SPF: 'pass', dkim: '{@icf-demo.org : pass}' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(soloRedelivery.Deduplicated).toBe(true);
+        expect(routedTo).toEqual(['agenta@agents.icf-demo.org', 'agentb@agents.icf-demo.org']);
+
+        // 3. Self-send suppression: From=agentA delivered to [agentA, agentB] suppresses ONLY agentA and STILL routes agentB!
+        routedTo.length = 0;
+        const selfAndPeer = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'sendgrid',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: EMAIL_TYPE_ID,
+                Channel: 'Email',
+                ReceivedAtISO: '2026-12-30T11:05:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['<self-plus-peer@icf-demo.org>'],
+                    Identifier: 'agenta@agents.icf-demo.org',
+                    DeliveryRecipients: ['agenta@agents.icf-demo.org', 'agentb@agents.icf-demo.org'],
+                    Message: {
+                        From: 'agenta@agents.icf-demo.org',
+                        To: 'agenta@agents.icf-demo.org, agentb@agents.icf-demo.org',
+                        Subject: 'Handoff',
+                        Body: 'Please review',
+                        InternetMessageID: '<self-plus-peer@icf-demo.org>',
+                    },
+                    RawData: { SPF: 'pass', dkim: '{@agents.icf-demo.org : pass}' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(selfAndPeer.Success).toBe(true);
+        expect(routedTo).toEqual(['agentb@agents.icf-demo.org']);
+    });
+
+    it('does NOT intercept bare "yes" as CTIA START when sender is not suppressed, and DOES revoke suppression when opted out', async () => {
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const activeSuppressions: Array<{
+            ID: string;
+            Status: string;
+            RevokedAt: Date | null;
+            RevokedByUserID: string | null;
+            Save: () => Promise<boolean>;
+        }> = [];
+
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Communication Logs') {
+                    const match = savedLogs.find((l) => params.ExtraFilter?.includes(`'${String(l.ProviderMessageID)}'`));
+                    return { Success: true, Results: match ? [match] : [] };
+                }
+                if (params.EntityName === 'MJ: Communication Endpoints') return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                if (params.EntityName === 'MJ: Communication Provider Message Types') return { Success: true, Results: [{ ID: PMT_ID }] };
+                if (params.EntityName === 'MJ: Communication Suppressions') {
+                    return { Success: true, Results: activeSuppressions.filter((s) => s.Status === 'Active') };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Communication Suppressions') {
+                    const supp = {
+                        ID: 'supp-yes-1',
+                        Status: 'Active',
+                        RevokedAt: null as Date | null,
+                        RevokedByUserID: null as string | null,
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => {
+                            if (!activeSuppressions.includes(supp)) activeSuppressions.push(supp);
+                            return true;
+                        }),
+                    };
+                    return supp;
+                }
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async () => ({ Routed: true, ReasonCode: 'ROUTED', Message: 'ok' }));
+
+        // 1. Not suppressed: bare "yes" must NOT trigger CTIA resubscribe; routes normally
+        const notSuppressed = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:00:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-YES-1'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'yes' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(notSuppressed.HandledByCompliance).toBe(false);
+        expect(notSuppressed.ComplianceReplyText).toBeNull();
+        expect(routerSpy).toHaveBeenCalledTimes(1);
+
+        // 2. After STOP creates an active suppression, bare "yes" DOES act as CTIA START and revokes it
+        await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:01:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-STOP-1'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'STOP' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(activeSuppressions[0].Status).toBe('Active');
+
+        const suppressedYes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:02:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-YES-2'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'yes' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(suppressedYes.HandledByCompliance).toBe(true);
+        expect(suppressedYes.ComplianceAction).toBe('START');
+        expect(activeSuppressions[0].Status).toBe('Revoked');
+        expect(routerSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores expired or other-sender suppressions for bare "yes" (does not intercept or revoke)', async () => {
+        const otherSenderId = '99999999-9999-4999-8999-999999999999';
+        const expiredSuppression = {
+            ID: 'supp-expired',
+            CommunicationEndpointID: 'ep-1',
+            CommunicationSenderID: null,
+            BaseMessageTypeID: 'sms-type',
+            Reason: 'User Unsubscribe',
+            Status: 'Active',
+            ExpiresAt: new Date(Date.now() - 60_000),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const otherSenderSuppression = {
+            ID: 'supp-other-sender',
+            CommunicationEndpointID: 'ep-1',
+            CommunicationSenderID: otherSenderId,
+            BaseMessageTypeID: 'sms-type',
+            Reason: 'User Unsubscribe',
+            Status: 'Active',
+            ExpiresAt: null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const md = {
+            async RunView(params: { EntityName: string }) {
+                if (params.EntityName === 'MJ: Communication Suppressions') {
+                    return { Success: true, Results: [expiredSuppression, otherSenderSuppression] };
+                }
+                if (params.EntityName === 'MJ: Communication Senders') {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as import('@memberjunction/core').IMetadataProvider;
+        const processor = InboundCommsProcessor.Instance as unknown as {
+            handleSmsComplianceKeyword: (
+                md: unknown,
+                kw: string,
+                bmt: string,
+                ep: unknown,
+                logId: string | null,
+                user: unknown,
+                isYes: boolean,
+                providerId: string | null,
+                dest: string | null
+            ) => Promise<{ Success: boolean; Handled: boolean; ReplyText: string }>;
+        };
+        const res = await processor.handleSmsComplianceKeyword(
+            md,
+            'START',
+            'sms-type',
+            { ID: 'ep-1' },
+            'log-1',
+            { ID: 'user-1' },
+            true,
+            'prov-1',
+            '+15550001111'
+        );
+        expect(res.Success).toBe(true);
+        expect(res.Handled).toBe(false);
+        expect(expiredSuppression.Save).not.toHaveBeenCalled();
+        expect(otherSenderSuppression.Save).not.toHaveBeenCalled();
     });
 });

@@ -8,6 +8,7 @@ import type {
     DiagramDocument,
     DiagramOperation,
     DisplayCell,
+    ErdLiveDiagramOperation,
 } from '@memberjunction/diagram-core';
 
 /** Authorized schema group item passed down into `<mj-diagram-studio>`. */
@@ -36,8 +37,8 @@ export interface DiagramStudioScopedRecordTarget {
 
 /** Inspected live record preview DTO passed into `<mj-diagram-studio>`. */
 export interface DiagramStudioLiveRecordPreview {
-    PageID: string;
-    OwnerID: string;
+    PageID?: string;
+    OwnerID?: string;
     EntityName: string;
     RecordID: string;
     BindingKey: BindingKey;
@@ -124,8 +125,11 @@ export class DiagramStudioRecordNavigationEventArgs {
 
 /** Intent emitted when the user requests a controlled diagram operation. */
 export class DiagramStudioOperationEventArgs {
+    public readonly Operations: readonly DiagramOperation[] = [];
+    public readonly ExpectedRevision = '';
+    public readonly Reason = 'erd-live';
     public constructor(
-        public readonly Operation: DiagramOperation,
+        public readonly Operation: ErdLiveDiagramOperation,
         public readonly ProposedDocument?: DiagramDocument,
     ) {}
 }

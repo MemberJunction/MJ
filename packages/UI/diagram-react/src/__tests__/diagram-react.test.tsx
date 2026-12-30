@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
     BuildBindingKey,
     BuildErdDiagramDocumentFromCapture,
-    BuildBindingKey,
     ComputeErdFieldSignatureHash,
     type DiagramDocument,
     type ErdFieldDescriptor,

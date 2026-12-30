@@ -1,6 +1,6 @@
 import { LogError, UserInfo } from '@memberjunction/core';
 import { MJAIBridgeAgentIdentityEntity } from '@memberjunction/core-entities';
-import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { CommunicationEngine, EvaluateInboundEmailSenderAuth } from '@memberjunction/communication-engine';
 import { BaseCommunicationProvider, GetMessageMessage } from '@memberjunction/communication-types';
 import { SafeJSONParse } from '@memberjunction/global';
 import {
@@ -278,6 +278,7 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
             bodyPreview: bodyText.slice(0, 1000),
             ...(receivedAt ? { receivedAtISO: receivedAt.toISOString() } : {}),
             ...(bridgeProviderID ? { providerID: bridgeProviderID } : {}),
+            senderAuthVerified: msg.Headers ? EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers).Verified : false,
         };
     }
 

@@ -796,6 +796,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * This approach ensures safe state mutations and prevents data loss from LLM truncation.
      */
     payloadChangeRequest?: AgentPayloadChangeRequest<P>;
+    /**
+     * When true on a rejected `Retry` or `Failed` step returned by a validator, any pending or
+     * held `payloadChangeRequest` from this turn is discarded rather than held for future
+     * completion attempts, and any native payload tool call on the turn is answered as rejected.
+     */
+    discardHeldCompletionChange?: boolean;
     /** 
      * The payload that was passed into this step execution.
      * Useful for debugging and understanding what state the agent was working with.

@@ -5,6 +5,7 @@
  */
 
 import type {
+  InboxAccountModel,
   InboxChannelCapabilitiesModel,
   InboxChannelTypeModel,
   InboxConversationModel,
@@ -12,6 +13,10 @@ import type {
   InboxReplyCapabilityMode,
   InboxThreadModel,
 } from '../types/inbox-models.js';
+import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+} from './outbound-attachments.engine.js';
 import {
   DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   NormalizeReactionCapabilities,
@@ -28,8 +33,19 @@ export interface ResolvedInboxChannelCapabilities {
   SupportsQuoteReply: boolean;
   SupportsCalendar: boolean;
   SupportsRichHtml: boolean;
+  SupportsRichFormatting: boolean;
+  SupportsArchive: boolean;
+  SupportsSnooze: boolean;
+  SupportsStar: boolean;
+  SupportsTags: boolean;
+  SupportsSourceTags: boolean;
+  ReadStateMode: InboxChannelCapabilitiesModel['ReadStateMode'];
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
+  SupportsOutboundAttachments: boolean;
+  MaxAttachmentSizeBytes: number;
+  MaxAttachmentCount: number;
+  SupportsNewConversation: boolean;
   ExternalAudienceAware: boolean;
   ReactionCapabilities: InboxReactionCapabilities;
 }
@@ -153,6 +169,43 @@ export function ResolveChannelCapabilities(
   const supportsCalendar =
     typeof caps?.SupportsCalendar === 'boolean' ? caps.SupportsCalendar : shape === 'Mail';
 
+  const supportsAttachments = caps?.SupportsAttachments ?? !isChatLike;
+  const supportsOutboundAttachments =
+    typeof caps?.SupportsOutboundAttachments === 'boolean'
+      ? caps.SupportsOutboundAttachments
+      : supportsAttachments && !isChatLike;
+  const maxAttachmentSizeBytes =
+    typeof caps?.MaxAttachmentSizeBytes === 'number' &&
+    Number.isFinite(caps.MaxAttachmentSizeBytes) &&
+    caps.MaxAttachmentSizeBytes > 0
+      ? Math.floor(caps.MaxAttachmentSizeBytes)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES;
+  const maxAttachmentCount =
+    typeof caps?.MaxAttachmentCount === 'number' &&
+    Number.isFinite(caps.MaxAttachmentCount) &&
+    caps.MaxAttachmentCount > 0
+      ? Math.floor(caps.MaxAttachmentCount)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
+  const supportsNewConversation =
+    typeof caps?.SupportsNewConversation === 'boolean' ? caps.SupportsNewConversation : true;
+  const supportsRichHtml = caps?.SupportsRichHtml ?? true;
+  const supportsRichFormatting =
+    typeof caps?.SupportsRichFormatting === 'boolean'
+      ? caps.SupportsRichFormatting
+      : supportsRichHtml;
+  const supportsArchive =
+    typeof caps?.SupportsArchive === 'boolean' ? caps.SupportsArchive : true;
+  const supportsSnooze =
+    typeof caps?.SupportsSnooze === 'boolean' ? caps.SupportsSnooze : true;
+  const supportsStar =
+    typeof caps?.SupportsStar === 'boolean' ? caps.SupportsStar : true;
+  const supportsTags =
+    typeof caps?.SupportsTags === 'boolean' ? caps.SupportsTags : true;
+  const readStateMode: InboxChannelCapabilitiesModel['ReadStateMode'] =
+    caps?.ReadStateMode === 'SourceToMJ' || caps?.ReadStateMode === 'LocalOnly'
+      ? caps.ReadStateMode
+      : 'Bidirectional';
+
   return {
     ConversationModel: conversationModel,
     SupportedReplyModes: supportedReplyModes,
@@ -162,23 +215,53 @@ export function ResolveChannelCapabilities(
     ReactionPalette: reactionPalette,
     SupportsQuoteReply: supportsQuoteReply,
     SupportsCalendar: supportsCalendar,
-    SupportsRichHtml: caps?.SupportsRichHtml ?? true,
+    SupportsRichHtml: supportsRichHtml,
+    SupportsRichFormatting: supportsRichFormatting,
+    SupportsArchive: supportsArchive,
+    SupportsSnooze: supportsSnooze,
+    SupportsStar: supportsStar,
+    SupportsTags: supportsTags,
+    SupportsSourceTags: Boolean(caps?.SupportsSourceTags),
+    ReadStateMode: readStateMode,
     SupportsThreads: caps?.SupportsThreads ?? true,
-    SupportsAttachments: caps?.SupportsAttachments ?? !isChatLike,
+    SupportsAttachments: supportsAttachments,
+    SupportsOutboundAttachments: supportsOutboundAttachments,
+    MaxAttachmentSizeBytes: maxAttachmentSizeBytes,
+    MaxAttachmentCount: maxAttachmentCount,
+    SupportsNewConversation: supportsNewConversation,
     ExternalAudienceAware: caps?.ExternalAudienceAware ?? true,
     ReactionCapabilities: effectiveReactionCapabilities,
   };
 }
 
+function mergeDefinedCapabilities(
+  base: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+  override: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+): Partial<InboxChannelCapabilitiesModel> | null {
+  if (!base && !override) return null;
+  if (!override) return { ...base };
+  if (!base) return { ...override };
+  const merged: Partial<InboxChannelCapabilitiesModel> = { ...base };
+  const keys = Object.keys(override) as Array<keyof InboxChannelCapabilitiesModel>;
+  for (const key of keys) {
+    const val = override[key];
+    if (val !== undefined) {
+      Object.assign(merged, { [key]: val });
+    }
+  }
+  return merged;
+}
+
 /**
  * Resolve the authoritative provider capabilities for a specific thread from
- * `thread.Capabilities` (stamped by the provider/adapter) or matching `channelTypes` metadata,
- * with zero hardcoded provider/vendor name branches.
+ * `thread.Capabilities` (stamped by the provider/adapter) layered over matching
+ * `channelTypes` metadata, with zero hardcoded provider/vendor name branches.
  */
 export function ResolveThreadCapabilities(
   thread:
     | (Pick<InboxThreadModel, 'ChannelShape'> & {
         ChannelTypeID?: string | null;
+        SourceChannelKind?: InboxThreadModel['SourceChannelKind'];
         Capabilities?: Partial<InboxChannelCapabilitiesModel> | null;
         SupportsReactions?: boolean;
         ReactionCapabilities?: InboxReactionCapabilities;
@@ -191,12 +274,20 @@ export function ResolveThreadCapabilities(
     return ResolveChannelCapabilities(null, 'Mail');
   }
   const matchedChannel =
-    !thread.Capabilities && channelTypes && thread.ChannelTypeID
+    channelTypes && thread.ChannelTypeID
       ? channelTypes.find(
           (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
         )
       : undefined;
-  const sourceCaps = thread.Capabilities ?? matchedChannel?.Capabilities ?? null;
+  const sourceCaps = mergeDefinedCapabilities(matchedChannel?.Capabilities, thread.Capabilities);
+  const isExplicitChatSourceKind =
+    thread.SourceChannelKind === 'Teams' ||
+    thread.SourceChannelKind === 'Slack' ||
+    thread.SourceChannelKind === 'SMS' ||
+    thread.SourceChannelKind === 'Chat' ||
+    thread.SourceChannelKind === 'Collaboration';
+  const effectiveShapeFallback: 'Mail' | 'Conversation' | 'Ticket' =
+    !sourceCaps?.Shape && isExplicitChatSourceKind ? 'Conversation' : thread.ChannelShape;
   const mergedReactionCaps =
     thread.ReactionCapabilities ?? sourceCaps?.ReactionCapabilities ?? undefined;
   const mergedSupportsReactions =
@@ -211,13 +302,13 @@ export function ResolveThreadCapabilities(
   return ResolveChannelCapabilities(
     {
       ...sourceCaps,
-      Shape: sourceCaps?.Shape ?? thread.ChannelShape,
+      Shape: sourceCaps?.Shape ?? effectiveShapeFallback,
       ...(mergedSupportsReactions !== undefined
         ? { SupportsReactions: mergedSupportsReactions }
         : {}),
       ...(mergedReactionCaps !== undefined ? { ReactionCapabilities: mergedReactionCaps } : {}),
     },
-    thread.ChannelShape,
+    effectiveShapeFallback,
   );
 }
 
@@ -249,4 +340,69 @@ export function IsReplyModeSupported(
   mode: 'reply' | 'replyAll' | 'forward',
 ): boolean {
   return caps.SupportedReplyModes.includes(ToCapabilityReplyMode(mode));
+}
+
+/**
+ * Resolve complete provider capabilities for a connected account purely from `channelTypes` metadata,
+ * with zero hardcoded provider-name branches.
+ */
+export function ResolveAccountCapabilities(
+  account: Pick<InboxAccountModel, 'ChannelTypeID'> | null | undefined,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): ResolvedInboxChannelCapabilities {
+  if (!account) {
+    return ResolveChannelCapabilities(null, 'Mail');
+  }
+  const targetChannelId = account.ChannelTypeID?.trim().toLowerCase() ?? '';
+  const matched =
+    targetChannelId && channelTypes
+      ? channelTypes.find((c) => c.ID.trim().toLowerCase() === targetChannelId)
+      : undefined;
+  return ResolveChannelCapabilities(matched?.Capabilities ?? null, matched?.Capabilities?.Shape ?? 'Mail');
+}
+
+/**
+ * Choose the smartest default send-capable account when opening `+ Compose`:
+ * 1. Explicit `preferredAccountID` if present and active.
+ * 2. Active account matching the currently filtered `activeChannelTypeID`.
+ * 3. Primary healthy email (`ConversationModel === 'email-threaded'`) account (preferring Personal over OrgShared/NativeVirtual).
+ * 4. First active account.
+ */
+export function ResolveDefaultComposeAccount(
+  accounts: ReadonlyArray<InboxAccountModel>,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+  options?: {
+    PreferredAccountID?: string | null;
+    ActiveChannelTypeID?: string | null;
+  },
+): InboxAccountModel | null {
+  const active = accounts.filter((a) => a.IsActive);
+  if (active.length === 0) {
+    return null;
+  }
+  const composeCapable = active.filter(
+    (a) => ResolveAccountCapabilities(a, channelTypes).SupportsNewConversation,
+  );
+  const pool = composeCapable.length > 0 ? composeCapable : active;
+  const preferredId = options?.PreferredAccountID?.trim().toLowerCase();
+  if (preferredId) {
+    const exact = pool.find((a) => a.ID.trim().toLowerCase() === preferredId);
+    if (exact) return exact;
+  }
+  const activeChannelId = options?.ActiveChannelTypeID?.trim().toLowerCase();
+  if (activeChannelId) {
+    const matchingChannel = pool.find(
+      (a) => a.ChannelTypeID.trim().toLowerCase() === activeChannelId,
+    );
+    if (matchingChannel) return matchingChannel;
+  }
+  const isEmailAccount = (acct: InboxAccountModel): boolean =>
+    ResolveAccountCapabilities(acct, channelTypes).ConversationModel === 'email-threaded';
+  const healthyPersonalEmail = pool.find(
+    (a) => a.HealthStatus === 'Healthy' && a.AccountScope === 'Personal' && isEmailAccount(a),
+  );
+  if (healthyPersonalEmail) return healthyPersonalEmail;
+  const anyEmail = pool.find(isEmailAccount);
+  if (anyEmail) return anyEmail;
+  return pool[0] ?? null;
 }

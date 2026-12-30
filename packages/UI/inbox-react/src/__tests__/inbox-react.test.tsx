@@ -17,6 +17,7 @@ import {
   MJInboxThreadList,
   MJInboxWorkspace,
   type MJInboxAttachmentPreviewModalHandle,
+  type MJInboxWorkspaceHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -358,9 +359,10 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     data.Threads = [withAtt, withoutAtt];
     data.ViewCounts = {
       Inbox: 18,
+      InboxUnread: 3,
       NeedsReply: 4,
       Starred: 2,
-      Snoozed: 1,
+      Snoozed: 0,
       Archive: 9,
       Sent: 6,
       Attachments: 3,
@@ -374,15 +376,23 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
 
-    // Built-in Attachments view present in left rail with independent authoritative count
+    // Left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
     const attachmentsNav = getByTestId('inbox-view-attachments');
-    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-archive').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-sent').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-snoozed').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-needsReply').querySelector('.mj-inbox-rail-count')?.textContent).toBe('4');
+    expect(getByTestId('inbox-view-starred').querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
 
-    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    // Switching to Attachments filters to attachment threads, keeps center list header count, and preserves Inbox unread badge (3) + tooltip
     fireEvent.click(attachmentsNav);
     expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
-    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+    expect(container.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
+    const inboxNav = getByTestId('inbox-view-inbox');
+    expect(inboxNav.title).toBe('3 unread · 18 total');
+    expect(inboxNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
   });
 
   it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
@@ -408,5 +418,246 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     };
     rerender(<MJInboxThreadDetail Thread={hydrated} LoadingThread={false} />);
     expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+  });
+
+  it('supports L1R React parity: Compose From account selector dynamic fields, smart recipient autocomplete, outbound attachments, and zero duplicate floating queued toast', async () => {
+    const data = makeData();
+    data.ChannelTypes[0]!.Capabilities = {
+      ...data.ChannelTypes[0]!.Capabilities,
+      SupportsOutboundAttachments: true,
+      MaxAttachmentSizeBytes: 10 * 1024 * 1024,
+      MaxAttachmentCount: 5,
+    };
+    data.ChannelTypes.push({
+      ID: 'ch-collab',
+      Name: 'MJ Collaboration',
+      DisplayName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      AuthMode: 'Native',
+      Icon: 'fa-solid fa-comments',
+      IsActive: true,
+      Capabilities: {
+        Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsRichHtml: false,
+        SupportsThreads: true,
+        SupportsAttachments: true,
+        SupportsOutboundAttachments: false,
+        SupportsNewConversation: true,
+        ReadStateMode: 'Bidirectional',
+        CachePolicy: 'EncryptedBodyCache',
+        ExternalAudienceAware: false,
+      },
+    });
+    data.Accounts.push({
+      ID: 'acct-collab',
+      ChannelTypeID: 'ch-collab',
+      ChannelTypeName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      DisplayLabel: 'ICF Collaboration Chat',
+      AddressOrHandle: 'claire@icf.example',
+      AccountScope: 'Personal',
+      HealthStatus: 'Healthy',
+      IsActive: true,
+    });
+
+    const searchSpy = vi.fn(async () => [
+      {
+        ID: 'cand-icf-1',
+        Name: 'Henri Delacroix',
+        Address: 'henri.delacroix@icf.example',
+        Organization: 'ICF Cellar',
+        IsExternal: false,
+        Source: 'Recent' as const,
+        Frequency: 7,
+      },
+    ]);
+    const sendReplySpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 't-1',
+      MessageID: 'm-queued-no-toast',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+
+    const cancelSpy = vi.fn(async () => true);
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{
+          OnSearchRecipients: searchSpy,
+          OnSendReply: sendReplySpy,
+          OnCancelUndoOutbox: cancelSpy,
+        }}
+      />,
+    );
+
+    // 1. Compose modal From selector adapts dynamically by provider capabilities
+    fireEvent.click(getByTestId('inbox-compose-btn'));
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
+
+    // Smart autocomplete with Recent pill + Enter selection
+    const toInput = getByTestId('inbox-compose-to-input') as HTMLInputElement;
+    fireEvent.input(toInput, { target: { value: 'henri' } });
+    await vi.waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('henri', 'acct-1');
+      expect(container.querySelector('.mj-inbox-suggest-source')?.textContent).toBe('Recent');
+    });
+    fireEvent.keyDown(toInput, { key: 'Enter' });
+    expect(container.querySelector('[data-testid="inbox-compose-chip-to-henri.delacroix@icf.example"]')).not.toBeNull();
+
+    // Switching From selector to chat-stream account hides Cc/Bcc, Subject, Attach button, and updates mode pill to Chat
+    const acctSelect = getByTestId('inbox-compose-account-select') as HTMLSelectElement;
+    fireEvent.change(acctSelect, { target: { value: 'acct-collab' } });
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
+    fireEvent.click(getByTestId('inbox-compose-cancel-btn'));
+
+    // 2. Thread reply composer exposes Attach button and sending queues inline card WITHOUT duplicate floating queued toast
+    expect(container.querySelector('[data-testid="inbox-composer-attach-btn"]')).not.toBeNull();
+    const replyArea = getByTestId('inbox-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.input(replyArea, { target: { value: 'ICF reply with clean inline Undo only.' } });
+    fireEvent.click(getByTestId('inbox-composer-send-btn'));
+    await vi.waitFor(() => {
+      expect(sendReplySpy).toHaveBeenCalledTimes(1);
+    });
+    expect(container.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-queued-undo-m-queued-no-toast"]')).not.toBeNull();
+  });
+
+  it('supports Wave 4 multi-select bulk bar, right-click bulk menu, and collapsed Aa formatting toolbar with L1R imperative handle', async () => {
+    const data = makeData();
+    const secondThread = {
+      ...data.Threads[0]!,
+      ID: 't-2',
+      Subject: 'ICF Teams Cellar Sync',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation' as const,
+      SourceChannelKind: 'Teams' as const,
+      LastActivityAt: '2026-12-27T11:00:00.000Z',
+    };
+    data.Threads = [data.Threads[0]!, secondThread];
+
+    const actionSpy = vi.fn(async () => true);
+    const wsRef = createRef<MJInboxWorkspaceHandle>();
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        ref={wsRef}
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{ OnThreadAction: actionSpy }}
+      />,
+    );
+
+    // Formatting toolbar hidden by default in inline reply; Aa toggle reveals it
+    const replyToolbar = container.querySelector<HTMLElement>('.mj-he-toolbar[role="toolbar"]')!;
+    const replyToggle = getByTestId('inbox-composer-format-toggle');
+    expect(replyToolbar.hidden).toBe(true);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(replyToggle);
+    expect(replyToolbar.hidden).toBe(false);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Multi-select both mixed threads via checkboxes
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-1'));
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-2'));
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual(['t-1', 't-2']);
+    expect(getByTestId('inbox-bulk-count').textContent).toBe('2 selected');
+
+    // Right-click inside selection opens bulk context menu with badge
+    fireEvent.contextMenu(getByTestId('inbox-thread-row-t-1'), { clientX: 100, clientY: 140 });
+    expect(getByTestId('inbox-ctx-bulk-header').textContent).toContain('2 threads selected');
+    fireEvent.click(getByTestId('inbox-ctx-bulk-star'));
+    await vi.waitFor(() => {
+      expect(actionSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Clear selection via imperative L1R handle
+    wsRef.current?.ClearMultiSelection();
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
+  });
+
+  it('renders real image thumbnails, inline video & audio player tiles, speed toggle, and Preview Pane expand in React L1R', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'hosted:hc-r1',
+        FileName: 'teams-image-1.png',
+        ContentType: 'image/png',
+        SizeBytes: 68,
+        AttachmentKind: 'HostedImage',
+        SourceLabel: 'Teams',
+      },
+      {
+        ID: 'att-vid-r1',
+        FileName: 'cellar-demo.mp4',
+        ContentType: 'video/mp4',
+        SizeBytes: 4096,
+      },
+      {
+        ID: 'att-aud-r1',
+        FileName: 'tasting-voice.mp3',
+        ContentType: 'audio/mpeg',
+        SizeBytes: 2048,
+      },
+    ];
+
+    const thumbSpy = vi.fn(async () => ({
+      Success: true,
+      Name: 'teams-image-1.png',
+      ContentType: 'image/png',
+      Base64Content: tinyPng,
+      SizeBytes: 68,
+    }));
+    const contentSpy = vi.fn(async (_msgId: string, attId: string) => {
+      if (attId === 'att-vid-r1') {
+        return { Success: true, Name: 'cellar-demo.mp4', ContentType: 'video/mp4', Base64Content: btoa('ftypisom'), SizeBytes: 8 };
+      }
+      if (attId === 'att-aud-r1') {
+        return { Success: true, Name: 'tasting-voice.mp3', ContentType: 'audio/mpeg', Base64Content: btoa('ID3demo'), SizeBytes: 7 };
+      }
+      return { Success: true, Name: 'teams-image-1.png', ContentType: 'image/png', Base64Content: tinyPng, SizeBytes: 68 };
+    });
+
+    const { getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        Callbacks={{
+          OnGetAttachmentThumbnail: thumbSpy,
+          OnGetAttachmentContent: contentSpy,
+        }}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-attachment-thumb-hosted:hc-r1')).toBeTruthy();
+      expect(getByTestId('inbox-video-el-att-vid-r1')).toBeTruthy();
+      expect(getByTestId('inbox-audio-el-att-aud-r1')).toBeTruthy();
+    });
+
+    const speedBtn = getByTestId('inbox-audio-speed-att-aud-r1');
+    expect(speedBtn.textContent).toBe('1x');
+    fireEvent.click(speedBtn);
+    expect(speedBtn.textContent).toBe('1.5x');
+
+    fireEvent.click(getByTestId('inbox-media-expand-att-vid-r1'));
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-att-preview-video')).toBeTruthy();
+    });
   });
 });

@@ -16,13 +16,17 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  AfterBulkThreadActionEventArgs,
   ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
   ApplyThreadMutationToViewCounts,
+  BeforeBulkThreadActionEventArgs,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_MIRROR_SNOOZE_SETTING_KEY,
   INBOX_USER_SETTINGS_KEY,
+  InboxMultiSelectChangedEventArgs,
   InboxRecordKeysEqual,
   InboxUserSettingsToLayoutPrefs,
   InboxViewStateChangedEventArgs,
@@ -66,6 +70,10 @@ import {
   type SavePostConnectBindingsResult,
 } from '@memberjunction/ng-connected-accounts';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
+import {
+  MJInboxSchedulingPanelComponent,
+  type InboxSchedulingSubView,
+} from './mj-inbox-scheduling-panel.component';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -84,13 +92,91 @@ import {
 @Component({
   standalone: true,
   selector: 'mj-inbox-connected-workspace',
-  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent],
+  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent, MJInboxSchedulingPanelComponent],
   host: {
     'data-mj-ui-layer': 'L3A',
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
-    style: 'display:block;width:100%;height:100%;min-height:0;',
+    style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
+  styles: [
+    `
+      .mj-inbox-mode-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 6px 14px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        flex: 0 0 auto;
+      }
+      .mj-inbox-mode-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mj-inbox-mode-pill {
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--mj-text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-inbox-mode-pill.active {
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+        color: var(--mj-brand-primary);
+      }
+      .mj-inbox-workspace-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+    `,
+  ],
   template: `
+    <div class="mj-inbox-mode-strip" data-mj-inbox-mode-strip="true">
+      <div class="mj-inbox-mode-pills" role="tablist" aria-label="Unified Inbox mode">
+        <button
+          type="button"
+          role="tab"
+          class="mj-inbox-mode-pill"
+          [class.active]="!SchedulingOpen"
+          [attr.aria-selected]="!SchedulingOpen"
+          (click)="SetSchedulingOpen(false)"
+        >
+          <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+          Messages
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mj-inbox-mode-pill"
+          [class.active]="SchedulingOpen"
+          [attr.aria-selected]="SchedulingOpen"
+          (click)="SetSchedulingOpen(true)"
+        >
+          <i class="fa-solid fa-calendar-week" aria-hidden="true"></i>
+          Scheduling &amp; Booking
+        </button>
+      </div>
+    </div>
+    <div class="mj-inbox-workspace-body">
+    @if (SchedulingOpen) {
+      <mj-inbox-scheduling-panel
+        [Provider]="ProviderToUse"
+        [ActiveSubView]="SchedulingSubView"
+        (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+        (Notification)="Notification.emit($event)"
+      />
+    } @else {
     <mj-inbox-workspace
       #workspace
       [Data]="WorkspaceData"
@@ -102,7 +188,12 @@ import {
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+      (MultiSelectChanged)="MultiSelectChanged.emit($event)"
+      (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
+      (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
     />
+    }
+    </div>
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
       [Provider]="ProviderToUse"
@@ -243,8 +334,27 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
+  @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
+  @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
+  @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
+  @Input() public SchedulingOpen = false;
+  @Input() public SchedulingSubView: InboxSchedulingSubView = 'team';
+  @Output() public readonly SchedulingModeChanged = new EventEmitter<{ Open: boolean; SubView: InboxSchedulingSubView }>();
+
+  public SetSchedulingOpen(open: boolean): void {
+    if (this.SchedulingOpen === open) return;
+    this.SchedulingOpen = open;
+    this.SchedulingModeChanged.emit({ Open: open, SubView: this.SchedulingSubView });
+    this.cdr.markForCheck();
+  }
+
+  public OnSchedulingSubViewChanged(subView: InboxSchedulingSubView): void {
+    this.SchedulingSubView = subView;
+    this.SchedulingModeChanged.emit({ Open: this.SchedulingOpen, SubView: subView });
+    this.cdr.markForCheck();
+  }
 
   public OpenConnectAccountDialog(): void {
     this.ConnectAccountDialogVisible = true;
@@ -380,6 +490,7 @@ export class MJInboxConnectedWorkspaceComponent
       // An interaction while settings loaded wins over a stale response.
       if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
       const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+      const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
       const rawLegacyLayout = rawUnified?.trim()
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
@@ -387,10 +498,15 @@ export class MJInboxConnectedWorkspaceComponent
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
       const hasPersistedSettings = Boolean(
-        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim(),
+        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim() || rawMirrorSnooze?.trim(),
       );
       if (hasPersistedSettings) {
-        const parsedSettings = ParseInboxUserSettings(rawUnified, rawLegacyLayout, rawLegacySteering);
+        const parsedSettings = ParseInboxUserSettings(
+          rawUnified,
+          rawLegacyLayout,
+          rawLegacySteering,
+          rawMirrorSnooze,
+        );
         this.userSettings = parsedSettings;
         const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
         this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
@@ -459,6 +575,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
+    const previousMirrorSnooze = this.userSettings.Sync.MirrorSnoozeToFolder;
     this.LayoutPrefs = normalized;
     this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
     this.configureAutoSyncTimer();
@@ -472,6 +589,13 @@ export class MJInboxConnectedWorkspaceComponent
         SerializeInboxUserSettings(this.userSettings),
         provider?.CurrentUser,
       );
+      if (this.userSettings.Sync.MirrorSnoozeToFolder !== previousMirrorSnooze) {
+        engine.SetSettingDebounced(
+          INBOX_MIRROR_SNOOZE_SETTING_KEY,
+          String(this.userSettings.Sync.MirrorSnoozeToFolder),
+          provider?.CurrentUser,
+        );
+      }
     } catch {
       // Non-fatal; layout remains active in memory.
     }
@@ -1007,6 +1131,14 @@ export class MJInboxConnectedWorkspaceComponent
 
   public OpenSearchModal(): void {
     this.workspaceComp?.OpenSearchModal();
+  }
+
+  public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
+    return this.workspaceComp?.GetMultiSelectedThreadIDs() ?? [];
+  }
+
+  public ClearMultiSelection(): void {
+    this.workspaceComp?.ClearMultiSelection();
   }
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
@@ -2055,6 +2187,9 @@ export class MJInboxConnectedWorkspaceComponent
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
+          if (res.OutboxState === 'Queued' && affectedThreadId) {
+            this.activeSelectedThreadID = affectedThreadId;
+          }
           void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;
@@ -2163,10 +2298,11 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSearchPromotionTargets: (query) => getAdapter().SearchPromotionTargets(query),
-      OnSearchRecipients: (query) =>
+      OnSearchRecipients: (query, accountID) =>
         getAdapter().SearchRecipientCandidates(
           query,
           this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+          accountID,
         ),
       OnSaveRule: async (rule) => {
         const res = await getAdapter().SaveRule(rule);
@@ -2467,6 +2603,69 @@ export class MJInboxConnectedWorkspaceComponent
           });
         }
         return res;
+      },
+      OnLoadCalendarSources: async () => getAdapter().ListCalendarSources(),
+      OnLoadCalendarEvents: async (windowStartIso, windowEndIso) =>
+        getAdapter().ListCalendarEvents(windowStartIso, windowEndIso),
+      OnLoadCalendarDossier: async (event) =>
+        getAdapter().GetCalendarEventDossier(event.AccountID, event.CalendarID, event.ExternalEventID),
+      OnCreateCalendarEvent: async (draft) => {
+        const res = await getAdapter().CreateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Created "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to create event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnUpdateCalendarEvent: async (draft) => {
+        const res = await getAdapter().UpdateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Updated "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to update event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCancelCalendarEvent: async (event) => {
+        const res = await getAdapter().CancelCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+        );
+        if (res.Success) {
+          this.Notification.emit({ Message: `Cancelled "${event.Subject}"`, Style: 'info' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to cancel event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnRespondToCalendarEvent: async (event, response) => {
+        const res = await getAdapter().RespondToCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+          response,
+        );
+        if (res.Success) {
+          const label = response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+          this.Notification.emit({ Message: `RSVP updated: ${label}`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to submit RSVP.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCheckInviteConflicts: async (messageID) => getAdapter().CheckInviteConflicts(messageID),
+      OnSearchCalendarAttendees: async (query) => {
+        const candidates = await getAdapter().SearchRecipientCandidates(
+          query,
+          this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+        );
+        return candidates.map((c) => ({
+          Email: c.Address,
+          DisplayName: c.Name || c.Address,
+          SourceLabel: c.Source,
+        }));
       },
       OnRespondToMeetingInvite: async (request) => {
         const res = await getAdapter().RespondToMeetingInvite(

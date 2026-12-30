@@ -168,6 +168,7 @@ export * from './memory-note-sources';
 export * from './memory-note-gate';
 export * from './memory-decision-uses';
 export * from './query-builder-agent';
+export * from './query-builder-grounding';
 export * from './MJAIAgentRequestEntityServer';
 export * from './agent-request-human-task';
 export * from './AgentWakeTriggerService';
@@ -255,4 +256,7 @@ export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiv
 export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';
 export * from './actionable-commands';
 export * from './artifact-tools/WorkflowToolLibrary';
+export * from './artifact-tools/DiagramToolLibrary';
+export * from './artifact-tools/diagram-transfer-tools';
+export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';

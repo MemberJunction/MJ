@@ -317,6 +317,150 @@
               "Web Search"
             ]
           }
+        },
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "54ca1c7e-28d4-4896-a9a2-85538d3ce301": {
+              "Position": {
+                "X": 256,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "market-lookup",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "5b5a74f8-33a6-48ed-a0af-0e31ce3c4ad2": {
+              "Position": {
+                "X": 96,
+                "Y": 380
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "price-branch",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "f28499a1-0b28-4ae5-b695-7f4b48c38c20": {
+              "Position": {
+                "X": 444,
+                "Y": 380
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "price-branch",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "dba4b3d9-19a3-4ece-9f35-bc1b127cd045": {
+              "Position": {
+                "X": 256,
+                "Y": 652
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "batch-loop",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "519f2d7f-1876-48ab-be0a-8589035c9597": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Price > $500"
+            },
+            "85886739-869d-48c5-bf76-1af9a6f77afa": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Price <= $500"
+            },
+            "65455ef3-583d-4a9a-9eb7-ab46b7b972cf": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Run ForEach"
+            },
+            "5cfeceb7-8ded-448b-9406-d8dbc7fcb52a": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Run ForEach"
+            }
+          },
+          "GroupsByID": {
+            "market-lookup": {
+              "ID": "market-lookup",
+              "Kind": "group",
+              "Label": "1. Market Lookup",
+              "Position": {
+                "X": 52,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "price-branch": {
+              "ID": "price-branch",
+              "Kind": "group",
+              "Label": "2. Price-Based Branch",
+              "Position": {
+                "X": 52,
+                "Y": 324
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "batch-loop": {
+              "ID": "batch-loop",
+              "Kind": "group",
+              "Label": "3. ForEach Iteration",
+              "Position": {
+                "X": 52,
+                "Y": 596
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "demo-branch-note": {
+              "ID": "demo-branch-note",
+              "Kind": "callout",
+              "Text": "Exclusive conditional split on payload.stockPrice; both branches converge into the 5-item ForEach demo.",
+              "Position": {
+                "X": 800,
+                "Y": 368
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 116
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "price-branch"
+              },
+              "Tone": "info"
+            }
+          }
         }
       }
     },
@@ -347,10 +491,10 @@
               "Results": "loopResults[]"
             },
             "Status": "Active",
-            "PositionX": -1260,
-            "PositionY": 480,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 652,
+            "Width": 276,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "DBA4B3D9-19A3-4ECE-9F35-BC1B127CD045"
@@ -376,10 +520,10 @@
               "currentConditions": "weatherConditions"
             },
             "Status": "Active",
-            "PositionX": -1620,
-            "PositionY": 100,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 96,
+            "PositionY": 380,
+            "Width": 248,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -424,10 +568,10 @@
               "Results": "webSearchResults"
             },
             "Status": "Active",
-            "PositionX": -860,
-            "PositionY": 220,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 444,
+            "PositionY": 380,
+            "Width": 248,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -472,10 +616,10 @@
               "CurrentPrice": "stockPrice"
             },
             "Status": "Active",
-            "PositionX": -1200,
-            "PositionY": -240,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 104,
+            "Width": 276,
+            "Height": 96
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [

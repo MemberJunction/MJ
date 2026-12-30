@@ -684,6 +684,56 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Record Digest Types (Reader Role ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypesReaderRoleID"
+        SectionName="Record Digest Types (Reader Role ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypesReaderRoleID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Types','ReaderRoleID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Types','ReaderRoleID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypesReaderRoleID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypesReaderRoleID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Types (Builder Role ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypesBuilderRoleID"
+        SectionName="Record Digest Types (Builder Role ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypesBuilderRoleID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Types','BuilderRoleID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Types','BuilderRoleID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypesBuilderRoleID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypesBuilderRoleID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

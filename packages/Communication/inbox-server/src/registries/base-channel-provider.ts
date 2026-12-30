@@ -1,7 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BuildEligibleCollaborationConversationSqlFilter,
+  ChunkValues,
+  EvaluateCollaborationConversationScope,
+  FilterAccessibleCollaborationConversationIds,
+  HasReadableConversationScopeFields,
+  INBOX_SQL_IN_CHUNK_SIZE,
+  IsSystemOwnedUserId,
+  IsUnreconciledLocalThreadId,
+  NormalizeCollaborationConversationTarget,
+  ResolveKnownSystemUserIds,
+  VerifyCollaborationConversationScope,
+  VerifyCollaborationConversationScopeBatch,
+} from './collaboration-scope-guard.js';
+import {
+  BuildSnoozeMirrorCacheKey,
+  GetSnoozeMirrorProviderScope,
+  GetSnoozeMirrorState,
+  INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+  MirrorGraphMessagesToSnoozeFolder,
+  RestoreGraphMirroredSnoozedMessages,
+  SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+  type InboxSnoozeMirrorOutcome,
+  type InboxSnoozeMirrorTarget,
+} from './snooze-mirror-helpers.js';
+import {
   EscapeSQLString,
   GetGlobalObjectStore,
+  IsValidUUID,
   MJGlobal,
   RegisterClass,
   RequiresSubclass,
@@ -51,10 +77,13 @@ import {
   type EmailThreadBranchState,
 } from './inbox-email-branching.js';
 import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
+  SniffSafeRasterImageMime,
   NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   NormalizeReactionEmoji,
@@ -171,6 +200,12 @@ const TEAMS_CHATS_PAGE_SIZE = 25; // keeps interactive delegated Graph /me/chats
 /** Default maximum number of messages fetched per Microsoft Teams chat during sync. */
 const TEAMS_CHAT_MESSAGES_PAGE_SIZE = 25; // bounds per-chat Graph message reads while capturing recent conversation history
 
+/** Maximum locally-unread Teams threads ranked outside the top-25 `/me/chats` page reconciled per sync. */
+const TEAMS_STALE_UNREAD_RECONCILE_LIMIT = 50; // bounds per-sync Graph chat lookup cost for older unread Teams threads
+
+/** Maximum concurrent Microsoft Graph `/me/chats/{chatId}` calls during stale-unread Teams reconciliation. */
+const TEAMS_STALE_UNREAD_RECONCILE_CONCURRENCY = 4; // avoids Graph throttling while keeping stale-unread reconciliation fast
+
 /** Overlap subtracted from incremental cursor when querying Outlook lastModifiedDateTime read-state deltas. */
 const OUTLOOK_READ_SYNC_LOOKBACK_MS = 5 * 60 * 1000; // 5-minute overlap to absorb Exchange lastModifiedDateTime indexing lag
 
@@ -191,6 +226,126 @@ const READ_STATE_RECONCILE_IN_CHUNK_SIZE = 50; // keeps SQL IN clauses compact a
 
 /** Global object store key holding active in-flight local read-state push tokens keyed by ThreadID. */
 const PENDING_LOCAL_READ_PUSH_STORE_KEY = '___MJ_INBOX_PENDING_LOCAL_READ_PUSHES___';
+
+/** Global object store key holding rotating stale-unread Teams reconciliation keyset cursors keyed by AccountID. */
+const TEAMS_STALE_UNREAD_CURSOR_STORE_KEY = '___MJ_INBOX_TEAMS_STALE_UNREAD_CURSORS___';
+
+/** Durable unread-override marker persisted on Teams message MetadataJSON to preserve manual or backward Mark-as-Unread. */
+export interface TeamsUnreadOverrideMetadata {
+  ObservedWatermarkMs: number | null;
+  ObservedOutboundId: string | null;
+  ObservedOutboundMs: number | null;
+  Reason: 'manual' | 'backward';
+  MarkedAtIso: string;
+}
+
+/** Extract durable Teams unread-override metadata from a message's `MetadataJSON`, or `null` if absent. */
+export function ExtractTeamsUnreadOverrideFromMetadata(
+  metadataJson: string | null | undefined,
+): TeamsUnreadOverrideMetadata | null {
+  if (!metadataJson || !metadataJson.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const raw = (parsed as { teamsUnreadOverride?: unknown }).teamsUnreadOverride;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const obsWm =
+      typeof obj['ObservedWatermarkMs'] === 'number' && Number.isFinite(obj['ObservedWatermarkMs'])
+        ? obj['ObservedWatermarkMs']
+        : null;
+    const obsOutMs =
+      typeof obj['ObservedOutboundMs'] === 'number' && Number.isFinite(obj['ObservedOutboundMs'])
+        ? obj['ObservedOutboundMs']
+        : null;
+    const obsOutId =
+      typeof obj['ObservedOutboundId'] === 'string' && obj['ObservedOutboundId'].trim()
+        ? obj['ObservedOutboundId'].trim()
+        : null;
+    const reason = obj['Reason'] === 'backward' ? 'backward' : 'manual';
+    const markedAtIso = typeof obj['MarkedAtIso'] === 'string' ? obj['MarkedAtIso'] : '';
+    return {
+      ObservedWatermarkMs: obsWm,
+      ObservedOutboundId: obsOutId,
+      ObservedOutboundMs: obsOutMs,
+      Reason: reason,
+      MarkedAtIso: markedAtIso,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return `true` only when a persisted Teams message represents confirmed outbound delivery
+ * (never Draft, Queued Undo, Pending Approval, Sending, Cancelled, or Failed).
+ */
+export function IsConfirmedTeamsOutboundMessage(
+  msg: Pick<MJInboxMessageEntity, 'Direction' | 'IsDraft' | 'OutboxState' | 'ProviderMessageID' | 'SentAt'>,
+): boolean {
+  if (msg.IsDraft || msg.Direction !== 'Outbound') return false;
+  const state = msg.OutboxState;
+  if (
+    state === 'Queued Undo' ||
+    state === 'Pending Approval' ||
+    state === 'Sending' ||
+    state === 'Cancelled' ||
+    state === 'Failed'
+  ) {
+    return false;
+  }
+  const hasProviderId =
+    typeof msg.ProviderMessageID === 'string' && msg.ProviderMessageID.trim().startsWith('teams-');
+  return hasProviderId || state === 'Sent' || (state === 'None' && msg.SentAt != null);
+}
+
+/** Return `true` while a durable manual/backward Teams unread override still suppresses outbound promotion. */
+export function IsTeamsUnreadOverrideActive(
+  override: TeamsUnreadOverrideMetadata | null | undefined,
+  rawWatermarkMs: number | null,
+  latestConfirmedOutbound: { ID: string | null; TimestampMs: number } | null,
+): boolean {
+  if (!override) return false;
+  // Cleared if Graph's authoritative raw viewpoint strictly advanced beyond what was observed.
+  if (
+    rawWatermarkMs !== null &&
+    Number.isFinite(rawWatermarkMs) &&
+    (override.ObservedWatermarkMs === null || rawWatermarkMs > override.ObservedWatermarkMs)
+  ) {
+    return false;
+  }
+  // Cleared if a genuinely NEWER confirmed outbound message arrived after the override was recorded.
+  if (latestConfirmedOutbound && Number.isFinite(latestConfirmedOutbound.TimestampMs)) {
+    if (override.ObservedOutboundMs === null) {
+      return false;
+    }
+    if (latestConfirmedOutbound.TimestampMs > override.ObservedOutboundMs) {
+      return false;
+    }
+    if (
+      latestConfirmedOutbound.TimestampMs === override.ObservedOutboundMs &&
+      latestConfirmedOutbound.ID &&
+      override.ObservedOutboundId &&
+      !UUIDsEqual(latestConfirmedOutbound.ID, override.ObservedOutboundId)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface TeamsStaleUnreadCursor {
+  LastMessageAtIso: string;
+  ThreadID: string;
+}
+
+function getTeamsStaleUnreadCursorMap(): UUIDMap<TeamsStaleUnreadCursor> {
+  const store = GetGlobalObjectStore();
+  if (!store[TEAMS_STALE_UNREAD_CURSOR_STORE_KEY]) {
+    store[TEAMS_STALE_UNREAD_CURSOR_STORE_KEY] = new UUIDMap<TeamsStaleUnreadCursor>();
+  }
+  return store[TEAMS_STALE_UNREAD_CURSOR_STORE_KEY] as UUIDMap<TeamsStaleUnreadCursor>;
+}
 
 /** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
 const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
@@ -264,6 +419,68 @@ export function ResolveTeamsChatMessageIsRead(params: {
     return false;
   }
   return createdMs <= watermarkMs;
+}
+
+/**
+ * Resolve the effective Microsoft Teams chat read watermark combining Graph's
+ * `viewpoint.lastMessageReadDateTime` with verified outbound latest-message evidence.
+ * When the newest message in a chat is verified `Outbound` ("You:") and Graph omits
+ * `viewpoint.lastMessageReadDateTime` or lags behind the user's own reply (without an
+ * explicit backward Mark-as-Unread transition), promotes the effective watermark to
+ * the outbound message timestamp so the thread reconciles to read (`UnreadCount = 0`).
+ */
+export function ResolveEffectiveTeamsChatReadWatermark(params: {
+  ViewpointLastMessageReadDateTime?: string | null;
+  LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+  LatestMessageTimestampMs?: number | null;
+  PreviousWatermarkMs?: number | null;
+  SuppressOutboundPromotion?: boolean;
+}): { WatermarkIso: string | null; WatermarkMs: number | null; MovedBackward: boolean; PromotedFromOutbound: boolean } {
+  const rawIso = params.ViewpointLastMessageReadDateTime?.trim() || null;
+  const rawMs = rawIso ? Date.parse(rawIso) : Number.NaN;
+  const hasRaw = Number.isFinite(rawMs);
+  const movedBackward =
+    hasRaw &&
+    typeof params.PreviousWatermarkMs === 'number' &&
+    Number.isFinite(params.PreviousWatermarkMs) &&
+    rawMs < params.PreviousWatermarkMs;
+
+  const latestMs =
+    typeof params.LatestMessageTimestampMs === 'number' &&
+    Number.isFinite(params.LatestMessageTimestampMs)
+      ? params.LatestMessageTimestampMs
+      : null;
+
+  if (
+    !movedBackward &&
+    !params.SuppressOutboundPromotion &&
+    params.LatestMessageDirection === 'Outbound' &&
+    latestMs !== null &&
+    (!hasRaw || rawMs < latestMs)
+  ) {
+    return {
+      WatermarkIso: new Date(latestMs).toISOString(),
+      WatermarkMs: latestMs,
+      MovedBackward: false,
+      PromotedFromOutbound: true,
+    };
+  }
+
+  if (hasRaw) {
+    return {
+      WatermarkIso: rawIso,
+      WatermarkMs: rawMs,
+      MovedBackward: movedBackward,
+      PromotedFromOutbound: false,
+    };
+  }
+
+  return {
+    WatermarkIso: null,
+    WatermarkMs: null,
+    MovedBackward: false,
+    PromotedFromOutbound: false,
+  };
 }
 
 /** Graph beta base URL used as a graceful fallback for preview Outlook mail actions when v1.0 returns 404/405/501. */
@@ -578,8 +795,8 @@ export function ResolveEffectiveSyncReceivedAfter(
   return new Date(Math.max(cursorDate.getTime(), lookbackFloorMs));
 }
 
-/** Maximum byte size fetched and cached in memory for a document/image thumbnail preview (512 KiB). */
-export const MAX_ATTACHMENT_THUMBNAIL_BYTES = 512 * 1024; // caps per-thumbnail RAM usage in bounded per-user cache
+/** Maximum byte size fetched and cached in memory for a document/image thumbnail preview (4 MiB). */
+export const MAX_ATTACHMENT_THUMBNAIL_BYTES = 4 * 1024 * 1024; // accommodates Retina Teams screenshots & phone photos while InboxAttachmentThumbnailCache enforces a strict byte budget
 const ATTACHMENT_THUMBNAIL_TIMEOUT_MS = 10_000; // fast timeout so unavailable thumbnails never stall chat/email rendering
 const SAFE_ATTACHMENT_THUMBNAIL_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/jpeg',
@@ -587,6 +804,8 @@ const SAFE_ATTACHMENT_THUMBNAIL_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/webp',
   'image/gif',
+  'image/bmp',
+  'image/avif',
 ]);
 
 /** Returns true only for safe raster image MIME types permitted in thumbnail `<img>` previews (never SVG/HTML). */
@@ -877,6 +1096,14 @@ export interface InboxChannelCapabilities {
     | { Granularity: 'None' };
   SupportsDraftSync: boolean;
   SupportsAttachments: boolean;
+  /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */
+  SupportsOutboundAttachments?: boolean;
+  /** Maximum per-file outbound attachment size in bytes permitted by this provider. */
+  MaxAttachmentSizeBytes?: number;
+  /** Maximum number of outbound attachments permitted per message by this provider. */
+  MaxAttachmentCount?: number;
+  /** Whether this provider can initiate brand-new conversations from `+ Compose` without an existing thread/channel target. */
+  SupportsNewConversation?: boolean;
   SupportsCalendar: boolean;
   SupportsSharedMailbox: boolean;
   EditableMessages: boolean;
@@ -894,6 +1121,8 @@ export interface InboxChannelCapabilities {
   SupportsSourceTags?: boolean;
   /** Whether the channel supports stamping MJ correlation metadata onto source messages (e.g. Graph openTypeExtension). */
   SupportsSourceCorrelationMetadata?: boolean;
+  /** Whether the channel supports opt-in mirroring of snoozed emails to an `MJ Snoozed` folder/label. */
+  SupportsSnoozeFolderMirror?: boolean;
 }
 
 /** Source-side tag/category/label descriptor returned by {@link BaseInboxChannelProvider.GetSourceTags}. */
@@ -1081,6 +1310,8 @@ export interface InboxChannelSyncResult {
   NewMessageIDs: string[];
   /** Optional map of persisted `MJ: Inbox Messages.ID` -> source tags/categories imported during sync. */
   SourceTagsByMessageID?: Record<string, string[]>;
+  /** IDs of previously `Snoozed` threads woken back to `Open` by new inbound messages in this sync batch. */
+  WokenSnoozedThreadIDs?: string[];
   /** Non-fatal partial persistence error when a message failed mid-batch. */
   ErrorMessage?: string;
   /** Account health status associated with {@link ErrorMessage}, if any. */
@@ -1157,6 +1388,14 @@ export interface InboxConversationAudienceResult {
   /** Explicit caller-requested additions preserved alongside live conversation members (e.g. MJ Collaboration). */
   PreservedExplicitRecipients?: InboxRecipient[];
   ErrorMessage?: string;
+}
+
+/** Directory recipient candidate returned by {@link BaseInboxChannelProvider.SearchDirectoryRecipients}. */
+export interface InboxDirectoryRecipientResult {
+  ID?: string;
+  Name: string;
+  Address: string;
+  Organization?: string | null;
 }
 
 /** Validated outbound file attachment payload passed into channel providers. */
@@ -1581,6 +1820,15 @@ export interface InboxChannelActionInput {
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   SnoozedUntil?: Date | null;
   CursorTimestamp?: string | null;
+  /** Opt-in flag enabling mailbox folder/label mirroring (`MJ Snoozed`) on snooze/restore. */
+  MirrorSnoozeFolder?: boolean;
+  /**
+   * When true on `Reopen`, indicates an unsnooze/wake transition (NOT unarchiving an archived thread):
+   * providers must ONLY restore recorded snooze mirror targets and never touch unmirrored or outbound mail.
+   */
+  IsUnsnoozeOnly?: boolean;
+  /** Per-message snooze mirror targets carrying original/mirrored folder & message metadata. */
+  SnoozeMirrorTargets?: ReadonlyArray<InboxSnoozeMirrorTarget>;
 }
 
 /**
@@ -1590,6 +1838,7 @@ export interface InboxChannelActionResult {
   Success: boolean;
   PropagatedToSource: boolean;
   UpdatedCount?: number;
+  SnoozeMirrorOutcomes?: InboxSnoozeMirrorOutcome[];
   ErrorMessage?: string;
 }
 
@@ -1658,6 +1907,14 @@ export interface InboxExecuteProviderActionResult {
   ErrorMessage?: string;
 }
 
+/** Verdict returned by {@link BaseInboxChannelProvider.ValidateThreadAccess}. */
+export interface InboxThreadAccessValidationResult {
+  Allowed: boolean;
+  /** True when the caller can read the backing resource and it is explicitly restricted by channel scope policy. */
+  ScopeRestricted?: boolean;
+  ErrorMessage?: string;
+}
+
 /**
  * Axis 1 Plugin Base Class — Channel Providers.
  * First-party channels, OpenApp plugins, and custom customer adapters all
@@ -1667,6 +1924,13 @@ export interface InboxExecuteProviderActionResult {
 export abstract class BaseInboxChannelProvider {
   public abstract readonly DriverClass: string;
   public abstract readonly Capabilities: InboxChannelCapabilities;
+
+  /**
+   * Explicit capability flag indicating whether threads belonging to this driver must pass
+   * live {@link ValidateThreadAccess} / {@link FilterAccessibleThreadProviderIDs} checks
+   * before being served, listed, searched, counted, or mutated.
+   */
+  public readonly RequiresLiveThreadAccessValidation: boolean = false;
 
   public abstract SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -1699,6 +1963,31 @@ export abstract class BaseInboxChannelProvider {
   }
 
   /**
+   * Optional live thread-access validation hook invoked before serving or mutating a synced
+   * Inbox thread. Drivers with backing resources governed by independent ownership or scope
+   * rules (such as `MJCollaboration`) override this to fail closed on restricted threads,
+   * including pre-existing legacy rows.
+   */
+  public async ValidateThreadAccess(
+    _ctx: InboxChannelProviderContext,
+    _threadProviderId: string | null | undefined,
+  ): Promise<InboxThreadAccessValidationResult> {
+    return { Allowed: true };
+  }
+
+  /**
+   * Optional batch filter invoked by `ListThreads` / `Search` to hide pre-existing threads
+   * whose backing channel resource is no longer eligible for Unified Inbox. Returns `null`
+   * when no driver-level filtering is required, or a `UUIDSet` of permitted `ProviderThreadID`s.
+   */
+  public async FilterAccessibleThreadProviderIDs(
+    _ctx: InboxChannelProviderContext,
+    _threadProviderIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet | null> {
+    return null;
+  }
+
+  /**
    * Optional pre-queue outbound validation hook allowing drivers to reject unsupported operations
    * (e.g. non-Email `ComposeTarget`, `CalendarResponse`, Calendar Forward, Slack/Teams Forward with
    * no matching target conversation, or unknown compose targets) cleanly BEFORE looking up/creating
@@ -1723,13 +2012,47 @@ export abstract class BaseInboxChannelProvider {
         ErrorMessage: `Channel driver '${this.DriverClass}' does not support CalendarResponse RSVP operations.`,
       };
     }
-    if (input.Attachments && input.Attachments.length > 0 && !this.Capabilities.SupportsAttachments) {
-      return {
-        Valid: false,
-        ErrorMessage: `Channel driver '${this.DriverClass}' does not support outbound attachments.`,
-      };
+    if (input.Attachments && input.Attachments.length > 0) {
+      const supportsOutbound =
+        this.Capabilities.SupportsOutboundAttachments ?? this.Capabilities.SupportsAttachments;
+      if (!supportsOutbound) {
+        return {
+          Valid: false,
+          ErrorMessage: `Channel driver '${this.DriverClass}' does not support outbound file attachments.`,
+        };
+      }
+      const maxCount = this.Capabilities.MaxAttachmentCount;
+      if (typeof maxCount === 'number' && maxCount > 0 && input.Attachments.length > maxCount) {
+        return {
+          Valid: false,
+          ErrorMessage: `Channel driver '${this.DriverClass}' permits at most ${maxCount} attachments per message.`,
+        };
+      }
+      const maxSize = this.Capabilities.MaxAttachmentSizeBytes;
+      if (typeof maxSize === 'number' && maxSize > 0) {
+        const oversized = input.Attachments.find((att) => att.SizeBytes > maxSize);
+        if (oversized) {
+          return {
+            Valid: false,
+            ErrorMessage: `Attachment '${oversized.FileName}' (${oversized.SizeBytes} bytes) exceeds the ${maxSize} byte limit for '${this.DriverClass}'.`,
+          };
+        }
+      }
     }
     return { Valid: true };
+  }
+
+  /**
+   * Optional provider-scoped directory autocomplete search hook (e.g. Microsoft Graph
+   * `/me/people` + `/users`). Implementations MUST sanitize OData/query inputs and fail soft
+   * (`[]`) when offline or unconsented so local correspondents and MJ directory still work.
+   */
+  public async SearchDirectoryRecipients(
+    _ctx: InboxChannelProviderContext,
+    _query: string,
+    _limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return [];
   }
 
   /**
@@ -2338,6 +2661,28 @@ function extractTeamsReadWatermarkMsFromMetadata(metadataJson: string | null | u
   }
 }
 
+function extractTeamsEffectiveWatermarkMsFromMetadata(metadataJson: string | null | undefined): number | null {
+  if (!metadataJson || !metadataJson.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as { teamsReadWatermark?: unknown; teamsOutboundReadWatermark?: unknown };
+    const rawMs = typeof obj.teamsReadWatermark === 'string' ? Date.parse(obj.teamsReadWatermark) : Number.NaN;
+    const outMs =
+      typeof obj.teamsOutboundReadWatermark === 'string'
+        ? Date.parse(obj.teamsOutboundReadWatermark)
+        : Number.NaN;
+    const hasRaw = Number.isFinite(rawMs);
+    const hasOut = Number.isFinite(outMs);
+    if (hasRaw && hasOut) return Math.max(rawMs, outMs);
+    if (hasRaw) return rawMs;
+    if (hasOut) return outMs;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Recalculate `MJ: Inbox Threads.UnreadCount` and `IsRead` strictly from persisted non-draft
  * messages without re-running triage, re-running rules, or reopening archived/snoozed threads.
@@ -2603,6 +2948,10 @@ async function upsertSyncedMessage(
     HasExplicitReadState?: boolean;
     /** For Teams, allows true->false transition only when viewpoint.lastMessageReadDateTime moved strictly backward. */
     TeamsReadWatermarkMs?: number | null;
+    /** Raw Graph viewpoint watermark (distinct from synthetic outbound promotion) for locked override checks. */
+    TeamsRawWatermarkMs?: number | null;
+    /** Latest confirmed outbound message observed for this Teams chat for locked override checks. */
+    TeamsLatestConfirmedOutbound?: { ID: string | null; TimestampMs: number } | null;
     IsArchived?: boolean;
     /**
      * When true, `Direction === 'Outbound'` comes from a source-verified sent signal (e.g. Teams
@@ -2618,7 +2967,18 @@ async function upsertSyncedMessage(
     SkipDedupeCheck?: boolean;
   },
   syncBatchMemo?: { ReclassifiedEmailThreadIds: Set<string> },
-): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
+  txHooks?: {
+    BeforePersist?: () => Promise<'allow' | 'skip'>;
+    AfterPersist?: () => Promise<void>;
+  },
+): Promise<{
+  CreatedThread: boolean;
+  CreatedMessage: boolean;
+  MessageID?: string;
+  ThreadID?: string;
+  WokeSnoozedThread?: boolean;
+  Skipped?: boolean;
+}> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
   const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
   const lookupUser = isOrgShared
@@ -2843,24 +3203,49 @@ async function upsertSyncedMessage(
             if (needsRecipientsBackfill) {
               existingEntity.RecipientsJSON = nextRecipientsJson;
             }
+            let freshMetaForLock: string | null | undefined;
+            const loadFreshMetaOnce = async (): Promise<string | null> => {
+              if (freshMetaForLock === undefined) {
+                freshMetaForLock = await LockFreshInboxMessageMetadataJson(
+                  ctx.Provider,
+                  lookupUser,
+                  existingEntity,
+                  false,
+                );
+              }
+              return freshMetaForLock;
+            };
             if (needsMetaBackfill && nextExtraMeta) {
-              const freshMeta = await LockFreshInboxMessageMetadataJson(
-                ctx.Provider,
-                lookupUser,
-                existingEntity,
-                false,
-              );
+              const freshMeta = await loadFreshMetaOnce();
               existingEntity.MetadataJSON = MergeInboxMetadataJson(freshMeta, nextExtraMeta);
             }
+            let appliedReadStateUpdate = false;
             if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
-              existingEntity.IsRead = providerReadTarget;
+              let blockedByFreshOverride = false;
+              if (isTeamsChannel && providerReadTarget === true) {
+                const freshMeta = await loadFreshMetaOnce();
+                const freshOverride = ExtractTeamsUnreadOverrideFromMetadata(freshMeta);
+                if (
+                  IsTeamsUnreadOverrideActive(
+                    freshOverride,
+                    data.TeamsRawWatermarkMs ?? null,
+                    data.TeamsLatestConfirmedOutbound ?? null,
+                  )
+                ) {
+                  blockedByFreshOverride = true;
+                }
+              }
+              if (!blockedByFreshOverride) {
+                existingEntity.IsRead = providerReadTarget;
+                appliedReadStateUpdate = true;
+              }
             }
             const saved = await RunInInboxServerWriteScope(
               ctx.Principal.UserID,
               ['MJ: Inbox Messages'],
               () => existingEntity.Save(),
             );
-            if (saved && needsReadStateUpdate) {
+            if (saved && appliedReadStateUpdate) {
               readStateUpdated = true;
             }
           }),
@@ -3083,6 +3468,12 @@ async function upsertSyncedMessage(
   // existing threads save the message first before updating counters (cleaning up any
   // newly created orphan row when running on a non-transactional provider).
   return RunInEntityTransaction(txProvider, async () => {
+    if (txHooks?.BeforePersist) {
+      const decision = await txHooks.BeforePersist();
+      if (decision === 'skip') {
+        return { CreatedThread: false, CreatedMessage: false, Skipped: true };
+      }
+    }
     const threadRes = await rv.RunView<MJInboxThreadEntity>(
       {
         EntityName: 'MJ: Inbox Threads',
@@ -3179,6 +3570,7 @@ async function upsertSyncedMessage(
     if (!createdThread) {
       const currentLastMs = thread.LastMessageAt ? new Date(thread.LastMessageAt).getTime() : Number.NaN;
       const isNewestMessage = !Number.isFinite(currentLastMs) || eventTime.getTime() >= currentLastMs;
+      const isStrictlyNewerMessage = !Number.isFinite(currentLastMs) || eventTime.getTime() > currentLastMs;
       if (isNewestMessage) {
         thread.LastMessageAt = eventTime;
         thread.Snippet = threadSnippet;
@@ -3187,19 +3579,55 @@ async function upsertSyncedMessage(
       if (!effectiveIsRead) {
         thread.UnreadCount = (thread.UnreadCount ?? 0) + 1;
         thread.IsRead = false;
-      } else if (isVerifiedOutbound && isNewestMessage) {
-        thread.IsRead = true;
-        thread.UnreadCount = 0;
+      } else if (isVerifiedOutbound && isNewestMessage && !HasPendingLocalReadStatePush(thread.ID)) {
+        let blockedByThreadOverride = false;
+        if (isTeamsChannel) {
+          const thrMsgs = await rv.RunView<Pick<MJInboxMessageEntity, 'MetadataJSON'>>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
+              Fields: ['ID', 'MetadataJSON'],
+              IgnoreMaxRows: true,
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            lookupUser,
+          );
+          if (thrMsgs.Success) {
+            for (const row of thrMsgs.Results) {
+              const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
+              if (
+                IsTeamsUnreadOverrideActive(
+                  ov,
+                  data.TeamsRawWatermarkMs ?? null,
+                  data.TeamsLatestConfirmedOutbound ?? null,
+                )
+              ) {
+                blockedByThreadOverride = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!blockedByThreadOverride) {
+          thread.IsRead = true;
+          thread.UnreadCount = 0;
+        }
       }
-      if (
-        data.Direction === 'Inbound' &&
-        !effectiveIsRead &&
-        thread.Status !== 'Trash' &&
-        (thread.Status === 'Snoozed' || thread.Status === 'Archived' || thread.IsArchived)
-      ) {
-        thread.Status = 'Open';
-        thread.IsArchived = false;
-        thread.SnoozedUntil = null;
+      let wokeSnoozedThread = false;
+      if (data.Direction === 'Inbound' && thread.Status !== 'Trash') {
+        if (thread.Status === 'Snoozed' && isStrictlyNewerMessage) {
+          // Any new inbound reply newer than the thread's latest message wakes a Snoozed thread
+          // even if already read on another device, while ignoring older historical backfill.
+          wokeSnoozedThread = true;
+          thread.Status = 'Open';
+          thread.IsArchived = false;
+          thread.SnoozedUntil = null;
+        } else if (!effectiveIsRead && (thread.Status === 'Archived' || thread.IsArchived)) {
+          thread.Status = 'Open';
+          thread.IsArchived = false;
+          thread.SnoozedUntil = null;
+        }
       }
       if (
         shouldRefreshTeamsThreadSubject(
@@ -3246,9 +3674,22 @@ async function upsertSyncedMessage(
           `Failed to update synced thread '${thread.ID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
       }
+      if (supportsTx && txHooks?.AfterPersist) {
+        await txHooks.AfterPersist();
+      }
+      return {
+        CreatedThread: createdThread,
+        CreatedMessage: true,
+        MessageID: msg.ID,
+        ThreadID: thread.ID,
+        ...(wokeSnoozedThread ? { WokeSnoozedThread: true } : {}),
+      };
     }
 
-    return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID };
+    if (supportsTx && txHooks?.AfterPersist) {
+      await txHooks.AfterPersist();
+    }
+    return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID, ThreadID: thread.ID };
   });
 }
 
@@ -4187,6 +4628,9 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ReadState: { Granularity: 'Message', Bidirectional: true },
     SupportsDraftSync: true,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: true,
+    MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
     SupportsCalendar: true,
     SupportsSharedMailbox: false,
     EditableMessages: false,
@@ -4202,6 +4646,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: true,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -4389,6 +4834,14 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxCalendarRsvpInput,
   ): Promise<InboxCalendarRsvpResult> {
     return graphRespondToOutlookCalendarEvent(ctx, input);
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return graphSearchDirectoryRecipients(ctx, query, limit);
   }
 }
 
@@ -4860,7 +5313,44 @@ async function graphApplyAction(
   const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
     (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
   );
-  if (realIds.length === 0 || input.Action === 'Snooze') {
+  const mirrorTargets = (input.SnoozeMirrorTargets ?? []).filter(
+    (t) => t.ProviderMessageID.trim().length > 0 && !IsPlaceholderProviderMessageId(t.ProviderMessageID),
+  );
+  if (input.Action === 'Snooze') {
+    if (!input.MirrorSnoozeFolder || mirrorTargets.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const resolved = await resolveGraphRestEndpoint(ctx);
+    if (resolved.Ok === false) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        UpdatedCount: 0,
+        ErrorMessage: resolved.ErrorMessage,
+      };
+    }
+    const mailboxKey = ctx.Account.AddressOrHandle?.trim() || ctx.Account.ID;
+    const mirrorRes = await MirrorGraphMessagesToSnoozeFolder({
+      ProviderName: ctx.ChannelType.DriverClass || 'OutlookGraph',
+      CacheKey: BuildSnoozeMirrorCacheKey(
+        ctx.ChannelType.DriverClass || 'OutlookGraph',
+        ctx.Account.ID,
+        mailboxKey,
+        GetSnoozeMirrorProviderScope(ctx.Provider),
+      ),
+      MessagesBaseUrl: resolved.Endpoint.MessagesBaseUrl,
+      AccessToken: resolved.Endpoint.AccessToken,
+      Targets: mirrorTargets,
+    });
+    return {
+      Success: mirrorRes.Success,
+      PropagatedToSource: mirrorRes.PropagatedToSource,
+      UpdatedCount: mirrorRes.UpdatedCount,
+      SnoozeMirrorOutcomes: mirrorRes.Outcomes,
+      ...(mirrorRes.ErrorMessage ? { ErrorMessage: mirrorRes.ErrorMessage } : {}),
+    };
+  }
+  if (realIds.length === 0 && mirrorTargets.length === 0) {
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
   }
 
@@ -4876,8 +5366,55 @@ async function graphApplyAction(
 
   let updatedCount = 0;
   const errors: string[] = [];
+  const snoozeMirrorOutcomes: InboxSnoozeMirrorOutcome[] = [];
+  const handledMirrorMsgIds = new Set<string>();
+  const outboundProviderIds = new Set<string>(
+    mirrorTargets.filter((t) => t.Direction === 'Outbound').map((t) => t.ProviderMessageID.trim()),
+  );
 
-  for (const id of realIds) {
+  if (input.Action === 'Reopen' || input.Action === 'Archive') {
+    const activeMirrors =
+      input.MirrorSnoozeFolder === false ? [] : mirrorTargets.filter((t) => Boolean(t.ExistingMirror));
+    if (activeMirrors.length > 0) {
+      const restoreRes = await RestoreGraphMirroredSnoozedMessages({
+        MessagesBaseUrl: resolved.Endpoint.MessagesBaseUrl,
+        AccessToken: resolved.Endpoint.AccessToken,
+        Targets: activeMirrors,
+        ArchiveInsteadOfInbox: input.Action === 'Archive',
+      });
+      updatedCount += restoreRes.UpdatedCount;
+      snoozeMirrorOutcomes.push(...restoreRes.Outcomes);
+      if (restoreRes.ErrorMessage) {
+        errors.push(restoreRes.ErrorMessage);
+      }
+      for (const t of activeMirrors) {
+        handledMirrorMsgIds.add(t.ProviderMessageID.trim());
+        if (t.ExistingMirror?.MirroredMessageID) {
+          handledMirrorMsgIds.add(t.ExistingMirror.MirroredMessageID.trim());
+        }
+      }
+    }
+    // On unsnooze/wake (IsUnsnoozeOnly), operate EXCLUSIVELY on recorded mirror targets so unmirrored
+    // or outbound Sent Items messages are never moved into Inbox (H1).
+    if (input.Action === 'Reopen' && input.IsUnsnoozeOnly) {
+      return {
+        Success: errors.length === 0,
+        PropagatedToSource: updatedCount > 0,
+        UpdatedCount: updatedCount,
+        ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+        ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+      };
+    }
+  }
+
+  const remainingIds = realIds.filter((id) => {
+    if (handledMirrorMsgIds.has(id)) return false;
+    if ((input.Action === 'Archive' || input.Action === 'Reopen') && outboundProviderIds.has(id)) {
+      return false;
+    }
+    return true;
+  });
+  for (const id of remainingIds) {
     try {
       let url = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
       let method: 'PATCH' | 'POST' = 'PATCH';
@@ -4895,6 +5432,10 @@ async function graphApplyAction(
         continue;
       }
 
+      const timeoutSignal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(SNOOZE_MIRROR_HTTP_TIMEOUT_MS)
+          : undefined;
       const res = await fetch(url, {
         method,
         headers: {
@@ -4904,6 +5445,7 @@ async function graphApplyAction(
           Prefer: 'IdType="ImmutableId"',
         },
         body: JSON.stringify(body),
+        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
@@ -4922,6 +5464,7 @@ async function graphApplyAction(
     Success: errors.length === 0,
     PropagatedToSource: updatedCount > 0,
     UpdatedCount: updatedCount,
+    ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
     ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
   };
 }
@@ -5616,20 +6159,20 @@ async function outlookGetAttachmentThumbnail(
   if (!content.Success || !content.Base64Content) {
     return { Success: false, ErrorMessage: content.ErrorMessage || 'Failed to load image thumbnail.' };
   }
-  const actualMime = content.ContentType || resolvedMime;
-  if (!IsSafeAttachmentThumbnailMime(actualMime)) {
-    return { Success: false, ErrorMessage: 'Attachment content type is not a safe raster image.' };
-  }
-  const byteLength = Buffer.from(content.Base64Content, 'base64').byteLength;
-  if (byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+  const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+  if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
     return { Success: false, ErrorMessage: 'Image attachment exceeds thumbnail size limit.' };
+  }
+  const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+  if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+    return { Success: false, ErrorMessage: 'Attachment bytes are not a valid safe raster image.' };
   }
   return {
     Success: true,
     Name: content.Name || fallbackName,
-    ContentType: actualMime,
+    ContentType: sniffedMime,
     Base64Content: content.Base64Content,
-    SizeBytes: byteLength,
+    SizeBytes: decodedBuf.byteLength,
   };
 }
 
@@ -7643,10 +8186,14 @@ export async function FetchGraphDriveShareThumbnail(
     if (!buf || buf.byteLength === 0) {
       return { Success: false, ErrorMessage: 'Document thumbnail exceeded size limit or was empty.' };
     }
+    const sniffedMime = SniffSafeRasterImageMime(buf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Thumbnail response bytes are not a valid safe raster image.' };
+    }
     return {
       Success: true,
       Name: fallbackName,
-      ContentType: mime,
+      ContentType: sniffedMime,
       Base64Content: buf.toString('base64'),
       SizeBytes: buf.byteLength,
       ExternalUrl: safeExternalUrl,
@@ -7875,6 +8422,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
     SupportsDraftSync: false,
     SupportsAttachments: false,
+    SupportsOutboundAttachments: false,
+    SupportsNewConversation: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,
@@ -7892,6 +8441,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
@@ -7903,6 +8453,19 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       };
     }
     return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    try {
+      const { accessToken } = await resolveTeamsDelegatedToken(ctx);
+      return await fetchGraphDirectoryWithBearerToken(accessToken, true, query, limit);
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -8329,23 +8892,52 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     let syncedMessages = 0;
     const newMessageIds: string[] = [];
     const handledTimestampsMs: number[] = [];
+    const seenChatIds = new Set<string>();
+    const reconciledChatIds = new Set<string>();
     let earliestFailedMs: number | null = null;
     let hasFailedWithoutTimestamp = false;
     let firstErrorMessage: string | undefined;
 
+    const seenChatEvidenceById = new Map<
+      string,
+      {
+        PreviewInfo: {
+          TimestampMs: number;
+          IsVerifiedOutbound: boolean;
+          SenderUserId: string | null;
+          MessageId: string | null;
+        } | null;
+        RawCandidate: {
+          Direction: MJInboxMessageEntity['Direction'];
+          TimestampMs: number;
+          ID: string | null;
+        } | null;
+      }
+    >();
+
     for (const chat of chats) {
       const chatId = chat.id?.trim();
       if (!chatId) continue;
+      seenChatIds.add(chatId.toLowerCase());
 
       const chatReadWatermark = chat.viewpoint?.lastMessageReadDateTime?.trim() || null;
       const chatReadWatermarkMs = chatReadWatermark ? Date.parse(chatReadWatermark) : Number.NaN;
       const hasValidWatermark = Number.isFinite(chatReadWatermarkMs);
+      const previewInfo = this.extractTeamsChatPreviewInfo(chat, meProfile.UserId);
+      seenChatEvidenceById.set(chatId.toLowerCase(), { PreviewInfo: previewInfo, RawCandidate: null });
 
       const chatUpdatedRaw = chat.lastMessagePreview?.createdDateTime ?? chat.lastUpdatedDateTime;
       const chatUpdatedMs = chatUpdatedRaw ? Date.parse(chatUpdatedRaw) : Number.NaN;
       if (receivedAfter && Number.isFinite(chatUpdatedMs) && chatUpdatedMs < receivedAfter.getTime()) {
-        if (hasValidWatermark && chatReadWatermark) {
-          await this.reconcileTeamsChatReadWatermark(ctx, chatId, chatReadWatermark, chatReadWatermarkMs);
+        if (hasValidWatermark || previewInfo?.IsVerifiedOutbound) {
+          reconciledChatIds.add(chatId.toLowerCase());
+          await this.reconcileTeamsChatReadWatermark(
+            ctx,
+            chatId,
+            chatReadWatermark,
+            hasValidWatermark ? chatReadWatermarkMs : null,
+            { PreviewInfo: previewInfo, SelfUserId: meProfile.UserId },
+          );
         }
         continue;
       }
@@ -8396,6 +8988,61 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           IsExternal: true,
         }));
 
+      const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
+      // M3 / R2-M4: Evaluate ALL raw messages using strict stable-identity verification so
+      // equal-timestamp Inbound/Outbound ties always break conservatively in favor of Inbound.
+      const rawCandidate = this.pickNewestTeamsMessageCandidate(
+        rawMessages.map((rm) => {
+          const ts = rm.createdDateTime ? Date.parse(rm.createdDateTime) : Number.NaN;
+          if (!Number.isFinite(ts)) return null;
+          const dir: MJInboxMessageEntity['Direction'] = this.isTeamsMessageFromSelf(
+            rm,
+            memberRoster,
+            effectiveSelfUserId,
+            true,
+          )
+            ? 'Outbound'
+            : 'Inbound';
+          return {
+            Direction: dir,
+            TimestampMs: ts,
+            ID: rm.id?.trim() ? `teams-${chatId}-${rm.id.trim()}` : null,
+          };
+        }),
+      );
+      const previewCandidate = previewInfo
+        ? {
+            Direction: (previewInfo.IsVerifiedOutbound ? 'Outbound' : 'Inbound') as MJInboxMessageEntity['Direction'],
+            TimestampMs: previewInfo.TimestampMs,
+            ID: previewInfo.MessageId ? `teams-${chatId}-${previewInfo.MessageId}` : null,
+          }
+        : null;
+      seenChatEvidenceById.set(chatId.toLowerCase(), {
+        PreviewInfo: previewInfo,
+        RawCandidate: rawCandidate,
+      });
+      const newestGraphCandidate = this.pickNewestTeamsMessageCandidate([rawCandidate, previewCandidate]);
+
+      // H1 + H3: Load existing persisted raw watermark & durable unread override BEFORE ingesting
+      // so explicit backward watermark moves or manual Mark-as-Unread are never reversed during ingestion.
+      const priorBaseline = await this.loadExistingTeamsChatReadBaseline(ctx, chatId);
+      const latestConfirmedOutboundFromGraph =
+        newestGraphCandidate?.Direction === 'Outbound'
+          ? { ID: newestGraphCandidate.ID, TimestampMs: newestGraphCandidate.TimestampMs }
+          : null;
+      const suppressOutbound = IsTeamsUnreadOverrideActive(
+        priorBaseline.UnreadOverride,
+        hasValidWatermark ? chatReadWatermarkMs : null,
+        latestConfirmedOutboundFromGraph,
+      );
+      const effectiveChatWatermark = ResolveEffectiveTeamsChatReadWatermark({
+        ViewpointLastMessageReadDateTime: chatReadWatermark,
+        LatestMessageDirection: newestGraphCandidate?.Direction ?? null,
+        LatestMessageTimestampMs: newestGraphCandidate?.TimestampMs ?? null,
+        PreviousWatermarkMs: priorBaseline.MaxPrevRawWatermarkMs,
+        SuppressOutboundPromotion: suppressOutbound,
+      });
+
       for (const m of rawMessages) {
         const msgId = m.id?.trim();
         if (!msgId) continue;
@@ -8441,15 +9088,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
         const isFederatedSender =
           (m.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
-        // R5-H3: Never infer self from displayName alone, and never let a matched member overwrite
-        // positive federatedUser evidence on the message sender.
+        // R5-H3 / R2-H4: Never infer self from displayName alone (including via display-name roster lookup
+        // when senderId is absent), and never let a matched member overwrite federatedUser evidence.
         const isSelf =
           !isFederatedSender &&
+          senderId.length > 0 &&
           (matchedMember
             ? Boolean(matchedMember.IsSelf)
             : Boolean(
                 effectiveSelfUserId !== null &&
-                  senderId.length > 0 &&
                   senderId.toLowerCase() === effectiveSelfUserId.toLowerCase(),
               ));
 
@@ -8510,7 +9157,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const messageIsRead = ResolveTeamsChatMessageIsRead({
           Direction: messageDirection,
           MessageCreatedDateTime: m.createdDateTime ?? null,
-          ChatLastMessageReadDateTime: chatReadWatermark,
+          ChatLastMessageReadDateTime: effectiveChatWatermark.WatermarkIso,
         });
 
         try {
@@ -8530,16 +9177,21 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             SentAt: isSelf ? eventDate : null,
             ReceivedAt: eventDate,
             IsRead: messageIsRead,
-            HasExplicitReadState: isSelf || hasValidWatermark,
-            TeamsReadWatermarkMs: hasValidWatermark ? chatReadWatermarkMs : null,
-            OutboundVerified: isSelf,
+            HasExplicitReadState: isSelf || effectiveChatWatermark.WatermarkMs !== null,
+            TeamsReadWatermarkMs: effectiveChatWatermark.WatermarkMs,
+            TeamsRawWatermarkMs: hasValidWatermark ? chatReadWatermarkMs : null,
+            TeamsLatestConfirmedOutbound: latestConfirmedOutboundFromGraph,
+            OutboundVerified: isSelf && newestGraphCandidate?.Direction === 'Outbound' && !suppressOutbound,
             AuthoritativeIsExternal: chatHasExternalMember || senderExternal,
             ThreadExternalParticipants: externalParticipants,
             ExtraMetadata: {
               teamsChatId: chatId,
               teamsMessageId: msgId,
               chatType: chat.chatType ?? null,
-              ...(chatReadWatermark ? { teamsReadWatermark: chatReadWatermark } : {}),
+              ...(hasValidWatermark && chatReadWatermark ? { teamsReadWatermark: chatReadWatermark } : {}),
+              ...(effectiveChatWatermark.PromotedFromOutbound && effectiveChatWatermark.WatermarkIso
+                ? { teamsOutboundReadWatermark: effectiveChatWatermark.WatermarkIso }
+                : {}),
               ...(senderId ? { teamsSenderUserId: senderId } : {}),
               ...(memberRoster.Participants.length > 0 ? { chatParticipants: memberRoster.Participants } : {}),
               reactions: reactions,
@@ -8565,11 +9217,35 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         }
       }
 
-      // Reconcile older messages in this chat (skipped by receivedAfter) against viewpoint.lastMessageReadDateTime.
-      if (hasValidWatermark && chatReadWatermark) {
-        await this.reconcileTeamsChatReadWatermark(ctx, chatId, chatReadWatermark, chatReadWatermarkMs);
+      // Reconcile older messages in this chat once per sync using combined raw/preview/baseline evidence.
+      if (hasValidWatermark || newestGraphCandidate?.Direction === 'Outbound') {
+        reconciledChatIds.add(chatId.toLowerCase());
+        await this.reconcileTeamsChatReadWatermark(
+          ctx,
+          chatId,
+          chatReadWatermark,
+          hasValidWatermark ? chatReadWatermarkMs : null,
+          {
+            LatestMessageDirection: rawCandidate?.Direction ?? null,
+            LatestMessageTimestampMs: rawCandidate?.TimestampMs ?? null,
+            LatestMessageId: rawCandidate?.ID ?? null,
+            PreviewInfo: previewInfo,
+            SelfUserId: effectiveSelfUserId,
+            PriorRawWatermarkMs: priorBaseline.MaxPrevRawWatermarkMs,
+          },
+        );
       }
     }
+
+    // Reconcile locally-unread Teams threads ranked outside the top-25 page (never re-processing already-reconciled chats).
+    await this.reconcileStaleUnreadTeamsThreads(
+      ctx,
+      accessToken,
+      seenChatIds,
+      reconciledChatIds,
+      seenChatEvidenceById,
+      meProfile.UserId,
+    );
 
     const nextCursorJson = computeNextSyncCursorJson(
       ctx.Account.SyncCursorJSON,
@@ -8651,13 +9327,19 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       if (!hosted.Success || !hosted.Base64Content) {
         return hosted;
       }
-      if (!IsSafeAttachmentThumbnailMime(hosted.ContentType)) {
-        return { Success: false, ErrorMessage: 'Hosted image is not a safe raster thumbnail.' };
-      }
-      if ((hosted.SizeBytes ?? 0) > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      const decodedBuf = Buffer.from(hosted.Base64Content, 'base64');
+      if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
         return { Success: false, ErrorMessage: 'Hosted image exceeds thumbnail size limit.' };
       }
-      return hosted;
+      const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+      if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+        return { Success: false, ErrorMessage: 'Hosted image is not a safe raster thumbnail.' };
+      }
+      return {
+        ...hosted,
+        ContentType: sniffedMime,
+        SizeBytes: decodedBuf.byteLength,
+      };
     }
 
     const safeExternalUrl = ValidateSafeHttpsUrl(attMeta?.ExternalUrl);
@@ -8699,7 +9381,11 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (!buf) {
       return { Success: false, ErrorMessage: 'Teams hosted image exceeds the maximum downloadable size.' };
     }
-    const responseMime = res.headers.get('content-type')?.split(';')[0]?.trim() || fallbackType;
+    const rawHeaderMime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    const sniffedMime = SniffSafeRasterImageMime(buf);
+    const responseMime =
+      sniffedMime ??
+      (rawHeaderMime && rawHeaderMime !== 'application/octet-stream' ? rawHeaderMime : fallbackType);
     return {
       Success: true,
       Name: fallbackName,
@@ -8848,15 +9534,276 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     };
   }
 
-  /**
-   * Reconcile existing ingested messages in a Teams chat against the chat's
-   * `viewpoint.lastMessageReadDateTime` watermark without re-triaging or reopening archived threads.
-   */
-  private async reconcileTeamsChatReadWatermark(
+  private isTeamsMessageFromSelf(
+    message: GraphTeamsChatMessage,
+    memberRoster: ReturnType<typeof buildTeamsChatParticipants>,
+    effectiveSelfUserId: string | null,
+    requireStableIdentity = false,
+  ): boolean {
+    const isFederatedSender =
+      (message.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+    if (isFederatedSender) {
+      return false;
+    }
+    const senderId = message.from?.user?.id?.trim() || '';
+    if (requireStableIdentity && !senderId) {
+      return false;
+    }
+    const rawSenderDisplayName = message.from?.user?.displayName?.trim() || '';
+    const matchedMember = senderId
+      ? memberRoster.ByUserId.get(senderId.toLowerCase())
+      : rawSenderDisplayName
+        ? memberRoster.ByNameLower.get(rawSenderDisplayName.toLowerCase())
+        : undefined;
+    if (matchedMember) {
+      return Boolean(matchedMember.IsSelf);
+    }
+    return Boolean(
+      effectiveSelfUserId !== null &&
+        senderId.length > 0 &&
+        senderId.toLowerCase() === effectiveSelfUserId.toLowerCase(),
+    );
+  }
+
+  private extractTeamsChatPreviewInfo(
+    chat: GraphTeamsChat,
+    selfUserId: string | null,
+  ): { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null; MessageId: string | null } | null {
+    const preview = chat.lastMessagePreview;
+    if (!preview?.createdDateTime) {
+      return null;
+    }
+    const tsMs = Date.parse(preview.createdDateTime);
+    if (!Number.isFinite(tsMs)) {
+      return null;
+    }
+    const isFederated =
+      (preview.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+    const senderUserId = preview.from?.user?.id?.trim() || null;
+    const isVerifiedOutbound =
+      !isFederated &&
+      Boolean(selfUserId && senderUserId && senderUserId.toLowerCase() === selfUserId.toLowerCase());
+    return {
+      TimestampMs: tsMs,
+      IsVerifiedOutbound: isVerifiedOutbound,
+      SenderUserId: isFederated ? null : senderUserId,
+      MessageId: preview.id?.trim() || null,
+    };
+  }
+
+  private pickNewestTeamsMessageCandidate(
+    candidates: ReadonlyArray<{
+      Direction: MJInboxMessageEntity['Direction'];
+      TimestampMs: number;
+      ID: string | null;
+    } | null>,
+  ): { Direction: MJInboxMessageEntity['Direction']; TimestampMs: number; ID: string | null } | null {
+    let best: { Direction: MJInboxMessageEntity['Direction']; TimestampMs: number; ID: string | null } | null = null;
+    for (const c of candidates) {
+      if (!c || !Number.isFinite(c.TimestampMs)) continue;
+      if (!best || c.TimestampMs > best.TimestampMs) {
+        best = c;
+      } else if (c.TimestampMs === best.TimestampMs && c.Direction === 'Inbound') {
+        // Conservative tie-breaking: never promote outbound over a simultaneous inbound message.
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  private async loadExistingTeamsChatReadBaseline(
     ctx: InboxChannelProviderContext,
     chatId: string,
-    watermarkIso: string,
-    watermarkMs: number,
+  ): Promise<{ MaxPrevRawWatermarkMs: number | null; UnreadOverride: TeamsUnreadOverrideMetadata | null }> {
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+      const lookupUser = isOrgShared
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+        : ctx.Principal.ContextUser;
+      const thrRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          Fields: ['ID'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(`teams-${chatId}`)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        lookupUser,
+      );
+      const threadId = thrRes.Success ? thrRes.Results[0]?.ID : undefined;
+      if (!threadId) {
+        return { MaxPrevRawWatermarkMs: null, UnreadOverride: null };
+      }
+      const msgsRes = await rv.RunView<{ MetadataJSON?: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['MetadataJSON'],
+          ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+          IgnoreMaxRows: true,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        lookupUser,
+      );
+      if (!msgsRes.Success) {
+        return { MaxPrevRawWatermarkMs: null, UnreadOverride: null };
+      }
+      let maxPrevRawWatermarkMs: number | null = null;
+      let latestOverride: TeamsUnreadOverrideMetadata | null = null;
+      for (const row of msgsRes.Results) {
+        const rawMs = extractTeamsReadWatermarkMsFromMetadata(row.MetadataJSON);
+        if (rawMs !== null && (maxPrevRawWatermarkMs === null || rawMs > maxPrevRawWatermarkMs)) {
+          maxPrevRawWatermarkMs = rawMs;
+        }
+        const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
+        if (ov && (!latestOverride || ov.MarkedAtIso >= latestOverride.MarkedAtIso)) {
+          latestOverride = ov;
+        }
+      }
+      return { MaxPrevRawWatermarkMs: maxPrevRawWatermarkMs, UnreadOverride: latestOverride };
+    } catch {
+      return { MaxPrevRawWatermarkMs: null, UnreadOverride: null };
+    }
+  }
+
+  private extractPersistedSelfUserId(messages: ReadonlyArray<MJInboxMessageEntity>): string | null {
+    for (const msg of messages) {
+      if (!msg.MetadataJSON) continue;
+      try {
+        const parsed = JSON.parse(msg.MetadataJSON) as { chatParticipants?: InboxThreadParticipantRecord[] };
+        const selfEntry = parsed.chatParticipants?.find((p) => p.IsSelf && p.ExternalUserID?.trim());
+        if (selfEntry?.ExternalUserID?.trim()) {
+          return selfEntry.ExternalUserID.trim();
+        }
+      } catch {
+        // ignore malformed metadata JSON
+      }
+    }
+    return null;
+  }
+
+  private resolveLatestDirectionAndTimestamp(
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    chatId: string,
+    options?: {
+      LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+      LatestMessageTimestampMs?: number | null;
+      LatestMessageId?: string | null;
+      PreviewInfo?: { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null; MessageId: string | null } | null;
+      SelfUserId?: string | null;
+    },
+  ): {
+    Direction: MJInboxMessageEntity['Direction'] | null;
+    TimestampMs: number | null;
+    MessageId: string | null;
+    LatestConfirmedOutbound: { ID: string | null; TimestampMs: number } | null;
+  } {
+    let persistedCandidate: { Direction: MJInboxMessageEntity['Direction']; TimestampMs: number; ID: string | null } | null = null;
+    let latestConfirmedOutbound: { ID: string | null; TimestampMs: number } | null = null;
+
+    for (const msg of messages) {
+      if (msg.IsDraft || msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') continue;
+      // H2: Exclude unsent outbox messages (Queued Undo, Pending Approval, Sending) from outbound read inference.
+      if (msg.Direction === 'Outbound' && !IsConfirmedTeamsOutboundMessage(msg)) continue;
+      const msgTime = msg.Direction === 'Outbound' ? (msg.SentAt ?? msg.ReceivedAt) : (msg.ReceivedAt ?? msg.SentAt);
+      const msgMs = msgTime ? new Date(msgTime).getTime() : Number.NaN;
+      if (!Number.isFinite(msgMs)) continue;
+      const msgIdent = msg.ProviderMessageID?.trim() || msg.ID || null;
+      if (msg.Direction === 'Outbound') {
+        if (!latestConfirmedOutbound || msgMs > latestConfirmedOutbound.TimestampMs) {
+          latestConfirmedOutbound = { ID: msgIdent, TimestampMs: msgMs };
+        }
+      }
+      persistedCandidate = this.pickNewestTeamsMessageCandidate([
+        persistedCandidate,
+        { Direction: msg.Direction, TimestampMs: msgMs, ID: msgIdent },
+      ]);
+    }
+
+    const rawCandidate =
+      options?.LatestMessageDirection &&
+      typeof options.LatestMessageTimestampMs === 'number' &&
+      Number.isFinite(options.LatestMessageTimestampMs)
+        ? {
+            Direction: options.LatestMessageDirection,
+            TimestampMs: options.LatestMessageTimestampMs,
+            ID: options.LatestMessageId ?? null,
+          }
+        : null;
+    if (rawCandidate?.Direction === 'Outbound') {
+      if (!latestConfirmedOutbound || rawCandidate.TimestampMs > latestConfirmedOutbound.TimestampMs) {
+        latestConfirmedOutbound = { ID: rawCandidate.ID, TimestampMs: rawCandidate.TimestampMs };
+      }
+    }
+
+    let previewCandidate: { Direction: MJInboxMessageEntity['Direction']; TimestampMs: number; ID: string | null } | null = null;
+    if (options?.PreviewInfo) {
+      const persistedSelfId = options.SelfUserId ?? this.extractPersistedSelfUserId(messages);
+      const previewOutbound =
+        options.PreviewInfo.IsVerifiedOutbound ||
+        Boolean(
+          persistedSelfId &&
+            options.PreviewInfo.SenderUserId &&
+            options.PreviewInfo.SenderUserId.toLowerCase() === persistedSelfId.toLowerCase(),
+        );
+      const previewId = options.PreviewInfo.MessageId
+        ? `teams-${chatId}-${options.PreviewInfo.MessageId}`
+        : null;
+      previewCandidate = {
+        Direction: previewOutbound ? 'Outbound' : 'Inbound',
+        TimestampMs: options.PreviewInfo.TimestampMs,
+        ID: previewId,
+      };
+      if (previewOutbound) {
+        if (!latestConfirmedOutbound || options.PreviewInfo.TimestampMs > latestConfirmedOutbound.TimestampMs) {
+          latestConfirmedOutbound = { ID: previewId, TimestampMs: options.PreviewInfo.TimestampMs };
+        }
+      }
+    }
+
+    // M3: Independently evaluate persisted, raw, and preview candidates; newest wins (Inbound wins ties).
+    const winner = this.pickNewestTeamsMessageCandidate([
+      persistedCandidate,
+      rawCandidate,
+      previewCandidate,
+    ]);
+    return {
+      Direction: winner?.Direction ?? null,
+      TimestampMs: winner?.TimestampMs ?? null,
+      MessageId: winner?.ID ?? null,
+      LatestConfirmedOutbound: latestConfirmedOutbound,
+    };
+  }
+
+  /**
+   * Bounded reconciliation pass for locally-unread Teams threads ranked past `TEAMS_CHATS_PAGE_SIZE`
+   * using a rotating account-scoped keyset cursor so #51+ chats are never permanently starved.
+   * Fails soft on 404/403/410/429/5xx without aborting sync.
+   */
+  private async reconcileStaleUnreadTeamsThreads(
+    ctx: InboxChannelProviderContext,
+    accessToken: string,
+    seenChatIds: ReadonlySet<string>,
+    reconciledChatIds: ReadonlySet<string>,
+    seenChatEvidenceById: ReadonlyMap<
+      string,
+      {
+        PreviewInfo: {
+          TimestampMs: number;
+          IsVerifiedOutbound: boolean;
+          SenderUserId: string | null;
+          MessageId: string | null;
+        } | null;
+        RawCandidate: {
+          Direction: MJInboxMessageEntity['Direction'];
+          TimestampMs: number;
+          ID: string | null;
+        } | null;
+      }
+    >,
+    selfUserId: string | null,
   ): Promise<void> {
     try {
       const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -8864,17 +9811,224 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       const lookupUser = isOrgShared
         ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
         : ctx.Principal.ContextUser;
-      const threadProviderId = `teams-${chatId}`;
-      const thrRes = await rv.RunView<MJInboxThreadEntity>(
+
+      const unreadRes = await rv.RunView<MJInboxThreadEntity>(
         {
           EntityName: 'MJ: Inbox Threads',
-          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(threadProviderId)}'`,
-          MaxRows: 1,
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND (UnreadCount > 0 OR IsRead = 0)`,
+          OrderBy: 'LastMessageAt DESC, ID DESC',
+          IgnoreMaxRows: true,
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         lookupUser,
       );
-      const thread = thrRes.Success ? thrRes.Results[0] : undefined;
+      if (!unreadRes.Success || unreadRes.Results.length === 0) {
+        getTeamsStaleUnreadCursorMap().Delete(ctx.Account.ID);
+        return;
+      }
+
+      // Exclude already-reconciled chats, in-flight pushes, and non-Teams threads BEFORE consuming budget.
+      const allRemoteCandidates: Array<{ Thread: MJInboxThreadEntity; ChatId: string; SortMs: number }> = [];
+      const localOnlyCandidates: Array<{ Thread: MJInboxThreadEntity; ChatId: string }> = [];
+      for (const thread of unreadRes.Results) {
+        if (HasPendingLocalReadStatePush(thread.ID)) continue;
+        const rawProviderThreadId = (thread.ProviderThreadID ?? '').trim();
+        if (!rawProviderThreadId.startsWith('teams-')) continue;
+        const chatId = rawProviderThreadId.slice('teams-'.length).trim();
+        if (!chatId) continue;
+        const chatKey = chatId.toLowerCase();
+        // H1: Never run a second null-watermark pass over a chat already reconciled in this sync.
+        if (reconciledChatIds.has(chatKey)) continue;
+        if (seenChatIds.has(chatKey)) {
+          localOnlyCandidates.push({ Thread: thread, ChatId: chatId });
+        } else {
+          const sortMs = thread.LastMessageAt ? new Date(thread.LastMessageAt).getTime() : 0;
+          allRemoteCandidates.push({ Thread: thread, ChatId: chatId, SortMs: Number.isFinite(sortMs) ? sortMs : 0 });
+        }
+      }
+
+      for (const entry of localOnlyCandidates) {
+        // R2-H3: Preserve raw & preview evidence from the top-25 pass so a newer inbound preview
+        // is never discarded during local-only reconciliation.
+        const evidence = seenChatEvidenceById.get(entry.ChatId.toLowerCase());
+        await this.reconcileTeamsChatReadWatermark(ctx, entry.ChatId, null, null, {
+          PreloadedThread: entry.Thread,
+          LatestMessageDirection: evidence?.RawCandidate?.Direction ?? null,
+          LatestMessageTimestampMs: evidence?.RawCandidate?.TimestampMs ?? null,
+          LatestMessageId: evidence?.RawCandidate?.ID ?? null,
+          PreviewInfo: evidence?.PreviewInfo ?? null,
+          SelfUserId: selfUserId,
+        });
+      }
+
+      if (allRemoteCandidates.length === 0) {
+        getTeamsStaleUnreadCursorMap().Delete(ctx.Account.ID);
+        return;
+      }
+
+      // M1: Deterministic ordering + rotating account-scoped cursor prevents permanent #51+ starvation.
+      allRemoteCandidates.sort((a, b) => {
+        if (b.SortMs !== a.SortMs) return b.SortMs - a.SortMs;
+        return b.Thread.ID.toLowerCase().localeCompare(a.Thread.ID.toLowerCase());
+      });
+
+      const cursorMap = getTeamsStaleUnreadCursorMap();
+      const prevCursor = cursorMap.Get(ctx.Account.ID);
+      let startIdx = 0;
+      if (prevCursor) {
+        const prevMs = Date.parse(prevCursor.LastMessageAtIso);
+        const prevIdLower = prevCursor.ThreadID.toLowerCase();
+        const foundIdx = allRemoteCandidates.findIndex(
+          (c) =>
+            c.SortMs < prevMs ||
+            (c.SortMs === prevMs && c.Thread.ID.toLowerCase().localeCompare(prevIdLower) < 0),
+        );
+        startIdx = foundIdx >= 0 ? foundIdx : 0;
+      }
+
+      const batch: Array<{ Thread: MJInboxThreadEntity; ChatId: string; SortMs: number }> = [];
+      for (let i = 0; i < Math.min(TEAMS_STALE_UNREAD_RECONCILE_LIMIT, allRemoteCandidates.length); i++) {
+        batch.push(allRemoteCandidates[(startIdx + i) % allRemoteCandidates.length]!);
+      }
+
+      let cursorIndex = 0;
+      let stopRemoteFetches = false;
+      let lastProcessed: { Thread: MJInboxThreadEntity; ChatId: string; SortMs: number } | null = null;
+      const workerCount = Math.min(TEAMS_STALE_UNREAD_RECONCILE_CONCURRENCY, batch.length);
+      const workers: Array<Promise<void>> = [];
+
+      for (let w = 0; w < workerCount; w++) {
+        workers.push(
+          (async () => {
+            while (!stopRemoteFetches) {
+              const idx = cursorIndex++;
+              const item = batch[idx];
+              if (!item) return;
+
+              const fetched = await this.fetchSingleTeamsChatFailSoft(accessToken, item.ChatId);
+              if (fetched.Kind === 'rate_limited') {
+                stopRemoteFetches = true;
+                return;
+              }
+              lastProcessed = item;
+              if (fetched.Kind !== 'ok') {
+                continue;
+              }
+              const chat = fetched.Chat;
+              const watermarkIso = chat.viewpoint?.lastMessageReadDateTime?.trim() || null;
+              const watermarkMs = watermarkIso ? Date.parse(watermarkIso) : Number.NaN;
+              const previewInfo = this.extractTeamsChatPreviewInfo(chat, selfUserId);
+              await this.reconcileTeamsChatReadWatermark(
+                ctx,
+                item.ChatId,
+                watermarkIso,
+                Number.isFinite(watermarkMs) ? watermarkMs : null,
+                {
+                  PreloadedThread: item.Thread,
+                  PreviewInfo: previewInfo,
+                  SelfUserId: selfUserId,
+                },
+              );
+            }
+          })(),
+        );
+      }
+      await Promise.all(workers);
+
+      if (allRemoteCandidates.length <= TEAMS_STALE_UNREAD_RECONCILE_LIMIT && !stopRemoteFetches) {
+        cursorMap.Delete(ctx.Account.ID);
+      } else {
+        const anchor = lastProcessed ?? batch[batch.length - 1] ?? null;
+        if (anchor) {
+          cursorMap.Set(ctx.Account.ID, {
+            LastMessageAtIso: new Date(anchor.SortMs).toISOString(),
+            ThreadID: anchor.Thread.ID,
+          });
+        }
+      }
+    } catch (err) {
+      LogError(
+        `Teams stale-unread reconciliation warning for account '${ctx.Account.ID}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private async fetchSingleTeamsChatFailSoft(
+    accessToken: string,
+    chatId: string,
+  ): Promise<{ Kind: 'ok'; Chat: GraphTeamsChat } | { Kind: 'skip' } | { Kind: 'rate_limited' }> {
+    try {
+      const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}?$expand=lastMessagePreview`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      });
+      if (res.status === 429) {
+        LogError(`Teams stale-unread reconciliation hit Graph 429 throttling on chat '${chatId}'; stopping pass cleanly.`);
+        return { Kind: 'rate_limited' };
+      }
+      if (res.status === 404 || res.status === 403 || res.status === 410) {
+        return { Kind: 'skip' };
+      }
+      if (!res.ok) {
+        LogError(`Teams stale-unread reconciliation skipped chat '${chatId}' (HTTP ${res.status}).`);
+        return { Kind: 'skip' };
+      }
+      const chat = (await res.json()) as GraphTeamsChat;
+      return { Kind: 'ok', Chat: chat };
+    } catch (err) {
+      LogError(
+        `Teams stale-unread reconciliation failed soft on chat '${chatId}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { Kind: 'skip' };
+    }
+  }
+
+  /**
+   * Reconcile existing ingested messages in a Teams chat against the chat's
+   * `viewpoint.lastMessageReadDateTime` watermark (and verified outbound latest-message evidence)
+   * without re-triaging, reopening archived threads, overwriting concurrent metadata, or undoing manual/backward unread.
+   */
+  private async reconcileTeamsChatReadWatermark(
+    ctx: InboxChannelProviderContext,
+    chatId: string,
+    watermarkIso: string | null,
+    _watermarkMs: number | null,
+    options?: {
+      PreloadedThread?: MJInboxThreadEntity;
+      LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+      LatestMessageTimestampMs?: number | null;
+      LatestMessageId?: string | null;
+      PreviewInfo?: { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null; MessageId: string | null } | null;
+      SelfUserId?: string | null;
+      PriorRawWatermarkMs?: number | null;
+    },
+  ): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+      const lookupUser = isOrgShared
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+        : ctx.Principal.ContextUser;
+      let thread = options?.PreloadedThread;
+      if (!thread) {
+        const threadProviderId = `teams-${chatId}`;
+        const thrRes = await rv.RunView<MJInboxThreadEntity>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(threadProviderId)}'`,
+            MaxRows: 1,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          lookupUser,
+        );
+        thread = thrRes.Success ? thrRes.Results[0] : undefined;
+      }
       if (!thread || HasPendingLocalReadStatePush(thread.ID)) {
         return;
       }
@@ -8893,59 +10047,256 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         return;
       }
 
-      let maxPrevWatermarkMs: number | null = null;
+      let maxPrevRawWatermarkMs: number | null = options?.PriorRawWatermarkMs ?? null;
+      let latestUnreadOverride: TeamsUnreadOverrideMetadata | null = null;
       for (const msg of msgsRes.Results) {
         const prevMs = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
-        if (prevMs !== null && (maxPrevWatermarkMs === null || prevMs > maxPrevWatermarkMs)) {
-          maxPrevWatermarkMs = prevMs;
+        if (prevMs !== null && (maxPrevRawWatermarkMs === null || prevMs > maxPrevRawWatermarkMs)) {
+          maxPrevRawWatermarkMs = prevMs;
+        }
+        const ov = ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON);
+        if (ov && (!latestUnreadOverride || ov.MarkedAtIso >= latestUnreadOverride.MarkedAtIso)) {
+          latestUnreadOverride = ov;
         }
       }
-      const watermarkMovedBackward = maxPrevWatermarkMs !== null && watermarkMs < maxPrevWatermarkMs;
+
+      const rawWatermarkMs = watermarkIso ? Date.parse(watermarkIso) : Number.NaN;
+      const hasRawViewpoint = Boolean(watermarkIso && Number.isFinite(rawWatermarkMs));
+      const latest = this.resolveLatestDirectionAndTimestamp(msgsRes.Results, chatId, options);
+      const overrideActive = IsTeamsUnreadOverrideActive(
+        latestUnreadOverride,
+        hasRawViewpoint ? rawWatermarkMs : null,
+        latest.LatestConfirmedOutbound,
+      );
+
+      const effective = ResolveEffectiveTeamsChatReadWatermark({
+        ViewpointLastMessageReadDateTime: watermarkIso,
+        LatestMessageDirection: latest.Direction,
+        LatestMessageTimestampMs: latest.TimestampMs,
+        PreviousWatermarkMs: maxPrevRawWatermarkMs,
+        SuppressOutboundPromotion: overrideActive,
+      });
+      if (effective.WatermarkMs === null || !effective.WatermarkIso) {
+        return;
+      }
+      const effectiveWatermarkMs = effective.WatermarkMs;
+      const effectiveWatermarkIso = effective.WatermarkIso;
+      const watermarkMovedBackward = effective.MovedBackward;
+      const promotedFromOutbound = effective.PromotedFromOutbound;
+      const clearOverride = Boolean(latestUnreadOverride && !overrideActive && !watermarkMovedBackward);
+      const backwardOverrideRecord: TeamsUnreadOverrideMetadata | null = watermarkMovedBackward
+        ? {
+            ObservedWatermarkMs: hasRawViewpoint ? rawWatermarkMs : null,
+            ObservedOutboundId: latest.LatestConfirmedOutbound?.ID ?? null,
+            ObservedOutboundMs: latest.LatestConfirmedOutbound?.TimestampMs ?? null,
+            Reason: 'backward',
+            MarkedAtIso: new Date().toISOString(),
+          }
+        : null;
+
+      let anyMessageReadStateChanged = false;
+      let anyOverrideBlockedSave = false;
+      let hasAnyInboundMessage = false;
+      let allInboundRead = true;
+      const overrideGuard = {
+        RawWatermarkMs: hasRawViewpoint ? rawWatermarkMs : null,
+        LatestConfirmedOutbound: latest.LatestConfirmedOutbound,
+      };
 
       for (const msg of msgsRes.Results) {
         if (msg.IsDraft || msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') continue;
-        if (msg.Direction === 'Outbound') continue;
-        const msgTime = msg.ReceivedAt ?? msg.SentAt;
-        const msgMs = msgTime ? new Date(msgTime).getTime() : Number.NaN;
-        if (!Number.isFinite(msgMs)) continue;
-
-        const isReadByWatermark = msgMs <= watermarkMs;
-        const prevMsgWatermarkMs = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
-        const watermarkMovedForward = prevMsgWatermarkMs === null || watermarkMs > prevMsgWatermarkMs;
-        const shouldMarkRead = !msg.IsRead && isReadByWatermark && watermarkMovedForward;
-        const shouldMarkUnread = msg.IsRead && !isReadByWatermark && watermarkMovedBackward;
-        const watermarkChanged = prevMsgWatermarkMs !== watermarkMs;
-        if (!shouldMarkRead && !shouldMarkUnread && !watermarkChanged) {
+        if (msg.Direction === 'Outbound') {
+          // R2-M1 + R2-M2: Keep outbound messages aligned when a backward watermark moves lower or
+          // when clearing stale overrides/synthetic watermarks so old timestamps never re-trigger backward moves.
+          const outboundPatch: Record<string, unknown> = {};
+          if (watermarkMovedBackward && hasRawViewpoint && watermarkIso) {
+            const prevOutRaw = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
+            if (prevOutRaw !== rawWatermarkMs) {
+              outboundPatch['teamsReadWatermark'] = watermarkIso;
+            }
+            if (extractTeamsEffectiveWatermarkMsFromMetadata(msg.MetadataJSON) !== prevOutRaw) {
+              outboundPatch['teamsOutboundReadWatermark'] = null;
+            }
+          }
+          if (clearOverride && ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON)) {
+            outboundPatch['teamsUnreadOverride'] = null;
+          }
+          if (Object.keys(outboundPatch).length > 0) {
+            await this.saveTeamsMessageReadMetadataLocked(ctx, rv, lookupUser, thread.ID, msg.ID, {
+              MetadataPatch: outboundPatch,
+            });
+          }
           continue;
         }
-        if (shouldMarkRead) {
-          msg.IsRead = true;
-        } else if (shouldMarkUnread) {
-          msg.IsRead = false;
+        hasAnyInboundMessage = true;
+        const msgTime = msg.ReceivedAt ?? msg.SentAt;
+        const msgMs = msgTime ? new Date(msgTime).getTime() : Number.NaN;
+        if (!Number.isFinite(msgMs)) {
+          if (!msg.IsRead) allInboundRead = false;
+          continue;
         }
-        if (watermarkChanged) {
-          msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
-            teamsReadWatermark: watermarkIso,
-          });
+
+        const isReadByWatermark = msgMs <= effectiveWatermarkMs;
+        const prevMsgRawWatermarkMs = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
+        const prevMsgEffWatermarkMs = extractTeamsEffectiveWatermarkMsFromMetadata(msg.MetadataJSON);
+        // R2-M2: When Graph supplies an authoritative raw viewpoint (not synthetic outbound promotion),
+        // compare advancement against the raw watermark so a cleared/stale synthetic outbound watermark
+        // never blocks legitimate recovery when Graph advances back to that timestamp.
+        const comparisonPrevMs =
+          hasRawViewpoint && !promotedFromOutbound ? prevMsgRawWatermarkMs : prevMsgEffWatermarkMs;
+        const watermarkMovedForward =
+          comparisonPrevMs === null || effectiveWatermarkMs > comparisonPrevMs;
+        const shouldMarkRead = !overrideActive && !msg.IsRead && isReadByWatermark && watermarkMovedForward;
+        const shouldMarkUnread = msg.IsRead && !isReadByWatermark && watermarkMovedBackward;
+        const rawChanged = hasRawViewpoint && prevMsgRawWatermarkMs !== rawWatermarkMs;
+        const outboundWatermarkChanged =
+          promotedFromOutbound && prevMsgEffWatermarkMs !== effectiveWatermarkMs;
+        const shouldClearSyntheticOutbound =
+          watermarkMovedBackward && prevMsgEffWatermarkMs !== prevMsgRawWatermarkMs;
+        const needsBackwardOverrideStamp = Boolean(backwardOverrideRecord && !isReadByWatermark);
+        const needsOverrideClear = Boolean(clearOverride && ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON));
+
+        const projectedIsRead = shouldMarkRead ? true : shouldMarkUnread ? false : Boolean(msg.IsRead);
+        if (!projectedIsRead) {
+          allInboundRead = false;
         }
-        const saved = await RunInInboxServerWriteScope(
-          ctx.Principal.UserID,
-          ['MJ: Inbox Messages'],
-          () => msg.Save(),
-        );
-        if (!saved) {
-          LogError(
-            `Teams read-watermark reconciliation failed to save message '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-          );
+
+        if (
+          !shouldMarkRead &&
+          !shouldMarkUnread &&
+          !rawChanged &&
+          !outboundWatermarkChanged &&
+          !shouldClearSyntheticOutbound &&
+          !needsBackwardOverrideStamp &&
+          !needsOverrideClear
+        ) {
+          continue;
+        }
+
+        const metaPatch: Record<string, unknown> = {};
+        if (rawChanged && watermarkIso) {
+          metaPatch['teamsReadWatermark'] = watermarkIso;
+        }
+        if (shouldClearSyntheticOutbound) {
+          metaPatch['teamsOutboundReadWatermark'] = null;
+        } else if (outboundWatermarkChanged) {
+          metaPatch['teamsOutboundReadWatermark'] = effectiveWatermarkIso;
+        }
+        if (needsBackwardOverrideStamp && backwardOverrideRecord) {
+          metaPatch['teamsUnreadOverride'] = backwardOverrideRecord;
+        } else if (needsOverrideClear || shouldMarkRead) {
+          if (ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON)) {
+            metaPatch['teamsUnreadOverride'] = null;
+          }
+        }
+
+        // H4 / R2-H2: Reload fresh entity + lock MetadataJSON AND re-verify active override inside the lock!
+        const saveOutcome = await this.saveTeamsMessageReadMetadataLocked(ctx, rv, lookupUser, thread.ID, msg.ID, {
+          NextIsRead: shouldMarkRead ? true : shouldMarkUnread ? false : undefined,
+          MetadataPatch: Object.keys(metaPatch).length > 0 ? metaPatch : undefined,
+          GuardMarkReadAgainstOverride: shouldMarkRead ? overrideGuard : undefined,
+        });
+        if (saveOutcome === 'blocked-by-override') {
+          anyOverrideBlockedSave = true;
+          allInboundRead = false;
+        } else if (saveOutcome === 'saved' && (shouldMarkRead || shouldMarkUnread)) {
+          anyMessageReadStateChanged = true;
         }
       }
 
-      await recalculateThreadReadStateFromMessages(ctx, rv, lookupUser, thread.ID, thread);
+      // M2: Heal drifted thread UnreadCount whenever authoritative evidence shows read (respecting overrides).
+      const threadHasStaleUnread = (thread.UnreadCount ?? 0) > 0 || !thread.IsRead;
+      const rawViewpointAdvanced =
+        hasRawViewpoint && (maxPrevRawWatermarkMs === null || rawWatermarkMs > maxPrevRawWatermarkMs);
+      const canHealDriftedAggregate =
+        !overrideActive &&
+        !anyOverrideBlockedSave &&
+        threadHasStaleUnread &&
+        hasAnyInboundMessage &&
+        allInboundRead &&
+        (hasRawViewpoint || promotedFromOutbound);
+
+      if (anyMessageReadStateChanged || (!anyOverrideBlockedSave && rawViewpointAdvanced) || canHealDriftedAggregate) {
+        await recalculateThreadReadStateFromMessages(ctx, rv, lookupUser, thread.ID, thread);
+      }
     } catch (err) {
       LogError(
         `Teams read-watermark reconciliation warning for chat '${chatId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  private async saveTeamsMessageReadMetadataLocked(
+    ctx: InboxChannelProviderContext,
+    rv: RunView,
+    lookupUser: UserInfo,
+    threadId: string,
+    messageId: string,
+    update: {
+      NextIsRead?: boolean;
+      MetadataPatch?: Record<string, unknown>;
+      GuardMarkReadAgainstOverride?: {
+        RawWatermarkMs: number | null;
+        LatestConfirmedOutbound: { ID: string | null; TimestampMs: number } | null;
+      };
+    },
+  ): Promise<'saved' | 'blocked-by-override' | 'skipped'> {
+    let outcome: 'saved' | 'blocked-by-override' | 'skipped' = 'skipped';
+    await WithInboxMessageMetadataLock(ctx.Provider, messageId, () =>
+      RunInOptionalInboxMessageMetadataTx(ctx.Provider, async () => {
+        if (HasPendingLocalReadStatePush(threadId)) {
+          return;
+        }
+        const freshRes = await rv.RunView<MJInboxMessageEntity>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+            MaxRows: 1,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          lookupUser,
+        );
+        const freshMsg = freshRes.Success ? freshRes.Results[0] : undefined;
+        if (!freshMsg) {
+          return;
+        }
+        const freshMeta = await LockFreshInboxMessageMetadataJson(ctx.Provider, lookupUser, freshMsg, false);
+        // R2-H2: Re-evaluate active manual/backward unread override against locked fresh metadata!
+        if (update.NextIsRead === true && update.GuardMarkReadAgainstOverride) {
+          const freshOverride = ExtractTeamsUnreadOverrideFromMetadata(freshMeta);
+          if (
+            IsTeamsUnreadOverrideActive(
+              freshOverride,
+              update.GuardMarkReadAgainstOverride.RawWatermarkMs,
+              update.GuardMarkReadAgainstOverride.LatestConfirmedOutbound,
+            )
+          ) {
+            outcome = 'blocked-by-override';
+            return;
+          }
+        }
+        if (update.NextIsRead !== undefined) {
+          freshMsg.IsRead = update.NextIsRead;
+        }
+        if (update.MetadataPatch) {
+          freshMsg.MetadataJSON = MergeInboxMetadataJson(freshMeta, update.MetadataPatch);
+        }
+        const saved = await RunInInboxServerWriteScope(
+          ctx.Principal.UserID,
+          ['MJ: Inbox Messages'],
+          () => freshMsg.Save(),
+        );
+        if (!saved) {
+          LogError(
+            `Teams read-watermark reconciliation failed to save message '${messageId}': ${freshMsg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+          return;
+        }
+        outcome = 'saved';
+      }),
+    );
+    return outcome;
   }
 
   /**
@@ -9338,6 +10689,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
     SupportsDraftSync: false,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: true,
     EditableMessages: true,
@@ -9355,7 +10707,10 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
+
+  public override readonly RequiresLiveThreadAccessValidation: boolean = true;
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
     if (channelType === 'Collaboration') {
@@ -9368,8 +10723,96 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     return { ...UNSUPPORTED_REACTION_CAPABILITIES };
   }
 
+  public override async ValidateThreadAccess(
+    ctx: InboxChannelProviderContext,
+    threadProviderId: string | null | undefined,
+  ): Promise<InboxThreadAccessValidationResult> {
+    if (IsUnreconciledLocalThreadId(threadProviderId)) {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Allowed: false,
+          ScopeRestricted: false,
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Allowed: false,
+          ScopeRestricted: true,
+          ErrorMessage:
+            'System-owned accounts cannot access or create MJ Collaboration threads through Unified Inbox.',
+        };
+      }
+      return { Allowed: true };
+    }
+    const target = NormalizeCollaborationConversationTarget(threadProviderId);
+    if (target.Kind !== 'persisted') {
+      return {
+        Allowed: false,
+        ScopeRestricted: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'MJ Collaboration conversation ID is required.',
+      };
+    }
+    const verdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (verdict.Allowed === false) {
+      return {
+        Allowed: false,
+        ScopeRestricted: verdict.ScopeRestricted,
+        ErrorMessage: verdict.ErrorMessage,
+      };
+    }
+    return { Allowed: true };
+  }
+
+  public override async FilterAccessibleThreadProviderIDs(
+    ctx: InboxChannelProviderContext,
+    threadProviderIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet | null> {
+    const allowed = new UUIDSet();
+    if (threadProviderIds.length === 0) {
+      return allowed;
+    }
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      return allowed;
+    }
+    const isSystemCaller = IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds);
+    const idsToCheck: string[] = [];
+    for (const rawId of threadProviderIds) {
+      if (IsUnreconciledLocalThreadId(rawId)) {
+        if (!isSystemCaller) {
+          allowed.Add(rawId.trim());
+        }
+        continue;
+      }
+      const target = NormalizeCollaborationConversationTarget(rawId);
+      if (target.Kind === 'persisted') {
+        idsToCheck.push(target.ConversationId);
+      }
+    }
+    if (idsToCheck.length > 0) {
+      const verified = await FilterAccessibleCollaborationConversationIds(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        idsToCheck,
+      );
+      for (const id of verified) {
+        allowed.Add(id);
+      }
+    }
+    return allowed;
+  }
+
   public override async AddMessageReaction(
-    _ctx: InboxChannelProviderContext,
+    ctx: InboxChannelProviderContext,
     input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
     const channelType = input.ChannelType ?? 'Collaboration';
@@ -9381,11 +10824,30 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     if (validation.Valid === false) {
       return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
     }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind !== 'persisted') {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'Reactions require a persisted MJ Collaboration conversation.',
+      };
+    }
+    const scopeVerdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (scopeVerdict.Allowed === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: scopeVerdict.ErrorMessage };
+    }
     return { Success: true, PropagatedToSource: true };
   }
 
   public override async RemoveMessageReaction(
-    _ctx: InboxChannelProviderContext,
+    ctx: InboxChannelProviderContext,
     input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
     const channelType = input.ChannelType ?? 'Collaboration';
@@ -9396,6 +10858,25 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     );
     if (validation.Valid === false) {
       return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
+    }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind !== 'persisted') {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'Reactions require a persisted MJ Collaboration conversation.',
+      };
+    }
+    const scopeVerdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (scopeVerdict.Allowed === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: scopeVerdict.ErrorMessage };
     }
     return { Success: true, PropagatedToSource: true };
   }
@@ -9411,11 +10892,36 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         ErrorMessage: 'MJ Collaboration does not support forwarding messages to another conversation.',
       };
     }
-    const conversationId = input.ThreadProviderID?.trim();
-    if (!conversationId) {
-      // Brand-new Original conversation compose: no existing conversation readership yet.
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind === 'invalid') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: target.ErrorMessage,
+      };
+    }
+    if (target.Kind === 'new_compose') {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage:
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+        };
+      }
+      // Brand-new Original conversation compose (including unreconciled local-thr-* draft):
+      // no persisted conversation readership exists yet.
       return null;
     }
+    const conversationId = target.ConversationId;
 
     const selfEmailLower = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '')
       .trim()
@@ -9603,6 +11109,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           MJConversationEntity,
           | 'ID'
           | 'UserID'
+          | 'ApplicationScope'
+          | 'ApplicationID'
           | 'ParentID'
           | 'ProjectID'
           | 'AdditionalData'
@@ -9617,11 +11125,35 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
     | { Ok: false; NotFound?: boolean; ErrorMessage: string }
   > {
+    const trimmedConvId = typeof conversationId === 'string' ? conversationId.trim() : '';
+    if (!trimmedConvId || !IsValidUUID(trimmedConvId)) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Invalid MJ Collaboration conversation identifier.',
+      };
+    }
+    if (!HasReadableConversationScopeFields(ctx.Provider, ctx.Principal.ContextUser)) {
+      return {
+        Ok: false,
+        ErrorMessage:
+          'Unable to verify MJ Collaboration conversation scope due to field-level security restrictions.',
+      };
+    }
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      return {
+        Ok: false,
+        ErrorMessage: sysRes.ErrorMessage,
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     type ConvSecurityRow = Pick<
       MJConversationEntity,
       | 'ID'
       | 'UserID'
+      | 'ApplicationScope'
+      | 'ApplicationID'
       | 'ParentID'
       | 'ProjectID'
       | 'AdditionalData'
@@ -9641,6 +11173,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       Fields: [
         'ID',
         'UserID',
+        'ApplicationScope',
+        'ApplicationID',
         'ParentID',
         'ProjectID',
         'AdditionalData',
@@ -9650,13 +11184,13 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         'LinkedRecordID',
         'ExternalID',
       ],
-      ExtraFilter: `ID = '${EscapeSQLString(conversationId)}'`,
+      ExtraFilter: `ID = '${EscapeSQLString(trimmedConvId)}'`,
       MaxRows: 1,
       BypassCache: true,
       ResultType: 'simple',
     };
     // Case-insensitive ResourceRecordID lookup for CS_AS SQL Server / PostgreSQL parity (R4-H4 + R5-M2).
-    const convRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', conversationId);
+    const convRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', trimmedConvId);
     const convPermBaseParams = {
       EntityName: 'MJ: Resource Permissions',
       Fields: ['ID', 'Type', 'UserID', 'RoleID', 'Status', 'StartSharingAt', 'EndSharingAt'],
@@ -9691,20 +11225,40 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     }
 
     if (!convRes.Success) {
+      LogError(
+        `[MJCollaborationInboxProvider] Failed to load conversation '${trimmedConvId}': ${convRes.ErrorMessage || 'query failed'}`,
+      );
       return {
         Ok: false,
-        ErrorMessage: `Unable to load MJ Collaboration conversation '${conversationId}': ${convRes.ErrorMessage || 'query failed'}.`,
+        ErrorMessage: 'Unable to load MJ Collaboration conversation.',
       };
     }
     if (convRes.Results.length === 0) {
       return {
         Ok: false,
         NotFound: true,
-        ErrorMessage: `MJ Collaboration conversation '${conversationId}' was not found or is not accessible to the caller.`,
+        ErrorMessage: 'MJ Collaboration conversation was not found or is not accessible to the caller.',
       };
     }
 
     const conv = convRes.Results[0]!;
+    if (!conv.ID || !UUIDsEqual(conv.ID, trimmedConvId)) {
+      LogError(
+        `[MJCollaborationInboxProvider] Conversation lookup returned mismatched ID '${conv.ID ?? ''}' for '${trimmedConvId}'.`,
+      );
+      return {
+        Ok: false,
+        NotFound: true,
+        ErrorMessage: 'MJ Collaboration conversation was not found or is not accessible to the caller.',
+      };
+    }
+    const scopeVerdict = EvaluateCollaborationConversationScope(conv, sysRes.SystemUserIds);
+    if (scopeVerdict.Allowed === false) {
+      return {
+        Ok: false,
+        ErrorMessage: scopeVerdict.ErrorMessage,
+      };
+    }
     // R4-H4: Match ConversationReadSecurityHook semantics strictly — fail closed on anchored or
     // anonymous-scoped conversations whose readership cannot be bounded to a finite user list.
     if (conv.AnchorType && conv.LinkedEntityID && conv.LinkedRecordID) {
@@ -10066,9 +11620,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         internalDomains,
       );
     } catch (err) {
+      LogError(
+        `[MJCollaborationInboxProvider] Membership lookup threw for '${conversationId}': ${err instanceof Error ? err.message : String(err)}`,
+      );
       return {
         Ok: false,
-        ErrorMessage: `Unable to verify MJ Collaboration conversation membership: ${err instanceof Error ? err.message : String(err)}.`,
+        ErrorMessage: 'Unable to verify MJ Collaboration conversation membership.',
       };
     }
   }
@@ -10077,18 +11634,43 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
+    if (!HasReadableConversationScopeFields(ctx.Provider, ctx.Principal.ContextUser)) {
+      throw new InboxChannelError(
+        'Unable to verify MJ Collaboration conversation scope due to field-level security restrictions.',
+        'Disconnected',
+        'Definite',
+      );
+    }
+
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      throw new InboxChannelError(sysRes.ErrorMessage, 'Disconnected', 'Definite');
+    }
+    const systemUserIds = sysRes.SystemUserIds;
+    if (IsSystemOwnedUserId(ctx.Principal.UserID, systemUserIds)) {
+      return {
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
+        NewMessageIDs: [],
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
+    const scopeSqlFilter = BuildEligibleCollaborationConversationSqlFilter(systemUserIds);
 
     // Do NOT filter conversations by their own __mj_UpdatedAt (inserting ConversationDetail
     // rows does not touch the parent Conversation). Select candidate conversations from membership
+    // with BypassCache: true so scope transitions are never masked by opportunistic caching,
     // and apply the incremental cursor to ConversationDetail.__mj_UpdatedAt instead (F-2).
     const [ownedRes, sharedPermRes] = await Promise.all([
       rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0`,
+          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0 AND ${scopeSqlFilter}`,
           OrderBy: '__mj_UpdatedAt DESC',
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
@@ -10101,34 +11683,53 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
             `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
             `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND ` +
             `Status = 'Approved'`,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
       ),
     ]);
     if (!ownedRes.Success) {
-      throw new InboxChannelError(`Failed to sync MJ Conversations: ${ownedRes.ErrorMessage}`, 'Disconnected', 'Definite');
+      LogError(`[MJCollaborationInboxProvider.SyncAccount] Owned conversations query failed: ${ownedRes.ErrorMessage}`);
+      throw new InboxChannelError('Failed to sync MJ Collaboration conversations.', 'Disconnected', 'Definite');
+    }
+    if (!sharedPermRes.Success) {
+      LogError(`[MJCollaborationInboxProvider.SyncAccount] Shared permissions query failed: ${sharedPermRes.ErrorMessage}`);
+      throw new InboxChannelError('Failed to load MJ Collaboration shared permissions.', 'Disconnected', 'Definite');
     }
 
+    // Defense-in-depth scope filter so test fakes ignoring SQL ExtraFilter and malformed rows
+    // never admit application-scoped, application-bound, or system-owned conversations.
     const conversationsById = new UUIDMap<MJConversationEntity>();
     for (const c of ownedRes.Results) {
-      conversationsById.Set(c.ID, c);
+      if (EvaluateCollaborationConversationScope(c, systemUserIds).Allowed) {
+        conversationsById.Set(c.ID, c);
+      }
     }
-    const sharedConvIds = (sharedPermRes.Success ? sharedPermRes.Results : [])
-      .map((p) => p.ResourceRecordID)
-      .filter((id) => id && !conversationsById.Has(id));
-    if (sharedConvIds.length > 0) {
-      const inList = sharedConvIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const sharedConvIdSet = new UUIDSet();
+    for (const p of sharedPermRes.Results) {
+      const id = typeof p.ResourceRecordID === 'string' ? p.ResourceRecordID.trim() : '';
+      if (id && IsValidUUID(id) && !conversationsById.Has(id)) {
+        sharedConvIdSet.Add(id);
+      }
+    }
+    for (const chunk of ChunkValues([...sharedConvIdSet], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const sharedConvRes = await rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0`,
+          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0 AND ${scopeSqlFilter}`,
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
       );
-      if (sharedConvRes.Success) {
-        for (const c of sharedConvRes.Results) {
+      if (!sharedConvRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Shared conversations query failed: ${sharedConvRes.ErrorMessage}`);
+        throw new InboxChannelError('Failed to load shared MJ Collaboration conversations.', 'Disconnected', 'Definite');
+      }
+      for (const c of sharedConvRes.Results) {
+        if (EvaluateCollaborationConversationScope(c, systemUserIds).Allowed) {
           conversationsById.Set(c.ID, c);
         }
       }
@@ -10144,27 +11745,33 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    // Batch-load all approved share rows to restrict sync strictly to collaboration conversations (F-21).
-    const convInList = candidateConvIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-    const allPermRes = await rv.RunView<Pick<MJResourcePermissionEntity, 'ResourceRecordID' | 'UserID'>>(
-      {
-        EntityName: 'MJ: Resource Permissions',
-        Fields: ['ResourceRecordID', 'UserID'],
-        ExtraFilter:
-          `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
-          `ResourceRecordID IN (${convInList}) AND ` +
-          `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
-        ResultType: 'simple',
-      },
-      ctx.Principal.ContextUser,
-    );
-
+    // Batch-load all approved share rows in bounded chunks to restrict sync strictly to collaboration conversations (F-21).
     const permsByConvId = new UUIDMap<string[]>();
-    for (const p of allPermRes.Success ? allPermRes.Results : []) {
-      if (!p.ResourceRecordID || !p.UserID) continue;
-      const list = permsByConvId.Get(p.ResourceRecordID) ?? [];
-      list.push(p.UserID);
-      permsByConvId.Set(p.ResourceRecordID, list);
+    for (const chunk of ChunkValues(candidateConvIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const convInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const allPermRes = await rv.RunView<Pick<MJResourcePermissionEntity, 'ResourceRecordID' | 'UserID'>>(
+        {
+          EntityName: 'MJ: Resource Permissions',
+          Fields: ['ResourceRecordID', 'UserID'],
+          ExtraFilter:
+            `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+            `ResourceRecordID IN (${convInList}) AND ` +
+            `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!allPermRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Collaborator permissions query failed: ${allPermRes.ErrorMessage}`);
+        throw new InboxChannelError('Failed to verify MJ Collaboration participants.', 'Disconnected', 'Definite');
+      }
+      for (const p of allPermRes.Results) {
+        if (!p.ResourceRecordID || !p.UserID) continue;
+        const list = permsByConvId.Get(p.ResourceRecordID) ?? [];
+        list.push(p.UserID);
+        permsByConvId.Set(p.ResourceRecordID, list);
+      }
     }
 
     // Keep only conversations that have at least one collaborator share row (excludes solo AI chats).
@@ -10184,27 +11791,29 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    const collabInList = collabConversations.map((c) => `'${EscapeSQLString(c.ID)}'`).join(', ');
-
     // Identify conversations for which this account has no thread yet so newly shared
     // older conversations backfill their full message history even during incremental sync (F-2).
     const trackedConvIdSet = new UUIDSet();
     if (receivedAfter) {
-      const normalizedCollabInList = collabConversations
-        .map((c) => `'${EscapeSQLString(normalizeCollaborationProviderId(c.ID))}'`)
-        .join(', ');
-      const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
-        {
-          EntityName: 'MJ: Inbox Threads',
-          Fields: ['ProviderThreadID'],
-          ExtraFilter:
-            `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
-            `ProviderThreadID IN (${normalizedCollabInList})`,
-          ResultType: 'simple',
-        },
-        ctx.Principal.ContextUser,
-      );
-      if (existingThreadsRes.Success) {
+      const normalizedCollabIds = collabConversations.map((c) => normalizeCollaborationProviderId(c.ID));
+      for (const chunk of ChunkValues(normalizedCollabIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+        const normalizedCollabInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            Fields: ['ProviderThreadID'],
+            ExtraFilter:
+              `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+              `ProviderThreadID IN (${normalizedCollabInList})`,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          ctx.Principal.ContextUser,
+        );
+        if (!existingThreadsRes.Success) {
+          LogError(`[MJCollaborationInboxProvider.SyncAccount] Existing threads lookup failed: ${existingThreadsRes.ErrorMessage}`);
+          throw new InboxChannelError('Failed to check existing MJ Collaboration threads.', 'Disconnected', 'Definite');
+        }
         for (const t of existingThreadsRes.Results) {
           if (t.ProviderThreadID) trackedConvIdSet.Add(t.ProviderThreadID);
         }
@@ -10223,47 +11832,45 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
     }
 
-    let detailFilter: string;
+    const allDetailResults: MJConversationDetailEntity[] = [];
+    const loadDetailsForIds = async (ids: ReadonlyArray<string>, applySinceCursor: boolean): Promise<void> => {
+      for (const chunk of ChunkValues(ids, INBOX_SQL_IN_CHUNK_SIZE)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const extraFilter = applySinceCursor && receivedAfter
+          ? `ConversationID IN (${inList}) AND HiddenToUser = 0 AND Status = 'Complete' AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'`
+          : `ConversationID IN (${inList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+        const detailsRes = await rv.RunView<MJConversationDetailEntity>(
+          {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: extraFilter,
+            OrderBy: '__mj_UpdatedAt ASC',
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          ctx.Principal.ContextUser,
+        );
+        if (!detailsRes.Success) {
+          LogError(`[MJCollaborationInboxProvider.SyncAccount] Conversation details query failed: ${detailsRes.ErrorMessage}`);
+          throw new InboxChannelError('Failed to load MJ Conversation Details.', 'Disconnected', 'Definite');
+        }
+        allDetailResults.push(...detailsRes.Results);
+      }
+    };
     if (!receivedAfter) {
-      detailFilter = `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
-    } else if (untrackedIds.length === 0) {
-      detailFilter =
-        `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete' ` +
-        `AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'`;
-    } else if (trackedIds.length === 0) {
-      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      detailFilter = `ConversationID IN (${untrackedInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+      await loadDetailsForIds(collabConversations.map((c) => c.ID), false);
     } else {
-      const trackedInList = trackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      detailFilter =
-        `HiddenToUser = 0 AND Status = 'Complete' AND (` +
-        `(ConversationID IN (${trackedInList}) AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}') OR ` +
-        `ConversationID IN (${untrackedInList})` +
-        `)`;
-    }
-
-    const allDetailsRes = await rv.RunView<MJConversationDetailEntity>(
-      {
-        EntityName: 'MJ: Conversation Details',
-        ExtraFilter: detailFilter,
-        OrderBy: '__mj_UpdatedAt ASC',
-        ResultType: 'entity_object',
-      },
-      ctx.Principal.ContextUser,
-    );
-    if (!allDetailsRes.Success) {
-      throw new InboxChannelError(
-        `Failed to load MJ Conversation Details: ${allDetailsRes.ErrorMessage}`,
-        'Disconnected',
-        'Definite',
-      );
+      if (trackedIds.length > 0) {
+        await loadDetailsForIds(trackedIds, true);
+      }
+      if (untrackedIds.length > 0) {
+        await loadDetailsForIds(untrackedIds, false);
+      }
     }
 
     // Defense-in-depth filter for test fakes that ignore SQL ExtraFilter clauses.
     // Uses __mj_UpdatedAt so rows that transition from In-Progress to Complete after the
     // previous cursor are captured, and always backfills untracked (newly shared) conversations.
-    const completedDetails = allDetailsRes.Results.filter((d) => {
+    const completedDetails = allDetailResults.filter((d) => {
       if (!collabConversationsById.Has(d.ConversationID)) return false;
       if (d.HiddenToUser) return false;
       if (d.Status !== 'Complete' && d.Status !== undefined && d.Status !== null) return false;
@@ -10283,24 +11890,31 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    // Batch-dedupe existing ProviderMessageIDs in one query (F-21), normalized to lowercase for CS_AS / PG parity.
-    const detailIdInList = completedDetails
-      .map((d) => `'${EscapeSQLString(normalizeCollaborationProviderId(d.ID))}'`)
-      .join(', ');
-    const existingRes = await rv.RunView<{ ProviderMessageID: string }>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        Fields: ['ProviderMessageID'],
-        ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderMessageID IN (${detailIdInList})`,
-        ResultType: 'simple',
-      },
-      ctx.Principal.ContextUser,
-    );
-    const existingIds = new Set(
-      (existingRes.Success ? existingRes.Results : [])
-        .map((r) => (r.ProviderMessageID ? normalizeCollaborationProviderId(r.ProviderMessageID) : ''))
-        .filter(Boolean),
-    );
+    // Batch-dedupe existing ProviderMessageIDs in bounded chunks (F-21), normalized to lowercase for CS_AS / PG parity.
+    const existingIds = new Set<string>();
+    const normalizedDetailIds = completedDetails.map((d) => normalizeCollaborationProviderId(d.ID));
+    for (const chunk of ChunkValues(normalizedDetailIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const detailIdInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const existingRes = await rv.RunView<{ ProviderMessageID: string }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ProviderMessageID'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderMessageID IN (${detailIdInList})`,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!existingRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Message dedupe lookup failed: ${existingRes.ErrorMessage}`);
+        throw new InboxChannelError('Failed to verify existing MJ Collaboration messages.', 'Disconnected', 'Definite');
+      }
+      for (const r of existingRes.Results) {
+        if (r.ProviderMessageID) {
+          existingIds.add(normalizeCollaborationProviderId(r.ProviderMessageID));
+        }
+      }
+    }
 
     // Batch-load all participant users across all collaboration conversations in one query (F-21).
     const allParticipantIds = new UUIDSet();
@@ -10414,7 +12028,63 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       existingIds.add(normalizedDetailId);
     }
 
-    return PersistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
+    // Revalidate all pending candidate conversation IDs live (BypassCache: true) right before
+    // persistence so any scope transition during sync cannot persist restricted rows (H4).
+    const pendingConvIds = new UUIDSet();
+    for (const item of syncItems) {
+      if (!item.AlreadyPersisted && item.ProviderThreadID) {
+        pendingConvIds.Add(item.ProviderThreadID);
+      }
+    }
+    let eligibleSyncItems = syncItems;
+    if (pendingConvIds.Size > 0) {
+      const revalidation = await VerifyCollaborationConversationScopeBatch(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        [...pendingConvIds],
+      );
+      if (revalidation.Ok === false) {
+        throw new InboxChannelError(revalidation.ErrorMessage, 'Disconnected', 'Definite');
+      }
+      eligibleSyncItems = syncItems.filter(
+        (item) => item.AlreadyPersisted || revalidation.AllowedIds.Has(item.ProviderThreadID),
+      );
+    }
+
+    const verifyItemScopeAtWriteBoundary = async (
+      item: NormalizedSyncItem,
+    ): Promise<'allow' | 'skip'> => {
+      const verdict = await VerifyCollaborationConversationScope(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        item.ProviderThreadID,
+      );
+      if (verdict.Allowed === true) {
+        return 'allow';
+      }
+      if (
+        verdict.ReasonCode === 'LOOKUP_FAILED' ||
+        verdict.ReasonCode === 'FLS_DENIED' ||
+        verdict.ReasonCode === 'IDENTITY_RESOLUTION_FAILED'
+      ) {
+        throw new InboxChannelError(verdict.ErrorMessage, 'Disconnected', 'Definite');
+      }
+      return 'skip';
+    };
+
+    return PersistNormalizedSyncItems(ctx, eligibleSyncItems, 'MJCollaborationInboxProvider.SyncAccount', {
+      BeforePersistItem: verifyItemScopeAtWriteBoundary,
+      AfterPersistItem: async (item) => {
+        const postCheck = await verifyItemScopeAtWriteBoundary(item);
+        if (postCheck !== 'allow') {
+          throw new InboxChannelError(
+            'MJ Collaboration conversation scope changed during sync persistence; write rolled back.',
+            'Disconnected',
+            'Definite',
+          );
+        }
+      },
+    });
   }
 
   public override async ValidateOutboundDispatch(
@@ -10437,6 +12107,41 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         ErrorMessage: 'MJ Collaboration does not support outbound file attachments.',
       };
     }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind === 'invalid') {
+      return {
+        Valid: false,
+        ErrorMessage: target.ErrorMessage,
+      };
+    }
+    if (target.Kind === 'persisted') {
+      const scopeVerdict = await VerifyCollaborationConversationScope(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        target.ConversationId,
+      );
+      if (scopeVerdict.Allowed === false) {
+        return {
+          Valid: false,
+          ErrorMessage: scopeVerdict.ErrorMessage,
+        };
+      }
+    } else {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Valid: false,
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Valid: false,
+          ErrorMessage:
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+        };
+      }
+    }
     return { Valid: true };
   }
 
@@ -10458,6 +12163,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         'Definite',
       );
     }
+    const dispatchTarget = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (dispatchTarget.Kind === 'invalid') {
+      throw new InboxChannelError(dispatchTarget.ErrorMessage, 'Disconnected', 'Definite');
+    }
+    const normalizedTargetConversationId =
+      dispatchTarget.Kind === 'persisted' ? dispatchTarget.ConversationId : null;
     const executeWriteBoundary = async (): Promise<InboxDispatchReceipt> => {
       // R5-H6 + R4-M1: Perform recipient-user resolution INSIDE the transaction/write boundary!
       const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
@@ -10546,7 +12257,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         };
       };
 
-      let conversationId = input.ThreadProviderID ?? null;
+      let conversationId = normalizedTargetConversationId;
       let convOwnerId: string | null = null;
       let isAgentChannel = false;
       let existingMemberIds = new UUIDSet();
@@ -10612,10 +12323,23 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
 
       if (!conversationId) {
+        const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+        if (sysRes.Ok === false) {
+          throw new InboxChannelError(sysRes.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+          throw new InboxChannelError(
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+            'Disconnected',
+            'Definite',
+          );
+        }
         const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.Principal.ContextUser);
         conv.UserID = ctx.Principal.UserID;
         conv.Name = input.Subject || 'Inbox Collaboration';
         conv.IsArchived = false;
+        conv.ApplicationScope = 'Global';
+        conv.ApplicationID = null;
         if (!(await conv.Save())) {
           throw new InboxChannelError(
             `Failed to create MJ Collaboration conversation: ${conv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -10655,8 +12379,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       detail.Message = NormalizeCanonicalText(input.BodyPlainText);
       detail.HiddenToUser = false;
 
-      // Final pre-save membership & added-recipient identity verification immediately before any write (R5-H6 + R6-7)!
-      if (input.ThreadProviderID && input.ExpectedAudienceHash) {
+      // Final pre-save scope, membership & added-recipient identity verification immediately before any write (R5-H6 + R6-7)!
+      if (normalizedTargetConversationId && input.ExpectedAudienceHash) {
         if (recipientsToShare.length > 0) {
           const recheckAdded = await this.loadUsersByIdsComplete(
             ctx,
@@ -10689,6 +12413,15 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
             finalBoundary.AudienceHash,
           );
         }
+      } else if (normalizedTargetConversationId) {
+        const preSaveScope = await VerifyCollaborationConversationScope(
+          ctx.Provider,
+          ctx.Principal.ContextUser,
+          conversationId,
+        );
+        if (preSaveScope.Allowed === false) {
+          throw new InboxChannelError(preSaveScope.ErrorMessage, 'Disconnected', 'Definite');
+        }
       }
 
       for (const { Entity: perm, Recipient: recipient } of permEntitiesToSave) {
@@ -10711,14 +12444,25 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
 
       // Inside a real DB transaction, perform a post-save verification before commit so any
-      // concurrent permission write rolls back the entire transaction atomically (R5-H6).
-      if (isTransactional && input.ThreadProviderID && input.ExpectedAudienceHash) {
-        const postSaveBoundary = await computeBoundaryAudience(conversationId);
-        if (!VerifyAudienceHash(postSaveBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
-          throw new InboxAudienceMismatchError(
-            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
-            postSaveBoundary.AudienceHash,
+      // concurrent permission or ApplicationScope change rolls back the entire transaction atomically (R5-H6).
+      if (isTransactional && normalizedTargetConversationId) {
+        if (input.ExpectedAudienceHash) {
+          const postSaveBoundary = await computeBoundaryAudience(conversationId);
+          if (!VerifyAudienceHash(postSaveBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
+            throw new InboxAudienceMismatchError(
+              'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+              postSaveBoundary.AudienceHash,
+            );
+          }
+        } else {
+          const postSaveScope = await VerifyCollaborationConversationScope(
+            ctx.Provider,
+            ctx.Principal.ContextUser,
+            conversationId,
           );
+          if (postSaveScope.Allowed === false) {
+            throw new InboxChannelError(postSaveScope.ErrorMessage, 'Disconnected', 'Definite');
+          }
         }
       }
 
@@ -10741,8 +12485,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           )
         : executeWriteBoundary();
 
-    return input.ThreadProviderID
-      ? withCollaborationConversationLock(input.ThreadProviderID, runLocked)
+    return normalizedTargetConversationId
+      ? withCollaborationConversationLock(normalizedTargetConversationId, runLocked)
       : runLocked();
   }
 }
@@ -10763,6 +12507,9 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ReadState: { Granularity: 'Message', Bidirectional: true },
     SupportsDraftSync: true,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: true,
+    MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
     SupportsCalendar: false,
     SupportsSharedMailbox: true,
     EditableMessages: false,
@@ -10777,6 +12524,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -10960,6 +12708,14 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
   ): Promise<InboxCalendarRsvpResult> {
     return graphRespondToOutlookCalendarEvent(ctx, input);
   }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    return graphSearchDirectoryRecipients(ctx, query, limit);
+  }
 }
 
 /** Declarative deterministic in-memory actions for {@link LocalJsonMultiSourceInboxProvider}. */
@@ -11049,6 +12805,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
+    SupportsSnoozeFolderMirror: true,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
@@ -11253,6 +13010,69 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
 
   private buildLocalMetaKey(accountId: string, providerMessageId: string): string {
     return `${accountId.trim().toLowerCase()}::${providerMessageId.trim()}`;
+  }
+
+  public override async GetAttachmentContent(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: PersistedInboxAttachmentMetadata;
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const isUuid = (val: string): boolean =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
+    const idsMatch = (candidate: string | null | undefined, target: string | null | undefined): boolean => {
+      const left = (candidate ?? '').trim();
+      const right = (target ?? '').trim();
+      if (!left || !right) return false;
+      return isUuid(left) && isUuid(right) ? UUIDsEqual(left, right) : left === right;
+    };
+    const msg = state.Messages.find((m) => idsMatch(m.ID, input.ProviderMessageID));
+    const matched = msg?.Attachments?.find((a) => idsMatch(a.ID, input.AttachmentID));
+    if (!matched || !matched.ContentBase64) {
+      return { Success: false, ErrorMessage: 'Attachment content not found in local mailbox fixture.' };
+    }
+    const contentType = InferAttachmentMimeType(matched.FileName, matched.ContentType);
+    const byteLength = Buffer.from(matched.ContentBase64, 'base64').byteLength;
+    return {
+      Success: true,
+      Name: matched.FileName,
+      ContentType: contentType,
+      Base64Content: matched.ContentBase64,
+      SizeBytes: byteLength,
+    };
+  }
+
+  public override async GetAttachmentThumbnail(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: PersistedInboxAttachmentMetadata;
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const content = await this.GetAttachmentContent(ctx, input);
+    if (!content.Success || !content.Base64Content) {
+      return content;
+    }
+    const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+    if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Attachment exceeds thumbnail size limit.' };
+    }
+    const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Attachment bytes are not a valid safe raster image.' };
+    }
+    return {
+      ...content,
+      ContentType: sniffedMime,
+      SizeBytes: decodedBuf.byteLength,
+    };
   }
 
   public override async GetSourceTags(
@@ -11476,6 +13296,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         Subject: item.Subject,
         BodyPlainText: item.BodyPlainText,
         BodyHTML: item.BodyHTML,
+        ...(item.Attachments && item.Attachments.length > 0 ? { Attachments: item.Attachments } : {}),
         SentAt: item.SentAt,
         ReceivedAt: item.ReceivedAt,
         IsRead: item.IsRead,
@@ -11621,7 +13442,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       };
     }
     if (!hasNonEmailCompose && !calEventId && !slackTarget && !teamsChatId) {
-      return { Valid: true };
+      return super.ValidateOutboundDispatch(ctx, input);
     }
     if (input.Attachments && input.Attachments.length > 0) {
       return {
@@ -11718,6 +13539,44 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       Response: input.Response,
       ErrorMessage: res.ErrorMessage,
     };
+  }
+
+  public override async SearchDirectoryRecipients(
+    ctx: InboxChannelProviderContext,
+    query: string,
+    limit: number,
+  ): Promise<InboxDirectoryRecipientResult[]> {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    try {
+      const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+      const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+      const seen = new Set<string>();
+      const results: InboxDirectoryRecipientResult[] = [];
+      const add = (name: string | null | undefined, addr: string | null | undefined, org: string): void => {
+        const email = (addr ?? '').trim();
+        const key = email.toLowerCase();
+        if (!key || !key.includes('@') || seen.has(key)) return;
+        const cleanName = (name ?? '').trim() || email;
+        if (!cleanName.toLowerCase().includes(needle) && !key.includes(needle)) return;
+        seen.add(key);
+        results.push({ ID: `local:${key}`, Name: cleanName, Address: email, Organization: org });
+      };
+      for (const m of state.Messages ?? []) {
+        add(m.FromName, m.From, 'Mailbox');
+        for (const to of m.ToRecipients ?? []) add(null, to, 'Mailbox');
+        for (const cc of m.CCRecipients ?? []) add(null, cc, 'Mailbox');
+      }
+      for (const ch of state.SlackChannels ?? []) {
+        for (const p of ch.Participants ?? []) add(p.Name ?? p.Handle, p.Email, `#${ch.Name}`);
+      }
+      for (const chat of state.TeamsChats ?? []) {
+        for (const p of chat.Participants ?? []) add(p.Name, p.Email, chat.Topic || 'Teams');
+      }
+      return results.slice(0, Math.max(1, limit));
+    } catch {
+      return [];
+    }
   }
 
   public async DispatchMessage(
@@ -12379,14 +14238,47 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         if (res.Success) {
           driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: null, ContextData: contextData }, credentials);
         }
-        return { Success: res.Success, PropagatedToSource: res.Success && (res.ArchivedCount ?? 0) > 0, UpdatedCount: res.ArchivedCount, ErrorMessage: res.ErrorMessage };
+        const clearedOutcomes: InboxSnoozeMirrorOutcome[] = (input.SnoozeMirrorTargets ?? [])
+          .filter((t) => Boolean(t.ExistingMirror))
+          .map((t) => ({ MessageID: t.MessageID, Action: 'cleared', Mirror: null }));
+        return {
+          Success: res.Success,
+          PropagatedToSource: res.Success && (res.ArchivedCount ?? 0) > 0,
+          UpdatedCount: res.ArchivedCount,
+          ...(clearedOutcomes.length > 0 && res.Success ? { SnoozeMirrorOutcomes: clearedOutcomes } : {}),
+          ErrorMessage: res.ErrorMessage,
+        };
       }
       case 'Reopen': {
-        return this.reopenEmailMessages(driver, credentials, mailbox, ids, contextData);
+        return this.reopenEmailMessages(
+          driver,
+          credentials,
+          mailbox,
+          ids,
+          contextData,
+          input.SnoozeMirrorTargets,
+          Boolean(input.IsUnsnoozeOnly),
+        );
       }
       case 'Snooze': {
         const res = driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null, ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
+        if (!input.MirrorSnoozeFolder) {
+          return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
+        }
+        const mirrorOutcomes = await this.mirrorLocalJsonSnoozedMessages(
+          driver,
+          credentials,
+          mailbox,
+          contextData,
+          input.SnoozeMirrorTargets ?? [],
+        );
+        const mirroredCount = mirrorOutcomes.filter((o) => o.Action === 'mirrored').length;
+        return {
+          Success: res.Success,
+          PropagatedToSource: (res.Success && res.UpdatedCount > 0) || mirroredCount > 0,
+          UpdatedCount: Math.max(res.UpdatedCount, mirroredCount),
+          ...(mirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: mirrorOutcomes } : {}),
+        };
       }
       case 'Star':
       case 'Unstar': {
@@ -12398,38 +14290,184 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
   }
 
+  private async mirrorLocalJsonSnoozedMessages(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    contextData: { Email: string },
+    targets: ReadonlyArray<InboxSnoozeMirrorTarget>,
+  ): Promise<InboxSnoozeMirrorOutcome[]> {
+    const eligible = targets.filter(
+      (t) => t.Direction !== 'Outbound' && (!t.ExistingMirror || GetSnoozeMirrorState(t.ExistingMirror) !== 'mirrored'),
+    );
+    if (eligible.length === 0) {
+      return [];
+    }
+    await driver.CreateFolder(
+      { FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME, IfNotExists: true, ContextData: contextData },
+      credentials,
+    );
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const folderByMsgId = new Map<string, string>();
+    for (const msg of state.Messages) {
+      if (msg.ID) folderByMsgId.set(msg.ID, msg.Folder?.trim() || 'Inbox');
+    }
+    const nowIso = new Date().toISOString();
+    const outcomes: InboxSnoozeMirrorOutcome[] = [];
+    for (const target of eligible) {
+      const msgId = target.ProviderMessageID.trim();
+      const liveFolder = folderByMsgId.get(msgId);
+      if (!liveFolder) {
+        outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        continue;
+      }
+      const lowerLive = liveFolder.toLowerCase();
+      if (lowerLive === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase()) {
+        if (target.IsRecoveryRetry && target.ExistingMirror && GetSnoozeMirrorState(target.ExistingMirror) === 'pending_mirror') {
+          const orig = target.ExistingMirror.OriginalFolderID?.trim() || 'Inbox';
+          outcomes.push({
+            MessageID: target.MessageID,
+            Action: 'mirrored',
+            Mirror: {
+              Provider: 'LocalJsonMultiSource',
+              FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+              MirroredFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+              OriginalFolderID: orig.toLowerCase() === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase() ? 'Inbox' : orig,
+              MirroredMessageID: msgId,
+              OriginalMessageID: msgId,
+              MirroredAt: target.ExistingMirror.MirroredAt || nowIso,
+              State: 'mirrored',
+              ...(target.Generation || target.ExistingMirror.Generation
+                ? { Generation: target.Generation ?? target.ExistingMirror.Generation }
+                : {}),
+            },
+          });
+        } else {
+          outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        }
+        continue;
+      }
+      if (lowerLive === 'sent' || lowerLive === 'trash' || lowerLive === 'spam' || lowerLive === 'drafts') {
+        outcomes.push({ MessageID: target.MessageID, Action: 'skipped' });
+        continue;
+      }
+      const moveRes = await driver.MoveMessage(
+        { MessageIDs: [msgId], DestinationFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME, ContextData: contextData },
+        credentials,
+      );
+      if (moveRes.Success) {
+        outcomes.push({
+          MessageID: target.MessageID,
+          Action: 'mirrored',
+          Mirror: {
+            Provider: 'LocalJsonMultiSource',
+            FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+            MirroredFolderID: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+            OriginalFolderID: liveFolder,
+            MirroredMessageID: msgId,
+            OriginalMessageID: msgId,
+            MirroredAt: nowIso,
+            State: 'mirrored',
+            ...(target.Generation ? { Generation: target.Generation } : {}),
+          },
+        });
+      } else {
+        outcomes.push({
+          MessageID: target.MessageID,
+          Action: 'failed',
+          ErrorMessage: moveRes.ErrorMessage,
+        });
+      }
+    }
+    return outcomes;
+  }
+
   private async reopenEmailMessages(
     driver: LocalJsonCommunicationProvider,
     credentials: LocalJsonCommunicationCredentials,
     mailbox: string,
     ids: ReadonlyArray<string>,
     contextData: { Email: string },
+    snoozeMirrorTargets?: ReadonlyArray<InboxSnoozeMirrorTarget>,
+    isUnsnoozeOnly: boolean = false,
   ): Promise<InboxChannelActionResult> {
     const state = driver.LoadOrSeedMailbox(mailbox, credentials);
-    const idSet = new UUIDSet(ids);
-    const inboundIds: string[] = [];
+    const idSet = new Set<string>(ids);
+    const mirrorByProviderId = new Map<string, InboxSnoozeMirrorTarget>();
+    for (const target of snoozeMirrorTargets ?? []) {
+      if (target.ExistingMirror) {
+        mirrorByProviderId.set(target.ProviderMessageID.trim(), target);
+      }
+    }
+    const inboundByDest = new Map<string, string[]>();
     const outboundIds: string[] = [];
+    const restoredOutcomes: InboxSnoozeMirrorOutcome[] = [];
+    const seenMirrorProviderIds = new Set<string>();
+
     for (const msg of state.Messages) {
-      if (!idSet.Has(msg.ID)) continue;
+      const mirrorTarget = mirrorByProviderId.get(msg.ID);
+      if (isUnsnoozeOnly && !mirrorTarget) continue;
+      if (!isUnsnoozeOnly && !idSet.has(msg.ID) && !mirrorTarget) continue;
+
+      if (mirrorTarget) {
+        seenMirrorProviderIds.add(msg.ID);
+      }
+
       if (msg.Direction === 'Outbound') {
-        outboundIds.push(msg.ID);
-      } else {
-        inboundIds.push(msg.ID);
+        if (!isUnsnoozeOnly) {
+          outboundIds.push(msg.ID);
+        }
+        continue;
+      }
+
+      if (mirrorTarget?.ExistingMirror) {
+        const currentFolder = (msg.Folder?.trim() || '').toLowerCase();
+        if (currentFolder !== INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase()) {
+          // User already moved message out of MJ Snoozed externally; respect external location.
+          restoredOutcomes.push({ MessageID: mirrorTarget.MessageID, Action: 'cleared', Mirror: null });
+          continue;
+        }
+      }
+
+      const rawDest = mirrorTarget?.ExistingMirror?.OriginalFolderID?.trim() || 'Inbox';
+      const dest =
+        rawDest.toLowerCase() === INBOX_SNOOZE_MIRROR_FOLDER_NAME.toLowerCase() ? 'Inbox' : rawDest;
+      const list = inboundByDest.get(dest) ?? [];
+      list.push(msg.ID);
+      inboundByDest.set(dest, list);
+    }
+
+    // Any mirrored target whose message no longer exists in mailbox is cleanly cleared.
+    for (const [providerId, mt] of mirrorByProviderId.entries()) {
+      if (!seenMirrorProviderIds.has(providerId)) {
+        restoredOutcomes.push({ MessageID: mt.MessageID, Action: 'cleared', Mirror: null });
       }
     }
 
     let movedCount = 0;
-    if (inboundIds.length > 0) {
-      const inRes = await driver.MoveMessage(
-        { MessageIDs: inboundIds, DestinationFolderID: 'Inbox', ContextData: contextData },
+    for (const [destFolder, destIds] of inboundByDest.entries()) {
+      let inRes = await driver.MoveMessage(
+        { MessageIDs: destIds, DestinationFolderID: destFolder, ContextData: contextData },
         credentials,
       );
+      if (!inRes.Success && destFolder.toLowerCase() !== 'inbox') {
+        inRes = await driver.MoveMessage(
+          { MessageIDs: destIds, DestinationFolderID: 'Inbox', ContextData: contextData },
+          credentials,
+        );
+      }
       if (!inRes.Success) {
         return { Success: false, PropagatedToSource: false, UpdatedCount: movedCount, ErrorMessage: inRes.ErrorMessage };
       }
       movedCount += inRes.MovedCount ?? 0;
+      for (const mid of destIds) {
+        const mt = mirrorByProviderId.get(mid);
+        if (mt) {
+          restoredOutcomes.push({ MessageID: mt.MessageID, Action: 'restored', Mirror: null });
+        }
+      }
     }
-    if (outboundIds.length > 0) {
+    if (!isUnsnoozeOnly && outboundIds.length > 0) {
       const outRes = await driver.MoveMessage(
         { MessageIDs: outboundIds, DestinationFolderID: 'Sent', ContextData: contextData },
         credentials,
@@ -12440,15 +14478,17 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       movedCount += outRes.MovedCount ?? 0;
     }
 
-    const snoozeCleared = driver.SnoozeMessages(
-      { MessageIDs: [...inboundIds, ...outboundIds], SnoozedUntil: null, ContextData: contextData },
-      credentials,
-    );
-    const updatedCount = Math.max(movedCount, snoozeCleared.UpdatedCount);
+    const allIds = Array.from(new Set<string>([...ids, ...Array.from(inboundByDest.values()).flat(), ...outboundIds]));
+    const snoozeCleared =
+      allIds.length > 0
+        ? driver.SnoozeMessages({ MessageIDs: allIds, SnoozedUntil: null, ContextData: contextData }, credentials)
+        : { UpdatedCount: 0 };
+    const updatedCount = Math.max(movedCount, snoozeCleared.UpdatedCount, restoredOutcomes.length);
     return {
       Success: true,
       PropagatedToSource: updatedCount > 0,
       UpdatedCount: updatedCount,
+      ...(restoredOutcomes.length > 0 ? { SnoozeMirrorOutcomes: restoredOutcomes } : {}),
     };
   }
 }
@@ -12767,15 +14807,26 @@ async function resolveEmailBranchThreadIdsForSyncItems(
  * the incremental cursor strictly before the earliest failed message's timestamp so dedupe
  * handles re-fetch and retries succeed on the next incremental sync.
  */
+/** Optional write-boundary hooks for {@link PersistNormalizedSyncItems}. */
+export interface PersistNormalizedSyncItemsOptions {
+  /** Invoked inside the per-item persistence transaction before writing; return `'skip'` to drop ineligible items. */
+  BeforePersistItem?: (item: NormalizedSyncItem) => Promise<'allow' | 'skip'>;
+  /** Invoked inside the per-item transaction after writing and before commit when transactions are supported. */
+  AfterPersistItem?: (item: NormalizedSyncItem) => Promise<void>;
+}
+
 export async function PersistNormalizedSyncItems(
   ctx: InboxChannelProviderContext,
   items: ReadonlyArray<NormalizedSyncItem>,
   logContext: string,
+  options?: PersistNormalizedSyncItemsOptions,
 ): Promise<InboxChannelSyncResult> {
   let syncedThreads = 0;
   let syncedMessages = 0;
   const newMessageIds: string[] = [];
   const sourceTagsByMessageId: Record<string, string[]> = {};
+  const wokenSnoozedThreadIds: string[] = [];
+  const wokenSnoozedThreadIdSet = new UUIDSet();
   const handledTimestampsMs: number[] = [];
   let earliestFailedMs: number | null = null;
   let hasFailedWithoutTimestamp = false;
@@ -12830,11 +14881,28 @@ export async function PersistNormalizedSyncItems(
           SkipDedupeCheck: item.SkipDedupeCheck,
         },
         syncBatchMemo,
+        options?.BeforePersistItem || options?.AfterPersistItem
+          ? {
+              BeforePersist: options.BeforePersistItem
+                ? () => options.BeforePersistItem!(item)
+                : undefined,
+              AfterPersist: options.AfterPersistItem
+                ? () => options.AfterPersistItem!(item)
+                : undefined,
+            }
+          : undefined,
       );
+      if (outcome.Skipped === true) {
+        continue;
+      }
       if (outcome.CreatedThread) syncedThreads++;
       if (outcome.CreatedMessage) {
         syncedMessages++;
         if (outcome.MessageID) newMessageIds.push(outcome.MessageID);
+      }
+      if (outcome.WokeSnoozedThread && outcome.ThreadID && !wokenSnoozedThreadIdSet.Has(outcome.ThreadID)) {
+        wokenSnoozedThreadIdSet.Add(outcome.ThreadID);
+        wokenSnoozedThreadIds.push(outcome.ThreadID);
       }
       if (outcome.MessageID && item.SourceTags && item.SourceTags.length > 0) {
         sourceTagsByMessageId[outcome.MessageID] = item.SourceTags;
@@ -12876,6 +14944,9 @@ export async function PersistNormalizedSyncItems(
     NewMessageIDs: newMessageIds,
     ...(Object.keys(sourceTagsByMessageId).length > 0
       ? { SourceTagsByMessageID: sourceTagsByMessageId }
+      : {}),
+    ...(wokenSnoozedThreadIds.length > 0
+      ? { WokenSnoozedThreadIDs: wokenSnoozedThreadIds }
       : {}),
     ...(errorMessages.length > 0
       ? {
@@ -13006,6 +15077,9 @@ async function persistFetchedMessages(
         const meetingInvite = meetingInvitesByMessageId?.get(providerMessageId);
         if (meetingInvite) {
           extraMeta['meetingInvite'] = meetingInvite;
+        }
+        if (sourceMeta?.ParentFolderID && sourceMeta.ParentFolderID.trim()) {
+          extraMeta['sourceFolderId'] = sourceMeta.ParentFolderID.trim();
         }
         return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
       })(),
@@ -13224,4 +15298,171 @@ async function dispatchViaCommunicationProvider(
   }
   // 202 empty-body fallback: NEVER throw after accepted send (avoids double-sends).
   return lookupSentMessageReceipt(driver, credentials, mailbox, input, now, useImmutableId);
+}
+
+/** Timeout in milliseconds for non-blocking Microsoft Graph directory autocomplete lookups. */
+const GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS = 5_000; // fails soft quickly so local correspondents remain instant
+
+/** Maximum characters forwarded to Microsoft Graph directory `$search` / `$filter` queries. */
+const MAX_GRAPH_DIRECTORY_QUERY_LENGTH = 80; // prevents oversized OData URLs
+
+/**
+ * Strictly sanitize a user query for Microsoft Graph `$search="..."` so quotes, backslashes,
+ * and control characters can never break out of the search literal.
+ */
+export function SanitizeGraphODataSearchTerm(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f"\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_GRAPH_DIRECTORY_QUERY_LENGTH);
+}
+
+/**
+ * Strictly sanitize a user query for an OData v4 `startswith(prop,'...')` single-quoted literal.
+ * Strips control characters and doubles single quotes per OData v4 §5.1.1.11.
+ */
+export function SanitizeGraphODataFilterLiteral(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f"\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_GRAPH_DIRECTORY_QUERY_LENGTH)
+    .replace(/'/g, "''");
+}
+
+async function graphSearchDirectoryRecipients(
+  ctx: InboxChannelProviderContext,
+  query: string,
+  limit: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return [];
+  }
+  const isDelegated = Boolean(ctx.Account.UserConnectedAccountID);
+  return fetchGraphDirectoryWithBearerToken(resolved.Endpoint.AccessToken, isDelegated, query, limit);
+}
+
+interface GraphPersonRecord {
+  id?: string;
+  displayName?: string;
+  companyName?: string;
+  jobTitle?: string;
+  scoredEmailAddresses?: Array<{ address?: string }>;
+}
+
+interface GraphDirectoryUserRecord {
+  id?: string;
+  displayName?: string;
+  mail?: string;
+  userPrincipalName?: string;
+  jobTitle?: string;
+  department?: string;
+}
+
+async function fetchGraphDirectoryWithBearerToken(
+  accessToken: string,
+  includeMePeople: boolean,
+  query: string,
+  limit: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  const searchTerm = SanitizeGraphODataSearchTerm(query);
+  const filterLiteral = SanitizeGraphODataFilterLiteral(query);
+  if (!searchTerm || searchTerm.length < 2) {
+    return [];
+  }
+  const top = Math.max(1, Math.min(20, Math.floor(limit)));
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+  };
+
+  const peoplePromise = includeMePeople
+    ? fetchGraphPeopleEndpoint(headers, searchTerm, top)
+    : Promise.resolve<InboxDirectoryRecipientResult[]>([]);
+  const usersPromise = fetchGraphUsersEndpoint(headers, filterLiteral, top);
+
+  const [people, users] = await Promise.all([peoplePromise, usersPromise]);
+  const seen = new Set<string>();
+  const combined: InboxDirectoryRecipientResult[] = [];
+  for (const item of [...people, ...users]) {
+    const key = item.Address.trim().toLowerCase();
+    if (!key || !key.includes('@') || seen.has(key)) continue;
+    seen.add(key);
+    combined.push(item);
+    if (combined.length >= top) break;
+  }
+  return combined;
+}
+
+async function fetchGraphPeopleEndpoint(
+  headers: Record<string, string>,
+  searchTerm: string,
+  top: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  try {
+    const params = new URLSearchParams({
+      $search: `"${searchTerm}"`,
+      $top: String(top),
+      $select: 'id,displayName,scoredEmailAddresses,companyName,jobTitle',
+    });
+    const res = await fetch(`${GRAPH_V1_BASE_URL}/me/people?${params.toString()}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { value?: GraphPersonRecord[] };
+    const out: InboxDirectoryRecipientResult[] = [];
+    for (const p of data.value ?? []) {
+      const addr = p.scoredEmailAddresses?.find((e) => typeof e.address === 'string' && e.address.includes('@'))?.address?.trim();
+      if (!addr) continue;
+      out.push({
+        ID: p.id ? `graph-person:${p.id}` : `graph-person:${addr.toLowerCase()}`,
+        Name: p.displayName?.trim() || addr,
+        Address: addr,
+        Organization: p.companyName?.trim() || p.jobTitle?.trim() || 'Microsoft 365',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGraphUsersEndpoint(
+  headers: Record<string, string>,
+  filterLiteral: string,
+  top: number,
+): Promise<InboxDirectoryRecipientResult[]> {
+  try {
+    const filterExpr = `startswith(displayName,'${filterLiteral}') or startswith(mail,'${filterLiteral}')`;
+    const params = new URLSearchParams({
+      $filter: filterExpr,
+      $top: String(top),
+      $select: 'id,displayName,mail,userPrincipalName,jobTitle,department',
+    });
+    const res = await fetch(`${GRAPH_V1_BASE_URL}/users?${params.toString()}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(GRAPH_DIRECTORY_SEARCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { value?: GraphDirectoryUserRecord[] };
+    const out: InboxDirectoryRecipientResult[] = [];
+    for (const u of data.value ?? []) {
+      const addr = (u.mail?.trim() || (u.userPrincipalName?.includes('@') ? u.userPrincipalName.trim() : '')) ?? '';
+      if (!addr || !addr.includes('@')) continue;
+      out.push({
+        ID: u.id ? `graph-user:${u.id}` : `graph-user:${addr.toLowerCase()}`,
+        Name: u.displayName?.trim() || addr,
+        Address: addr,
+        Organization: u.department?.trim() || u.jobTitle?.trim() || 'Directory',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

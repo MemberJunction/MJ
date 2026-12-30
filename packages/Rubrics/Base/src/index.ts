@@ -26,6 +26,7 @@ export type {
     RollupMethod,
     RubricAnswer,
     RubricBandSnapshot,
+    RubricCriterionExampleSnapshot,
     RubricLevelAnchorSnapshot,
     RubricNodeSnapshot,
     RubricNodeType,

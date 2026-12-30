@@ -31,7 +31,7 @@ export class JSONToolLibrary extends BaseArtifactToolLibrary {
                         path: { type: 'string', description: 'Dot-separated path to navigate to. Empty string returns root.' },
                     },
                     required: ['path'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'json_keys',
@@ -41,7 +41,7 @@ export class JSONToolLibrary extends BaseArtifactToolLibrary {
                     properties: {
                         path: { type: 'string', description: 'Dot-separated path. Omit or empty for root.' },
                     },
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'json_search',
@@ -53,7 +53,7 @@ export class JSONToolLibrary extends BaseArtifactToolLibrary {
                         pattern: { type: 'string', description: 'Regex pattern to match against string values.' },
                     },
                     required: ['key', 'pattern'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'json_iterate',
@@ -66,7 +66,7 @@ export class JSONToolLibrary extends BaseArtifactToolLibrary {
                         count: { type: 'number', description: 'Number of elements to return.' },
                     },
                     required: ['arrayPath', 'start', 'count'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
         ];
     }

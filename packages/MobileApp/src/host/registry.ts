@@ -3,6 +3,7 @@ import { LoadDataExplorerMobileResources } from './data-explorer-resources';
 import { LoadGenericMobileResources } from './generic-resources';
 import { LoadInboxAndChatMobileResources } from './inbox-and-chat-resources';
 import { LoadMJInboxMobilePlugin } from './plugins/MJInboxMobilePlugin';
+import { LoadMJCalendarMobilePlugin } from './plugins/MJCalendarMobilePlugin';
 import { LoadMJApprovalsMobilePlugin } from './plugins/MJApprovalsMobilePlugin';
 import { LoadReferenceEventsMobilePlugin } from './plugins/ReferenceEventsMobilePlugin';
 
@@ -53,6 +54,7 @@ export function LoadHostedMobileResources(): void {
     LoadFieldNotesMobileResource();
     // Extensible Mobile Module Plugins — companion Inbox & Approvals plus reference OpenApp Events plugin.
     LoadMJInboxMobilePlugin();
+    LoadMJCalendarMobilePlugin();
     LoadMJApprovalsMobilePlugin();
     LoadReferenceEventsMobilePlugin();
 }

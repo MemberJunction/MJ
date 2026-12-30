@@ -11,12 +11,20 @@ import {
 } from '@memberjunction/core-entities';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import {
+  AugmentPptxWithVerifiedDiagramVectors,
+  ResolveOriginalLiveSlideDiagramBlock,
+  ResolveProtectedDiagramEmbedForExport,
+} from './diagram-embed-export.js';
+import {
   AugmentPptxWithRasterMedia,
+  GetSlideRegionBlocks,
+  IsProtectedDiagramArtifactBlock,
   PrepareSlideDeckForExport,
   ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings, type SlideDeckAssetOptions,
-  IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockResult,
+  IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult,
   ExpandSlidesForOverflowSafeOutput,
   BuildPrintableSlideDeckParts as BuildScenePrintParts,
+  type DocumentBlockSpec,
 } from '@memberjunction/artifacts-core';
 
 /** The user recorded as the person who froze live blocks during an export. */
@@ -46,6 +54,8 @@ export interface SlideDeckPptxOptions extends SlideDeckAssetOptions {
   Provider?: SlideDeckPptxExportOptions['Provider'];
   /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
   HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
+  /** Refuse export when a protected Diagram/Workflow snapshot fails verification. */
+  Strict?: boolean;
 }
 
 /** Result of a `.pptx` export of a slide deck. */
@@ -81,6 +91,8 @@ export interface PrintableSlideDeckOptions {
   Provider?: SlideDeckPptxExportOptions['Provider'];
   /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
   HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
+  /** Refuse export when a protected Diagram/Workflow snapshot fails verification. */
+  Strict?: boolean;
 }
 
 /** The parts of the printable deck document: its title, its print CSS and its body markup. */
@@ -118,10 +130,49 @@ export async function BuildSlideDeckPptxAsync(
   return packageSlides(Deck, blockResultsByBlockId, Warnings, options);
 }
 
+function collectOriginalLiveDiagramBlocks(deck: SlideDeckSpec): Map<string, DocumentBlockSpec> {
+  const map = new Map<string, DocumentBlockSpec>();
+  const regionBlockAuthoredModes = new Map<string, Set<string>>();
+  for (const slide of deck.Slides) {
+    for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (!IsProtectedDiagramArtifactBlock(block)) continue;
+        const rbKey = `region::${region.RegionID}::${block.BlockID}`;
+        let modes = regionBlockAuthoredModes.get(rbKey);
+        if (!modes) {
+          modes = new Set<string>();
+          regionBlockAuthoredModes.set(rbKey, modes);
+        }
+        modes.add(block.Mode);
+        if (block.Mode === 'Live') {
+          map.set(SlideBlockOccurrenceKey(slide, region, block), block);
+          map.set(`${slide.SlideID}::${region.RegionID}::${block.BlockID}`, block);
+        }
+      }
+    }
+  }
+  // Register continuation-slide fallback keys ONLY when every authored occurrence of
+  // (regionId, blockId) was Live so an authored-Frozen block can never match a live entry.
+  for (const slide of deck.Slides) {
+    for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (block.Mode !== 'Live' || !IsProtectedDiagramArtifactBlock(block)) continue;
+        const rbKey = `region::${region.RegionID}::${block.BlockID}`;
+        const modes = regionBlockAuthoredModes.get(rbKey);
+        if (modes && modes.size === 1 && modes.has('Live')) {
+          map.set(rbKey, block);
+        }
+      }
+    }
+  }
+  return map;
+}
+
 function packageSlides(
   deck: SlideDeckSpec, blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   warnings: string[], options?: SlideDeckPptxOptions,
 ): SlideDeckPptxPackage {
+  const originalLiveDiagramBlocks = collectOriginalLiveDiagramBlocks(deck);
   const { frozenDeck, frozenBlockCount, verification } = prepareExport(deck, blockResultsByBlockId, options);
   const includeHidden = Boolean(options?.IncludeHiddenSlides);
   const expanded = ExpandSlidesForOverflowSafeOutput(frozenDeck, { ...verification, IncludeHiddenSlides: includeHidden });
@@ -130,13 +181,31 @@ function packageSlides(
     ...verification,
     IncludeHiddenSlides: includeHidden,
   });
-  const bytes = AugmentPptxWithRasterMedia(engineBytes, slides, expanded, blockResultsByBlockId, {
+  const rasterBytes = AugmentPptxWithRasterMedia(engineBytes, slides, expanded, blockResultsByBlockId, {
     ...verification,
     RasterizedImagesByBlockId: options?.RasterizedImagesByBlockId,
     RasterizeVisualBlock: (block, theme, result) =>
       IsVisualDiagramOrChartBlock(block) ? RasterizeBlockDiagramToPng(block, theme, result) : null,
   });
-  return { Bytes: bytes, Warnings: warnings, FrozenDeck: frozenDeck, SlideCount: slides.length, FrozenBlockCount: frozenBlockCount };
+  const vectorAugmented = AugmentPptxWithVerifiedDiagramVectors(
+    rasterBytes,
+    slides,
+    expanded,
+    blockResultsByBlockId,
+    {
+      HostArtifactID: options?.HostArtifactID,
+      VerifiedSnapshotKeys: options?.VerifiedSnapshotKeys,
+      Strict: options?.Strict,
+      OriginalLiveDiagramBlocks: originalLiveDiagramBlocks,
+    },
+  );
+  return {
+    Bytes: vectorAugmented.Bytes,
+    Warnings: [...warnings, ...vectorAugmented.Warnings],
+    FrozenDeck: frozenDeck,
+    SlideCount: slides.length,
+    FrozenBlockCount: frozenBlockCount,
+  };
 }
 
 /** Freeze once and share the same viewer and provenance with every export path. */
@@ -181,8 +250,92 @@ export function BuildPrintableSlideDeckParts(
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   options?: PrintableSlideDeckOptions,
 ): PrintableSlideDeckParts {
+  const originalLiveDiagramBlocks = collectOriginalLiveDiagramBlocks(deck);
   const { frozenDeck, verification } = prepareExport(deck, blockResultsByBlockId, options);
-  return BuildScenePrintParts(frozenDeck, options?.IncludeSpeakerNotes ?? false, verification.PreProjectedBlockIds, verification);
+  const expandedDeck = ExpandSlidesForOverflowSafeOutput(frozenDeck, verification);
+  const parts = BuildScenePrintParts(frozenDeck, options?.IncludeSpeakerNotes ?? false, verification.PreProjectedBlockIds, verification);
+
+  let bodyHtml = parts.BodyHtml;
+  let injectedAnyFigure = false;
+
+  for (const slide of expandedDeck.Slides) {
+    if (slide.Hidden) continue;
+    const escapedSlideId = escapeRegExp(escapeHtml(slide.SlideID));
+    const slideSectionRegex = new RegExp(
+      `<section class="print-slide-page" data-slide-id="${escapedSlideId}">[\\s\\S]*?<\\/section>`,
+    );
+    const slideSectionMatch = slideSectionRegex.exec(bodyHtml);
+    if (!slideSectionMatch) continue;
+    let slideSectionHtml = slideSectionMatch[0];
+    let slideMutated = false;
+
+    for (const region of slide.Regions) {
+      if (region.Kind !== 'mj-block' || !region.BlockSpec || !IsProtectedDiagramArtifactBlock(region.BlockSpec)) {
+        continue;
+      }
+      const frozenBlock = region.BlockSpec;
+      const originalLive = ResolveOriginalLiveSlideDiagramBlock(
+        slide,
+        region,
+        frozenBlock,
+        originalLiveDiagramBlocks,
+      );
+      const effectiveBlock = originalLive ?? frozenBlock;
+      const occKey = SlideBlockOccurrenceKey(slide, region, effectiveBlock);
+      const result = blockResultsByBlockId.get(occKey) ?? blockResultsByBlockId.get(effectiveBlock.BlockID);
+      const resolved = ResolveProtectedDiagramEmbedForExport(effectiveBlock, result, {
+        HostArtifactID: options?.HostArtifactID,
+        Strict: options?.Strict,
+      });
+
+      if (resolved.Status === 'unverified-blocked' && options?.Strict) {
+        throw new Error(
+          resolved.BlockedReason || `Unverified frozen Diagram/Workflow snapshot on slide '${slide.SlideID}'.`,
+        );
+      }
+      if (!resolved.SvgMarkup) {
+        continue;
+      }
+
+      const caption = escapeHtml(resolved.SummaryLines.join(' · '));
+      const figureHtml =
+        `<figure class="mj-slide-diagram-vector" data-block-id="${escapeHtml(effectiveBlock.BlockID)}" data-region-id="${escapeHtml(region.RegionID)}" role="img" aria-label="${escapeHtml(effectiveBlock.Title || region.Label)}">` +
+        `${resolved.SvgMarkup}` +
+        (caption ? `<figcaption>${caption}</figcaption>` : '') +
+        `</figure>`;
+
+      const escapedBlockId = escapeRegExp(escapeHtml(String(effectiveBlock.BlockID)));
+      const blockDivRegex = new RegExp(
+        `<div class="deck-block" data-block-id="${escapedBlockId}"[^>]*>[\\s\\S]*?<\\/div>`,
+      );
+      if (blockDivRegex.test(slideSectionHtml)) {
+        slideSectionHtml = slideSectionHtml.replace(blockDivRegex, () => figureHtml);
+        slideMutated = true;
+        injectedAnyFigure = true;
+      }
+    }
+
+    if (slideMutated) {
+      bodyHtml = bodyHtml.replace(slideSectionMatch[0], () => slideSectionHtml);
+    }
+  }
+
+  if (!injectedAnyFigure) {
+    return parts;
+  }
+  const figureCss = `
+.mj-slide-scene .mj-slide-diagram-vector{margin:0;width:100%;height:100%;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+.mj-slide-scene .mj-slide-diagram-vector svg{flex:1;min-height:0;width:100%;height:100%;display:block}
+.mj-slide-scene .mj-slide-diagram-vector figcaption{font-size:11px;line-height:1.25;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`;
+  return {
+    ...parts,
+    Css: `${parts.Css}\n${figureCss}`,
+    BodyHtml: bodyHtml,
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function escapeHtml(text: string): string {

@@ -52,7 +52,7 @@ import {
   type MJInboxThreadEntity,
   type MJUserEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   BuildRecordPreviewData,
   CoercePreviewDraftValue,
@@ -170,6 +170,13 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+  type CalendarConflictCheckResult,
+  type CalendarEventDossierModel,
+  type CalendarEventDraftInput,
+  type CalendarEventModel,
+  type CalendarFreeBusyInterval,
+  type CalendarSourceSummary,
+  type CalendarSuggestedTimeSlot,
 } from '@memberjunction/inbox-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
@@ -438,8 +445,17 @@ interface ParsedCapabilities {
   SupportsQuoteReply?: boolean;
   SupportsCalendar?: boolean;
   SupportsRichHtml?: boolean;
+  SupportsRichFormatting?: boolean;
+  SupportsArchive?: boolean;
+  SupportsSnooze?: boolean;
+  SupportsStar?: boolean;
+  SupportsTags?: boolean;
   SupportsThreads?: boolean;
   SupportsAttachments?: boolean;
+  SupportsOutboundAttachments?: boolean;
+  MaxAttachmentSizeBytes?: number;
+  MaxAttachmentCount?: number;
+  SupportsNewConversation?: boolean;
   ReadStateMode?: string;
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
@@ -448,6 +464,7 @@ interface ParsedCapabilities {
   ReactionCapabilitiesByChannel?: Record<string, unknown>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
+  SupportsSnoozeFolderMirror?: boolean;
   DeclaredActions?: InboxProviderActionDescriptorModel[];
 }
 
@@ -998,6 +1015,34 @@ class InboxGetViewCountsClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.GetViewCounts';
 }
 
+/** Lightweight client proxy for `Inbox.SearchRecipients` provider-scoped smart autocomplete. */
+class InboxSearchRecipientsClientOperation extends BaseRemotableOperation<
+  { AccountID: string; Query: string; Limit?: number },
+  { Success: boolean; CandidatesJSON: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.SearchRecipients';
+}
+
+/** Client-side short-lived cache TTL for provider-scoped recipient autocomplete responses. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS = 60_000; // matches server 60s TTL for instant keystroke hits
+
+/** Maximum entries cached client-side for recipient autocomplete queries. */
+const CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES = 120; // bounds browser memory across accounts and queries
+
+const clientRecipientSearchCache = new MJLruCache<string, InboxRecipientCandidate[]>({
+  maxSize: CLIENT_RECIPIENT_SEARCH_CACHE_MAX_ENTRIES,
+  ttlMs: CLIENT_RECIPIENT_SEARCH_CACHE_TTL_MS,
+});
+
+function escapeAdapterLikePattern(raw: string): string {
+  const escapedWildcards = raw
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+    .replace(/\[/g, '\\[');
+  return EscapeSQLString(escapedWildcards);
+}
+
 /** Lightweight client proxy for `Inbox.ListAccountFolders` server operation. */
 class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
   { AccountID: string },
@@ -1385,6 +1430,206 @@ export function ScrubRevokedThreadState(
   };
 }
 
+
+/** Lightweight client proxy for `Calendar.ListSources` server operation. */
+class CalendarListSourcesClientOperation extends BaseRemotableOperation<
+  { Refresh?: boolean },
+  { Success: boolean; Sources: CalendarSourceSummary[]; AllowProviderWriteback: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.ListSources';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Sources: CalendarSourceSummary[];
+    AllowProviderWriteback: boolean;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.ListSources executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.ListEvents` server operation. */
+class CalendarListEventsClientOperation extends BaseRemotableOperation<
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; IncludeCancelled?: boolean; TimeZone?: string },
+  {
+    Success: boolean;
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.ListEvents';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.ListEvents executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.GetEventDossier` server operation. */
+class CalendarGetEventDossierClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string; TimeZone?: string },
+  { Success: boolean; Dossier?: CalendarEventDossierModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.GetEventDossier';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Dossier?: CalendarEventDossierModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.GetEventDossier executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.GetFreeBusy` server operation. */
+class CalendarGetFreeBusyClientOperation extends BaseRemotableOperation<
+  { WindowStartIso: string; WindowEndIso: string; SourceIDs?: string[]; TimeZone?: string },
+  {
+    Success: boolean;
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.GetFreeBusy';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.GetFreeBusy executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.SuggestTimes` server operation. */
+class CalendarSuggestTimesClientOperation extends BaseRemotableOperation<
+  {
+    WindowStartIso: string;
+    WindowEndIso: string;
+    SourceIDs?: string[];
+    DurationMinutes?: number;
+    BufferMinutes?: number;
+    MaxSlots?: number;
+    TimeZone?: string;
+  },
+  {
+    Success: boolean;
+    Slots: CalendarSuggestedTimeSlot[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Calendar.SuggestTimes';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Slots: CalendarSuggestedTimeSlot[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+    CheckedAtIso: string;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.SuggestTimes executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.CreateEvent` server operation. */
+class CalendarCreateEventClientOperation extends BaseRemotableOperation<
+  CalendarEventDraftInput,
+  { Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.CreateEvent';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Event?: CalendarEventModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.CreateEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.UpdateEvent` server operation. */
+class CalendarUpdateEventClientOperation extends BaseRemotableOperation<
+  CalendarEventDraftInput,
+  { Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.UpdateEvent';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Event?: CalendarEventModel;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Calendar.UpdateEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.CancelEvent` server operation. */
+class CalendarCancelEventClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string; Comment?: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.CancelEvent';
+  protected override async InternalExecute(): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    throw new Error('Calendar.CancelEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.RespondToEvent` server operation. */
+class CalendarRespondToEventClientOperation extends BaseRemotableOperation<
+  { AccountID: string; CalendarID: string; ExternalEventID: string; Response: 'Accept' | 'TentativelyAccept' | 'Decline'; Comment?: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.RespondToEvent';
+  protected override async InternalExecute(): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    throw new Error('Calendar.RespondToEvent executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Calendar.AttachEventToRecord` server operation. */
+class CalendarAttachEventToRecordClientOperation extends BaseRemotableOperation<
+  {
+    AccountID: string;
+    CalendarID: string;
+    ExternalEventID: string;
+    ExternalSeriesID?: string | null;
+    ICalUID?: string | null;
+    EntityName: string;
+    RecordID: string;
+  },
+  { Success: boolean; LinkID?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Calendar.AttachEventToRecord';
+  protected override async InternalExecute(): Promise<{ Success: boolean; LinkID?: string; ErrorMessage?: string }> {
+    throw new Error('Calendar.AttachEventToRecord executes on the MJ server.');
+  }
+}
+
+/** Lightweight client proxy for `Inbox.CheckInviteConflicts` server operation. */
+class InboxCheckInviteConflictsClientOperation extends BaseRemotableOperation<
+  { MessageID: string; SourceIDs?: string[]; TimeZone?: string },
+  { Success: boolean; Result?: CalendarConflictCheckResult; CheckedSourceCount: number; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.CheckInviteConflicts';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    Result?: CalendarConflictCheckResult;
+    CheckedSourceCount: number;
+    ErrorMessage?: string;
+  }> {
+    throw new Error('Inbox.CheckInviteConflicts executes on the MJ server.');
+  }
+}
+
 export class InboxRemoteDataAdapter {
   private readonly avatarCache = new Map<string, string | null>();
   private readonly avatarInFlight = new Map<string, Promise<string | null>>();
@@ -1535,6 +1780,9 @@ export class InboxRemoteDataAdapter {
       if (!parsed || typeof parsed !== 'object') return null;
       return {
         Inbox: typeof parsed.Inbox === 'number' && Number.isFinite(parsed.Inbox) ? Math.max(0, parsed.Inbox) : 0,
+        ...(typeof parsed.InboxUnread === 'number' && Number.isFinite(parsed.InboxUnread)
+          ? { InboxUnread: Math.max(0, parsed.InboxUnread) }
+          : {}),
         NeedsReply: typeof parsed.NeedsReply === 'number' && Number.isFinite(parsed.NeedsReply) ? Math.max(0, parsed.NeedsReply) : 0,
         Starred: typeof parsed.Starred === 'number' && Number.isFinite(parsed.Starred) ? Math.max(0, parsed.Starred) : 0,
         Snoozed: typeof parsed.Snoozed === 'number' && Number.isFinite(parsed.Snoozed) ? Math.max(0, parsed.Snoozed) : 0,
@@ -2154,6 +2402,254 @@ export class InboxRemoteDataAdapter {
    * Lazily resolve a cached external user profile avatar via `Inbox.GetParticipantAvatar`,
    * backed by user-scoped {@link InboxEngine} caching (positive & negative TTL + in-flight dedupe).
    */
+  public async ListCalendarSources(refresh = false): Promise<{
+    Sources: CalendarSourceSummary[];
+    AllowProviderWriteback: boolean;
+  }> {
+    try {
+      const res = await new CalendarListSourcesClientOperation().Execute(
+        { Refresh: refresh },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Sources: res.Output.Sources ?? [],
+          AllowProviderWriteback: res.Output.AllowProviderWriteback !== false,
+        };
+      }
+      return { Sources: [], AllowProviderWriteback: false };
+    } catch {
+      return { Sources: [], AllowProviderWriteback: false };
+    }
+  }
+
+  public async ListCalendarEvents(
+    windowStartIso: string,
+    windowEndIso: string,
+    sourceIDs?: string[],
+  ): Promise<{
+    Success: boolean;
+    ErrorMessage?: string;
+    Events: CalendarEventModel[];
+    Sources: CalendarSourceSummary[];
+    IncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+  }> {
+    try {
+      const res = await new CalendarListEventsClientOperation().Execute(
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          SourceIDs: sourceIDs,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Success: true,
+          Events: res.Output.Events ?? [],
+          Sources: res.Output.Sources ?? [],
+          IncompleteSources: res.Output.IncompleteSources ?? [],
+        };
+      }
+      return {
+        Success: false,
+        ErrorMessage: res.ErrorMessage ?? res.Output?.ErrorMessage ?? 'Unable to load calendar events.',
+        Events: [],
+        Sources: [],
+        IncompleteSources: [],
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Unable to load calendar events.',
+        Events: [],
+        Sources: [],
+        IncompleteSources: [],
+      };
+    }
+  }
+
+  public async GetCalendarEventDossier(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+  ): Promise<CalendarEventDossierModel | null> {
+    try {
+      const res = await new CalendarGetEventDossierClientOperation().Execute(
+        {
+          AccountID: accountID,
+          CalendarID: calendarID,
+          ExternalEventID: externalEventID,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output?.Success ? (res.Output.Dossier ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async GetCalendarFreeBusy(windowStartIso: string, windowEndIso: string, sourceIDs?: string[]): Promise<{
+    Intervals: CalendarFreeBusyInterval[];
+    IsComplete: boolean;
+    UncheckedSources: string[];
+  }> {
+    try {
+      const res = await new CalendarGetFreeBusyClientOperation().Execute(
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          SourceIDs: sourceIDs,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return {
+          Intervals: res.Output.Intervals ?? [],
+          IsComplete: Boolean(res.Output.IsComplete),
+          UncheckedSources: res.Output.UncheckedSources ?? [],
+        };
+      }
+      return { Intervals: [], IsComplete: false, UncheckedSources: [] };
+    } catch {
+      return { Intervals: [], IsComplete: false, UncheckedSources: [] };
+    }
+  }
+
+  public async SuggestCalendarTimes(
+    windowStartIso: string,
+    windowEndIso: string,
+    durationMinutes = 30,
+  ): Promise<CalendarSuggestedTimeSlot[]> {
+    try {
+      const res = await new CalendarSuggestTimesClientOperation().Execute(
+        {
+          WindowStartIso: windowStartIso,
+          WindowEndIso: windowEndIso,
+          DurationMinutes: durationMinutes,
+          TimeZone: this.resolveBrowserTimeZone(),
+        },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output?.Success ? (res.Output.Slots ?? []) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async CreateCalendarEvent(
+    draft: CalendarEventDraftInput,
+  ): Promise<{ Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarCreateEventClientOperation().Execute(draft, { provider: this.provider });
+      if (!res.Success || !res.Output) {
+        return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to create calendar event.' };
+      }
+      return res.Output;
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async UpdateCalendarEvent(
+    draft: CalendarEventDraftInput,
+  ): Promise<{ Success: boolean; Event?: CalendarEventModel; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarUpdateEventClientOperation().Execute(draft, { provider: this.provider });
+      if (!res.Success || !res.Output) {
+        return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to update calendar event.' };
+      }
+      return res.Output;
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async CancelCalendarEvent(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    comment?: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarCancelEventClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, Comment: comment },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to cancel calendar event.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async RespondToCalendarEvent(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    response: 'Accept' | 'TentativelyAccept' | 'Decline',
+    comment?: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarRespondToEventClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, Response: response, Comment: comment },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to submit RSVP.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async AttachCalendarEventToRecord(
+    accountID: string,
+    calendarID: string,
+    externalEventID: string,
+    entityName: string,
+    recordID: string,
+    icalUID?: string | null,
+  ): Promise<{ Success: boolean; LinkID?: string; ErrorMessage?: string }> {
+    try {
+      const res = await new CalendarAttachEventToRecordClientOperation().Execute(
+        { AccountID: accountID, CalendarID: calendarID, ExternalEventID: externalEventID, EntityName: entityName, RecordID: recordID, ICalUID: icalUID },
+        { provider: this.provider },
+      );
+      return res.Success && res.Output
+        ? res.Output
+        : { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to attach event to record.' };
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  private resolveBrowserTimeZone(): string {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  }
+
+  public async CheckInviteConflicts(
+    messageID: string,
+    sourceIDs?: string[],
+  ): Promise<{ Result?: CalendarConflictCheckResult; CheckedSourceCount: number } | null> {
+    try {
+      const res = await new InboxCheckInviteConflictsClientOperation().Execute(
+        { MessageID: messageID, SourceIDs: sourceIDs, TimeZone: this.resolveBrowserTimeZone() },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output?.Success) {
+        return { Result: res.Output.Result, CheckedSourceCount: res.Output.CheckedSourceCount };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   public async GetParticipantAvatar(
     accountID: string,
     userIdentifier: string,
@@ -3424,14 +3920,51 @@ export class InboxRemoteDataAdapter {
     return { Allowed: res.Output.Allowed, Items: items, Reason: res.Output.Reason };
   }
 
-  /** Search People, Employees, Users, and Organizations via `RunView.FromMetadataProvider` for To/CC/BCC type-ahead. */
+  /**
+   * Provider-scoped smart recipient autocomplete.
+   * When `accountID` is provided, invokes `Inbox.SearchRecipients` (recent frequent correspondents +
+   * provider directory + MJ Core Users/Contacts, strictly RLS+FLS scoped) with a short-lived client
+   * cache keyed by `(user, accountID, query)`, and falls back gracefully to local `RunView` search.
+   */
   public async SearchRecipientCandidates(
     query: string,
     internalDomains: ReadonlyArray<string>,
+    accountID?: string | null,
   ): Promise<InboxRecipientCandidate[]> {
     const trimmed = query.trim();
+    const cleanedAccountId = accountID?.trim() || null;
+
+    if (cleanedAccountId) {
+      const userId = this.provider.CurrentUser?.ID?.trim().toLowerCase() ?? 'anon';
+      const cacheKey = `${userId}::${cleanedAccountId.toLowerCase()}::${trimmed.toLowerCase()}`;
+      const cached = clientRecipientSearchCache.Get(cacheKey);
+      if (cached) {
+        return cached.map((c) => ({ ...c }));
+      }
+      try {
+        const res = await new InboxSearchRecipientsClientOperation().Execute(
+          {
+            AccountID: cleanedAccountId,
+            Query: trimmed,
+            Limit: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          },
+          { provider: this.provider },
+        );
+        if (res.Success && res.Output?.Success && res.Output.CandidatesJSON) {
+          const parsed = safeParseArray<InboxRecipientCandidate>(res.Output.CandidatesJSON);
+          clientRecipientSearchCache.Set(
+            cacheKey,
+            parsed.map((c) => ({ ...c })),
+          );
+          return parsed;
+        }
+      } catch {
+        // Fall through cleanly to local RunView fallback when remote op is unavailable.
+      }
+    }
+
     if (!trimmed) return [];
-    const escaped = EscapeSQLString(trimmed);
+    const escaped = escapeAdapterLikePattern(trimmed);
     const rv = RunView.FromMetadataProvider(this.provider);
     const out: InboxRecipientCandidate[] = [];
     const seen = new Set<string>();
@@ -3448,7 +3981,7 @@ export class InboxRemoteDataAdapter {
       const users = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
         {
           EntityName: 'MJ: Users',
-          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'Name', 'Email'],
           ResultType: 'simple',
@@ -3465,6 +3998,7 @@ export class InboxRemoteDataAdapter {
             Organization: 'MemberJunction Users',
             EntityName: 'MJ: Users',
             IsExternal: isExternalAddress(u.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3475,7 +4009,7 @@ export class InboxRemoteDataAdapter {
       const emps = await rv.RunView<Pick<MJEmployeeEntity, 'ID' | 'FirstName' | 'LastName' | 'Email' | 'Title'>>(
         {
           EntityName: 'MJ: Employees',
-          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' OR LastName LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' ESCAPE '\\' OR LastName LIKE '%${escaped}%' ESCAPE '\\' OR Email LIKE '%${escaped}%' ESCAPE '\\')`,
           MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
           Fields: ['ID', 'FirstName', 'LastName', 'Email', 'Title'],
           ResultType: 'simple',
@@ -3493,6 +4027,7 @@ export class InboxRemoteDataAdapter {
             Organization: e.Title || 'Employee Directory',
             EntityName: 'MJ: Employees',
             IsExternal: isExternalAddress(e.Email, internalDomains),
+            Source: 'Directory',
           });
         }
       }
@@ -3515,8 +4050,8 @@ export class InboxRemoteDataAdapter {
         entity.Fields.find((f) => f.Name === 'FirstName')?.Name;
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
-      const filterParts = [`${emailField} LIKE '%${escaped}%'`];
-      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%'`);
+      const filterParts = [`${emailField} LIKE '%${escaped}%' ESCAPE '\\'`];
+      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%' ESCAPE '\\'`);
       const rows = await rv.RunView<Record<string, string | null>>(
         {
           EntityName: entity.Name,
@@ -4379,8 +4914,35 @@ export class InboxRemoteDataAdapter {
           ? { SupportsCalendar: caps.SupportsCalendar }
           : {}),
         SupportsRichHtml: caps.SupportsRichHtml ?? true,
+        ...(typeof caps.SupportsRichFormatting === 'boolean'
+          ? { SupportsRichFormatting: caps.SupportsRichFormatting }
+          : {}),
+        ...(typeof caps.SupportsArchive === 'boolean'
+          ? { SupportsArchive: caps.SupportsArchive }
+          : {}),
+        ...(typeof caps.SupportsSnooze === 'boolean'
+          ? { SupportsSnooze: caps.SupportsSnooze }
+          : {}),
+        ...(typeof caps.SupportsStar === 'boolean'
+          ? { SupportsStar: caps.SupportsStar }
+          : {}),
+        ...(typeof caps.SupportsTags === 'boolean'
+          ? { SupportsTags: caps.SupportsTags }
+          : {}),
         SupportsThreads: caps.SupportsThreads ?? true,
         SupportsAttachments: caps.SupportsAttachments ?? true,
+        ...(typeof caps.SupportsOutboundAttachments === 'boolean'
+          ? { SupportsOutboundAttachments: caps.SupportsOutboundAttachments }
+          : {}),
+        ...(typeof caps.MaxAttachmentSizeBytes === 'number' && caps.MaxAttachmentSizeBytes > 0
+          ? { MaxAttachmentSizeBytes: caps.MaxAttachmentSizeBytes }
+          : {}),
+        ...(typeof caps.MaxAttachmentCount === 'number' && caps.MaxAttachmentCount > 0
+          ? { MaxAttachmentCount: caps.MaxAttachmentCount }
+          : {}),
+        ...(typeof caps.SupportsNewConversation === 'boolean'
+          ? { SupportsNewConversation: caps.SupportsNewConversation }
+          : {}),
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
@@ -4401,6 +4963,12 @@ export class InboxRemoteDataAdapter {
           typeof caps.SupportsSourceCorrelationMetadata === 'boolean'
             ? caps.SupportsSourceCorrelationMetadata
             : defaultSourceSyncCapable,
+        SupportsSnoozeFolderMirror:
+          typeof caps.SupportsSnoozeFolderMirror === 'boolean'
+            ? caps.SupportsSnoozeFolderMirror
+            : row.DriverClass === 'OutlookGraph' ||
+              row.DriverClass === 'GmailOAuth' ||
+              row.DriverClass === 'LocalJsonMultiSource',
       },
       ...(Array.isArray(caps.DeclaredActions) && caps.DeclaredActions.length > 0
         ? { DeclaredActions: caps.DeclaredActions }

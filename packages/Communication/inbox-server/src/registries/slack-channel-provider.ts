@@ -151,6 +151,8 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
     SupportsDraftSync: false,
     SupportsAttachments: true,
+    SupportsOutboundAttachments: false,
+    SupportsNewConversation: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,
@@ -168,6 +170,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {

@@ -1272,6 +1272,22 @@ export interface GraphFindPathOutput {
     EndpointUnavailable?: boolean;
 }
 
+export interface InboxApprovePendingBookingInput {
+  BookingID: string;
+  ManageBaseUrl?: string;
+}
+
+export interface InboxApprovePendingBookingOutput {
+  Success: boolean;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  BookingID?: string;
+  Status?: string;
+  Revision?: number;
+  ExternalEventID?: string | null;
+  ConferenceURL?: string | null;
+}
+
 /** Input for `Inbox.ArchiveOrSnooze`. */
 export interface InboxArchiveOrSnoozeInput {
   ThreadID: string;
@@ -1317,6 +1333,29 @@ export interface InboxDiscardDraftInput {
   MessageID: string;
 }
 
+export interface InboxDispatchTeamBookingInput {
+  Title: string;
+  StartIso: string;
+  DurationMinutes: number;
+  InviteeName: string;
+  InviteeEmail: string;
+  HostUserIDs?: string[];
+  TimeZone?: string;
+  WriteAvailabilityAccountID?: string;
+  LocationMode?: string;
+  OperationKey?: string;
+}
+
+export interface InboxDispatchTeamBookingOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  BookingID?: string;
+  ExternalEventID?: string | null;
+  ConferenceURL?: string | null;
+  Status?: string;
+  Revision?: number;
+}
+
 /** Input for `Inbox.DraftReply`. */
 export interface InboxDraftReplyInput {
   ThreadID: string;
@@ -1334,6 +1373,30 @@ export interface InboxDraftReplyOutput {
   CautionsJSON?: string;
   PromptRunID?: string;
   ErrorMessage?: string;
+}
+
+export interface InboxFindMutualMeetingTimesInput {
+  ParticipantUserIDs: string[];
+  ExternalEmails?: string[];
+  StartIso: string;
+  EndIso: string;
+  DurationMinutes: number;
+  BufferMinutes?: number;
+  TimeZone?: string;
+}
+
+export interface InboxFindMutualMeetingTimesOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  Slots: Array<{
+    StartIso: string;
+    EndIso: string;
+    DurationMinutes: number;
+    Score: number;
+    Label: string;
+    Note: string;
+    EligibleHostUserIDs: string[];
+  }>;
 }
 
 /** Input for `Inbox.GetAgentSlotContributions`. */
@@ -1375,6 +1438,50 @@ export interface InboxGetThreadOutput {
   ReanchoredLinksJSON?: string;
   TagsJSON?: string;
   AudienceHash?: string;
+}
+
+export interface InboxGetUnifiedAvailabilityInput {
+  DateIso: string;
+  TimeZone?: string;
+  ParticipantUserIDs?: string[];
+  Perspective?: 'Owner' | 'Colleague';
+  DurationMinutes?: number;
+}
+
+export interface InboxGetUnifiedAvailabilityOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  DateIso: string;
+  TimeZone: string;
+  Perspective: 'Owner' | 'Colleague';
+  Accounts: Array<{
+    ID: string;
+    ProviderKey: string;
+    AccountIdentifier: string;
+    CalendarID: string;
+    DisplayName: string;
+    IncludeInFreeBusy: boolean;
+    AvailabilityScope: 'Both' | 'PublicOnly' | 'OwnerOnly';
+    ConflictCheckOnly: boolean;
+    IsDefaultWriteTarget: boolean;
+    HealthStatus: string;
+    LastSyncedAtIso: string | null;
+  }>;
+  BusyBlocks: Array<{
+    UserID: string;
+    StartIso: string;
+    EndIso: string;
+    Status: string;
+    Scope: string;
+  }>;
+  RecommendedSlots: Array<{
+    StartIso: string;
+    EndIso: string;
+    DurationMinutes: number;
+    Score: number;
+    Label: string;
+    Note: string;
+  }>;
 }
 
 /** Input for `Inbox.ListChannels`. */
@@ -1527,6 +1634,38 @@ export interface InboxResolveEntityHovercardOutput {
   DisplayName?: string;
   FieldsJSON?: string;
   Reason?: string;
+}
+
+export interface InboxRespondHostPoolConsentInput {
+  HostPoolID: string;
+  Decision: 'Accepted' | 'Revoked';
+}
+
+export interface InboxRespondHostPoolConsentOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  ConsentStatus?: 'Accepted' | 'Revoked';
+  ConsentedPolicyRevision?: number | null;
+}
+
+export interface InboxSaveCalendarAvailabilityAccountInput {
+  ID?: string;
+  ProviderKey: 'MSGraph' | 'Google' | 'CalDAV' | 'LocalJson';
+  AccountIdentifier: string;
+  CalendarID?: string;
+  DisplayName: string;
+  IncludeInFreeBusy: boolean;
+  AvailabilityScope: 'Both' | 'PublicOnly' | 'OwnerOnly';
+  ConflictCheckOnly?: boolean;
+  IsDefaultWriteTarget?: boolean;
+  BlockTentative?: boolean;
+  ShadowSyncConfigJSON?: string | null;
+}
+
+export interface InboxSaveCalendarAvailabilityAccountOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+  AccountID?: string;
 }
 
 /** Input for `Inbox.SaveGovernancePolicy`. */
@@ -3062,6 +3201,337 @@ export interface RecordComparisonCompareOutput {
     Fields: RecordComparisonFieldDelta[];
 }
 
+/** Input for `RecordDigest.AdvanceEpoch` — advances a revocation epoch generation fail-closed. */
+export interface RecordDigestAdvanceEpochInput {
+    /** Epoch scope kind (Global, Entity, Role, App, Source, Subject, Consent, License, Purpose). */
+    ScopeKind: string;
+    /** Scope key identifier (e.g. role ID, app name, subject key, or source key). */
+    ScopeKey: string;
+    /** Audit reason for advancing the revocation epoch. */
+    Reason: string;
+}
+
+/** Output of `RecordDigest.AdvanceEpoch`. */
+export interface RecordDigestAdvanceEpochOutput {
+    /** ID of the `MJ: Record Digest Epoches` record. */
+    EpochID: string;
+    /** Scope kind advanced. */
+    ScopeKind: string;
+    /** Scope key advanced. */
+    ScopeKey: string;
+    /** New monotonic generation number. */
+    Generation: number;
+}
+
+/** Input for `RecordDigest.Cancel`. */
+export interface RecordDigestCancelInput {
+    /** Optional RecordDigestRequestID to withdraw. */
+    RequestID?: string;
+    /** Optional RecordDigestID to cancel if authorized. */
+    RecordDigestID?: string;
+}
+
+/** Output of `RecordDigest.Cancel`. */
+export interface RecordDigestCancelOutput {
+    /** True when the request or build was cancelled. */
+    Cancelled: boolean;
+    /** Resulting status. */
+    Status: string;
+}
+
+/** Input for `RecordDigest.Compare` — compares two independently authorized digest versions. */
+export interface RecordDigestCompareInput {
+    /** Earlier RecordDigestID. */
+    FromRecordDigestID: string;
+    /** Later RecordDigestID. */
+    ToRecordDigestID: string;
+}
+
+/** Output of `RecordDigest.Compare`. */
+export interface RecordDigestCompareOutput {
+    /** True when both versions passed independent authorization and epoch checks. */
+    Authorized: boolean;
+    /** Reason when Authorized is false. */
+    DenialReason?: string | null;
+    /** Source version number. */
+    FromVersionNumber?: number;
+    /** Target version number. */
+    ToVersionNumber?: number;
+    /** Line-level diff hunks computed between the two authorized Markdown bodies. */
+    Lines: Array<{
+        Kind: 'unchanged' | 'added' | 'removed';
+        Text: string;
+    }>;
+    /** Summary counts. */
+    AddedCount: number;
+    RemovedCount: number;
+}
+
+/** Input for `RecordDigest.Get` — retrieves the latest authorized digest or a specific version. */
+export interface RecordDigestGetInput {
+    /** Target entity name or EntityID (required when RecordDigestID is omitted). */
+    EntityName?: string;
+    /** Target record ID (required when RecordDigestID is omitted). */
+    RecordID?: string;
+    /** Digest type key or RecordDigestTypeID. */
+    DigestTypeKey?: string;
+    /** Exact RecordDigestID to retrieve. */
+    RecordDigestID?: string;
+    /** Exact ArtifactVersionID to retrieve. */
+    ArtifactVersionID?: string;
+    /** Optional specific version number to retrieve. */
+    VersionNumber?: number;
+}
+
+/** Authorized Record Digest payload returned by `RecordDigest.Get`. */
+export interface RecordDigestGetOutput {
+    /** True when caller is authorized and epoch checks passed; false (fail-closed) when denied or revoked. */
+    Authorized: boolean;
+    /** Reason code when Authorized is false (e.g. `EpochRevoked`, `AccessDenied`, `NotFound`). */
+    DenialReason?: string | null;
+    /** RecordDigestID (present only when Authorized is true). */
+    RecordDigestID?: string | null;
+    /** DocumentID (present only when Authorized is true). */
+    DocumentID?: string | null;
+    /** ArtifactID of the managed MJ Doc. */
+    ArtifactID?: string | null;
+    /** Pinned ArtifactVersionID. */
+    ArtifactVersionID?: string | null;
+    /** Digest type key. */
+    DigestTypeKey?: string | null;
+    /** Digest type display name. */
+    DigestTypeName?: string | null;
+    /** Version number. */
+    VersionNumber?: number;
+    /** Lifecycle status. */
+    Status?: string | null;
+    /** Limit reason if bounded. */
+    LimitReason?: string | null;
+    /** Canonical SourceHash. */
+    SourceHash?: string | null;
+    /** Settled USD cost. */
+    ActualCostUSD?: number;
+    /** Max cost cap USD from the digest type. */
+    MaxCostUSD?: number;
+    /** Effective knowledge cutoff ISO timestamp. */
+    AsOfAt?: string | null;
+    /** Authorized rendered Markdown body (empty when denied/revoked). */
+    MarkdownContent?: string | null;
+    /** Authorized verbatim citations (empty when denied/revoked). */
+    Citations: Array<{
+        ID: string;
+        ClaimNumber: number;
+        Sequence: number;
+        SourceKey: string;
+        SourceKind: string;
+        OwnerApp: string;
+        SourceEntityID?: string | null;
+        SourceRecordID?: string | null;
+        SourceURI?: string | null;
+        EvidenceLocator?: string | null;
+        ClaimText: string;
+        ExcerptText: string;
+        SourceDate?: string | null;
+        ObservedAt: string;
+        IdentityStatus: string;
+        ConfidenceScore: number;
+        TrustTier: string;
+        AccessRuleLabel?: string | null;
+        ConflictDisposition?: string | null;
+    }>;
+    /** Held low-confidence namesake candidates awaiting user confirmation (empty when denied/revoked). */
+    PendingDisambiguations: Array<{
+        CandidateID: string;
+        DisplayName: string;
+        SourceKey: string;
+        SourceURI?: string | null;
+        MatchScore: number;
+        Threshold: number;
+        Reason: string;
+        Status: string;
+    }>;
+    /** Epoch vector bound to this version. */
+    EpochVector?: Record<string, number> | null;
+}
+
+/** Input for `RecordDigest.GetCitation`. */
+export interface RecordDigestGetCitationInput {
+    /** RecordDigestCitationID to inspect. */
+    CitationID: string;
+}
+
+/** Output of `RecordDigest.GetCitation`. */
+export interface RecordDigestGetCitationOutput {
+    /** True when caller is authorized for the parent digest and citation. */
+    Authorized: boolean;
+    /** Reason when Authorized is false. */
+    DenialReason?: string | null;
+    /** Citation payload when authorized. */
+    Citation?: {
+        ID: string;
+        RecordDigestID: string;
+        ClaimNumber: number;
+        Sequence: number;
+        SourceKey: string;
+        SourceKind: string;
+        OwnerApp: string;
+        SourceEntityID?: string | null;
+        SourceRecordID?: string | null;
+        SourceURI?: string | null;
+        EvidenceLocator?: string | null;
+        ClaimText: string;
+        ExcerptText: string;
+        SourceDate?: string | null;
+        ObservedAt: string;
+        IdentityStatus: string;
+        ConfidenceScore: number;
+        TrustTier: string;
+        AccessRuleLabel?: string | null;
+        ConflictDisposition?: string | null;
+    } | null;
+}
+
+/** Input for `RecordDigest.GetHistory`. */
+export interface RecordDigestGetHistoryInput {
+    /** Target entity name or EntityID. */
+    EntityName: string;
+    /** Target record ID. */
+    RecordID: string;
+    /** Optional digest type key filter. */
+    DigestTypeKey?: string;
+    /** Maximum number of versions to return. */
+    MaxVersions?: number;
+}
+
+/** Output of `RecordDigest.GetHistory`. */
+export interface RecordDigestGetHistoryOutput {
+    /** Authorized historical digest versions in descending version order. */
+    Versions: Array<{
+        RecordDigestID: string;
+        DocumentID: string;
+        ArtifactVersionID?: string | null;
+        DigestTypeKey: string;
+        VersionNumber: number;
+        Status: string;
+        LimitReason?: string | null;
+        SourceHash?: string | null;
+        ActualCostUSD: number;
+        AsOfAt?: string | null;
+        CompletedAt?: string | null;
+        IsRevoked: boolean;
+    }>;
+}
+
+/** Input for `RecordDigest.GetOrBuild` — returns a recent authorized digest or triggers a build. */
+export interface RecordDigestGetOrBuildInput {
+    /** Target entity name (e.g. `MJ_BizApps_Common: People`) or EntityID. */
+    EntityName: string;
+    /** Compact serialized primary key of the target record. */
+    RecordID: string;
+    /** Digest type key (e.g. `common.person.professional`) or RecordDigestTypeID. */
+    DigestTypeKey: string;
+    /** Optional maximum acceptable age in seconds for reusing an existing ready version. */
+    MaxAgeSeconds?: number;
+    /** When true, forces source recollection regardless of MaxAgeSeconds. */
+    ForceRefresh?: boolean;
+    /** Optional caller idempotency key for safe request coalescing. */
+    IdempotencyKey?: string;
+    /** Optional audience / exclusion profile override JSON. */
+    ProfileOverrides?: Record<string, unknown>;
+}
+
+/** Output of `RecordDigest.GetOrBuild` and `RecordDigest.Refresh`. */
+export interface RecordDigestBuildOutput {
+    /** ID of the resulting or reused `MJ: Record Digests` row. */
+    RecordDigestID: string;
+    /** ID of the persistent `MJ: Record Digest Documents` identity row. */
+    DocumentID: string;
+    /** Pinned `MJ: Artifact Versions` ID when published or reused. */
+    ArtifactVersionID?: string | null;
+    /** Pinned `MJ: Artifacts` ID backing the MJ Doc. */
+    ArtifactID?: string | null;
+    /** Published document version number. */
+    VersionNumber: number;
+    /** Lifecycle status of this build outcome. */
+    Status: string;
+    /** Limit reason if collection stopped early. */
+    LimitReason?: string | null;
+    /** Canonical SHA-256 fingerprint of collected evidence. */
+    SourceHash?: string | null;
+    /** True when an existing authorized version was reused without LLM synthesis. */
+    ReusedExisting: boolean;
+    /** Settled USD cost of this operation. */
+    ActualCostUSD: number;
+    /** Number of approved citations persisted. */
+    CitationCount: number;
+    /** Number of low-confidence namesake candidates held for review. */
+    PendingDisambiguationCount: number;
+    /** Effective knowledge cutoff ISO timestamp. */
+    AsOfAt?: string | null;
+    /** Diagnostic error message if Status is Failed. */
+    ErrorMessage?: string | null;
+}
+
+/** Input for `RecordDigest.GetStatus`. */
+export interface RecordDigestGetStatusInput {
+    /** RecordDigestID to inspect. */
+    RecordDigestID: string;
+}
+
+/** Output of `RecordDigest.GetStatus`. */
+export interface RecordDigestGetStatusOutput {
+    /** RecordDigestID inspected. */
+    RecordDigestID: string;
+    /** Current status. */
+    Status: string;
+    /** Limit reason if halted early. */
+    LimitReason?: string | null;
+    /** Records examined so far. */
+    RecordsExamined: number;
+    /** Sources processed so far. */
+    SourceCount: number;
+    /** Actual cost USD so far. */
+    ActualCostUSD: number;
+    /** Error message if failed. */
+    ErrorMessage?: string | null;
+    /** Published ArtifactVersionID once ready. */
+    ArtifactVersionID?: string | null;
+}
+
+/** Input for `RecordDigest.Refresh` — forces source recollection and publishes a new version if SourceHash changed. */
+export interface RecordDigestRefreshInput {
+    /** Target entity name or EntityID. */
+    EntityName: string;
+    /** Compact serialized primary key of the target record. */
+    RecordID: string;
+    /** Digest type key or RecordDigestTypeID. */
+    DigestTypeKey: string;
+    /** Optional caller idempotency key. */
+    IdempotencyKey?: string;
+    /** Optional audience / exclusion profile override JSON. */
+    ProfileOverrides?: Record<string, unknown>;
+}
+
+/** Input for `RecordDigest.ResolveDisambiguation`. */
+export interface RecordDigestResolveDisambiguationInput {
+    /** RecordDigestID holding the ambiguous candidate. */
+    RecordDigestID: string;
+    /** Candidate identifier within PendingDisambiguationsJSON. */
+    CandidateID: string;
+    /** User disposition: confirm same person/entity or reject namesake. */
+    Decision: 'ConfirmSame' | 'ConfirmDifferent';
+    /** Optional rationale recorded with the resolution. */
+    Notes?: string;
+}
+
+/** Output of `RecordDigest.ResolveDisambiguation`. */
+export interface RecordDigestResolveDisambiguationOutput {
+    /** True when disposition was recorded. */
+    Resolved: boolean;
+    /** Remaining pending disambiguation count on the digest. */
+    RemainingPendingCount: number;
+}
+
 /** Input for the pause / resume / cancel control operations. */
 export interface ProcessRunControlInput {
     /** The `MJ: Process Runs` row to control. */
@@ -4521,6 +4991,22 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
 }
 
 // ============================================================
+// Inbox.ApprovePendingBooking — Inbox: Approve Pending Booking
+// ============================================================
+/**
+ * Inbox: Approve Pending Booking
+ * Approves and confirms a RequestOnly booking hold on behalf of an authorized host or organizer.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ApprovePendingBooking'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxApprovePendingBookingOperation extends BaseRemotableOperation<InboxApprovePendingBookingInput, InboxApprovePendingBookingOutput> {
+    public readonly OperationKey = "Inbox.ApprovePendingBooking";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_096aaec097b1574e";
+}
+
+// ============================================================
 // Inbox.ArchiveOrSnooze — Inbox: Archive Or Snooze
 // ============================================================
 /**
@@ -4585,6 +5071,22 @@ export class InboxDiscardDraftOperation extends BaseRemotableOperation<InboxDisc
 }
 
 // ============================================================
+// Inbox.DispatchTeamBooking — Inbox: Dispatch Team Booking
+// ============================================================
+/**
+ * Inbox: Dispatch Team Booking
+ * Dispatches an atomic two-phase calendar booking from the Unified Inbox Team Scheduling Assistant.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.DispatchTeamBooking'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxDispatchTeamBookingOperation extends BaseRemotableOperation<InboxDispatchTeamBookingInput, InboxDispatchTeamBookingOutput> {
+    public readonly OperationKey = "Inbox.DispatchTeamBooking";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d743da8be66b4c9a";
+}
+
+// ============================================================
 // Inbox.DraftReply — Inbox: Draft Reply
 // ============================================================
 /**
@@ -4598,6 +5100,22 @@ export class InboxDraftReplyOperation extends BaseRemotableOperation<InboxDraftR
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_4e1b6b81a30c94a4";
+}
+
+// ============================================================
+// Inbox.FindMutualMeetingTimes — Inbox: Find Mutual Meeting Times
+// ============================================================
+/**
+ * Inbox: Find Mutual Meeting Times
+ * Computes ranked mutual meeting windows across internal consented participants and optional external attendees.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.FindMutualMeetingTimes'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxFindMutualMeetingTimesOperation extends BaseRemotableOperation<InboxFindMutualMeetingTimesInput, InboxFindMutualMeetingTimesOutput> {
+    public readonly OperationKey = "Inbox.FindMutualMeetingTimes";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_b8fc239096edbdfb";
 }
 
 // ============================================================
@@ -4646,6 +5164,22 @@ export class InboxGetThreadOperation extends BaseRemotableOperation<InboxGetThre
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_e4f3a897c46969b0";
+}
+
+// ============================================================
+// Inbox.GetUnifiedAvailability — Inbox: Get Unified Availability
+// ============================================================
+/**
+ * Inbox: Get Unified Availability
+ * Returns the acting user's connected Calendar Availability Accounts, privacy-stripped projection blocks, and optional consented colleague lanes for the Unified Inbox Team Scheduler.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetUnifiedAvailability'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetUnifiedAvailabilityOperation extends BaseRemotableOperation<InboxGetUnifiedAvailabilityInput, InboxGetUnifiedAvailabilityOutput> {
+    public readonly OperationKey = "Inbox.GetUnifiedAvailability";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_de740bd7fff7a1d3";
 }
 
 // ============================================================
@@ -4790,6 +5324,38 @@ export class InboxResolveEntityHovercardOperation extends BaseRemotableOperation
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_36f8ad2a364c99ce";
+}
+
+// ============================================================
+// Inbox.RespondHostPoolConsent — Inbox: Respond Host Pool Consent
+// ============================================================
+/**
+ * Inbox: Respond Host Pool Consent
+ * Records explicit per-host consent (Accepted or Revoked) for the acting user on a Scheduling Host Pool Member row.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.RespondHostPoolConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxRespondHostPoolConsentOperation extends BaseRemotableOperation<InboxRespondHostPoolConsentInput, InboxRespondHostPoolConsentOutput> {
+    public readonly OperationKey = "Inbox.RespondHostPoolConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_47332615262b193b";
+}
+
+// ============================================================
+// Inbox.SaveCalendarAvailabilityAccount — Inbox: Save Calendar Availability Account
+// ============================================================
+/**
+ * Inbox: Save Calendar Availability Account
+ * Creates or updates a user's own Calendar Availability Account rule (IncludeInFreeBusy, AvailabilityScope, IsDefaultWriteTarget, ShadowSyncConfigJSON).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SaveCalendarAvailabilityAccount'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSaveCalendarAvailabilityAccountOperation extends BaseRemotableOperation<InboxSaveCalendarAvailabilityAccountInput, InboxSaveCalendarAvailabilityAccountOutput> {
+    public readonly OperationKey = "Inbox.SaveCalendarAvailabilityAccount";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_a09b5998f9ac55e3";
 }
 
 // ============================================================
@@ -5337,6 +5903,176 @@ export class RecordComparisonCompareOperation extends BaseRemotableOperation<Rec
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_ee4ddea0ffcfba7f";
+}
+
+// ============================================================
+// RecordDigest.AdvanceEpoch — Advance Record Digest Epoch
+// ============================================================
+/**
+ * Advance Record Digest Epoch
+ * Advances a revocation epoch generation so previously built digests bound to older generations fail closed immediately.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.AdvanceEpoch'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestAdvanceEpochOperation extends BaseRemotableOperation<RecordDigestAdvanceEpochInput, RecordDigestAdvanceEpochOutput> {
+    public readonly OperationKey = "RecordDigest.AdvanceEpoch";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:admin";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d04222c09ea79a1e";
+}
+
+// ============================================================
+// RecordDigest.Cancel — Cancel Record Digest
+// ============================================================
+/**
+ * Cancel Record Digest
+ * Withdraws a caller request or cancels an active Record Digest build when authorized.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.Cancel'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestCancelOperation extends BaseRemotableOperation<RecordDigestCancelInput, RecordDigestCancelOutput> {
+    public readonly OperationKey = "RecordDigest.Cancel";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_201092bd35cd8a5e";
+}
+
+// ============================================================
+// RecordDigest.Compare — Compare Record Digests
+// ============================================================
+/**
+ * Compare Record Digests
+ * Computes a line-level comparison between two independently authorized Record Digest versions.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.Compare'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestCompareOperation extends BaseRemotableOperation<RecordDigestCompareInput, RecordDigestCompareOutput> {
+    public readonly OperationKey = "RecordDigest.Compare";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_41c5eb387b9c05da";
+}
+
+// ============================================================
+// RecordDigest.Get — Get Record Digest
+// ============================================================
+/**
+ * Get Record Digest
+ * Retrieves an authorized Record Digest, its Markdown body, citations, and pending disambiguations with fail-closed epoch and FLS/RLS enforcement.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.Get'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestGetOperation extends BaseRemotableOperation<RecordDigestGetInput, RecordDigestGetOutput> {
+    public readonly OperationKey = "RecordDigest.Get";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ca838eea6d08bddd";
+}
+
+// ============================================================
+// RecordDigest.GetCitation — Get Record Digest Citation
+// ============================================================
+/**
+ * Get Record Digest Citation
+ * Retrieves authorized provenance details for a single Record Digest citation.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.GetCitation'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestGetCitationOperation extends BaseRemotableOperation<RecordDigestGetCitationInput, RecordDigestGetCitationOutput> {
+    public readonly OperationKey = "RecordDigest.GetCitation";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_1a9bb8f28d35491e";
+}
+
+// ============================================================
+// RecordDigest.GetHistory — Get Record Digest History
+// ============================================================
+/**
+ * Get Record Digest History
+ * Lists authorized Record Digest versions for a record and digest type.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.GetHistory'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestGetHistoryOperation extends BaseRemotableOperation<RecordDigestGetHistoryInput, RecordDigestGetHistoryOutput> {
+    public readonly OperationKey = "RecordDigest.GetHistory";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_20526a8f2eff65b8";
+}
+
+// ============================================================
+// RecordDigest.GetOrBuild — Get or Build Record Digest
+// ============================================================
+/**
+ * Get or Build Record Digest
+ * Returns a recent authorized Record Digest or runs the 7-step generation pipeline with coalescing and SourceHash skipping.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.GetOrBuild'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestGetOrBuildOperation extends BaseRemotableOperation<RecordDigestGetOrBuildInput, RecordDigestBuildOutput> {
+    public readonly OperationKey = "RecordDigest.GetOrBuild";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "record-digests:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_f1a652e96c030216";
+}
+
+// ============================================================
+// RecordDigest.GetStatus — Get Record Digest Status
+// ============================================================
+/**
+ * Get Record Digest Status
+ * Returns authorized progress, counts, cost, and terminal status for a Record Digest build.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.GetStatus'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestGetStatusOperation extends BaseRemotableOperation<RecordDigestGetStatusInput, RecordDigestGetStatusOutput> {
+    public readonly OperationKey = "RecordDigest.GetStatus";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_e9176a808e5a2069";
+}
+
+// ============================================================
+// RecordDigest.Refresh — Refresh Record Digest
+// ============================================================
+/**
+ * Refresh Record Digest
+ * Forces source recollection for a record and publishes a new MJ Doc version if SourceHash changed.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.Refresh'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestRefreshOperation extends BaseRemotableOperation<RecordDigestRefreshInput, RecordDigestBuildOutput> {
+    public readonly OperationKey = "RecordDigest.Refresh";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "record-digests:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_5c39707d038f7cb8";
+}
+
+// ============================================================
+// RecordDigest.ResolveDisambiguation — Resolve Record Digest Disambiguation
+// ============================================================
+/**
+ * Resolve Record Digest Disambiguation
+ * Records an authorized user decision confirming or rejecting an ambiguous namesake candidate.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'RecordDigest.ResolveDisambiguation'. This generated base provides the typed contract only (client-safe).
+ */
+export class RecordDigestResolveDisambiguationOperation extends BaseRemotableOperation<RecordDigestResolveDisambiguationInput, RecordDigestResolveDisambiguationOutput> {
+    public readonly OperationKey = "RecordDigest.ResolveDisambiguation";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "record-digests:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_f00cb4db45c27233";
 }
 
 // ============================================================

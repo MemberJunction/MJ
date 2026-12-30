@@ -27,14 +27,16 @@ import {
     MJCommunicationEndpointEntity,
     MJCommunicationLogEntity,
     MJCommunicationProviderMessageTypeEntity,
+    MJCommunicationSenderEntity,
     MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
 import {
     BaseCommunicationProvider,
+    EvaluateInboundLoopSuppression,
     GetMessageMessage,
     ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
-import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { CommunicationEngine } from './Engine';
 import {
     BuildInboundLogIngressAttestation,
@@ -51,6 +53,7 @@ import {
     InboundCommsMessage,
     InboundCommsRouteResult,
     InboundCommsRouterCallback,
+    IsSmsYesKeyword,
     NormalizeInboundAddress,
     SmsComplianceKeyword,
 } from './InboundCommsTypes';
@@ -258,16 +261,26 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
 
         let lastResult: ProcessInboundWorkItemResult | null = null;
         for (const item of resolvedItems.Items) {
-            lastResult = await this.processSingleResolvedMessage(
-                payload,
-                item.ProviderMessageID,
-                item.RawMessage,
-                contextUser,
-                md,
-                options
-            );
-            if (!lastResult.Success) {
-                return lastResult;
+            const deliveryTargets = this.resolveDeliveryRecipients(payload, item.RawMessage);
+            const targetsToRoute = deliveryTargets.length > 0 ? deliveryTargets : [''];
+            for (const targetRecipient of targetsToRoute) {
+                const perTargetMsgId =
+                    payload.Channel === 'Email' && targetRecipient
+                        ? `${item.ProviderMessageID}::rcpt:${targetRecipient}`
+                        : item.ProviderMessageID;
+                lastResult = await this.processSingleResolvedMessage(
+                    payload,
+                    perTargetMsgId,
+                    item.RawMessage,
+                    targetRecipient,
+                    deliveryTargets,
+                    contextUser,
+                    md,
+                    options
+                );
+                if (!lastResult.Success) {
+                    return lastResult;
+                }
             }
         }
 
@@ -289,6 +302,8 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         payload: CommsInboundWorkPayload,
         providerMessageId: string,
         rawMsg: GetMessageMessage,
+        resolvedDeliveryRecipient: string,
+        allDeliveryRecipients: readonly string[],
         contextUser: UserInfo,
         md: IMetadataProvider,
         options?: ProcessInboundWorkItemOptions
@@ -318,20 +333,31 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         }
 
         const from = NormalizeInboundAddress(payload.Channel, rawMsg.From);
-        const to = NormalizeInboundAddress(payload.Channel, rawMsg.To || notification.Identifier);
+        const to =
+            resolvedDeliveryRecipient ||
+            NormalizeInboundAddress(payload.Channel, notification.Identifier || rawMsg.To);
         const subject = rawMsg.Subject?.trim() || null;
         const body = rawMsg.Body ?? '';
         const threadKey = rawMsg.ThreadID?.trim() || null;
         const receivedAtISO = payload.ReceivedAtISO || new Date().toISOString();
-        const attachments: InboundCommsAttachment[] =
-            payload.ProviderKey.toLowerCase() === 'twilio'
-                ? ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined)
-                : [];
+        const attachments = this.extractInboundAttachments(payload);
         const rawDataRecord = notification.RawData as Record<string, unknown> | undefined;
         const senderAuth =
             payload.Channel === 'Email'
-                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord)
+                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord, rawMsg.Headers)
                 : { Verified: false, Detail: null };
+        const loopSuppression =
+            payload.Channel === 'Email'
+                ? EvaluateInboundLoopSuppression({
+                      Headers: rawMsg.Headers,
+                      FromAddress: from,
+                      RecipientAddresses: to ? [to] : [],
+                      EnvelopeFrom:
+                          typeof rawDataRecord?.['envelopeFrom'] === 'string'
+                              ? rawDataRecord['envelopeFrom']
+                              : undefined,
+                  })
+                : { Suppressed: false, Reason: null };
 
         // 2. Ensure sender endpoint exists for SMS compliance & tracking, then create/reuse 'In-Progress' log.
         const senderEndpoint =
@@ -382,6 +408,17 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             CommunicationLogID: logId,
             SenderAuthVerified: payload.Channel === 'Email' ? senderAuth.Verified : undefined,
             SenderAuthDetail: senderAuth.Detail,
+            ...(allDeliveryRecipients.length > 0 ? { DeliveryRecipients: allDeliveryRecipients } : {}),
+            ...(rawMsg.ToRecipients ? { ToRecipients: rawMsg.ToRecipients } : {}),
+            ...(rawMsg.CCRecipients ? { CCRecipients: rawMsg.CCRecipients } : {}),
+            ...(rawMsg.HTMLBody ? { HTMLBody: rawMsg.HTMLBody } : {}),
+            ...(rawMsg.InternetMessageID ? { InternetMessageID: rawMsg.InternetMessageID } : {}),
+            ...(rawMsg.InReplyTo ? { InReplyTo: rawMsg.InReplyTo } : {}),
+            ...(rawMsg.References ? { References: rawMsg.References } : {}),
+            ...(rawMsg.Headers ? { Headers: rawMsg.Headers } : {}),
+            ...(loopSuppression.Suppressed
+                ? { LoopSuppressed: true, LoopSuppressionReason: loopSuppression.Reason }
+                : {}),
         };
 
         // 3. Handle SMS compliance keywords (STOP / HELP / START) BEFORE routing to any agent.
@@ -389,13 +426,17 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         if (payload.Channel === 'SMS') {
             const keyword = ClassifySmsComplianceKeyword(body);
             if (keyword !== null) {
+                const isYesKeyword = keyword === 'START' && IsSmsYesKeyword(body);
                 const compliance = await this.handleSmsComplianceKeyword(
                     md,
                     keyword,
                     payload.BaseMessageTypeID,
                     senderEndpoint,
                     logId,
-                    contextUser
+                    contextUser,
+                    isYesKeyword,
+                    payload.CommunicationProviderID,
+                    to
                 );
                 if (!compliance.Success) {
                     return {
@@ -410,24 +451,45 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                         ErrorMessage: compliance.ErrorMessage ?? `Failed to persist SMS ${keyword} compliance state.`,
                     };
                 }
-                await this.markInboundLogComplete(logEntity);
-                return {
-                    Success: true,
-                    Deduplicated: false,
-                    CommunicationLogID: logId,
-                    HandledByCompliance: true,
-                    ComplianceAction: keyword,
-                    ComplianceReplyText: compliance.ReplyText,
-                    Message: normalizedMessage,
-                    RouteResult: null,
-                };
+                if (compliance.Handled) {
+                    await this.markInboundLogComplete(logEntity);
+                    return {
+                        Success: true,
+                        Deduplicated: false,
+                        CommunicationLogID: logId,
+                        HandledByCompliance: true,
+                        ComplianceAction: keyword,
+                        ComplianceReplyText: compliance.ReplyText,
+                        Message: normalizedMessage,
+                        RouteResult: null,
+                    };
+                }
             }
+        }
+
+        // 3b. Deterministic RFC 3834 bounce/auto-reply/bulk/self-loop suppression: store only, zero wake.
+        if (loopSuppression.Suppressed) {
+            await this.markInboundLogComplete(logEntity);
+            return {
+                Success: true,
+                Deduplicated: false,
+                CommunicationLogID: logId,
+                HandledByCompliance: false,
+                ComplianceAction: null,
+                ComplianceReplyText: null,
+                Message: normalizedMessage,
+                RouteResult: {
+                    Routed: false,
+                    ReasonCode: 'LOOP_SUPPRESSED',
+                    Message: loopSuppression.Reason ?? 'Automated or loop inbound email suppressed.',
+                },
+            };
         }
 
         // 4. Route normalized message through registered router callback (e.g. AgentWakeTriggerService).
         //    If routing throws, log remains 'In-Progress' so retry will NOT be deduplicated away!
         const router = options?.router ?? this._routerCallback;
-        const routeResult = router ? await router(normalizedMessage) : null;
+        const routeResult = router ? await router(normalizedMessage, md) : null;
 
         await this.markInboundLogComplete(logEntity);
 
@@ -443,7 +505,60 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         };
     }
 
-    private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {
+    private resolveDeliveryRecipients(
+        payload: CommsInboundWorkPayload,
+        rawMsg: GetMessageMessage
+    ): string[] {
+        const notification = payload.Notification;
+        if (payload.Channel === 'Email') {
+            const recipients: string[] = [];
+            const seen = new Set<string>();
+            const addAddr = (raw: string | undefined): void => {
+                if (!raw) {
+                    return;
+                }
+                const normalized = NormalizeInboundAddress('Email', raw);
+                if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    recipients.push(normalized);
+                }
+            };
+            if (Array.isArray(notification.DeliveryRecipients) && notification.DeliveryRecipients.length > 0) {
+                for (const rcpt of notification.DeliveryRecipients) {
+                    addAddr(rcpt);
+                }
+            } else if (notification.Identifier) {
+                addAddr(notification.Identifier);
+            } else if (rawMsg.To) {
+                addAddr(rawMsg.To);
+            }
+            return recipients;
+        }
+        const single = NormalizeInboundAddress(payload.Channel, rawMsg.To || notification.Identifier);
+        return single ? [single] : [];
+    }
+
+    private extractInboundAttachments(payload: CommsInboundWorkPayload): InboundCommsAttachment[] {
+        const notification = payload.Notification;
+        if (Array.isArray(notification.StoredAttachments) && notification.StoredAttachments.length > 0) {
+            return notification.StoredAttachments.map((att) => ({
+                FileID: att.FileID,
+                FileName: att.FileName,
+                ContentType: att.ContentType,
+                SizeBytes: att.SizeBytes,
+                Sha256Hex: att.Sha256Hex,
+                ...(att.ContentID ? { ContentID: att.ContentID } : {}),
+                ...(att.Blocked ? { Blocked: true } : {}),
+                ...(att.BlockedReason ? { BlockedReason: att.BlockedReason } : {}),
+            }));
+        }
+        if (payload.ProviderKey.toLowerCase() === 'twilio') {
+            return ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined);
+        }
+        return [];
+    }
+
+        private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {
         if (!logEntity || logEntity.Status === 'Complete') {
             return;
         }
@@ -470,6 +585,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         // Inline delivery (Twilio SMS/MMS, SendGrid Inbound Parse)
         if (notification.Message) {
             const msgId =
+                notification.Message.InternetMessageID?.trim() ||
                 (notification.MessageIDs && notification.MessageIDs[0]?.trim()) ||
                 notification.Message.ExternalSystemRecordID?.trim() ||
                 (typeof notification.RawData?.['MessageSid'] === 'string'
@@ -817,11 +933,15 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         baseMessageTypeId: string,
         senderEndpoint: MJCommunicationEndpointEntity | null,
         communicationLogId: string | null,
-        contextUser: UserInfo
-    ): Promise<{ Success: boolean; ReplyText: string; ErrorMessage?: string }> {
+        contextUser: UserInfo,
+        isYesKeyword: boolean = false,
+        communicationProviderId?: string | null,
+        destinationAddress?: string | null
+    ): Promise<{ Success: boolean; Handled: boolean; ReplyText: string; ErrorMessage?: string }> {
         if (keyword === 'HELP') {
             return {
                 Success: true,
+                Handled: true,
                 ReplyText:
                     'You are receiving assistant messages from MemberJunction. Reply STOP to opt out or START to resume.',
             };
@@ -830,6 +950,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         if (!senderEndpoint) {
             return {
                 Success: false,
+                Handled: false,
                 ReplyText: '',
                 ErrorMessage: `Cannot persist SMS ${keyword} compliance state because sender endpoint could not be resolved or created.`,
             };
@@ -850,11 +971,28 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         if (!existingRes.Success) {
             return {
                 Success: false,
+                Handled: false,
                 ReplyText: '',
                 ErrorMessage: `Failed to query existing SMS suppressions for endpoint '${senderEndpoint.ID}': ${existingRes.ErrorMessage ?? 'unknown'}`,
             };
         }
-        const activeSuppressions = Array.isArray(existingRes.Results) ? existingRes.Results : [];
+        // Match ComplianceGate semantics: ignore expired suppressions and only match global
+        // suppressions or suppressions scoped to the Communication Sender owning this destination.
+        const nowMs = Date.now();
+        const applicableSenderIds = await this.resolveApplicableSmsSenderIds(
+            rv,
+            communicationProviderId ?? null,
+            destinationAddress ?? null,
+            contextUser
+        );
+        const activeSuppressions = (Array.isArray(existingRes.Results) ? existingRes.Results : []).filter((s) => {
+            if (s.Status !== 'Active') return false;
+            if (s.ExpiresAt && s.ExpiresAt.getTime() <= nowMs) return false;
+            if (s.CommunicationSenderID != null && !applicableSenderIds.Has(s.CommunicationSenderID)) {
+                return false;
+            }
+            return true;
+        });
 
         if (keyword === 'STOP') {
             if (activeSuppressions.length === 0) {
@@ -879,6 +1017,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                     );
                     return {
                         Success: false,
+                        Handled: false,
                         ReplyText: '',
                         ErrorMessage: `Failed to persist SMS STOP suppression: ${errMsg}`,
                     };
@@ -886,8 +1025,14 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             }
             return {
                 Success: true,
+                Handled: true,
                 ReplyText: 'You have been unsubscribed from SMS messages. Reply START to resubscribe.',
             };
+        }
+
+        // Bare 'yes' only acts as CTIA START when the sender is actively opted out via User Unsubscribe.
+        if (isYesKeyword && activeSuppressions.length === 0) {
+            return { Success: true, Handled: false, ReplyText: '' };
         }
 
         // keyword === 'START' -> revoke active User Unsubscribe suppressions for this SMS endpoint
@@ -902,6 +1047,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                     supp.LatestResult?.CompleteMessage || supp.LatestResult?.Message || 'unknown';
                 return {
                     Success: false,
+                    Handled: false,
                     ReplyText: '',
                     ErrorMessage: `Failed to revoke SMS suppression on START: ${errMsg}`,
                 };
@@ -909,7 +1055,58 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         }
         return {
             Success: true,
+            Handled: true,
             ReplyText: 'You have been resubscribed to SMS messages. Reply STOP to opt out.',
         };
+    }
+
+    private async resolveApplicableSmsSenderIds(
+        rv: RunView,
+        communicationProviderId: string | null,
+        destinationAddress: string | null,
+        contextUser: UserInfo
+    ): Promise<UUIDSet> {
+        const senderIds = new UUIDSet();
+        const normalizedDest = destinationAddress ? NormalizeInboundAddress('SMS', destinationAddress) : '';
+        if (!normalizedDest) {
+            return senderIds;
+        }
+        try {
+            const filterParts = [`Status='Active'`];
+            if (communicationProviderId) {
+                filterParts.push(`CommunicationProviderID='${EscapeSQLString(communicationProviderId)}'`);
+            }
+            const sendersRes = await rv.RunView<MJCommunicationSenderEntity>(
+                {
+                    EntityName: 'MJ: Communication Senders',
+                    ExtraFilter: filterParts.join(' AND '),
+                    ResultType: 'entity_object',
+                },
+                contextUser
+            );
+            if (!sendersRes.Success || !Array.isArray(sendersRes.Results)) {
+                return senderIds;
+            }
+            const byId = new Map<string, MJCommunicationSenderEntity>();
+            for (const s of sendersRes.Results) {
+                byId.set(s.ID.toLowerCase(), s);
+            }
+            for (const s of sendersRes.Results) {
+                const senderPhone = s.FromPhone ? NormalizeInboundAddress('SMS', s.FromPhone) : '';
+                if (senderPhone && senderPhone === normalizedDest) {
+                    // Include matched sender and its ancestor chain (matching ComplianceGate.evaluateSuppressions).
+                    let cursor: MJCommunicationSenderEntity | undefined = s;
+                    const visited = new Set<string>();
+                    while (cursor && !visited.has(cursor.ID.toLowerCase())) {
+                        visited.add(cursor.ID.toLowerCase());
+                        senderIds.Add(cursor.ID);
+                        cursor = cursor.ParentSenderID ? byId.get(cursor.ParentSenderID.toLowerCase()) : undefined;
+                    }
+                }
+            }
+        } catch {
+            // Non-fatal: global suppressions (CommunicationSenderID IS NULL) still apply
+        }
+        return senderIds;
     }
 }

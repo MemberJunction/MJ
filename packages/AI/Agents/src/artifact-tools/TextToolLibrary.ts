@@ -43,7 +43,7 @@ export class TextToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['pattern']
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_lines',
@@ -55,7 +55,7 @@ export class TextToolLibrary extends BaseArtifactToolLibrary {
                         count: { type: 'number', description: 'Number of lines to return.' }
                     },
                     required: ['start', 'count']
-                }
+                }, Mutates: false, Permission: 'read'
             }
         ];
     }

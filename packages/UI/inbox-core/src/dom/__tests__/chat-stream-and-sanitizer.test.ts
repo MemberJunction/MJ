@@ -1017,10 +1017,12 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     const surfaceAfterFail = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
     expect(document.activeElement === surfaceAfterFail || surfaceAfterFail.contains(document.activeElement)).toBe(true);
 
-    // Expanded chat composer hides redundant Aa format toggle button (L3)
+    // Expanded chat composer keeps formatting toolbar collapsed by default with the Aa toggle accessible
     expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).not.toBeNull();
     ctrl.Update({ IsExpanded: true });
-    expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).toBeNull();
+    const expandedFmtToggle = host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-format-toggle"]');
+    expect(expandedFmtToggle).not.toBeNull();
+    expect(expandedFmtToggle?.getAttribute('aria-expanded')).toBe('false');
 
     ctrl.Destroy();
   });

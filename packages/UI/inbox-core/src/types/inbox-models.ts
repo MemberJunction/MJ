@@ -5,7 +5,7 @@ import type { RecordPreviewData } from '@memberjunction/record-preview-core';
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments';
+export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -94,8 +94,26 @@ export interface InboxChannelCapabilitiesModel {
   /** Whether users may edit the conversation subject line. */
   SupportsSubjectEditing?: boolean;
   SupportsRichHtml: boolean;
+  /** Whether the provider supports rich-text formatting controls (`Aa` toolbar toggle & shortcuts); defaults to `SupportsRichHtml`. */
+  SupportsRichFormatting?: boolean;
+  /** Whether threads from this provider can be archived / reopened (defaults to `true`). */
+  SupportsArchive?: boolean;
+  /** Whether threads from this provider can be snoozed (defaults to `true`). */
+  SupportsSnooze?: boolean;
+  /** Whether threads from this provider can be starred / unstarred (defaults to `true`). */
+  SupportsStar?: boolean;
+  /** Whether threads from this provider support adding/removing tags (defaults to `true`). */
+  SupportsTags?: boolean;
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
+  /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */
+  SupportsOutboundAttachments?: boolean;
+  /** Maximum per-file attachment size in bytes permitted by this provider. */
+  MaxAttachmentSizeBytes?: number;
+  /** Maximum number of attachments permitted per outbound message by this provider. */
+  MaxAttachmentCount?: number;
+  /** Whether the provider can start brand-new conversations from `+ Compose` without an existing thread/channel target (defaults to true). */
+  SupportsNewConversation?: boolean;
   /** Whether the channel supports calendar/meeting invite cards and RSVP actions. */
   SupportsCalendar?: boolean;
   /** Whether the channel supports quoting an individual message into the reply composer. */
@@ -112,6 +130,8 @@ export interface InboxChannelCapabilitiesModel {
   ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
+  /** Whether the channel supports opt-in mirroring of snoozed emails to an `MJ Snoozed` folder/label. */
+  SupportsSnoozeFolderMirror?: boolean;
 }
 
 /** Parameter types supported by declarative channel-provider actions. */
@@ -510,6 +530,8 @@ export interface InboxWorkspaceLayoutPrefs {
   SyncTagsToSourceDefault?: boolean;
   /** User default for stamping invisible MJ correlation IDs onto source messages (default true). */
   WriteCorrelationIdToSourceDefault?: boolean;
+  /** Opt-in preference (`Inbox.MirrorSnoozeToFolder`, default `false`) to mirror snoozed emails into an `MJ Snoozed` folder/label. */
+  MirrorSnoozeToFolder?: boolean;
   /** Outlook-style auto-mark-read mode (`on-open` default, `on-selection-change`, or `manual`). */
   AutoMarkReadMode?: InboxAutoMarkReadMode;
   /** Outlook-style linger duration in seconds before marking an opened unread thread read (`0` = instant, default `2`). */
@@ -526,6 +548,10 @@ export interface InboxWorkspaceLayoutPrefs {
   ReadingPaneWidth?: InboxReadingPaneWidthMode;
   /** Whether sending your own reply bumps the thread to the top (`'chat-only'` default, `'always'`, or `'never'`). */
   BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
+  /** Whether the collapsible My Day / Today's Agenda split rail is expanded beside Inbox threads (default `false`). */
+  ShowMyDayRail?: boolean;
+  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda'`, default `'week'`). */
+  CalendarViewMode?: 'day' | 'week' | 'agenda';
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -610,6 +636,7 @@ export function NormalizeInboxLayoutPrefs(
       : previous?.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS;
   const syncTagsDef = raw?.SyncTagsToSourceDefault ?? raw?.syncTagsToSourceDefault;
   const writeCorrDef = raw?.WriteCorrelationIdToSourceDefault ?? raw?.writeCorrelationIdToSourceDefault;
+  const mirrorSnoozeDef = raw?.MirrorSnoozeToFolder ?? raw?.mirrorSnoozeToFolder;
   const rawAutoMark = raw?.AutoMarkReadMode ?? raw?.autoMarkReadMode;
   const autoMarkReadMode: InboxAutoMarkReadMode =
     rawAutoMark === 'on-open' || rawAutoMark === 'on-selection-change' || rawAutoMark === 'manual'
@@ -645,7 +672,17 @@ export function NormalizeInboxLayoutPrefs(
     rawReadingPaneWidth === 'full' || rawReadingPaneWidth === 'focused'
       ? rawReadingPaneWidth
       : previous?.ReadingPaneWidth ?? 'full';
-  const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
+  const rawShowMyDayRail = raw?.ShowMyDayRail ?? raw?.showMyDayRail;
+  const showMyDayRail =
+    typeof rawShowMyDayRail === 'boolean'
+      ? rawShowMyDayRail
+      : previous?.ShowMyDayRail ?? false;
+  const rawCalendarViewMode = raw?.CalendarViewMode ?? raw?.calendarViewMode;
+  const calendarViewMode: 'week' | 'day' | 'agenda' =
+    rawCalendarViewMode === 'week' || rawCalendarViewMode === 'day' || rawCalendarViewMode === 'agenda'
+      ? rawCalendarViewMode
+      : previous?.CalendarViewMode ?? 'week';
+    const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
   const bumpOnOwnReply: InboxBumpOnOwnReplyMode =
     rawBumpOnOwnReply === 'chat-only' || rawBumpOnOwnReply === 'always' || rawBumpOnOwnReply === 'never'
       ? rawBumpOnOwnReply
@@ -673,6 +710,8 @@ export function NormalizeInboxLayoutPrefs(
       typeof syncTagsDef === 'boolean' ? syncTagsDef : previous?.SyncTagsToSourceDefault ?? true,
     WriteCorrelationIdToSourceDefault:
       typeof writeCorrDef === 'boolean' ? writeCorrDef : previous?.WriteCorrelationIdToSourceDefault ?? true,
+    MirrorSnoozeToFolder:
+      typeof mirrorSnoozeDef === 'boolean' ? mirrorSnoozeDef : previous?.MirrorSnoozeToFolder ?? false,
     AutoMarkReadMode: autoMarkReadMode,
     AutoMarkReadDelaySeconds: autoMarkReadDelaySeconds,
     TrustedImageSenders: trustedImageSenders,
@@ -680,6 +719,8 @@ export function NormalizeInboxLayoutPrefs(
     AlwaysShowEmailComposer: alwaysShowEmailComposer,
     ReadingPaneWidth: readingPaneWidth,
     BumpOnOwnReply: bumpOnOwnReply,
+    ShowMyDayRail: showMyDayRail,
+    CalendarViewMode: calendarViewMode,
   };
 }
 
@@ -698,6 +739,9 @@ function normalizeTrustedSenderList(values: ReadonlyArray<unknown>): string[] {
 
 /** `MJ: User Settings` key storing unified personal Inbox preferences (layout, sending, sync, triage). */
 export const INBOX_USER_SETTINGS_KEY = 'Inbox/UserSettings';
+
+/** Standalone `MJ: User Settings` preference key for opt-in mailbox snooze folder mirroring (default `false`). */
+export const INBOX_MIRROR_SNOOZE_SETTING_KEY = 'Inbox.MirrorSnoozeToFolder';
 
 /** Legacy `MJ: User Settings` key storing pane layout preferences (transparently migrated on read). */
 export const LEGACY_INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
@@ -720,6 +764,8 @@ export interface InboxUserSettings {
     EmailBackground: 'theme' | 'light';
     ReadingPaneWidth: InboxReadingPaneWidthMode;
     BumpOnOwnReply: InboxBumpOnOwnReplyMode;
+    ShowMyDayRail?: boolean;
+    CalendarViewMode?: 'day' | 'week' | 'agenda';
   };
   Sending: {
     ConfirmExternalSend: boolean;
@@ -731,6 +777,7 @@ export interface InboxUserSettings {
     AutoSyncIntervalSeconds: number;
     SyncTagsToSource: boolean;
     WriteCorrelationIdToSource: boolean;
+    MirrorSnoozeToFolder: boolean;
   };
   Triage: {
     SteeringInstructions: string;
@@ -776,6 +823,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     AutoSyncIntervalSeconds: DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
     SyncTagsToSource: true,
     WriteCorrelationIdToSource: true,
+    MirrorSnoozeToFolder: false,
   }),
   Triage: Object.freeze({
     SteeringInstructions: '',
@@ -798,6 +846,7 @@ export function ParseInboxUserSettings(
   raw: string | null | undefined,
   legacyLayoutRaw?: string | null,
   legacySteeringRaw?: string | null,
+  standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
   const base: InboxUserSettings = {
     Version: 1,
@@ -894,6 +943,17 @@ export function ParseInboxUserSettings(
           if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
             base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
           }
+          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
+            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
+          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
+          }
+        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
         }
         const triage = parsed['Triage'] as Record<string, unknown> | undefined;
         if (triage && typeof triage === 'object') {
@@ -961,6 +1021,7 @@ export function ParseInboxUserSettings(
         AutoSyncIntervalSeconds: normalizedLegacy.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
         SyncTagsToSource: normalizedLegacy.SyncTagsToSourceDefault ?? true,
         WriteCorrelationIdToSource: normalizedLegacy.WriteCorrelationIdToSourceDefault ?? true,
+        MirrorSnoozeToFolder: normalizedLegacy.MirrorSnoozeToFolder ?? false,
       };
     } catch {
       // Keep defaults on malformed legacy layout JSON.
@@ -969,6 +1030,12 @@ export function ParseInboxUserSettings(
 
   if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
     base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_INBOX_USER_STEERING_CHARS);
+  }
+
+  if (typeof standaloneMirrorSnoozeRaw === 'string') {
+    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
   }
 
   return base;
@@ -1002,9 +1069,12 @@ export function InboxUserSettingsToLayoutPrefs(
     AlwaysShowEmailComposer: settings.Sending.AlwaysShowEmailComposer,
     ReadingPaneWidth: settings.Layout.ReadingPaneWidth,
     BumpOnOwnReply: settings.Layout.BumpOnOwnReply,
+    ShowMyDayRail: settings.Layout.ShowMyDayRail ?? false,
+    CalendarViewMode: settings.Layout.CalendarViewMode ?? 'week',
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
+    MirrorSnoozeToFolder: settings.Sync.MirrorSnoozeToFolder,
     AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
     AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
@@ -1031,6 +1101,8 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       EmailBackground: prefs.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
       ReadingPaneWidth: prefs.ReadingPaneWidth ?? current.Layout.ReadingPaneWidth,
       BumpOnOwnReply: prefs.BumpOnOwnReply ?? current.Layout.BumpOnOwnReply,
+      ShowMyDayRail: prefs.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false,
+      CalendarViewMode: prefs.CalendarViewMode ?? current.Layout.CalendarViewMode ?? 'week',
     },
     Sending: {
       ConfirmExternalSend: Boolean(prefs.RequireExternalConfirmation),
@@ -1043,6 +1115,7 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       AutoSyncIntervalSeconds: prefs.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
       SyncTagsToSource: prefs.SyncTagsToSourceDefault ?? current.Sync.SyncTagsToSource,
       WriteCorrelationIdToSource: prefs.WriteCorrelationIdToSourceDefault ?? current.Sync.WriteCorrelationIdToSource,
+      MirrorSnoozeToFolder: prefs.MirrorSnoozeToFolder ?? current.Sync.MirrorSnoozeToFolder,
     },
     Reading: {
       AutoMarkReadMode: prefs.AutoMarkReadMode ?? current.Reading.AutoMarkReadMode,
@@ -1195,7 +1268,10 @@ export interface InboxCategoryOptionModel {
   Description?: string | null;
 }
 
-/** Autocomplete candidate for People / Organization recipient picker. */
+/** Origin source hint for a smart recipient autocomplete candidate. */
+export type InboxRecipientCandidateSource = 'Recent' | 'Directory';
+
+/** Autocomplete candidate for People / Organization / Recent / Directory recipient picker. */
 export interface InboxRecipientCandidate {
   ID: string;
   Name: string;
@@ -1203,6 +1279,14 @@ export interface InboxRecipientCandidate {
   Organization?: string | null;
   EntityName?: string | null;
   IsExternal: boolean;
+  /** Ranked origin pill shown in the autocomplete dropdown (`Recent` frequent correspondent vs `Directory`). */
+  Source?: InboxRecipientCandidateSource;
+  /** Interaction count for `Recent` correspondents (used for ranking). */
+  Frequency?: number;
+  /** ISO-8601 timestamp of most recent interaction with this correspondent. */
+  LastInteractionAt?: string | null;
+  /** Optional validated avatar URL when available. */
+  AvatarUrl?: string | null;
 }
 
 /** W3C-style TextQuoteAnchor for durable inline entity links and click-to-redact spans. */
@@ -1997,6 +2081,8 @@ export interface InboxExecuteMessageActionResult {
 /** Authoritative per-view badge counts (independent of the currently loaded view slice). */
 export interface InboxWorkspaceViewCounts {
   Inbox: number;
+  /** Authoritative unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;

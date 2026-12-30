@@ -619,8 +619,21 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 StorageAccountID: storageAccountId,
                 AgentRunID: this.AgentRun?.ID || undefined,
             });
+            const narrationConfig = workingSpec.Audio?.Narration;
             const narrationResult = await RunNarrationPipeline(workingSpec, {
                 ...(pronunciationNotes ? { PronunciationNotes: pronunciationNotes } : {}),
+                ...(narrationConfig?.ModelID?.trim() ? { ModelID: narrationConfig.ModelID.trim() } : {}),
+                ...(narrationConfig?.VendorID?.trim() ? { VendorID: narrationConfig.VendorID.trim() } : {}),
+                ...(typeof narrationConfig?.Speed === 'number' ? { Speed: narrationConfig.Speed } : {}),
+                ...(typeof narrationConfig?.Stability === 'number' ? { Stability: narrationConfig.Stability } : {}),
+                ...(typeof narrationConfig?.SimilarityBoost === 'number'
+                    ? { SimilarityBoost: narrationConfig.SimilarityBoost }
+                    : {}),
+                ...(typeof narrationConfig?.Style === 'number' ? { Style: narrationConfig.Style } : {}),
+                ...(typeof narrationConfig?.UseSpeakerBoost === 'boolean'
+                    ? { UseSpeakerBoost: narrationConfig.UseSpeakerBoost }
+                    : {}),
+                ...(narrationConfig?.Instructions?.trim() ? { Instructions: narrationConfig.Instructions.trim() } : {}),
                 ContextUser: contextUser,
                 Provider: this.ProviderToUse,
                 StorageAccountID: storageAccountId,

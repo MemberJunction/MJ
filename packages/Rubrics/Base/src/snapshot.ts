@@ -1,24 +1,46 @@
+import { UUIDMap } from '@memberjunction/global';
 import { CompareCodePoints } from './canonical.js';
 import type { RubricNodeSnapshot, RubricVersionSnapshot } from './types.js';
 
-/** One version, its criteria, anchors, bands, and scales, as rows the database returned. */
+/** One version, its criteria, anchors, examples, bands, and scales, as rows the database returned. */
 export interface SnapshotRows {
     version: unknown;
     rubricId: string;
     criteria: unknown[];
     anchors: unknown[];
+    examples?: unknown[];
     bands: unknown[];
     scales: unknown[];
     levels: unknown[];
 }
 
-/** The one snapshot every scorer uses. EvaluatorConfig JSON is parsed. Anchors are ordered. */
+/** The one snapshot every scorer uses. EvaluatorConfig JSON is parsed. Anchors and examples are ordered. */
 export function SnapshotFromRows(rows: SnapshotRows): RubricVersionSnapshot {
     const version = rows.version;
     const anchors = [...rows.anchors].sort((left, right) => {
         const sequence = number(field(left, 'Sequence')) - number(field(right, 'Sequence'));
         return sequence !== 0 ? sequence : CompareCodePoints(String(field(left, 'ID') ?? ''), String(field(right, 'ID') ?? ''));
     });
+    const examples = [...(rows.examples ?? [])].sort((left, right) => {
+        const sequence = number(field(left, 'Sequence')) - number(field(right, 'Sequence'));
+        return sequence !== 0 ? sequence : CompareCodePoints(String(field(left, 'ID') ?? ''), String(field(right, 'ID') ?? ''));
+    });
+    const anchorsByCriterion = new UUIDMap<unknown[]>();
+    for (const anchor of anchors) {
+        const cid = String(field(anchor, 'CriterionID') ?? '');
+        if (!cid) continue;
+        const bucket = anchorsByCriterion.Get(cid) ?? [];
+        bucket.push(anchor);
+        anchorsByCriterion.Set(cid, bucket);
+    }
+    const examplesByCriterion = new UUIDMap<unknown[]>();
+    for (const example of examples) {
+        const cid = String(field(example, 'RubricCriterionID') ?? '');
+        if (!cid) continue;
+        const bucket = examplesByCriterion.Get(cid) ?? [];
+        bucket.push(example);
+        examplesByCriterion.Set(cid, bucket);
+    }
     return {
         id: String(field(version, 'ID') ?? ''),
         rubricId: rows.rubricId,
@@ -31,7 +53,14 @@ export function SnapshotFromRows(rows: SnapshotRows): RubricVersionSnapshot {
         instructions: textOrNull(field(version, 'Instructions')),
         scoreDisplayMin: number(field(version, 'ScoreDisplayMin')),
         scoreDisplayMax: number(field(version, 'ScoreDisplayMax') ?? 100),
-        nodes: rows.criteria.map(row => NodeSnapshotFromRecord(row, anchors.filter(anchor => String(field(anchor, 'CriterionID')) === String(field(row, 'ID'))))),
+        nodes: rows.criteria.map(row => {
+            const criterionId = String(field(row, 'ID') ?? '');
+            return NodeSnapshotFromRecord(
+                row,
+                anchorsByCriterion.Get(criterionId) ?? [],
+                examplesByCriterion.Get(criterionId) ?? [],
+            );
+        }),
         scales: rows.scales.map(scale => ({
             id: String(field(scale, 'ID') ?? ''),
             scaleType: (text(field(scale, 'ScaleType')) || 'Levels') as 'Levels' | 'Numeric',
@@ -63,8 +92,16 @@ export function SnapshotFromRows(rows: SnapshotRows): RubricVersionSnapshot {
     };
 }
 
-/** One criterion or group row, including parsed EvaluatorConfig. */
-export function NodeSnapshotFromRecord(row: unknown, anchors: unknown[] = []): RubricNodeSnapshot {
+/** One criterion or group row, including parsed EvaluatorConfig, anchors, and graded examples. */
+export function NodeSnapshotFromRecord(row: unknown, anchors: unknown[] = [], examples: unknown[] = []): RubricNodeSnapshot {
+    const mappedExamples = examples.map(example => ({
+        ...(textOrNull(field(example, 'ID')) ? { id: String(field(example, 'ID')) } : {}),
+        scaleLevelId: textOrNull(field(example, 'ScaleLevelID')),
+        numericValue: numberOrNull(field(example, 'NumericValue')),
+        sampleAnswer: String(field(example, 'SampleAnswer') ?? ''),
+        rationale: String(field(example, 'Rationale') ?? ''),
+        sequence: number(field(example, 'Sequence')),
+    }));
     return {
         id: String(field(row, 'ID') ?? ''),
         key: String(field(row, 'Key') ?? ''),
@@ -89,6 +126,7 @@ export function NodeSnapshotFromRecord(row: unknown, anchors: unknown[] = []): R
             anchorValue: numberOrNull(field(anchor, 'AnchorValue')),
             descriptor: String(field(anchor, 'Descriptor') ?? ''),
         })),
+        ...(mappedExamples.length > 0 ? { examples: mappedExamples } : {}),
     };
 }
 
