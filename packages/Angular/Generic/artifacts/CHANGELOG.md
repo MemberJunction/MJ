@@ -1,5 +1,234 @@
 # @memberjunction/ng-artifacts
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- d0ba4d4: Add a shared Workflow Studio for Chat artifacts and the Workflows app. Edit a versioned draft with Agent Manager, test steps with sample data or budgeted AI calls, and review changes before publishing. The agent form shows the published workflow and opens the same draft for edits.
+
+  Add the Workflow artifact type, an instantiable Flow template, unique draft linkage, protected publication receipts and transactional publication with permission and drift checks. Rebase drafts onto live changes with explicit conflict resolution, reconcile concurrent edits and limit AI preview spending. Preserve workflow settings during conversion, improve Agent Manager diagnostics and connected account guidance, and publish its evaluation rubric and seven scenarios.
+
+  Allow workflow editors to repair unavailable bindings and publish scheduled and on-demand workflows. Mark record-change triggers as preview only and block their publication until events can run as the workflow owner. Restrict event writes to the caller’s permissions and accept only validated change predicates. Keep cloned prompts shared, skip duplicate workflow versions when only key order changes, and block template extensions during preview pricing and execution.
+
+  Upgrade the Workflows app with a resizable/collapsible Folders and `MJ: AI Agent Categories` sidebar (moving starter workflows into Create Workflow), inline Workflow/Trigger/Date/Status filters on the Runs tab with authentic server-provenance trigger badges, obstacle-avoiding Visio-style orthogonal connectors (`Orthogonal` / `Curved` toolbar toggle, default `Orthogonal`) with label-aware auto-spacing, a resizable right-docked in-memory `Test Run` panel with a compact disclosure pill, and a Clean Flow View default for embedded Workflow Artifacts in MJ Chat — persisting all layout, filter, and viewing preferences per user via `UserInfoEngine`.
+
+- Enable Dashboards Expert conversation-mode dashboard authoring, interactive ECharts `Chart` artifacts, atomic `SwapPanels`, embedded dashboard chrome & performance improvements, and systemic SVG visualization fixes:
+  - **Conversation-mode dashboard CoreActions & delegation:** Added `Create Dashboard`, `Update Dashboard`, `Get Dashboard`, `List Dashboards`, and `Search Dashboard Sources` actions; improved specialist artifact persistence and propagation across `Execute Agent`, `TaskGraphAgentRunner`, and `TaskGraphContinuationDeliverer`; force-refresh `DashboardEngine` on cache miss in `DashboardResource` and `DashboardEditorComponent`.
+  - **Interactive `Chart` artifact type & ECharts viewer plugin:** Added `Chart` artifact type (`application/vnd.mj.echarts+json`), `Create Interactive Chart` action, shared ECharts option builder, lazy-loaded `EChartsArtifactViewerComponent` with live dark/light `--mj-*` theming and hover tooltips, automatic `Chart` artifact detection and `option.title.text` fallback naming in `AgentRunner`, and ECharts SSR rendering with categorical `ColorField` mapping in `Create SVG Chart`.
+  - **Systemic SVG visualization fixes:** Added `SVGUtils.FitViewBox`, WCAG `GetContrastingTextColor`, and unquoted `DEFAULT_FONT_STACK`; fixed viewBox clipping, `start` node coloring, label sizing, and nested `<svg>` ID scoping across `Create SVG Diagram`, `Create SVG Sketch Diagram`, `Create SVG Network`, `Create SVG Word Cloud`, and `Create SVG Infographic`; promoted `Render Architecture Diagram` in `Infographic Agent` and `Dashboards Expert` prompts.
+  - **Dashboard UX, performance & `SwapPanels`:** Added `SwapPanels` across `@memberjunction/dashboards-core`, `@memberjunction/ng-dashboard-viewer`, and `dashboard-studio-tools` to swap two Golden Layout panels in place without altering container topology or split percentages; added clean embedded defaults (`ShowHeader`, `ShowExecutionMetadata`, `compact` view mode, embedded toolbar hiding); scoped window/document mouse/pointer/keydown listeners to active drag/resize sessions to eliminate idle dashboard lag.
+  - **Chart safety and detection:** `EChartsArtifactViewerComponent` draws tooltips as text and drops HTML toolbox texts and links that are not web addresses; an agent payload is stored as a `Chart` only when its `series` has ECharts chart types and storing the chart does not lose other content or the agent's default type.
+  - **Dashboards and queries saved by an agent:** an open dashboard tab shows the agent's save when the run ends, Open buttons in the dashboard's AI pane open the dashboard, and `QueryViewerComponent` finds a query created after `QueryEngine` loaded.
+  - **`Update Dashboard` layouts:** `MovePanels` and `ResizePanels` work on Card Grid dashboards and report unknown panels; a change of name, description or category leaves the stored layout as it is, and a layout change on a stored layout that cannot be read is refused with `UNREADABLE_LAYOUT`.
+  - **`Search Dashboard Sources`:** searches all artifacts, views, queries and components for the typed text, and lists only the queries that the user may run.
+  - **Agent artifacts and follow-up runs:** `Execute Agent` saves artifacts only when `PersistArtifacts` is true, and a follow-up run after a task graph gets the user message that started the graph.
+
+- 2d639a2: Keep viewer-scoped spreadsheet data out of shared edits and remove generated cells when a live table is deleted. Verify document data before export, disclose sampled rows, and preserve block configuration, chart values, workbook names and CSV coordinates. Improve Docs and Sheets synthesis diagnostics, AI formula cache invalidation and frozen table comparisons. Cover slide polish permissions and prose preservation with regression tests.
+- 71c6988: Add Editable Custom ERDs (Feature A) and Live Data-Bound Entity & Org-Chart Diagrams (Feature B) on v2 Library Diagrams (`application/vnd.mj.diagram+json`, zero new DB tables):
+  - Pure-L0 `@memberjunction/diagram-core` ERD capture, zero-movement `ComputeIncrementalErdLayout`, `DiffErdSchemaDrift`, undoable `ApplyErdSchemaRefreshToDocument`, two-layer `ReconcileLiveDataBinding`, shared `BuildProjectedLiveDiagramDocument`, crow's-foot edge markers, PNG export, and dedicated frozen-scene renderer.
+  - React 19 (`@memberjunction/diagram-react`) L1R/L2R parity (`<MJDiagramStudio />`, `<SchemaEntityPicker />`, `<SchemaDriftBanner />`, `<LiveRecordPreviewCard />`, `<LiveBindingPicker />`, `useLiveDiagramBindings`, `useErdSchemaDrift`).
+  - Angular L2A–L4A (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts` `DiagramArtifactViewerPlugin`, `@memberjunction/ng-entity-relationship-diagram` `Save as Editable Diagram`, wired across Entity Admin, Database Designer, and Entity Form ERD).
+  - Strict viewer-scoped RLS + FLS + anti-oracle server resolver (`DiagramLiveDataService` & GraphQL `ResolveDiagramLiveBinding` / `ResolveDiagramErdMetadata`), Yjs CRDT live-row smuggling guards, HMAC-signed frozen snapshot redaction in `DocumentLiveBlockEngine`, canonical `Diagram` artifact type metadata, dual-platform SQL/PG integration tests, and core guides powered by ICF (`more-cheese`) examples.
+- bdff0b8: Fix Video Studio live production storage, sharing, and playback bugs (Phase 0):
+  - Authorize the calling user fail-closed (Read + Write storage account access, target `MJ: Artifacts` `CanEdit` or `CanCreate`, and awaited/ownership-verified `MJ: AI Agent Runs` ownership; rejecting ambiguous multi-account provider resolution) before uploading >2 MiB Video Studio media via the governed system actor so non-admin `UI`-role users persist media to MJ Storage without hitting the 2 MiB inline ceiling.
+  - Compensate newly created links, `MJ: Files` rows, and storage objects on post-upload link failure, propagate storage/publication failures end-to-end (including `ProduceVideoAction` `ARTIFACT_SAVE_FAILED`), and reserve `undefined` strictly for verified zero-account installations.
+  - Reconcile `MJ: File Entity Record Links` to `MJ: Artifacts` atomically with `TransactionGroup` enlistment, per-artifact serialization, concurrent duplicate-insert idempotency, managed-link provenance (`Configuration.managedVideoFileIds`), and historical `Review.Rounds` contact sheet coverage — plus `RepairVideoProductionArtifactFileLinks` for existing productions and a dual-dialect (`UI: Accessible Files`) RLS branch so collection-shared recipients gain equivalent media access.
+  - Surface explicit loading, captured-data (across all versions), and unavailable-fallback warnings in `ArtifactShareModalComponent` (with provider propagation and unsupported guest-link notice) and place the Data-tab sharing notice before captured values.
+  - Wire `captions.vtt` through `MJStorageMediaPlayerComponent` / `MJMediaPlayerComponent` (`<track kind="captions">`, `text/vtt` inline disposition on `/media`, reactive caption metadata updates, stale-ID clearing, and expiry/load-error refresh) and render verified Video Production poster thumbnails in Library cards with principal/provider-scoped expiry caching, bounded concurrency, and image-error fallback.
+
+- 07f701b: Rename the user-facing Video Studio application and UI labels to Media Studio (`/app/media-studio`), add prominent primary-leftmost 1-click Render CTAs inside `<mj-media-studio>` unrendered stages and headers (triggering direct rendering inside Media Studio or jumping directly into Media Studio from Library), and ensure status badges show `Draft` instead of `Rendered` whenever no playable media rendition is attached.
+- 5ff32e5: Introduce the unified **MJ Media** artifact pillar (`JSON → Media → { Image Production, Video Production, Audio Production }`) and generic `MJ: Artifact Renditions` schema across SQL Server, PostgreSQL, core/AI engines, agent tools, and Angular Explorer UI:
+  - **Schema, Migrations & Security**: Add `MJ: Artifact Renditions` (`__mj.ArtifactRendition`) with deterministic SQL Server and PostgreSQL migrations, direct `FileID` FK to `MJ: Files` (zero base64 in SQL), unique `(SourceArtifactVersionID, RecipeKey, InputDigest)`, `MJ: File Entity Record Links` sidecars, dual-platform RLS coverage (`UI: Accessible Artifact Renditions` & `UI: Accessible Files`), `Conversation.AnchorType` support for `ImageRegion` and `TimelineRange`, and fail-closed Restricted-Data Entitlement Guards across entity servers and `MediaStreamHandler` (16 MiB chunk cap + 60s entitlement re-check).
+  - **Unified Media Core, Yjs CRDT & Brand Kit Policy**: Add `MediaProjectSpec` (Image, Video, Audio), fractional lexicographic `OrderKey` ordering, unified `ComputeMediaMasterTimeline` (`ImportedTiming` resolution), strict 512 KiB / zero-base64 / zero-HTML Yjs CRDT codec and native `ArtifactCollaborationServer` rooms, `TimelineRange`/`ImageRegion` anchored `@Agent` comments & Suggesting View normalization, 0/1/N/pinned Brand Kit policy with WCAG AA fallback, and lossless bidirectional `VideoGenerationSpec` 1.0 compatibility adapters.
+  - **Engines, Frontier Agents & Tools**: Add per-beat slotted `MJVideo.OnFrame(t)` hydration + zero-LLM typed slot editing, deterministic fast-path `CompileScene` templates, SHA-256 narration stem caching, standalone FFmpeg `AudioBriefingRenderer` (zero Chromium, 900s cap), `ImageProductionEngine` wrapping `AIImageGenerationRunner` with direct `MJ: Files` & `MJ: Artifact Renditions` storage, `MediaToolLibrary` (`@RegisterClass`), `ArtifactSynthesisEngine` `image | video | audio` synthesis targets, realtime `ArtifactWorkspaceChannelServer` Media support, and declarative `Media Producer` AI skill metadata.
+  - **Media Studio UI, Docs Suite Interop & Tests**: Add L2 `<mj-media-studio>` & `MediaStudioViewerPlugin` (Image/Video/Audio studios, multi-variant gallery/compare, Brand Kit picker, region/timeline `@Agent` comments, Suggesting View banner, governed 1-click Publish modal), converge Video Studio Explorer dashboard onto `<mj-media-studio>`, add Library preview cards & creation starters, wire playable inline Media embeds in MJ Docs & MJ Slides, extend `ArtifactNavigationAnchor`, add `IT260` Media Artifact Suite integration test bundle, and refresh all server and Angular bootstrap class-registration manifests.
+
+- 27113b0: Share logical slide geometry, readable Brand Kit colors and structured Markdown across HTML, PDF and editable PowerPoint. Presentation synthesis supports all 16 layouts and checks chart references. Slide tools can analyze density, split content and move detail into speaker notes while respecting locks.
+
+  Slides Studio scales the same canvas in drawers, presentation windows, miniatures and version comparisons. Editors can repair overflow and choose slides-only or handout PDFs.
+
+  Preserve supporting text, chart roles and slide identities across editing, collaboration and PowerPoint round trips. Guest previews and version comparisons verify each frozen block. PDF export stops when assets fail, and messaging attachments report missing PowerPoint images.
+
+  Slide comparisons now replace embedded snapshots with block summaries. Collaborative decks retain deletions and stable timestamps, and slide tools protect locked positions. PowerPoint exports apply the same viewer permissions when regenerating or patching a deck, preserve untouched native formatting, and number slides in presentation order.
+
+### Patch Changes
+
+- 49c01cc: Fix async state transition and concurrency races across Explorer shell, tab container, component cache, server connectivity, entity viewer and grid pagination/kanban/auto-save, document collaboration sessions, slide deck version checkpoints, workspace layout journaling, org-governed application loading, form coordinators and foreign-key fields, and whiteboard widget reload and scene delta tracking (along with DesktopApp and MobileApp Explorer hook state race fixes).
+- 0eed551: Give Docs and Sheets more space in narrow Library drawers with a compact artifact header and collapsible panels. Keep document artwork visible during editing, align reading statistics, and improve chart, accounting and live data displays.
+
+  Warn when frozen charts or pivots lack the rows or fields needed for complete totals. Preserve frozen tables on failed refresh, compare hidden record identities, and clear stale drift and refresh indicators. Keep Docs widgets stable during editing and preserve Markdown directives after inline code.
+
+- 06ac398: Predictive Studio adds `quantile_lgbm`, `quantile_linear`, `damped_holt_winters_ets`, and `fourier_ridge_ar1` as sidecar/core/engine-level drivers, matching the existing series drivers `ar1_const`, `trend_season_ols`, and `trend_season_ar1`. This patch leaves the database catalog rows in `MJ: ML Algorithms` unchanged.
+
+  Quantile regression supports conformal calibration, pinball loss, CRPS and a P10–P90 coverage check that accounts for holdout size. The dashboard shows quantile levels and preserves them when editing a unit. Seasonal forecasts support conformal intervals by horizon. The sidecar can also find the smallest joint driver shock that breaches a weekly cash floor.
+
+  `ArtifactEmbedFrameComponent` now forwards `QueryParameters` as `ComponentProps` (`{ Parameters, Input }`) when mounting `<mj-react-component>` for `InteractiveComponent` live blocks in MJ Docs and MJ Slides, and `utilities.ops.Execute` routes server-registered remote operations via `IRemoteOperationProvider.RouteOperation` when no local `BaseRemotableOperation` is registered in the browser bundle.
+
+- 45b5871: Lift pure framework-agnostic context menu builders and positioning utilities, OOXML/DOCX inspection, spreadsheet formula pointing, suggestion normalizers, record-link parsing/rendering, structural artifact version diff engine, document and slide-deck export helpers, and Yjs/CRDT session codecs from `@memberjunction/ng-artifacts` into `@memberjunction/artifacts-core`, replacing duplicated Angular-layer implementations with thin delegating facades and `@Injectable()` adapters.
+- 7f52fcb: Wave 0 true lift-and-shift salvage (superseding closed #8277): extract framework-agnostic `@memberjunction/html-editor-core` (L0 + `./dom` engine), `@memberjunction/whiteboard-core` (L0 state/tools/export/widget core), and `@memberjunction/artifacts-core` (`line-diff` L0 + `html-sandbox` `./dom` L1) with full Angular consumer delegation and deletion of duplicated Angular code/tests, declare `"mjUILayer": "L0"` on `@memberjunction/markdown-core`, and codify + enforce the True Lift-and-Shift / Zero Parallel Clone consumer-adoption rule in `ui-layers` (`@memberjunction/standards`) and UI layering documentation.
+- 75fc4f7: Wire cross-app `navigationRequest` bubbling from Library artifact viewer panels through `LibraryResource` to `NavigationService` (fixing "Open in Video Studio" and standalone artifact navigation), add editable Creative Brief / Production defaults to the Library creation dialog and inline `<mj-media-studio>` workspace with a direct "Produce / Iterate in Video Studio" handoff, and harden Video Studio `production` / `produce` query-param round-tripping for cached tabs and Library-created productions.
+- e7e0848: Expose unset Tier 3 component CSS custom properties on `mj-menu` (`--mj-menu-*`, `--mj-menu-item-*`, `--mj-menu-divider-*`) and `mj-empty-state` (`--mj-empty-state-*`) so host applications can restyle both components without targeting internal classes. Add an `Align` input (`'center' | 'start'`) to `mj-empty-state` and enforce a 44px minimum target height on `mj-menu-item` under `@media (pointer: coarse)` (WCAG 2.5.5). Both components look the same on their own on fine pointers. One behavior change on `mj-empty-state`: padding is now declared once on the host, so a consumer class that sets `padding` on an `inline`, `compact` or `large` empty state always wins. Before, it tied with the size rule and the result depended on which stylesheet loaded later, so an empty state styled that way can change padding. The artifact viewer Export menu now sets its width through `--mj-menu-min-width`.
+- 4a01865: Publish pinned Library artifacts and Media Studio cuts to MJ Pages. Authors can choose authenticated links, public snapshots, or both, with independent refresh schedules and display settings. Verify publisher permissions and signed snapshots before delivery, revalidate cached Pages, and bind media playback to current publication or guest access. Docs and Slides support per-embed chrome, and presentations play authorized media while keeping data blocks frozen.
+- 0ceb39d: Add permission-aware hybrid semantic + keyword discovery helper and reusable `<mj-view-query-picker>` L3A component filtering User Views via `ResourcePermissionEngine` (`MJ: Resource Permissions`, `ResourceType = 'User Views'`) + owner + `IsShared` + entity `Read` permission and Queries via `Status === 'Approved'` + `UserHasRunPermissions`, merged with reciprocal-rank fusion (RRF). Wire into dashboard viewer config panels and add-panel dialog, Docs/Sheets/Slides universal embed picker, Data Explorer Views Library, and Query Browser with WCAG 2.1 AA combobox/listbox navigation and restricted-user test coverage.
+- c0e888f: Query grid and Data artifact record links show the record's name and open the record by its key: a column holding its entity's name field links by the result's primary-key column, and `MJColumnDescriptor.linkKeyField` sets the key field explicitly.
+- 926bf36: Refactor `<mj-query-viewer>` and `<mj-entity-viewer>` as L3A source-bound wrappers over `<mj-data-viewer>` with `SavedQueryDataSource` and `EntityViewDataSource`, persisting canonical `IDisplayConfiguration` to `DisplayState` and `ViewTypeID` (leaving `MJ: Queries.Configuration` untouched), and wire multi-provider-safe `Provider` and `ViewTypeID` threading across Query Browser, `SingleQueryComponent`, `QueryResource`, Chat `DataArtifactViewer`, and Dashboard parts.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [d7b364c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [c4d326f]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [9ba09c1]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [2d92085]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [61532b0]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [133cb5f]
+- Updated dependencies [06ac398]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [09aa2ec]
+- Updated dependencies [f226e57]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [51f2df9]
+- Updated dependencies [5460078]
+- Updated dependencies [0ceb39d]
+- Updated dependencies [0aa0fa3]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [7c557f6]
+- Updated dependencies [2f74bd6]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [d1000a6]
+- Updated dependencies [9592353]
+- Updated dependencies [c0e888f]
+- Updated dependencies [00b6299]
+- Updated dependencies [8e603d2]
+- Updated dependencies [02ec209]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [52f4165]
+- Updated dependencies [be9072d]
+- Updated dependencies [41dd067]
+- Updated dependencies [907d321]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [86708c2]
+- Updated dependencies [d3afc3d]
+- Updated dependencies [6677273]
+- Updated dependencies [7d98275]
+- Updated dependencies [6af2e3c]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [c9d6d34]
+- Updated dependencies [22a2db3]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/artifacts-core@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-base-forms@6.3.0-edge.8
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/display-core@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/ng-charts@6.3.0-edge.8
+  - @memberjunction/ng-code-editor@6.3.0-edge.8
+  - @memberjunction/ng-query-viewer@6.3.0-edge.8
+  - @memberjunction/diagram-core@6.3.0-edge.8
+  - @memberjunction/export-engine@6.3.0-edge.8
+  - @memberjunction/ng-diagram-studio@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ng-media-player@6.3.0-edge.8
+  - @memberjunction/ng-react@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/actions-base@6.3.0-edge.8
+  - @memberjunction/video-studio-core@6.3.0-edge.8
+  - @memberjunction/public-pages-core@6.3.0-edge.8
+  - @memberjunction/ng-trees@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+  - @memberjunction/ng-composer@6.3.0-edge.8
+  - @memberjunction/ng-export-service@6.3.0-edge.8
+  - @memberjunction/ng-markdown@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/ng-pagination@6.3.0-edge.8
+  - @memberjunction/excel-addin@6.3.0-edge.8
+  - @memberjunction/ai-diagrams@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

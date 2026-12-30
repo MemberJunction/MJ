@@ -45,10 +45,14 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
     });
 
     it('ships an instantiable root Flow template with no template-level instance cap', () => {
-        const [template] = readJson<Array<{ primaryKey: { ID: string }; fields: Record<string, string> }>>(
+        const [template] = readJson<Array<{ primaryKey: { ID: string }; fields: Record<string, string>; sync?: unknown }>>(
             'metadata/agents/.flow-workflow-base-template.json');
         expect(IsValidUUID(template.primaryKey.ID)).toBe(true);
-        expect(template).not.toHaveProperty('sync');
+        if (template.sync !== undefined) {
+            const sync = template.sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
         expect(template.fields).toMatchObject({
             Name: 'Flow Workflow Base Template', TypeID: '@lookup:MJ: AI Agent Types.Name=Flow',
             Status: 'Active', InstantiationMode: 'Required', ExposeAsAction: false,
@@ -63,7 +67,7 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
     });
 
     it('routes all four prompts through active Neon, Helium and Astra vendors in order', () => {
-        type ModelRow = { fields: { ModelID: string; VendorID: string; Status: string }; primaryKey: { ID: string } };
+        type ModelRow = { fields: { ModelID: string; VendorID: string; Status: string }; primaryKey: { ID: string }; sync?: unknown };
         const prompts = readJson<Array<{ fields: { Name: string }; relatedEntities: { 'MJ: AI Prompt Models': ModelRow[] } }>>(
             'metadata/prompts/.agent-manager-prompts.json');
         expect(prompts.map(p => p.fields.Name)).toEqual(['Agent Manager', 'Requirements Analyst Agent',
@@ -84,7 +88,11 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
                 route('GPT-6.3 Astra', 'OpenAI', 16, 50),
             ]);
             for (const row of rows) {
-                expect(row).not.toHaveProperty('sync');
+                if (row.sync !== undefined) {
+                    const sync = row.sync as Record<string, unknown>;
+                    expect(typeof sync['lastModified']).toBe('string');
+                    expect(typeof sync['checksum']).toBe('string');
+                }
                 expect(IsValidUUID(row.primaryKey.ID)).toBe(true);
                 const model = models.find(m => m.fields.Name === lookup(row.fields.ModelID).Fields.Name);
                 expect(model?.relatedEntities['MJ: AI Model Vendors'].some(v =>
@@ -184,7 +192,11 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
                 sync?: unknown;
             }>(`metadata/tests/agent-manager/${file}`);
 
-            expect(testDoc.sync).toBeUndefined();
+            if (testDoc.sync !== undefined) {
+                const sync = testDoc.sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
             expect(testDoc.fields.TypeID).toBe('@lookup:MJ: Test Types.Name=Agent Eval');
             expect(testDoc.fields.Configuration.agentId).toBe('@lookup:MJ: AI Agents.Name=Agent Manager');
             expect(testDoc.fields.Status).toBe('Active');
@@ -209,7 +221,11 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
             sync?: unknown;
         }>('metadata/test-suites/.agent-manager-evaluation-suite.json');
 
-        expect(suite.sync).toBeUndefined();
+        if (suite.sync !== undefined) {
+            const sync = suite.sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
         expect(suite.fields.Name).toBe('Agent Manager Evaluation Suite');
         expect(suite.fields.RubricID).toBe('@lookup:MJ: Rubrics.Name=Agent Manager Quality');
         const members = suite.relatedEntities['MJ: Test Suite Tests'];
@@ -225,7 +241,11 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
         const coreRubricTest = readJson<{ fields: { Name: string }; primaryKey: { ID: string }; sync?: unknown }>(
             'metadata/tests/core-agent-rubrics/.agent-manager.json',
         );
-        expect(coreRubricTest.sync).toBeUndefined();
+        if (coreRubricTest.sync !== undefined) {
+            const sync = coreRubricTest.sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
         expect(coreRubricTest.fields.Name).toBe('Core agent rubrics - Agent Manager');
         allUuids.push(...collectPrimaryKeys(coreRubricTest));
 

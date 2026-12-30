@@ -1,7 +1,7 @@
 -- =====================================================================================
 -- Platform-Wide Redaction Modes (`MJ: Redaction Modes`) & Optional RedactionModeID FKs
 --
--- Introduces the platform-wide core type table `[__mj].[RedactionMode]` so every
+-- Introduces the platform-wide core type table `[${flyway:defaultSchema}].[RedactionMode]` so every
 -- MemberJunction subsystem (Knowledge Hub Feature Pipelines & Record Processes,
 -- ContentPipeline, Pre-LLM AIPromptRunner / AI Agents / AI Configurations, Core Actions,
 -- Unified Inbox, Exports, MCP/A2A, Diagnostics, and downstream OpenApps) selects from

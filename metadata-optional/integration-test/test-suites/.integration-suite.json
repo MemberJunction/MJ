@@ -3432,6 +3432,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT268 - Unified Inbox CachePolicy NoCache Enforcement (Sync Scrub, Approval Redaction, Live Read-Through)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "40CD4A18-AFFE-4E07-AC1C-BDBA89C9A8EE"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT269 - Inbox Collaboration ApplicationScope Isolation Guard",
             "Sequence": 49,
             "Status": "Active"

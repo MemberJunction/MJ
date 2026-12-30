@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/record-digests-base",
-  "version": "6.3.0-edge.7",
+  "version": "6.3.0-edge.8",
   "description": "MemberJunction Core Record Digests base contracts, source provider registry, canonical hashing, claim entailment validation, and deterministic spread scheduling.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -20,9 +20,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.7",
-    "@memberjunction/core-entities": "6.3.0-edge.7",
-    "@memberjunction/global": "6.3.0-edge.7"
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8"
   },
   "devDependencies": {
     "rimraf": "^5.0.10",
