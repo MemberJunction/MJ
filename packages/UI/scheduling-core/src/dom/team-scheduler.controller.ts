@@ -98,21 +98,33 @@ export class TeamSchedulerController {
     panel.appendChild(head);
 
     const body = el('div', 'mj-sched-panel-body');
-    for (const acct of this.model.Accounts) {
-      body.appendChild(this.buildAccountCard(acct));
+    if (this.model.Accounts.length === 0) {
+      body.appendChild(
+        el(
+          'div',
+          'mj-sched-panel-sub',
+          'No calendar availability accounts configured yet.',
+        ),
+      );
+    } else {
+      for (const acct of this.model.Accounts) {
+        body.appendChild(this.buildAccountCard(acct));
+      }
     }
 
-    const hasExpired = this.model.Accounts.some((a) => a.HealthStatus === 'TokenExpired');
-    const simBtn = el(
-      'button',
-      'mj-sched-btn mj-sched-btn--sm mj-sched-btn--full',
-      hasExpired ? 'Restore Expired OAuth Token' : 'Simulate Board OAuth Expired',
-    );
-    simBtn.type = 'button';
-    simBtn.setAttribute('data-testid', 'sched-sim-expired-btn');
-    simBtn.style.marginTop = '12px';
-    simBtn.addEventListener('click', () => this.callbacks.OnSimulateExpiredToggle?.());
-    body.appendChild(simBtn);
+    if (this.callbacks.OnSimulateExpiredToggle) {
+      const hasExpired = this.model.Accounts.some((a) => a.HealthStatus === 'TokenExpired');
+      const simBtn = el(
+        'button',
+        'mj-sched-btn mj-sched-btn--sm mj-sched-btn--full',
+        hasExpired ? 'Restore Expired OAuth Token' : 'Simulate OAuth Token Expired',
+      );
+      simBtn.type = 'button';
+      simBtn.setAttribute('data-testid', 'sched-sim-expired-btn');
+      simBtn.style.marginTop = '12px';
+      simBtn.addEventListener('click', () => this.callbacks.OnSimulateExpiredToggle?.());
+      body.appendChild(simBtn);
+    }
 
     panel.appendChild(body);
     return panel;
@@ -359,7 +371,7 @@ export class TeamSchedulerController {
       const expiredBlock = el(
         'div',
         `mj-sched-evt-block ${isOwnerView ? 'mj-sched-evt-block--unverified' : 'mj-sched-evt-block--busy'}`,
-        isOwnerView ? 'Unverified · Board M365 Token Expired (Fail-Closed)' : 'Busy',
+        isOwnerView ? 'Unverified · Connected Calendar Token Expired (Fail-Closed)' : 'Busy',
       );
       expiredBlock.style.left = '0%';
       expiredBlock.style.width = '100%';
@@ -419,6 +431,17 @@ export class TeamSchedulerController {
 
     const hasExpired = this.model.Accounts.some((a) => a.IncludeInFreeBusy && a.HealthStatus === 'TokenExpired');
     const strip = el('div', 'mj-sched-rec-strip');
+    if (this.model.RecommendedSlots.length === 0) {
+      strip.appendChild(
+        el(
+          'div',
+          'mj-sched-panel-sub',
+          hasExpired
+            ? 'Mutual slots paused while an opted-in calendar token is expired.'
+            : 'No open mutual windows found for this date and duration.',
+        ),
+      );
+    }
     this.model.RecommendedSlots.forEach((slot, idx) => {
       const isSelected = idx === this.model.SelectedSlotIndex && !hasExpired;
       const card = el('button', `mj-sched-rec-card${isSelected ? ' mj-sched-rec-card--selected' : ''}`);
