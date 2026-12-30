@@ -1,5 +1,20 @@
 import type { InboxSimpleActionOutput, InboxSubmitLinkFeedbackInput } from '@memberjunction/core-entities';
 import { ParseSemanticSpanConfiguration, SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
+import {
+  ComputeNextSnoozeMirrorRetryIso,
+  GetSnoozeMirrorProviderScope,
+  GetSnoozeMirrorState,
+  INBOX_MIRROR_SNOOZE_SETTING_KEY,
+  INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+  IsSnoozeMirrorDueForRetry,
+  MAX_SNOOZE_MIRROR_RETRY_ATTEMPTS,
+  ParseMessageSnoozeMirror,
+  ParseMessageSourceFolderId,
+  type InboxSnoozeMirrorMetadata,
+  type InboxSnoozeMirrorOutcome,
+  type InboxSnoozeMirrorState,
+  type InboxSnoozeMirrorTarget,
+} from '../registries/snooze-mirror-helpers.js';
 import { AuthorizeSemanticTarget, DocumentPreviewMetadata, IsSemanticPrincipal, IsSemanticTargetRejected } from '../registries/semantic-mention-recall.js';
 import {
   ApplySemanticFeedback, IsSemanticLink, ParseInboxTextQuoteAnchor, PersistSemanticLinks, SemanticPresentation,
@@ -41,6 +56,7 @@ import {
   type IEntityDataProvider,
   type IMetadataProvider,
 } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
@@ -145,9 +161,11 @@ import {
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
   EndLocalReadStatePush,
+  ExtractTeamsUnreadOverrideFromMetadata,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsConfirmedTeamsOutboundMessage,
   IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
   MAX_ATTACHMENT_THUMBNAIL_BYTES,
@@ -163,6 +181,7 @@ import {
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
+  type TeamsUnreadOverrideMetadata,
   type InboxChannelCapabilities,
   type ProviderActionDescriptor,
   type ProviderActionSemanticAlias,
@@ -172,6 +191,7 @@ import {
   type InboxChannelProviderContext,
   type InboxComposeTarget,
   type InboxConversationAudienceResult,
+  type InboxChannelActionResult,
   type InboxDispatchFailureKind,
   type InboxMessageReaction,
   type InboxOutboundAttachment,
@@ -353,6 +373,7 @@ import {
   IsPlaceholderProviderMessageId,
   LockFreshInboxMessageMetadataJson,
   LockInboxThreadRow,
+  ResolveInboxMetadataProviderLockKey,
   RunInInboxServerWriteScope,
   RunInOptionalInboxMessageMetadataTx,
   SupportsInboxEntityTransactions,
@@ -2813,7 +2834,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         {
           EntityName: 'MJ: User Settings',
           Fields: ['Setting', 'Value'],
-          ExtraFilter: `UserID = '${EscapeSQLString(user.ID)}' AND Setting IN ('${EscapeSQLString(INBOX_USER_SETTINGS_KEY)}', '${EscapeSQLString(LEGACY_INBOX_LAYOUT_SETTING_KEY)}', '${EscapeSQLString(INBOX_TRIAGE_STEERING_SETTING_KEY)}')`,
+          ExtraFilter: `UserID = '${EscapeSQLString(user.ID)}' AND Setting IN ('${EscapeSQLString(INBOX_USER_SETTINGS_KEY)}', '${EscapeSQLString(LEGACY_INBOX_LAYOUT_SETTING_KEY)}', '${EscapeSQLString(INBOX_TRIAGE_STEERING_SETTING_KEY)}', '${EscapeSQLString(INBOX_MIRROR_SNOOZE_SETTING_KEY)}')`,
           ResultType: 'simple',
         },
         user,
@@ -2824,6 +2845,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       let unifiedRaw: string | null = null;
       let legacyLayoutRaw: string | null = null;
       let legacySteeringRaw: string | null = null;
+      let mirrorSnoozeRaw: string | null = null;
       for (const row of res.Results) {
         const settingName = (row.Setting ?? '').trim();
         const val = typeof row.Value === 'string' ? row.Value : null;
@@ -2833,9 +2855,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           legacyLayoutRaw = val;
         } else if (settingName === INBOX_TRIAGE_STEERING_SETTING_KEY) {
           legacySteeringRaw = parseLegacySteeringValue(val);
+        } else if (settingName === INBOX_MIRROR_SNOOZE_SETTING_KEY) {
+          mirrorSnoozeRaw = val;
         }
       }
-      return ParseInboxUserSettings(unifiedRaw, legacyLayoutRaw, legacySteeringRaw);
+      return ParseInboxUserSettings(unifiedRaw, legacyLayoutRaw, legacySteeringRaw, mirrorSnoozeRaw);
     } catch {
       return ParseInboxUserSettings(null);
     }
@@ -5826,6 +5850,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         RuleTagsApplied: ruleTagsApplied,
         TriageCategoryForSource: triageCategoryForSource,
       });
+      if (ctx.Thread.Status === 'Snoozed' && ctx.Thread.SnoozedUntil) {
+        await this.reconcileThreadSnoozeMirrorSnooze(
+          ctx.Provider,
+          ctx.User,
+          ctx.Thread,
+          ctx.ThreadIsSharedNonOwner,
+        );
+      } else if (ctx.Thread.Status === 'Archived' || ctx.Thread.IsArchived) {
+        await this.reconcileThreadSnoozeMirrorRestore(
+          ctx.Provider,
+          ctx.User,
+          ctx.Thread,
+          'Archive',
+          { PreloadedAccount: ctx.Account },
+        );
+      }
     }
     ruleTagsApplied = tagMirrorRes.AppliedRuleTags;
     suggestedTags = tagMirrorRes.AppliedSuggestedTags;
@@ -7876,6 +7916,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           },
     );
 
+    const wokenSnoozedIds = syncResult.WokenSnoozedThreadIDs ?? [];
+    for (const wokenThreadId of wokenSnoozedIds) {
+      try {
+        const wokenThread = await this.loadThreadByIdForAccount(provider, user, account, wokenThreadId);
+        if (wokenThread) {
+          await this.reconcileThreadSnoozeMirrorRestore(provider, user, wokenThread, 'Reopen', {
+            PreloadedAccount: account,
+          });
+        }
+      } catch (err) {
+        LogError(
+          `InboxService.SyncAccount snooze mirror restore failed softly for woken thread '${wokenThreadId}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     const pipelineErrors: string[] = [];
     // Astra R7-M15 / Opus R7-M6: Recover any messages previously stamped `RULE_LOAD_FAILED` during
     // a transient rules outage by including them in a triage-only retry pass on the next sync!
@@ -7918,6 +7974,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           );
         }
       }
+    }
+
+    // H3: Retry any previously failed pending snooze mirrors/restores for this account on each sync.
+    try {
+      await this.ReconcilePendingSnoozeMirrors(provider, user, { AccountID: account.ID });
+    } catch (reconcileErr) {
+      LogError(
+        `InboxService.SyncAccount pending snooze mirror reconciliation failed softly for account '${account.ID}': ${reconcileErr instanceof Error ? reconcileErr.message : String(reconcileErr)}`,
+      );
     }
 
     const errors: string[] = [];
@@ -13030,22 +13095,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const dedupeKey = name.toLowerCase();
       if (seenNormalized.has(dedupeKey)) continue;
       seenNormalized.add(dedupeKey);
-      const existingTag = await rv.RunView<MJTagEntity>(
-        { EntityName: 'MJ: Tags', ExtraFilter: `Name = '${EscapeSQLString(name)}'`, MaxRows: 1, ResultType: 'entity_object' },
-        user,
-      );
-      if (abortSignal?.aborted) break;
-      let tag = existingTag.Success && existingTag.Results.length > 0 ? existingTag.Results[0] : null;
-      if (!tag) {
-        tag = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
-        if (abortSignal?.aborted) break;
-        tag.Name = name;
-        tag.DisplayName = displayName;
-        if (!(await tag.Save())) {
-          throw new Error(`Failed to create native tag '${name}': ${tag.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
-      }
-      if (abortSignal?.aborted) break;
+      const tag = await this.resolveOrCreateNativeTagIdempotent(provider, rv, user, name, displayName, abortSignal);
+      if (!tag || abortSignal?.aborted) break;
 
       const existingLink = await rv.RunView<MJTaggedItemEntity>(
         {
@@ -13073,6 +13124,63 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       applied.push(name);
     }
     return applied;
+  }
+
+  /**
+   * M8 / R2-H1: Serialize per-(database, tagName) creation via the provider-scoped lock and fall back
+   * to a fresh `BypassCache` lookup on uniqueness conflicts so concurrent bulk tag operations never
+   * create duplicates, never leak provider-bound entities across databases, and never share abort state.
+   */
+  private async resolveOrCreateNativeTagIdempotent(
+    provider: IMetadataProvider,
+    rv: RunView,
+    user: UserInfo,
+    name: string,
+    displayName: string,
+    abortSignal?: AbortSignal,
+  ): Promise<MJTagEntity | null> {
+    if (abortSignal?.aborted) return null;
+    return withMessageMetadataLock(provider, `native-tag::${name.toLowerCase()}`, async () => {
+      if (abortSignal?.aborted) return null;
+      const existingTag = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (abortSignal?.aborted) return null;
+      if (existingTag.Success && existingTag.Results.length > 0) {
+        return existingTag.Results[0] ?? null;
+      }
+      const created = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
+      if (abortSignal?.aborted) return null;
+      created.Name = name;
+      created.DisplayName = displayName;
+      if (await created.Save()) {
+        return created;
+      }
+      // Uniqueness-conflict recovery across workers/instances: re-query fresh before throwing.
+      const retryLookup = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (retryLookup.Success && retryLookup.Results.length > 0) {
+        return retryLookup.Results[0] ?? null;
+      }
+      throw new Error(
+        `Failed to create native tag '${name}': ${created.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    });
   }
 
   private async removeNativeTags(
@@ -14735,13 +14843,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     discoveryUser: UserInfo,
     now: Date = new Date(),
+    options?: { AccountID?: string; SkipInlineMirrorRestore?: boolean },
   ): Promise<{ WokeCount: number; Errors: string[] }> {
     const cutoffIso = now.toISOString();
     const rv = RunView.FromMetadataProvider(provider);
+    const accountFilter = options?.AccountID?.trim()
+      ? ` AND AccountID = '${EscapeSQLString(options.AccountID.trim())}'`
+      : '';
     const res = await rv.RunView<MJInboxThreadEntity>(
       {
         EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: `DeletionState = 'Active' AND Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= '${cutoffIso}'`,
+        ExtraFilter: `DeletionState = 'Active' AND Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= '${cutoffIso}'${accountFilter}`,
         BypassCache: true,
         ResultType: 'entity_object',
       },
@@ -14760,17 +14872,237 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!isExpiredSnoozedThread(thread, nowMs)) {
         continue;
       }
-      thread.Status = 'Open';
-      thread.SnoozedUntil = null;
-      if (await RunInInboxServerWriteScope(discoveryUser.ID, ['MJ: Inbox Threads'], () => thread.Save())) {
-        wokeCount++;
+      // H1: When deferring mirror restore (SkipInlineMirrorRestore), stamp durable pending_restore AND
+      // flip thread.Status = 'Open' atomically inside ONE DB transaction holding the thread row lock so
+      // concurrent reconciliation can never observe pending_restore while thread is still Snoozed!
+      if (options?.SkipInlineMirrorRestore) {
+        const txOutcome = await runInOptionalMessageMetadataTx(provider, async () => {
+          await LockInboxThreadRow(provider, discoveryUser, thread.ID);
+          const stampedOk = await this.stampPendingRestoreOnThreadMirrors(
+            provider,
+            discoveryUser,
+            thread,
+            'pending_restore',
+          );
+          if (!stampedOk) {
+            return {
+              Ok: false as const,
+              Error: `Failed to stamp durable pending_restore before waking snoozed thread '${thread.ID}'.`,
+            };
+          }
+          thread.Status = 'Open';
+          thread.SnoozedUntil = null;
+          const saved = await RunInInboxServerWriteScope(discoveryUser.ID, ['MJ: Inbox Threads'], () => thread.Save());
+          if (!saved) {
+            const msg = thread.LatestResult?.CompleteMessage ?? 'unknown error';
+            return { Ok: false as const, Error: `Failed to wake snoozed thread '${thread.ID}': ${msg}` };
+          }
+          return { Ok: true as const };
+        });
+        if (txOutcome.Ok) {
+          wokeCount++;
+        } else {
+          LogError(`InboxService.WakeExpiredSnoozedThreads: ${txOutcome.Error}`);
+          errors.push(txOutcome.Error);
+        }
       } else {
-        const msg = thread.LatestResult?.CompleteMessage ?? 'unknown error';
-        LogError(`InboxService.WakeExpiredSnoozedThreads failed on thread '${thread.ID}': ${msg}`);
-        errors.push(`Failed to wake snoozed thread '${thread.ID}': ${msg}`);
+        thread.Status = 'Open';
+        thread.SnoozedUntil = null;
+        if (await RunInInboxServerWriteScope(discoveryUser.ID, ['MJ: Inbox Threads'], () => thread.Save())) {
+          wokeCount++;
+          await this.reconcileThreadSnoozeMirrorRestore(provider, discoveryUser, thread, 'Reopen');
+        } else {
+          const msg = thread.LatestResult?.CompleteMessage ?? 'unknown error';
+          LogError(`InboxService.WakeExpiredSnoozedThreads failed on thread '${thread.ID}': ${msg}`);
+          errors.push(`Failed to wake snoozed thread '${thread.ID}': ${msg}`);
+        }
       }
     }
     return { WokeCount: wokeCount, Errors: errors };
+  }
+
+  /**
+   * Durable retry reconciliation for messages carrying `pending_restore`, `pending_mirror`, or
+   * `pending_archive_cleanup` snooze-mirror state (H2 + H3 + H8 + M8).
+   * Respects bounded retry backoff, thread-level serialization, and live thread status.
+   */
+  public async ReconcilePendingSnoozeMirrors(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    options?: { AccountID?: string; Now?: Date; MaxThreads?: number; DeadlineMs?: number },
+  ): Promise<{ ProcessedThreads: number; RestoredOrFinalizedCount: number }> {
+    const PENDING_SNOOZE_PAGE_SIZE = 100; // paginated scan batch size so future-backoff rows never starve due rows (R2-M1)
+    const MAX_PENDING_SNOOZE_SCAN_PAGES = 10; // bounds total rows inspected per reconciliation sweep
+    const DEFAULT_MAX_RECONCILE_THREADS = 25; // bounds work per reconciliation pass
+    const nowMs = (options?.Now ?? new Date()).getTime();
+    const maxThreads = Math.max(1, options?.MaxThreads ?? DEFAULT_MAX_RECONCILE_THREADS);
+    const rv = RunView.FromMetadataProvider(provider);
+    const accountFilter = options?.AccountID?.trim()
+      ? `AccountID = '${EscapeSQLString(options.AccountID.trim())}' AND `
+      : '';
+    // Final-M4: Scan restore/archive cleanup BEFORE pending_mirror, and advance an in-process keyset cursor
+    // across sweeps so large sets of future-backoff or opted-out rows never starve later due restores!
+    const cursorKey = `${ResolveInboxMetadataProviderLockKey(provider)}::${(options?.AccountID ?? 'all').trim().toLowerCase()}`;
+    const scanFilters = [
+      `${accountFilter}(MetadataJSON LIKE '%pending_restore%' OR MetadataJSON LIKE '%pending_archive_cleanup%')`,
+      `${accountFilter}(MetadataJSON LIKE '%pending_mirror%')`,
+    ];
+
+    const threadEntries = new UUIDMap<{ ThreadID: string; AccountID: string; EligibleMessageIDs: UUIDSet }>();
+    const threadOrder: string[] = [];
+    const seenMsgIds = new UUIDSet();
+
+    for (let filterIdx = 0; filterIdx < scanFilters.length && threadOrder.length < maxThreads; filterIdx++) {
+      const baseFilter = scanFilters[filterIdx]!;
+      const bucketKey = `${cursorKey}::b${filterIdx}`;
+      const prevCursor = snoozeReconcileCursorByScope.get(bucketKey) ?? null;
+      let lastScannedId: string | null = prevCursor;
+      let wrappedOnce = false;
+
+      for (let page = 0; page < MAX_PENDING_SNOOZE_SCAN_PAGES && threadOrder.length < maxThreads; page++) {
+        if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+          break;
+        }
+        const cursorClause = lastScannedId ? ` AND ID > '${EscapeSQLString(lastScannedId)}'` : '';
+        const res = await rv.RunView<{ ID?: string; ThreadID?: string; AccountID?: string; MetadataJSON?: string | null }>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            Fields: ['ID', 'ThreadID', 'AccountID', 'MetadataJSON'],
+            ExtraFilter: `${baseFilter}${cursorClause}`,
+            OrderBy: 'ID ASC',
+            MaxRows: PENDING_SNOOZE_PAGE_SIZE,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          callerUser,
+        );
+        if (!res.Success) {
+          break;
+        }
+        if (res.Results.length === 0) {
+          if (lastScannedId !== null && !wrappedOnce) {
+            // Reached end of keyset; wrap around once to inspect rows before prevCursor.
+            lastScannedId = null;
+            wrappedOnce = true;
+            snoozeReconcileCursorByScope.delete(bucketKey);
+            continue;
+          }
+          break;
+        }
+        let newRowsOnPage = 0;
+        let stoppedAtQuota = false;
+        for (const row of res.Results) {
+          if (!row.ID || !row.ThreadID || !row.AccountID) continue;
+          if (seenMsgIds.Has(row.ID)) continue;
+          seenMsgIds.Add(row.ID);
+          newRowsOnPage++;
+          const mirror = ParseMessageSnoozeMirror(row.MetadataJSON);
+          if (!mirror || !IsSnoozeMirrorDueForRetry(mirror, nowMs)) {
+            lastScannedId = row.ID;
+            continue;
+          }
+
+          let entry = threadEntries.Get(row.ThreadID);
+          if (!entry) {
+            if (threadOrder.length >= maxThreads) {
+              // M1: Stop BEFORE advancing lastScannedId past unadmitted work so the next sweep resumes here!
+              stoppedAtQuota = true;
+              break;
+            }
+            entry = {
+              ThreadID: row.ThreadID,
+              AccountID: row.AccountID,
+              EligibleMessageIDs: new UUIDSet(),
+            };
+            threadEntries.Set(row.ThreadID, entry);
+            threadOrder.push(row.ThreadID);
+          }
+          entry.EligibleMessageIDs.Add(row.ID);
+          lastScannedId = row.ID;
+        }
+        if (lastScannedId) {
+          snoozeReconcileCursorByScope.set(bucketKey, lastScannedId);
+        }
+        if (stoppedAtQuota) {
+          break;
+        }
+        if (res.Results.length < PENDING_SNOOZE_PAGE_SIZE) {
+          if (prevCursor && !wrappedOnce && threadOrder.length < maxThreads) {
+            lastScannedId = null;
+            wrappedOnce = true;
+            snoozeReconcileCursorByScope.delete(bucketKey);
+            continue;
+          }
+          break;
+        }
+        if (newRowsOnPage === 0) {
+          break;
+        }
+      }
+    }
+
+    let processedThreads = 0;
+    let restoredOrFinalizedCount = 0;
+    for (const threadId of threadOrder) {
+      if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+        break;
+      }
+      const entry = threadEntries.Get(threadId);
+      if (!entry) continue;
+      try {
+        const account = await this.loadAccount(provider, callerUser, entry.AccountID);
+        if (!account) continue;
+        const thread = await this.loadThreadByIdForAccount(provider, callerUser, account, entry.ThreadID);
+        if (!thread) continue;
+        processedThreads++;
+        if (thread.Status === 'Snoozed') {
+          const isShared = account.AccountScope === 'Org Shared';
+          restoredOrFinalizedCount += await this.reconcileThreadSnoozeMirrorSnooze(
+            provider,
+            callerUser,
+            thread,
+            isShared,
+            {
+              PreloadedAccount: account,
+              NowMs: nowMs,
+              EligibleMessageIDs: entry.EligibleMessageIDs,
+              DeadlineMs: options?.DeadlineMs,
+            },
+          );
+        } else if (thread.Status === 'Archived' || thread.IsArchived) {
+          restoredOrFinalizedCount += await this.reconcileThreadSnoozeMirrorRestore(
+            provider,
+            callerUser,
+            thread,
+            'Archive',
+            {
+              PreloadedAccount: account,
+              NowMs: nowMs,
+              EligibleMessageIDs: entry.EligibleMessageIDs,
+              DeadlineMs: options?.DeadlineMs,
+            },
+          );
+        } else {
+          restoredOrFinalizedCount += await this.reconcileThreadSnoozeMirrorRestore(
+            provider,
+            callerUser,
+            thread,
+            'Reopen',
+            {
+              PreloadedAccount: account,
+              NowMs: nowMs,
+              EligibleMessageIDs: entry.EligibleMessageIDs,
+              DeadlineMs: options?.DeadlineMs,
+            },
+          );
+        }
+      } catch (err) {
+        LogError(
+          `InboxService.ReconcilePendingSnoozeMirrors failed softly on thread '${entry.ThreadID}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return { ProcessedThreads: processedThreads, RestoredOrFinalizedCount: restoredOrFinalizedCount };
   }
 
   /**
@@ -14848,6 +15180,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    const previousStatus = thread.Status;
+    if (patch.Status === 'Open' && previousStatus === 'Snoozed' && normalizedSnoozedUntil === undefined) {
+      // H7: Authorize the implicit SnoozedUntil = null mutation against FLS BEFORE either personal or shared save.
+      if (deniedUpdateFields.has('snoozeduntil')) {
+        return {
+          Success: false,
+          ErrorMessage: "Caller lacks update permission on field 'SnoozedUntil' of MJ: Inbox Threads.",
+        };
+      }
+      normalizedSnoozedUntil = null;
+    }
     const applyPatch = (record: MJInboxThreadEntity): void => {
       if (patch.IsRead !== undefined) record.IsRead = patch.IsRead;
       if (patch.UnreadCount !== undefined) {
@@ -14881,7 +15224,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
       if (writeOutcome.Success) {
         if (patch.IsRead !== undefined) {
-          await this.syncThreadMessagesReadState(provider, user, thread.ID, IsSharedGrant, patch.IsRead);
+          await this.syncThreadMessagesReadState(
+            provider,
+            user,
+            thread.ID,
+            IsSharedGrant,
+            patch.IsRead,
+            thread.ProviderThreadID,
+          );
         }
         await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
           IsRead: patch.IsRead,
@@ -14889,6 +15239,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           IsArchived: patch.IsArchived,
           IsStarred: patch.IsStarred,
           SnoozedUntil: normalizedSnoozedUntil,
+          PreviousStatus: previousStatus,
         });
       }
       return writeOutcome;
@@ -14909,6 +15260,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadId: string,
     isSharedGrant: boolean,
     isRead: boolean,
+    providerThreadId?: string | null,
   ): Promise<void> {
     try {
       const writeUser = isSharedGrant
@@ -14934,51 +15286,169 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (eligible.length === 0) {
         return;
       }
+      const isTeamsThread =
+        (providerThreadId ?? '').trim().startsWith('teams-') ||
+        eligible.some(
+          (m) =>
+            m.SourceChannelKind === 'Teams' ||
+            (m.ProviderMessageID ?? '').trim().startsWith('teams-'),
+        );
 
       if (isRead) {
         for (const msg of eligible) {
-          if (msg.IsRead) continue;
-          msg.IsRead = true;
-          const saved = await RunInInboxServerWriteScope(
-            writeUser.ID,
-            ['MJ: Inbox Messages'],
-            () => msg.Save(),
-          );
-          if (!saved) {
-            LogError(
-              `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          const hadOverride = Boolean(ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON));
+          if (msg.IsRead && !hadOverride) continue;
+          if (!hadOverride) {
+            msg.IsRead = true;
+            const saved = await RunInInboxServerWriteScope(
+              writeUser.ID,
+              ['MJ: Inbox Messages'],
+              () => msg.Save(),
             );
+            if (!saved) {
+              LogError(
+                `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+              );
+            }
+            continue;
           }
+          await withMessageMetadataLock(provider, msg.ID, () =>
+            runInOptionalMessageMetadataTx(provider, async () => {
+              const freshRes = await rv.RunView<MJInboxMessageEntity>(
+                {
+                  EntityName: 'MJ: Inbox Messages',
+                  ExtraFilter: `ID = '${EscapeSQLString(msg.ID)}'`,
+                  MaxRows: 1,
+                  BypassCache: true,
+                  ResultType: 'entity_object',
+                },
+                writeUser,
+              );
+              const freshMsg = freshRes.Success ? freshRes.Results[0] : undefined;
+              if (!freshMsg) return;
+              freshMsg.IsRead = true;
+              const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshMsg, false);
+              freshMsg.MetadataJSON = MergeInboxMetadataJson(freshMeta, { teamsUnreadOverride: null });
+              const saved = await RunInInboxServerWriteScope(
+                writeUser.ID,
+                ['MJ: Inbox Messages'],
+                () => freshMsg.Save(),
+              );
+              if (!saved) {
+                LogError(
+                  `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${freshMsg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+              }
+            }),
+          );
         }
         return;
       }
 
       // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
-      const hasUnread = eligible.some((m) => m.Direction !== 'Outbound' && !m.IsRead);
-      if (hasUnread) {
-        return;
-      }
       const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
         const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
         const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
         return tb - ta;
       };
       const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
-      const target = inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      const target = inbound.find((m) => !m.IsRead) ?? inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
       if (!target) {
         return;
       }
-      target.IsRead = false;
-      const saved = await RunInInboxServerWriteScope(
-        writeUser.ID,
-        ['MJ: Inbox Messages'],
-        () => target.Save(),
-      );
-      if (!saved) {
-        LogError(
-          `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+
+      // R2-L2: Scope teamsUnreadOverride metadata strictly to Teams threads.
+      if (!isTeamsThread) {
+        if (!target.IsRead) return;
+        target.IsRead = false;
+        const saved = await RunInInboxServerWriteScope(
+          writeUser.ID,
+          ['MJ: Inbox Messages'],
+          () => target.Save(),
         );
+        if (!saved) {
+          LogError(
+            `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+        return;
       }
+
+      // H3 / R2-M3: Capture observed raw watermark, synthetic outbound preview watermark, and latest confirmed outbound message
+      // so Teams sync never silently undoes a durable manual Mark-as-Unread override.
+      let observedWatermarkMs: number | null = null;
+      let observedOutboundId: string | null = null;
+      let observedOutboundMs: number | null = null;
+      for (const msg of eligible) {
+        if (msg.MetadataJSON) {
+          try {
+            const parsed = JSON.parse(msg.MetadataJSON) as {
+              teamsReadWatermark?: unknown;
+              teamsOutboundReadWatermark?: unknown;
+            };
+            if (typeof parsed.teamsReadWatermark === 'string') {
+              const ms = Date.parse(parsed.teamsReadWatermark);
+              if (Number.isFinite(ms) && (observedWatermarkMs === null || ms > observedWatermarkMs)) {
+                observedWatermarkMs = ms;
+              }
+            }
+            if (typeof parsed.teamsOutboundReadWatermark === 'string') {
+              const outMs = Date.parse(parsed.teamsOutboundReadWatermark);
+              if (Number.isFinite(outMs) && (observedOutboundMs === null || outMs > observedOutboundMs)) {
+                observedOutboundMs = outMs;
+              }
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+        if (IsConfirmedTeamsOutboundMessage(msg)) {
+          const ts = msg.SentAt ? new Date(msg.SentAt).getTime() : msg.ReceivedAt ? new Date(msg.ReceivedAt).getTime() : Number.NaN;
+          if (Number.isFinite(ts) && (observedOutboundMs === null || ts > observedOutboundMs)) {
+            observedOutboundMs = ts;
+            observedOutboundId = msg.ProviderMessageID?.trim() || msg.ID || null;
+          }
+        }
+      }
+      const manualOverride: TeamsUnreadOverrideMetadata = {
+        ObservedWatermarkMs: observedWatermarkMs,
+        ObservedOutboundId: observedOutboundId,
+        ObservedOutboundMs: observedOutboundMs,
+        Reason: 'manual',
+        MarkedAtIso: new Date().toISOString(),
+      };
+
+      await withMessageMetadataLock(provider, target.ID, () =>
+        runInOptionalMessageMetadataTx(provider, async () => {
+          const freshRes = await rv.RunView<MJInboxMessageEntity>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              ExtraFilter: `ID = '${EscapeSQLString(target.ID)}'`,
+              MaxRows: 1,
+              BypassCache: true,
+              ResultType: 'entity_object',
+            },
+            writeUser,
+          );
+          const freshTarget = freshRes.Success ? freshRes.Results[0] : undefined;
+          if (!freshTarget) return;
+          freshTarget.IsRead = false;
+          const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshTarget, false);
+          freshTarget.MetadataJSON = MergeInboxMetadataJson(freshMeta, {
+            teamsUnreadOverride: manualOverride,
+          });
+          const saved = await RunInInboxServerWriteScope(
+            writeUser.ID,
+            ['MJ: Inbox Messages'],
+            () => freshTarget.Save(),
+          );
+          if (!saved) {
+            LogError(
+              `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${freshTarget.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+          }
+        }),
+      );
     } catch (err) {
       LogError(
         `InboxService.syncThreadMessagesReadState warning for thread '${threadId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -15001,6 +15471,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IsArchived?: boolean;
       IsStarred?: boolean;
       SnoozedUntil?: Date | null;
+      PreviousStatus?: MJInboxThreadEntity['Status'];
     },
   ): Promise<void> {
     const actions: Array<{
@@ -15026,7 +15497,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     try {
       const account = await this.loadAccount(provider, user, thread.AccountID);
-      if (!account || !account.IsActive) return;
+      if (!account) return;
+      const isUnsnoozeOnly =
+        patch.PreviousStatus === 'Snoozed' && patch.Status === 'Open' && patch.IsArchived !== true;
+
+      // R2-H2: Run serialized snooze-mirror restore/archive-cleanup BEFORE early account-active or
+      // writeback-policy returns so durable pending_restore / pending_archive_cleanup markers are
+      // ALWAYS persisted for future reconciliation when an account or policy is temporarily disabled!
+      const mirrorCleanupAction = actions.find((a) => a.Action === 'Reopen' || a.Action === 'Archive');
+      const handledMirrorProviderIds = new Set<string>();
+      let mirrorPreLoadSucceeded = true;
+      if (mirrorCleanupAction) {
+        // Final-M2: Verify message read succeeded so a transient pre-load failure never lets an unguarded
+        // ordinary Archive/Reopen run against mirrored messages on a subsequent read!
+        const preLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);
+        if (!preLoad.Success) {
+          mirrorPreLoadSucceeded = false;
+        } else {
+          const preSynced = preLoad.Messages.filter((m) => isRealSyncedThreadMessage(m));
+          const preMirrors = buildSnoozeMirrorTargetsForMessages(preSynced).filter((t) => Boolean(t.ExistingMirror));
+          if (preMirrors.length > 0) {
+            await this.reconcileThreadSnoozeMirrorRestore(
+              provider,
+              user,
+              thread,
+              mirrorCleanupAction.Action === 'Archive' ? 'Archive' : 'Reopen',
+              { PreloadedAccount: account },
+            );
+            for (const mt of preMirrors) {
+              handledMirrorProviderIds.add(mt.ProviderMessageID.trim());
+              if (mt.ExistingMirror?.MirroredMessageID) {
+                handledMirrorProviderIds.add(mt.ExistingMirror.MirroredMessageID.trim());
+              }
+            }
+          }
+        }
+      }
+
+      if (!account.IsActive) return;
       // Opus R12-M6: Enforce effective governance policy AllowProviderWriteback before propagating archive/star/read/snooze to external mailbox.
       const resolvedPolicy =
         account.AccountScope === 'Org Shared'
@@ -15048,12 +15556,87 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ThreadProviderID: thread.ProviderThreadID,
         ChannelType: channelType,
       });
+      // R2-M7: Outbound-only filtering applies strictly to Email (protecting Sent Items); Slack/Teams
+      // conversation-level Archive/Reopen still require all synced message IDs including outbound-only threads.
+      const archiveReopenEligibleProviderIds =
+        sourceKind === 'Email'
+          ? syncedMessages
+              .filter((m) => m.Direction !== 'Outbound')
+              .map((m) => m.ProviderMessageID?.trim())
+              .filter((id): id is string => Boolean(id))
+          : providerMsgIds;
       const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
       const unreadCursorTimestamp =
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
 
       for (const act of actions) {
+        if (act.Action === 'Snooze') {
+          // Run serialized durable snooze mirroring (H2/H4/H5) when opted in, or non-mirrored snooze write-back.
+          const mirrorOptedIn = await this.shouldMirrorSnoozeToFolder(
+            provider,
+            user,
+            channelType,
+            driver,
+            sourceKind,
+          );
+          if (mirrorOptedIn) {
+            await this.reconcileThreadSnoozeMirrorSnooze(provider, user, thread, isSharedGrant, {
+              PreloadedAccount: account,
+            });
+          } else {
+            await driver.ApplyAction(channelCtx, {
+              Action: 'Snooze',
+              ThreadProviderID: thread.ProviderThreadID,
+              ProviderMessageIDs: providerMsgIds,
+              SourceChannelKind: sourceKind,
+              SnoozedUntil: act.SnoozedUntil,
+              MirrorSnoozeFolder: false,
+            });
+          }
+          continue;
+        }
+
+        if (act.Action === 'Reopen' && isUnsnoozeOnly) {
+          // H1: Manual unsnooze already handled mirrored messages above; never move Sent Items or unmirrored mail.
+          // LocalJson tracks native SnoozedUntil across Email/Calendar/Slack/Teams without moving unmirrored folders.
+          if (channelType.DriverClass === 'LocalJsonMultiSource') {
+            await driver.ApplyAction(channelCtx, {
+              Action: 'Reopen',
+              IsUnsnoozeOnly: true,
+              ThreadProviderID: thread.ProviderThreadID,
+              ProviderMessageIDs: providerMsgIds,
+              SourceChannelKind: sourceKind,
+              MirrorSnoozeFolder: false,
+            });
+          }
+          continue;
+        }
+
+        if (act.Action === 'Archive' || act.Action === 'Reopen') {
+          if (!mirrorPreLoadSucceeded) {
+            continue;
+          }
+          // R2-H5: Mirrored messages were already processed/deferred under thread lock above;
+          // dispatch ordinary Archive/Reopen ONLY for remaining non-mirrored IDs and strip ExistingMirror
+          // so providers never perform duplicate unguarded mirror operations!
+          const remainingIds = archiveReopenEligibleProviderIds.filter((id) => !handledMirrorProviderIds.has(id));
+          if (remainingIds.length > 0) {
+            const nonMirroredTargets = buildSnoozeMirrorTargetsForMessages(syncedMessages)
+              .filter((t) => !handledMirrorProviderIds.has(t.ProviderMessageID.trim()))
+              .map((t) => ({ ...t, ExistingMirror: null }));
+            await driver.ApplyAction(channelCtx, {
+              Action: act.Action,
+              ThreadProviderID: thread.ProviderThreadID,
+              ProviderMessageIDs: remainingIds,
+              SourceChannelKind: sourceKind,
+              MirrorSnoozeFolder: false,
+              SnoozeMirrorTargets: nonMirroredTargets,
+            });
+          }
+          continue;
+        }
+
         await driver.ApplyAction(channelCtx, {
           Action: act.Action,
           ThreadProviderID: thread.ProviderThreadID,
@@ -15066,12 +15649,891 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               : act.Action === 'MarkUnread'
                 ? unreadCursorTimestamp
                 : undefined,
+          MirrorSnoozeFolder: false,
         });
       }
     } catch (err) {
       LogError(
         `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+  }
+
+  private async shouldMirrorSnoozeToFolder(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    channelType: MJInboxChannelTypeEntity,
+    driver: BaseInboxChannelProvider,
+    sourceKind: MJInboxMessageEntity['SourceChannelKind'],
+  ): Promise<boolean> {
+    if (!channelSupportsSnoozeFolderMirror(channelType, driver, sourceKind)) {
+      return false;
+    }
+    const settings = await this.LoadUserInboxSettings(provider, user);
+    return Boolean(settings.Sync.MirrorSnoozeToFolder);
+  }
+
+  private async loadThreadByIdForAccount(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    account: MJInboxAccountEntity,
+    threadId: string,
+  ): Promise<MJInboxThreadEntity | null> {
+    const readUser =
+      account.AccountScope === 'Org Shared'
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(provider, user)
+        : user;
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxThreadEntity>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND AccountID = '${EscapeSQLString(account.ID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'entity_object',
+      },
+      readUser,
+    );
+    return res.Success && res.Results.length > 0 ? res.Results[0] : null;
+  }
+
+  /**
+   * Resolve the authorized, active OAuth principal for a background or foreground snooze-mirror operation (H8).
+   * Personal accounts MUST resolve an active owner matching `Account.OwnerUserID` and fail closed otherwise
+   * (never falling back to `discoveryUser`).
+   */
+  /**
+   * Resolve the authorized, strictly active OAuth principal for snooze-mirror operations (H8 + R2-H4).
+   * Always requires `IsActive === true` (rejecting `false`, `null`, `undefined`) and verifies live
+   * `MJ: Users` status when available — never falls back to `discoveryUser` or unverified cache defaults.
+   */
+  private async resolveActiveSnoozeMirrorPrincipal(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    account: MJInboxAccountEntity,
+  ): Promise<{ Authorized: boolean; ActingUser: UserInfo | null; Reason?: string }> {
+    const isShared = account.AccountScope === 'Org Shared';
+    const requiresPersonalOwner = !isShared || Boolean(account.UserConnectedAccountID);
+    const hasUsersEntity = Boolean(provider.EntityByName('MJ: Users'));
+
+    if (!requiresPersonalOwner) {
+      if (callerUser.IsActive !== true) {
+        return { Authorized: false, ActingUser: null, Reason: 'Caller principal is not verified active.' };
+      }
+      if (hasUsersEntity) {
+        const verifiedCaller = await resolveAuthoritativeActiveUserById(provider, callerUser.ID, callerUser);
+        if (!verifiedCaller) {
+          return { Authorized: false, ActingUser: null, Reason: 'Caller principal could not be verified active.' };
+        }
+        return { Authorized: true, ActingUser: verifiedCaller };
+      }
+      return { Authorized: true, ActingUser: callerUser };
+    }
+
+    const ownerId = account.OwnerUserID?.trim();
+    if (!ownerId) {
+      return { Authorized: false, ActingUser: null, Reason: 'Account is missing OwnerUserID.' };
+    }
+
+    if (hasUsersEntity) {
+      const verifiedOwner = await resolveAuthoritativeActiveUserById(provider, ownerId, callerUser);
+      if (!verifiedOwner) {
+        return {
+          Authorized: false,
+          ActingUser: null,
+          Reason: `Owning user '${ownerId}' is inactive or could not be verified.`,
+        };
+      }
+      return { Authorized: true, ActingUser: verifiedOwner };
+    }
+
+    // Lightweight unit test harness without MJ: Users entity: require explicit IsActive === true on exact owner match.
+    if (UUIDsEqual(callerUser.ID, ownerId)) {
+      if (callerUser.IsActive !== true) {
+        return { Authorized: false, ActingUser: null, Reason: 'Owning user is not verified active.' };
+      }
+      return { Authorized: true, ActingUser: callerUser };
+    }
+
+    const cachedOwner = await UserCache.Instance.FindUser({ ID: ownerId }).catch(() => undefined);
+    if (cachedOwner && UUIDsEqual(cachedOwner.ID, ownerId) && cachedOwner.IsActive === true) {
+      return { Authorized: true, ActingUser: cachedOwner };
+    }
+
+    return {
+      Authorized: false,
+      ActingUser: null,
+      Reason: `Could not verify active owner '${ownerId}' for personal account '${account.ID}'.`,
+    };
+  }
+
+  /**
+   * Stamp durable `pending_restore` or `pending_archive_cleanup` markers onto every mirrored message
+   * of `thread` using fast DB-level `persistMessageMetadataJsonTransform` WITHOUT waiting on the
+   * thread-level provider-I/O lock so pre-dispatch outbox ticks never block behind slow mailbox calls (R2-M4).
+   */
+  private async stampPendingRestoreOnThreadMirrors(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    thread: MJInboxThreadEntity,
+    pendingState: 'pending_restore' | 'pending_archive_cleanup',
+    preloadedAccount?: MJInboxAccountEntity | null,
+  ): Promise<boolean> {
+    const account = preloadedAccount ?? (await this.loadAccount(provider, callerUser, thread.AccountID));
+    const isShared = account?.AccountScope === 'Org Shared';
+    const loadRes = await this.loadThreadMessagesWithStatus(provider, callerUser, thread.ID, isShared, true);
+    if (!loadRes.Success) {
+      return false;
+    }
+    const mirroredMessages = loadRes.Messages.filter(
+      (m) => isRealSyncedThreadMessage(m) && Boolean(ParseMessageSnoozeMirror(m.MetadataJSON)),
+    );
+    if (mirroredMessages.length === 0) {
+      return true;
+    }
+    const generation = randomUUID();
+    let allStamped = true;
+    for (const msg of mirroredMessages) {
+      const saved = await this.persistSnoozeMirrorPatchLocked(provider, callerUser, isShared, thread.ID, msg, (liveBase) => {
+        const liveMirror = ParseMessageSnoozeMirror(liveBase);
+        if (!liveMirror) return {};
+        return {
+          snoozeMirror: {
+            ...liveMirror,
+            State: pendingState,
+            Generation: generation,
+            NextRetryAt: null,
+          },
+        };
+      });
+      if (!saved) {
+        allStamped = false;
+      }
+    }
+    return allStamped;
+  }
+
+  /**
+   * Serialized, crash-safe snooze mirroring for a `Snoozed` thread (H2 + R2-H3 + H4 + H5 + R2-H7 + R2-M2).
+   */
+  private async reconcileThreadSnoozeMirrorSnooze(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    thread: MJInboxThreadEntity,
+    isSharedGrant: boolean,
+    options?: {
+      PreloadedAccount?: MJInboxAccountEntity | null;
+      NowMs?: number;
+      EligibleMessageIDs?: UUIDSet;
+      DeadlineMs?: number;
+    },
+  ): Promise<number> {
+    return withSnoozeMirrorThreadLock(provider, thread.ID, () =>
+      this.reconcileThreadSnoozeMirrorSnoozeInternal(provider, callerUser, thread, isSharedGrant, options, 0),
+    );
+  }
+
+  private async reconcileThreadSnoozeMirrorSnoozeInternal(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    thread: MJInboxThreadEntity,
+    isSharedGrant: boolean,
+    options:
+      | {
+          PreloadedAccount?: MJInboxAccountEntity | null;
+          NowMs?: number;
+          EligibleMessageIDs?: UUIDSet;
+          DeadlineMs?: number;
+        }
+      | undefined,
+    revalidationDepth: number,
+  ): Promise<number> {
+    try {
+      if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+        return 0;
+      }
+      const account = options?.PreloadedAccount ?? (await this.loadAccount(provider, callerUser, thread.AccountID));
+      if (!account || !account.IsActive) return 0;
+
+      const isShared = account.AccountScope === 'Org Shared';
+      // R2-H3: Never fall back to a stale thread snapshot when live thread lookup fails!
+      const liveThread = await this.loadThreadByIdForAccount(provider, callerUser, account, thread.ID);
+      if (!liveThread || liveThread.Status !== 'Snoozed') {
+        return 0;
+      }
+      // H1: Never re-mirror an already-expired snoozed thread (let WakeExpiredSnoozedThreads wake and restore it).
+      if (isExpiredSnoozedThread(liveThread, options?.NowMs ?? Date.now())) {
+        return 0;
+      }
+
+      const principal = await this.resolveActiveSnoozeMirrorPrincipal(provider, callerUser, account);
+      if (!principal.Authorized || !principal.ActingUser) {
+        LogError(
+          `InboxService.reconcileThreadSnoozeMirrorSnooze denied principal for thread '${thread.ID}': ${principal.Reason ?? 'unauthorized'}`,
+        );
+        return 0;
+      }
+      const actingUser = principal.ActingUser;
+
+      const resolvedPolicy = isShared
+        ? await LoadAndResolveOrgInboxPolicy(provider, actingUser)
+        : await LoadAndResolveEffectiveInboxPolicy(provider, actingUser);
+      if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        return 0;
+      }
+
+      const channelType = await this.loadChannelType(provider, callerUser, account.ChannelTypeID);
+      if (!channelType || !channelType.IsActive) return 0;
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+
+      const messages = await this.loadThreadMessages(provider, callerUser, thread.ID, isShared || isSharedGrant, true);
+      const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
+      const sourceKind = ResolveSourceChannelKind({
+        ThreadMessages: messages,
+        ThreadProviderID: liveThread.ProviderThreadID,
+        ChannelType: channelType,
+      });
+
+      const shouldMirror = await this.shouldMirrorSnoozeToFolder(provider, actingUser, channelType, driver, sourceKind);
+      if (!shouldMirror) {
+        // H3: If the user opted out while pending_mirror rows exist, verify live mailbox state via the
+        // guarded restore path (rediscovering MJ Snoozed if a crashed move already landed there) rather
+        // than blindly deleting recovery metadata!
+        const pendingMirrorIds = new UUIDSet(
+          syncedMessages
+            .filter((msg) => {
+              const m = ParseMessageSnoozeMirror(msg.MetadataJSON);
+              return Boolean(m && GetSnoozeMirrorState(m) === 'pending_mirror');
+            })
+            .map((msg) => msg.ID),
+        );
+        if (pendingMirrorIds.Size > 0 && revalidationDepth < 1) {
+          return this.reconcileThreadSnoozeMirrorRestoreInternal(
+            provider,
+            callerUser,
+            liveThread,
+            'Reopen',
+            {
+              PreloadedAccount: account,
+              NowMs: options?.NowMs ?? Date.now(),
+              EligibleMessageIDs: pendingMirrorIds,
+              DeadlineMs: options?.DeadlineMs,
+              AllowOptOutPendingMirrorCleanup: true,
+            },
+            revalidationDepth + 1,
+          );
+        }
+        return 0;
+      }
+
+      const nowMs = options?.NowMs ?? Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const allTargets = buildSnoozeMirrorTargetsForMessages(syncedMessages);
+      const msgById = new UUIDMap<MJInboxMessageEntity>();
+      for (const msg of syncedMessages) {
+        if (msg.ID) msgById.Set(msg.ID, msg);
+      }
+
+      const generation = randomUUID();
+      const targetsToMirror: InboxSnoozeMirrorTarget[] = [];
+      for (const target of allTargets) {
+        if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+          break;
+        }
+        if (target.Direction === 'Outbound') continue;
+        // R2-M2 + Final-M5: Respect per-message eligibility AND re-verify live retry backoff AFTER acquiring thread lock!
+        if (options?.EligibleMessageIDs) {
+          if (!options.EligibleMessageIDs.Has(target.MessageID)) {
+            continue;
+          }
+          if (target.ExistingMirror && !IsSnoozeMirrorDueForRetry(target.ExistingMirror, nowMs)) {
+            continue;
+          }
+        }
+        const msg = msgById.Get(target.MessageID);
+        if (!msg) continue;
+
+        const priorState = target.ExistingMirror ? GetSnoozeMirrorState(target.ExistingMirror) : null;
+        if (priorState === 'mirrored' || priorState === 'exhausted') {
+          continue;
+        }
+
+        // R2-H3 + R2-H7: Do NOT promote pending_restore straight to mirrored without verifying the live mailbox,
+        // and set IsRecoveryRetry=true ONLY when retrying an already-persisted pending_mirror/pending_restore row!
+        const isRecoveryRetry =
+          priorState === 'pending_mirror' || priorState === 'pending_restore' || priorState === 'pending_archive_cleanup';
+
+        // H2: Persist durable pending_mirror BEFORE executing any provider folder/label mutation.
+        let prewrittenMirror: InboxSnoozeMirrorMetadata | null = null;
+        const prewrote = await this.persistSnoozeMirrorPatchLocked(
+          provider,
+          callerUser,
+          isShared || isSharedGrant,
+          thread.ID,
+          msg,
+          (liveBase) => {
+            const liveMirror = ParseMessageSnoozeMirror(liveBase);
+            const liveState = liveMirror ? GetSnoozeMirrorState(liveMirror) : null;
+            if (liveState === 'mirrored' || liveState === 'exhausted') {
+              return null;
+            }
+            const defaultGmailOrigin = channelType.DriverClass === 'GmailOAuth' ? 'INBOX' : '';
+            prewrittenMirror = {
+              Provider: channelType.DriverClass || 'Unknown',
+              FolderName: INBOX_SNOOZE_MIRROR_FOLDER_NAME,
+              MirroredFolderID: liveMirror?.MirroredFolderID ?? '',
+              OriginalFolderID: liveMirror?.OriginalFolderID || target.SourceFolderID || defaultGmailOrigin,
+              MirroredMessageID: liveMirror?.MirroredMessageID || target.ProviderMessageID,
+              OriginalMessageID: target.ProviderMessageID,
+              MirroredAt: liveMirror?.MirroredAt || nowIso,
+              State: 'pending_mirror',
+              Generation: generation,
+              ...(channelType.DriverClass === 'GmailOAuth' ? { RemovedInboxLabel: true } : {}),
+              AttemptCount: liveMirror?.AttemptCount ?? 0,
+              NextRetryAt: null,
+              LastError: null,
+            };
+            return { snoozeMirror: prewrittenMirror };
+          },
+        );
+        if (prewrote && prewrittenMirror) {
+          targetsToMirror.push({
+            ...target,
+            ExistingMirror: prewrittenMirror,
+            Generation: generation,
+            IsRecoveryRetry: isRecoveryRetry,
+          });
+        }
+      }
+
+      if (targetsToMirror.length === 0) {
+        return 0;
+      }
+
+      const channelCtx = this.buildChannelContext(provider, actingUser, channelType, account);
+      let actionRes: InboxChannelActionResult;
+      try {
+        actionRes = await driver.ApplyAction(channelCtx, {
+          Action: 'Snooze',
+          ThreadProviderID: liveThread.ProviderThreadID,
+          ProviderMessageIDs: targetsToMirror.map((t) => t.ProviderMessageID),
+          SourceChannelKind: sourceKind,
+          SnoozedUntil: liveThread.SnoozedUntil,
+          MirrorSnoozeFolder: true,
+          SnoozeMirrorTargets: targetsToMirror,
+        });
+      } catch (err) {
+        // R2-M2: Record bounded retry failure accounting when provider Snooze throws!
+        const errMsg = err instanceof Error ? err.message : String(err);
+        LogError(`InboxService.reconcileThreadSnoozeMirrorSnooze provider error for thread '${thread.ID}': ${errMsg}`);
+        for (const target of targetsToMirror) {
+          const msg = msgById.Get(target.MessageID);
+          if (!msg) continue;
+          await this.recordSnoozeMirrorRetryFailureLocked(
+            provider,
+            callerUser,
+            isShared || isSharedGrant,
+            thread.ID,
+            msg,
+            generation,
+            'pending_mirror',
+            errMsg,
+            nowMs,
+          );
+        }
+        return 0;
+      }
+
+      const finalizedCount = await this.finalizeSnoozeMirrorOutcomesLocked({
+        Provider: provider,
+        CallerUser: callerUser,
+        IsShared: isShared || isSharedGrant,
+        ThreadID: thread.ID,
+        SyncedMessages: syncedMessages,
+        Targets: targetsToMirror,
+        Outcomes: actionRes.SnoozeMirrorOutcomes ?? [],
+        ExpectedGeneration: generation,
+        FallbackPendingState: 'pending_mirror',
+        FallbackErrorMessage: actionRes.ErrorMessage,
+        NowMs: nowMs,
+      });
+
+      // H4: Post-I/O revalidation! If the thread reopened or archived while snooze I/O was in flight,
+      // immediately reconcile inside the same thread lock so mail is never left stranded in MJ Snoozed.
+      if (revalidationDepth < 1) {
+        const postThread = await this.loadThreadByIdForAccount(provider, callerUser, account, thread.ID);
+        if (postThread && postThread.Status !== 'Snoozed') {
+          const nextMode: 'Reopen' | 'Archive' =
+            postThread.Status === 'Archived' || postThread.IsArchived ? 'Archive' : 'Reopen';
+          await this.reconcileThreadSnoozeMirrorRestoreInternal(
+            provider,
+            callerUser,
+            postThread,
+            nextMode,
+            { PreloadedAccount: account, NowMs: Date.now() },
+            revalidationDepth + 1,
+          );
+        }
+      }
+
+      return finalizedCount;
+    } catch (err) {
+      LogError(
+        `InboxService.reconcileThreadSnoozeMirrorSnooze failed softly for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Serialized, crash-safe restoration (or archive cleanup) of mirrored messages for a woken, reopened,
+   * or archived thread (H1 + R2-H2 + R2-H3 + H4 + H5 + H8 + R2-M2).
+   */
+  private async reconcileThreadSnoozeMirrorRestore(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    thread: MJInboxThreadEntity,
+    mode: 'Reopen' | 'Archive',
+    options?: {
+      PreloadedAccount?: MJInboxAccountEntity | null;
+      NowMs?: number;
+      EligibleMessageIDs?: UUIDSet;
+      DeadlineMs?: number;
+    },
+  ): Promise<number> {
+    return withSnoozeMirrorThreadLock(provider, thread.ID, () =>
+      this.reconcileThreadSnoozeMirrorRestoreInternal(provider, callerUser, thread, mode, options, 0),
+    );
+  }
+
+  private async reconcileThreadSnoozeMirrorRestoreInternal(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    thread: MJInboxThreadEntity,
+    mode: 'Reopen' | 'Archive',
+    options:
+      | {
+          PreloadedAccount?: MJInboxAccountEntity | null;
+          NowMs?: number;
+          EligibleMessageIDs?: UUIDSet;
+          DeadlineMs?: number;
+          AllowOptOutPendingMirrorCleanup?: boolean;
+        }
+      | undefined,
+    revalidationDepth: number,
+  ): Promise<number> {
+    try {
+      if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+        return 0;
+      }
+      const account = options?.PreloadedAccount ?? (await this.loadAccount(provider, callerUser, thread.AccountID));
+      if (!account) return 0;
+
+      const isShared = account.AccountScope === 'Org Shared';
+      // R2-H3: Never fall back to a stale thread snapshot when live thread lookup fails!
+      const liveThread = await this.loadThreadByIdForAccount(provider, callerUser, account, thread.ID);
+      if (!liveThread) {
+        return 0;
+      }
+      if (liveThread.Status === 'Snoozed' && !options?.AllowOptOutPendingMirrorCleanup) {
+        return 0;
+      }
+
+      const messages = await this.loadThreadMessages(provider, callerUser, thread.ID, isShared, true);
+      const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
+      const allTargets = buildSnoozeMirrorTargetsForMessages(syncedMessages);
+      const nowMs = options?.NowMs ?? Date.now();
+      const activeMirrors = allTargets.filter((t) => {
+        if (!t.ExistingMirror) return false;
+        if (GetSnoozeMirrorState(t.ExistingMirror) === 'exhausted') return false;
+        // R2-M2 + Final-M5: During retry reconciliation, re-verify live backoff AFTER acquiring thread lock!
+        if (options?.EligibleMessageIDs) {
+          if (!options.EligibleMessageIDs.Has(t.MessageID)) return false;
+          if (!IsSnoozeMirrorDueForRetry(t.ExistingMirror, nowMs)) return false;
+        }
+        return true;
+      });
+      if (activeMirrors.length === 0) {
+        return 0;
+      }
+
+      const msgById = new UUIDMap<MJInboxMessageEntity>();
+      for (const msg of syncedMessages) {
+        if (msg.ID) msgById.Set(msg.ID, msg);
+      }
+      const pendingState: 'pending_restore' | 'pending_archive_cleanup' =
+        mode === 'Archive' ? 'pending_archive_cleanup' : 'pending_restore';
+      const generation = randomUUID();
+
+      // H3 + R2-H2: Stamp durable pending_restore / pending_archive_cleanup BEFORE account/policy/provider checks
+      // AND verify `saved === true` so provider I/O NEVER runs on an unpersisted pending state!
+      const stampedTargets: InboxSnoozeMirrorTarget[] = [];
+      for (const target of activeMirrors) {
+        if (typeof options?.DeadlineMs === 'number' && Date.now() >= options.DeadlineMs) {
+          break;
+        }
+        const msg = msgById.Get(target.MessageID);
+        if (!msg) continue;
+        let stampedMirror: InboxSnoozeMirrorMetadata | null = null;
+        const saved = await this.persistSnoozeMirrorPatchLocked(provider, callerUser, isShared, thread.ID, msg, (liveBase) => {
+          const liveMirror = ParseMessageSnoozeMirror(liveBase);
+          if (!liveMirror || GetSnoozeMirrorState(liveMirror) === 'exhausted') return null;
+          stampedMirror = {
+            ...liveMirror,
+            State: pendingState,
+            Generation: generation,
+            NextRetryAt: null,
+          };
+          return { snoozeMirror: stampedMirror };
+        });
+        if (saved && stampedMirror) {
+          stampedTargets.push({
+            ...target,
+            ExistingMirror: stampedMirror,
+            Generation: generation,
+          });
+        }
+      }
+      if (stampedTargets.length === 0) {
+        return 0;
+      }
+
+      const deferWithBackoff = async (reason: string): Promise<number> => {
+        for (const target of stampedTargets) {
+          const msg = msgById.Get(target.MessageID);
+          if (!msg) continue;
+          await this.recordSnoozeMirrorRetryFailureLocked(
+            provider,
+            callerUser,
+            isShared,
+            thread.ID,
+            msg,
+            generation,
+            pendingState,
+            reason,
+            nowMs,
+          );
+        }
+        return 0;
+      };
+
+      if (!account.IsActive) {
+        return deferWithBackoff(`Account '${account.ID}' is currently inactive.`);
+      }
+
+      // H8 + R2-H4: Strict active owner principal custody — fail closed with durable pending_restore.
+      const principal = await this.resolveActiveSnoozeMirrorPrincipal(provider, callerUser, account);
+      if (!principal.Authorized || !principal.ActingUser) {
+        LogError(
+          `InboxService.reconcileThreadSnoozeMirrorRestore deferred for thread '${thread.ID}': ${principal.Reason ?? 'unauthorized principal'}`,
+        );
+        return deferWithBackoff(principal.Reason ?? 'Unauthorized principal.');
+      }
+      const actingUser = principal.ActingUser;
+
+      const resolvedPolicy = isShared
+        ? await LoadAndResolveOrgInboxPolicy(provider, actingUser)
+        : await LoadAndResolveEffectiveInboxPolicy(provider, actingUser);
+      if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        return deferWithBackoff('Provider writeback disabled by governance policy.');
+      }
+
+      const channelType = await this.loadChannelType(provider, callerUser, account.ChannelTypeID);
+      if (!channelType || !channelType.IsActive) {
+        return deferWithBackoff('Channel type is unavailable or inactive.');
+      }
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+
+      const sourceKind = ResolveSourceChannelKind({
+        ThreadMessages: messages,
+        ThreadProviderID: liveThread.ProviderThreadID,
+        ChannelType: channelType,
+      });
+      if (!channelSupportsSnoozeFolderMirror(channelType, driver, sourceKind)) {
+        return deferWithBackoff(`Channel '${channelType.DriverClass}' does not support snooze mirror restore.`);
+      }
+
+      const channelCtx = this.buildChannelContext(provider, actingUser, channelType, account);
+      let actionRes: InboxChannelActionResult;
+      try {
+        actionRes = await driver.ApplyAction(channelCtx, {
+          Action: mode,
+          ThreadProviderID: liveThread.ProviderThreadID,
+          ProviderMessageIDs: stampedTargets.map((t) => t.ProviderMessageID),
+          SourceChannelKind: sourceKind,
+          MirrorSnoozeFolder: true,
+          IsUnsnoozeOnly: mode === 'Reopen',
+          SnoozeMirrorTargets: stampedTargets,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`InboxService.reconcileThreadSnoozeMirrorRestore provider error for thread '${thread.ID}': ${msg}`);
+        return deferWithBackoff(msg);
+      }
+
+      const finalized = await this.finalizeSnoozeMirrorOutcomesLocked({
+        Provider: provider,
+        CallerUser: callerUser,
+        IsShared: isShared,
+        ThreadID: thread.ID,
+        SyncedMessages: syncedMessages,
+        Targets: stampedTargets,
+        Outcomes: actionRes.SnoozeMirrorOutcomes ?? [],
+        ExpectedGeneration: generation,
+        FallbackPendingState: pendingState,
+        FallbackErrorMessage: actionRes.ErrorMessage,
+        NowMs: nowMs,
+      });
+
+      // R2-H3 + H2: Post-I/O live thread revalidation! If the user re-snoozed OR archived while restore
+      // was in flight, immediately reconcile under the same thread lock. For concurrent Archive, ONLY
+      // archive messages that were actually restored to Inbox (never messages cleared due to external move
+      // to Deleted Items / custom folders!).
+      if (revalidationDepth < 1 && !options?.AllowOptOutPendingMirrorCleanup) {
+        const postThread = await this.loadThreadByIdForAccount(provider, callerUser, account, thread.ID);
+        if (postThread && postThread.Status === 'Snoozed') {
+          await this.reconcileThreadSnoozeMirrorSnoozeInternal(
+            provider,
+            callerUser,
+            postThread,
+            isShared,
+            { PreloadedAccount: account, NowMs: Date.now() },
+            revalidationDepth + 1,
+          );
+        } else if (
+          mode === 'Reopen' &&
+          postThread &&
+          (postThread.Status === 'Archived' || postThread.IsArchived)
+        ) {
+          const restoredIds = new UUIDSet(
+            (actionRes.SnoozeMirrorOutcomes ?? [])
+              .filter((o) => o.Action === 'restored')
+              .map((o) => o.MessageID),
+          );
+          const restoredTargets = stampedTargets.filter((t) => restoredIds.Has(t.MessageID));
+          if (restoredTargets.length > 0) {
+            await driver
+              .ApplyAction(channelCtx, {
+                Action: 'Archive',
+                ThreadProviderID: postThread.ProviderThreadID,
+                ProviderMessageIDs: restoredTargets.map((t) => t.ProviderMessageID),
+                SourceChannelKind: sourceKind,
+                MirrorSnoozeFolder: false,
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      return finalized;
+    } catch (err) {
+      LogError(
+        `InboxService.reconcileThreadSnoozeMirrorRestore failed softly for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Persist per-message snooze mirror outcomes independently via locked `persistMessageMetadataJsonTransform`
+   * with generation checking so concurrent metadata keys (e.g. `executedAutomationKeys`) and newer snooze
+   * transitions are NEVER overwritten (H2 + H3 + H4 + H5).
+   */
+  private async finalizeSnoozeMirrorOutcomesLocked(params: {
+    Provider: IMetadataProvider;
+    CallerUser: UserInfo;
+    IsShared: boolean;
+    ThreadID: string;
+    SyncedMessages: ReadonlyArray<MJInboxMessageEntity>;
+    Targets: ReadonlyArray<InboxSnoozeMirrorTarget>;
+    Outcomes: ReadonlyArray<InboxSnoozeMirrorOutcome>;
+    ExpectedGeneration: string;
+    FallbackPendingState: 'pending_mirror' | 'pending_restore' | 'pending_archive_cleanup';
+    FallbackErrorMessage?: string;
+    NowMs: number;
+  }): Promise<number> {
+    const byId = new UUIDMap<MJInboxMessageEntity>();
+    for (const msg of params.SyncedMessages) {
+      if (msg.ID) byId.Set(msg.ID, msg);
+    }
+    const outcomeByMsgId = new UUIDMap<InboxSnoozeMirrorOutcome>();
+    for (const outcome of params.Outcomes) {
+      if (outcome.MessageID) outcomeByMsgId.Set(outcome.MessageID, outcome);
+    }
+
+    let finalizedCount = 0;
+    for (const target of params.Targets) {
+      const msg = byId.Get(target.MessageID);
+      if (!msg) continue;
+      const outcome = outcomeByMsgId.Get(target.MessageID);
+
+      try {
+        if (!outcome) {
+          // Provider returned without an explicit outcome for this target; retain pending state with backoff.
+          await this.recordSnoozeMirrorRetryFailureLocked(
+            params.Provider,
+            params.CallerUser,
+            params.IsShared,
+            params.ThreadID,
+            msg,
+            params.ExpectedGeneration,
+            params.FallbackPendingState,
+            params.FallbackErrorMessage || 'Provider omitted snooze mirror outcome.',
+            params.NowMs,
+          );
+          continue;
+        }
+
+        if (outcome.Action === 'mirrored' && outcome.Mirror) {
+          const finalMirror: InboxSnoozeMirrorMetadata = {
+            ...outcome.Mirror,
+            State: 'mirrored',
+            Generation: params.ExpectedGeneration,
+            AttemptCount: 0,
+            NextRetryAt: null,
+            LastError: null,
+          };
+          const saved = await this.persistSnoozeMirrorPatchLocked(
+            params.Provider,
+            params.CallerUser,
+            params.IsShared,
+            params.ThreadID,
+            msg,
+            (liveBase) => {
+              const liveMirror = ParseMessageSnoozeMirror(liveBase);
+              if (liveMirror?.Generation && liveMirror.Generation !== params.ExpectedGeneration) {
+                return null;
+              }
+              return { snoozeMirror: finalMirror };
+            },
+          );
+          if (saved) finalizedCount++;
+          continue;
+        }
+
+        if (outcome.Action === 'restored' || outcome.Action === 'cleared') {
+          const saved = await this.persistSnoozeMirrorPatchLocked(
+            params.Provider,
+            params.CallerUser,
+            params.IsShared,
+            params.ThreadID,
+            msg,
+            (liveBase) => {
+              const liveMirror = ParseMessageSnoozeMirror(liveBase);
+              if (!liveMirror) return {};
+              if (liveMirror.Generation && liveMirror.Generation !== params.ExpectedGeneration) {
+                return null;
+              }
+              return { snoozeMirror: undefined };
+            },
+          );
+          if (saved) finalizedCount++;
+          continue;
+        }
+
+        if (outcome.Action === 'skipped') {
+          // Only clear a pending_mirror pre-write if the provider explicitly skipped mirroring this message.
+          if (params.FallbackPendingState === 'pending_mirror') {
+            await this.persistSnoozeMirrorPatchLocked(
+              params.Provider,
+              params.CallerUser,
+              params.IsShared,
+              params.ThreadID,
+              msg,
+              (liveBase) => {
+                const liveMirror = ParseMessageSnoozeMirror(liveBase);
+                if (
+                  !liveMirror ||
+                  GetSnoozeMirrorState(liveMirror) !== 'pending_mirror' ||
+                  (liveMirror.Generation && liveMirror.Generation !== params.ExpectedGeneration)
+                ) {
+                  return null;
+                }
+                return { snoozeMirror: undefined };
+              },
+            );
+          }
+          continue;
+        }
+
+        // Action === 'failed': retain durable pending state with bounded exponential backoff for automatic retry.
+        await this.recordSnoozeMirrorRetryFailureLocked(
+          params.Provider,
+          params.CallerUser,
+          params.IsShared,
+          params.ThreadID,
+          msg,
+          params.ExpectedGeneration,
+          params.FallbackPendingState,
+          outcome.ErrorMessage || params.FallbackErrorMessage || 'Snooze mirror provider operation failed.',
+          params.NowMs,
+        );
+      } catch (err) {
+        // Isolate per-message persistence failures so subsequent message outcomes are still recorded (H2).
+        LogError(
+          `InboxService.finalizeSnoozeMirrorOutcomesLocked failed on message '${msg.ID}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return finalizedCount;
+  }
+
+  private async recordSnoozeMirrorRetryFailureLocked(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    isShared: boolean,
+    threadId: string,
+    msg: MJInboxMessageEntity,
+    expectedGeneration: string,
+    pendingState: 'pending_mirror' | 'pending_restore' | 'pending_archive_cleanup',
+    errorMessage: string,
+    nowMs: number,
+  ): Promise<void> {
+    await this.persistSnoozeMirrorPatchLocked(provider, callerUser, isShared, threadId, msg, (liveBase) => {
+      const liveMirror = ParseMessageSnoozeMirror(liveBase);
+      if (!liveMirror) return null;
+      if (liveMirror.Generation && liveMirror.Generation !== expectedGeneration) {
+        return null;
+      }
+      const nextAttempts = (liveMirror.AttemptCount ?? 0) + 1;
+      // R2-M1: Transition exhausted rows to State='exhausted' so LIKE '%pending_%' queries never starve active rows!
+      const exhausted = nextAttempts >= MAX_SNOOZE_MIRROR_RETRY_ATTEMPTS;
+      return {
+        snoozeMirror: {
+          ...liveMirror,
+          State: exhausted ? ('exhausted' as InboxSnoozeMirrorState) : pendingState,
+          Generation: expectedGeneration,
+          AttemptCount: nextAttempts,
+          NextRetryAt: exhausted ? null : ComputeNextSnoozeMirrorRetryIso(nextAttempts, nowMs),
+          LastError: errorMessage.slice(0, 200),
+        },
+      };
+    });
+  }
+
+  private async persistSnoozeMirrorPatchLocked(
+    provider: IMetadataProvider,
+    callerUser: UserInfo,
+    isShared: boolean,
+    threadId: string,
+    msg: MJInboxMessageEntity,
+    buildPatch: (liveBase: string | null | undefined) => Record<string, unknown> | null,
+  ): Promise<boolean> {
+    try {
+      const isSharedNonOwner = isShared || !msg.OwnerUserID || !UUIDsEqual(callerUser.ID, msg.OwnerUserID);
+      return await this.persistMessageMetadataJsonTransform(
+        provider,
+        callerUser,
+        msg,
+        buildPatch,
+        isSharedNonOwner,
+        { LockThreadID: threadId },
+      );
+    } catch (err) {
+      LogError(
+        `InboxService.persistSnoozeMirrorPatchLocked failed on message '${msg.ID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
     }
   }
 
@@ -16527,11 +17989,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const access = await this.LoadAccessibleThread(provider, user, threadId);
         if (!access) throw new Error('Thread not found.');
         const thread = access.Thread;
+        const isSharedNonOwner = isSharedNonOwnerThread(thread, user.ID, access.IsSharedGrant);
         const saved = await this.saveThreadForIngestion(
           provider,
           user,
           thread,
-          isSharedNonOwnerThread(thread, user.ID, access.IsSharedGrant),
+          isSharedNonOwner,
           {
             Status: 'Snoozed',
             IsArchived: false,
@@ -16541,6 +18004,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (!saved.Success) {
           throw new Error(saved.ErrorMessage ?? 'Failed to snooze thread.');
         }
+        // M6: Mirror extension-triggered snooze transitions identically to UI/ingestion snooze.
+        await this.reconcileThreadSnoozeMirrorSnooze(provider, user, thread, isSharedNonOwner);
       },
     };
   }
@@ -22829,6 +24294,155 @@ async function resolveUserIdsForRole(
   } catch {
     return { Success: false, UserIDs: [] };
   }
+}
+
+const snoozeMirrorThreadLockChains = new Map<string, Promise<void>>();
+const snoozeReconcileCursorByScope = new Map<string, string>();
+
+/**
+ * Serialize all snooze-mirror / restore / archive-cleanup / reconciliation transitions per (provider, thread)
+ * so concurrent user and background actions cannot race or reverse the latest user decision (H4).
+ */
+/**
+ * Authoritatively verify an active user from `MJ: Users` + `MJ: User Roles` with zero fallback
+ * to unverified caches or default-true `IsActive` (R2-H4).
+ */
+async function resolveAuthoritativeActiveUserById(
+  provider: IMetadataProvider,
+  userId: string,
+  callerUser: UserInfo,
+): Promise<UserInfo | null> {
+  const hasUsersEntity = Boolean(provider.EntityByName('MJ: Users'));
+  if (!hasUsersEntity) {
+    return null;
+  }
+  const hasUserRolesEntity = Boolean(provider.EntityByName('MJ: User Roles'));
+  try {
+    const sysUser =
+      (await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser)) ?? provider.CurrentUser ?? null;
+    if (!sysUser) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const [userRes, rolesRes] = await Promise.all([
+      rv.RunView<{ ID?: string; Name?: string; Email?: string; Type?: string; IsActive?: boolean | null }>(
+        {
+          EntityName: 'MJ: Users',
+          ExtraFilter: `ID = '${EscapeSQLString(userId)}'`,
+          Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        sysUser,
+      ),
+      hasUserRolesEntity
+        ? rv.RunView<{ UserID: string; RoleID: string; Role?: string }>(
+            {
+              EntityName: 'MJ: User Roles',
+              ExtraFilter: `UserID = '${EscapeSQLString(userId)}'`,
+              Fields: ['UserID', 'RoleID', 'Role'],
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            sysUser,
+          )
+        : Promise.resolve({
+            Success: true,
+            Results: [] as Array<{ UserID: string; RoleID: string; Role?: string }>,
+          }),
+    ]);
+    if (!userRes.Success || !Array.isArray(userRes.Results) || userRes.Results.length === 0) {
+      return null;
+    }
+    if (hasUserRolesEntity && (!rolesRes.Success || !Array.isArray(rolesRes.Results))) {
+      return null;
+    }
+    const row = userRes.Results[0]!;
+    if (!row.ID || !UUIDsEqual(row.ID, userId) || row.IsActive !== true) {
+      return null;
+    }
+    const roles = hasUserRolesEntity
+      ? rolesRes.Results.map((r) => new UserRoleInfo({ UserID: r.UserID, RoleID: r.RoleID, Role: r.Role }))
+      : [];
+    return new UserInfo(provider, {
+      ID: row.ID,
+      Name: row.Name ?? row.Email ?? row.ID,
+      Email: row.Email ?? '',
+      Type: row.Type ?? 'User',
+      IsActive: true,
+      UserRoles: roles,
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function withSnoozeMirrorThreadLock<T>(
+  provider: IMetadataProvider,
+  threadId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  // R2-H3: Key lock by canonical database connection identity so separate provider instances
+  // connected to the same DB serialize identically on a thread!
+  const dbKey = ResolveInboxMetadataProviderLockKey(provider) || GetSnoozeMirrorProviderScope(provider);
+  const key = `${dbKey}::${threadId.trim().toLowerCase()}`;
+  const prev = snoozeMirrorThreadLockChains.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next);
+  snoozeMirrorThreadLockChains.set(key, chained);
+  await prev;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (snoozeMirrorThreadLockChains.get(key) === chained) {
+      snoozeMirrorThreadLockChains.delete(key);
+    }
+  }
+}
+
+function channelSupportsSnoozeFolderMirror(
+  channelType: MJInboxChannelTypeEntity,
+  driver: BaseInboxChannelProvider,
+  sourceKind: MJInboxMessageEntity['SourceChannelKind'],
+): boolean {
+  if (channelType.DriverClass === 'LocalJsonMultiSource' && sourceKind !== 'Email') {
+    return false;
+  }
+  if (!driver.Capabilities.SupportsSnoozeFolderMirror) {
+    return false;
+  }
+  if (channelType.CapabilitiesJSON && channelType.CapabilitiesJSON.trim()) {
+    try {
+      const parsed = JSON.parse(channelType.CapabilitiesJSON) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && parsed['SupportsSnoozeFolderMirror'] === false) {
+        return false;
+      }
+    } catch {
+      // Ignore malformed CapabilitiesJSON and trust driver capability flag.
+    }
+  }
+  return true;
+}
+
+function buildSnoozeMirrorTargetsForMessages(
+  messages: ReadonlyArray<MJInboxMessageEntity>,
+): InboxSnoozeMirrorTarget[] {
+  const out: InboxSnoozeMirrorTarget[] = [];
+  for (const msg of messages) {
+    const providerId = msg.ProviderMessageID?.trim();
+    if (!providerId || !msg.ID) continue;
+    out.push({
+      MessageID: msg.ID,
+      ProviderMessageID: providerId,
+      Direction: msg.Direction,
+      SourceFolderID: ParseMessageSourceFolderId(msg.MetadataJSON),
+      ExistingMirror: ParseMessageSnoozeMirror(msg.MetadataJSON),
+    });
+  }
+  return out;
 }
 
 async function resolveFullUserInfoById(

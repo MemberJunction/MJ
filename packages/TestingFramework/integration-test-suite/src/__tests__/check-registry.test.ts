@@ -197,6 +197,7 @@ import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfoo
 import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.checks';
 import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.checks.js';
 import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
+import { InboxSnoozeMirrorChecks } from '../checks/inbox-snooze-mirror.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
@@ -449,7 +450,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
-        ['media-artifact-suite', MediaArtifactSuiteChecks, 5],
+        ['media-artifact-suite', MediaArtifactSuiteChecks, 6],
         ['editable-erd-live-diagrams', EditableErdLiveDiagramsChecks, 2], // ELD1-ELD2 Editable ERD & Live Data-Bound Diagrams (IT261)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
@@ -458,6 +459,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-management-skill', InboxManagementSkillChecks, 8], // IMS1-IMS8 Governed Unified Inbox Management Skill & all 12 actions end-to-end, cross-user RLS isolation, and fail-closed OAuth AGENT_NOT_BOUND gate (IT252)
         ['inbox-semantic-mentions', InboxSemanticMentionChecks, 2],
         ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
+        ['inbox-snooze-mirror', InboxSnoozeMirrorChecks, 2],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -656,6 +658,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-semantic-mentions': 2,
         'inbox-semantic-mentions-live': 1,
         'inbox-management-skill': 8,
+        'inbox-snooze-mirror': 2,
+        'inbox-user-calendars': 2,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -882,7 +886,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
         'work-queue-runtime': 24,
-        'media-artifact-suite': 5,
+        'media-artifact-suite': 6,
         'editable-erd-live-diagrams': 2,
         'workflow-artifact-studio': 3,
         'workflow-demo-agents': 5,
@@ -909,7 +913,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(372);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(374);
     });
 });
 

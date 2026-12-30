@@ -6821,10 +6821,16 @@ describe('Extensible Triage Provenance, Dry-Run Replay & Provider Capabilities',
     try {
       ctrl.OpenSettings('ai');
 
-      // 1. Source Tag & Correlation Sync has ONLY 2 global toggle rows (never repeated per account, never shows inactive ICF Demo)
+      // 1. Source Tag & Correlation Sync has 3 global toggle rows (Sync Tags, Correlation ID, opt-in Mirror Snooze — never repeated per account, never shows inactive ICF Demo)
       const syncSection = host.querySelector('[data-testid="inbox-source-sync-section"]')!;
-      expect(syncSection.querySelectorAll('.mj-inbox-pref-row')).toHaveLength(2);
+      expect(syncSection.querySelectorAll('.mj-inbox-pref-row')).toHaveLength(3);
       expect(syncSection.textContent).not.toContain('ICF Demo');
+      expect(host.querySelector('[data-testid="inbox-pref-mirror-snooze-off"]')?.getAttribute('aria-pressed')).toBe('true');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-mirror-snooze-on"]')!.click();
+      await flushMicrotasks();
+      expect(layoutChangeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ MirrorSnoozeToFolder: true }),
+      );
 
       // Clicking Off updates active capable account(s) ONLY and persists default preference in LayoutPrefs
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-sync-tags-off"]')!.click();

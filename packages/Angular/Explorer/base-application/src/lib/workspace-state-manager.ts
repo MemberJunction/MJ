@@ -1,8 +1,9 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
-import { EntitySaveOptions, Metadata, IMetadataProvider, LogError, LogStatus, PermissionConstrainedError } from '@memberjunction/core';
+import { EntitySaveOptions, Metadata, IMetadataProvider, LogError, LogStatus, PermissionConstrainedError, IsSharedAnonymousUserID } from '@memberjunction/core';
 import { UserInfoEngine, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { GetMagicLinkSessionScope } from '@memberjunction/ng-auth-services/preload';
 import {
   WorkspaceConfiguration,
   WorkspaceTab,
@@ -10,6 +11,7 @@ import {
 } from './interfaces/workspace-configuration.interface';
 import { TabRequest } from './interfaces/tab-request.interface';
 import {
+  BrowserSessionWorkspaceJournalStorage,
   BrowserWorkspaceJournalStorage,
   ShouldUseWorkspaceJournal,
   WorkspaceConfigurationHash,
@@ -74,6 +76,26 @@ export class WorkspaceStateManager {
    * Replaceable for tests.
    */
   public Journal: WorkspaceJournal = new WorkspaceJournal(BrowserWorkspaceJournalStorage);
+
+  /**
+   * The journal used instead of {@link Journal} for a shared anonymous session: kept in the
+   * browser tab and keyed by the tab's magic-link session, so visitors who share the Anonymous user
+   * ID never see each other's tabs, including a second visitor who signs in later in the same tab.
+   * Replaceable for tests.
+   */
+  public SharedUserJournal: WorkspaceJournal = new WorkspaceJournal(BrowserSessionWorkspaceJournalStorage, GetMagicLinkSessionScope);
+
+  /**
+   * True when the signed-in user is the shared Anonymous principal every anonymous magic-link
+   * visitor signs in as. Such a session never reads or saves a `MJ: Workspaces` row: one row
+   * would be shared by every visitor, and row-level security gives that user none.
+   */
+  private sharedAnonymousSession = false;
+
+  /** The journal for this session — see {@link SharedUserJournal}. */
+  private get activeJournal(): WorkspaceJournal {
+    return this.sharedAnonymousSession ? this.SharedUserJournal : this.Journal;
+  }
 
   /**
    * Optional predicate identifying tabs that belong to the MAIN layout.
@@ -245,6 +267,7 @@ export class WorkspaceStateManager {
 
     this.loading$.next(true);
     this.userId = userId;
+    this.sharedAnonymousSession = IsSharedAnonymousUserID(userId);
 
     try {
       await this.loadWorkspace(userId, options);
@@ -281,12 +304,15 @@ export class WorkspaceStateManager {
     // Use UserInfoEngine for centralized, cached workspace loading
     const engine = UserInfoEngine.Instance;
 
-    // Permission-denied ≠ empty — don't auto-create a workspace for denied users.
-    if (engine.IsPermissionConstrained) {
-      LogStatus('[WorkspaceStateManager] UserInfoEngine is permission-constrained, using default workspace configuration');
+    // Permission-denied ≠ empty — don't auto-create a workspace for denied users, nor for the
+    // shared anonymous user (see sharedAnonymousSession).
+    if (engine.IsPermissionConstrained || this.sharedAnonymousSession) {
+      LogStatus(this.sharedAnonymousSession
+        ? '[WorkspaceStateManager] Anonymous session, keeping the workspace in this browser tab only'
+        : '[WorkspaceStateManager] UserInfoEngine is permission-constrained, using default workspace configuration');
       // No server row to persist to, but the browser journal still carries this session's
       // tabs across a refresh.
-      const journal = this.Journal.Read(userId);
+      const journal = this.activeJournal.Read(userId);
       const base = ShouldUseWorkspaceJournal(journal, null, null) && journal
         ? journal.Configuration
         : CreateDefaultWorkspaceConfiguration();
@@ -310,7 +336,7 @@ export class WorkspaceStateManager {
       // A refresh inside the debounce/save window left a newer snapshot in the journal than
       // the row we just read (or the row came from a stale local cache): the journal wins,
       // and is pushed to the database.
-      const journal = this.Journal.Read(userId);
+      const journal = this.activeJournal.Read(userId);
       const useJournal = ShouldUseWorkspaceJournal(journal, workspace.ID, workspace.__mj_UpdatedAt, configJson) && journal != null
         && JSON.stringify(journal.Configuration) !== JSON.stringify(serverConfig);
       if (useJournal) {
@@ -474,7 +500,7 @@ export class WorkspaceStateManager {
     const workspace = this.workspace$.value;
     // Typed Date, but a value that crossed the wire can still be an ISO string at runtime.
     const base: Date | string | null | undefined = workspace?.__mj_UpdatedAt;
-    this.Journal.Write({
+    this.activeJournal.Write({
       Version: 1,
       UserID: this.userId,
       WorkspaceID: workspace?.ID ?? null,

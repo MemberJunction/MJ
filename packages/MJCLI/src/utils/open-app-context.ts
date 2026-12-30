@@ -171,9 +171,9 @@ export async function BuildOrchestratorContext(
 }
 
 /**
- * Builds the context for the package step of `mj app install --packages-only`. Reads mj.config.cjs
- * without requiring database settings and opens no database connection, so it works in a Docker
- * build where no database exists.
+ * Builds the context for the package step of `mj app install --packages-only` and
+ * `mj app upgrade --packages-only`. Reads mj.config.cjs without requiring database settings and
+ * opens no database connection, so it works in a Docker build where no database exists.
  */
 export function BuildPackageStepContext(
   command: ContextLogger,

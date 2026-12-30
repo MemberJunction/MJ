@@ -49,7 +49,10 @@ import { NARRATION_STEM_FILE_PREFIX } from '../narration/narration-stem-cache.js
 const DEFAULT_ELEVENLABS_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
 
 /** Default OpenAI TTS voice ID used when OpenAI is the active TTS provider with no explicit voice pinned. */
-const DEFAULT_OPENAI_VOICE_ID = 'alloy';
+const DEFAULT_OPENAI_VOICE_ID = 'coral';
+
+/** Default Google Gemini TTS voice ID used when Google Gemini is the active TTS provider with no explicit voice pinned. */
+const DEFAULT_GEMINI_VOICE_ID = 'Kore';
 
 /** Archived `Output.Source` payload stored in `MJ: Files` so slot-only edits re-render without LLMs. */
 export interface ArchivedVideoSourceBundle {
@@ -191,6 +194,7 @@ export function ComputeVideoStructuralFingerprint(spec: VideoMediaProjectSpec): 
         Brief: spec.Video.Brief,
         CaptionsMode: spec.Video.CaptionsMode,
         NarrationEnabled: spec.Video.NarrationEnabled ?? null,
+        NarrationSettings: spec.Video.NarrationSettings ?? null,
         Style: spec.Video.Style ?? null,
         Render: spec.Video.Render ?? null,
         Deliverables: spec.Video.Deliverables ?? null,
@@ -545,14 +549,18 @@ function defaultVoiceForVendor(vendorName: string): string {
     if (norm.includes('elevenlabs')) {
         return process.env['ELEVENLABS_DEFAULT_VOICE_ID']?.trim() || DEFAULT_ELEVENLABS_VOICE_ID;
     }
+    if (norm.includes('google') || norm.includes('gemini') || norm.includes('vertex')) {
+        return process.env['GEMINI_DEFAULT_TTS_VOICE']?.trim() || DEFAULT_GEMINI_VOICE_ID;
+    }
     return 'default';
 }
 
 /**
  * Resolves a default TTS speaker for an Audio Production in priority order:
- * 1. First active speaker in `spec.Audio.SpeakersById` with valid `Provider` & `VoiceID`
- * 2. Active/pinned Brand Kit TTS `Voice` (`Provider`, `VoiceID`, optional `Settings.speed`)
- * 3. Explicit environment defaults (`MJ_DEFAULT_TTS_PROVIDER` + `MJ_DEFAULT_TTS_VOICE_ID`) or
+ * 1. Explicit production-level `spec.Audio.NarrationSettings` (when not inheriting from Brand Kit)
+ * 2. First active speaker in `spec.Audio.SpeakersById` with valid `Provider` (or `TTSModelID`) & `VoiceID`
+ * 3. Active/pinned Brand Kit TTS `Voice` (`Provider`, `VoiceID`, optional `Settings`)
+ * 4. Explicit environment defaults (`MJ_DEFAULT_TTS_PROVIDER` + `MJ_DEFAULT_TTS_VOICE_ID`) or
  *    highest-`PowerRank` active TTS model in `AIEngineBase` with an active inference vendor
  */
 export async function ResolveDefaultAudioSpeaker(
@@ -561,8 +569,42 @@ export async function ResolveDefaultAudioSpeaker(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ Speaker: MediaSpeakerSpec; FromFallback: boolean } | null> {
+    const ns = spec.Audio.NarrationSettings;
+    if (
+        ns &&
+        ns.InheritFromBrandKit !== true &&
+        Boolean(ns.VoiceID?.trim()) &&
+        Boolean(ns.TTSModelID?.trim() || ns.TTSVendorName?.trim())
+    ) {
+        return {
+            FromFallback: true,
+            Speaker: {
+                SpeakerID: 'production-narrator',
+                Name: ns.VoiceName?.trim() || 'Production Narrator',
+                Role: 'Narrator',
+                Provider: ns.TTSVendorName?.trim() || '',
+                VoiceID: ns.VoiceID!.trim(),
+                ...(ns.VoiceName?.trim() ? { VoiceName: ns.VoiceName.trim() } : {}),
+                ...(ns.TTSModelID?.trim() ? { TTSModelID: ns.TTSModelID.trim() } : {}),
+                ...(ns.TTSModelName?.trim() ? { TTSModelName: ns.TTSModelName.trim() } : {}),
+                ...(ns.TTSVendorID?.trim() ? { TTSVendorID: ns.TTSVendorID.trim() } : {}),
+                ...(ns.TTSVendorName?.trim() ? { TTSVendorName: ns.TTSVendorName.trim() } : {}),
+                ...(typeof ns.Speed === 'number' ? { SpeakingRate: ns.Speed } : {}),
+                ...(typeof ns.Stability === 'number' ? { Stability: ns.Stability } : {}),
+                ...(typeof ns.SimilarityBoost === 'number' ? { SimilarityBoost: ns.SimilarityBoost } : {}),
+                ...(typeof ns.Style === 'number' ? { Style: ns.Style } : {}),
+                ...(typeof ns.UseSpeakerBoost === 'boolean' ? { UseSpeakerBoost: ns.UseSpeakerBoost } : {}),
+                ...(ns.Instructions?.trim() ? { Instructions: ns.Instructions.trim() } : {}),
+            },
+        };
+    }
+
     const existing = Object.values(spec.Audio.SpeakersById).find(
-        (s) => s && !s.DeletedAt && Boolean(s.Provider?.trim()) && Boolean(s.VoiceID?.trim()),
+        (s) =>
+            s &&
+            !s.DeletedAt &&
+            Boolean(s.VoiceID?.trim()) &&
+            Boolean(s.Provider?.trim() || s.TTSModelID?.trim()),
     );
     if (existing) {
         return { Speaker: existing, FromFallback: false };
@@ -576,6 +618,11 @@ export async function ResolveDefaultAudioSpeaker(
                 typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0
                     ? rawSpeed
                     : undefined;
+            const rawStability = brandVoice.Settings?.['stability'];
+            const rawSimilarity = brandVoice.Settings?.['similarity_boost'] ?? brandVoice.Settings?.['similarityBoost'];
+            const rawStyle = brandVoice.Settings?.['style'];
+            const rawBoost = brandVoice.Settings?.['use_speaker_boost'] ?? brandVoice.Settings?.['useSpeakerBoost'];
+            const rawInstructions = brandVoice.Settings?.['instructions'];
             return {
                 FromFallback: true,
                 Speaker: {
@@ -585,6 +632,11 @@ export async function ResolveDefaultAudioSpeaker(
                     Provider: brandVoice.Provider.trim(),
                     VoiceID: brandVoice.VoiceID.trim(),
                     ...(speakingRate !== undefined ? { SpeakingRate: speakingRate } : {}),
+                    ...(typeof rawStability === 'number' && Number.isFinite(rawStability) ? { Stability: rawStability } : {}),
+                    ...(typeof rawSimilarity === 'number' && Number.isFinite(rawSimilarity) ? { SimilarityBoost: rawSimilarity } : {}),
+                    ...(typeof rawStyle === 'number' && Number.isFinite(rawStyle) ? { Style: rawStyle } : {}),
+                    ...(typeof rawBoost === 'boolean' ? { UseSpeakerBoost: rawBoost } : {}),
+                    ...(typeof rawInstructions === 'string' && rawInstructions.trim() ? { Instructions: rawInstructions.trim() } : {}),
                 },
             };
         }
@@ -612,7 +664,8 @@ export async function ResolveDefaultAudioSpeaker(
             .filter(
                 (m) =>
                     m?.IsActive &&
-                    (m.AIModelType ?? '').trim().toLowerCase() === 'tts' &&
+                    ((m.AIModelType ?? '').trim().toLowerCase() === 'tts' ||
+                        (m.AIModelType ?? '').trim().toLowerCase() === 'audio generation') &&
                     Array.isArray(m.ModelVendors) &&
                     m.ModelVendors.some((mv) => mv?.Status === 'Active' && engine.IsInferenceProvider(mv)),
             )
@@ -632,6 +685,10 @@ export async function ResolveDefaultAudioSpeaker(
                     Role: 'Narrator',
                     Provider: vendorName,
                     VoiceID: defaultVoiceForVendor(vendorName),
+                    TTSModelID: topModel.ID,
+                    TTSModelName: topModel.Name,
+                    TTSVendorID: activeVendor.VendorID,
+                    TTSVendorName: vendorName,
                 },
             };
         }

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock all external dependencies before importing
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
   return {
+    ...actual,
     Metadata: vi.fn().mockImplementation(function () {
       return {
         EntityByName: vi.fn().mockReturnValue(null),

@@ -670,4 +670,18 @@ describe('AITextToSpeechRunner', () => {
       expect(result.DriverClass).toBe(DRIVER_B);
     });
   });
+
+  describe('vendor pinning', () => {
+    it('prefers VendorID when a model has multiple vendors and strips VendorID from driver params', async () => {
+      const result = await runner.RunTextToSpeech(
+        speechParams({ ModelID: PRIMARY_ID, VendorID: VENDOR.Google }),
+      );
+
+      expect(result.Success).toBe(true);
+      expect(result.DriverClass).toBe(DRIVER_B);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].Params.model_id).toBe('tts-primary-google');
+      expect('VendorID' in calls[0].Params).toBe(false);
+    });
+  });
 });

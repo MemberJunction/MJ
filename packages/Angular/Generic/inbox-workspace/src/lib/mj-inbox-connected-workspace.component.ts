@@ -16,13 +16,17 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  AfterBulkThreadActionEventArgs,
   ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
   ApplyThreadMutationToViewCounts,
+  BeforeBulkThreadActionEventArgs,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_MIRROR_SNOOZE_SETTING_KEY,
   INBOX_USER_SETTINGS_KEY,
+  InboxMultiSelectChangedEventArgs,
   InboxRecordKeysEqual,
   InboxUserSettingsToLayoutPrefs,
   InboxViewStateChangedEventArgs,
@@ -102,6 +106,9 @@ import {
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+      (MultiSelectChanged)="MultiSelectChanged.emit($event)"
+      (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
+      (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
     />
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
@@ -243,6 +250,9 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
+  @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
+  @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
+  @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
 
@@ -380,6 +390,7 @@ export class MJInboxConnectedWorkspaceComponent
       // An interaction while settings loaded wins over a stale response.
       if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
       const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+      const rawMirrorSnooze = engine.GetSetting(INBOX_MIRROR_SNOOZE_SETTING_KEY, provider?.CurrentUser);
       const rawLegacyLayout = rawUnified?.trim()
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
@@ -387,10 +398,15 @@ export class MJInboxConnectedWorkspaceComponent
         ? undefined
         : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
       const hasPersistedSettings = Boolean(
-        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim(),
+        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim() || rawMirrorSnooze?.trim(),
       );
       if (hasPersistedSettings) {
-        const parsedSettings = ParseInboxUserSettings(rawUnified, rawLegacyLayout, rawLegacySteering);
+        const parsedSettings = ParseInboxUserSettings(
+          rawUnified,
+          rawLegacyLayout,
+          rawLegacySteering,
+          rawMirrorSnooze,
+        );
         this.userSettings = parsedSettings;
         const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
         this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
@@ -459,6 +475,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
+    const previousMirrorSnooze = this.userSettings.Sync.MirrorSnoozeToFolder;
     this.LayoutPrefs = normalized;
     this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
     this.configureAutoSyncTimer();
@@ -472,6 +489,13 @@ export class MJInboxConnectedWorkspaceComponent
         SerializeInboxUserSettings(this.userSettings),
         provider?.CurrentUser,
       );
+      if (this.userSettings.Sync.MirrorSnoozeToFolder !== previousMirrorSnooze) {
+        engine.SetSettingDebounced(
+          INBOX_MIRROR_SNOOZE_SETTING_KEY,
+          String(this.userSettings.Sync.MirrorSnoozeToFolder),
+          provider?.CurrentUser,
+        );
+      }
     } catch {
       // Non-fatal; layout remains active in memory.
     }
@@ -1007,6 +1031,14 @@ export class MJInboxConnectedWorkspaceComponent
 
   public OpenSearchModal(): void {
     this.workspaceComp?.OpenSearchModal();
+  }
+
+  public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
+    return this.workspaceComp?.GetMultiSelectedThreadIDs() ?? [];
+  }
+
+  public ClearMultiSelection(): void {
+    this.workspaceComp?.ClearMultiSelection();
   }
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
@@ -2471,6 +2503,69 @@ export class MJInboxConnectedWorkspaceComponent
           });
         }
         return res;
+      },
+      OnLoadCalendarSources: async () => getAdapter().ListCalendarSources(),
+      OnLoadCalendarEvents: async (windowStartIso, windowEndIso) =>
+        getAdapter().ListCalendarEvents(windowStartIso, windowEndIso),
+      OnLoadCalendarDossier: async (event) =>
+        getAdapter().GetCalendarEventDossier(event.AccountID, event.CalendarID, event.ExternalEventID),
+      OnCreateCalendarEvent: async (draft) => {
+        const res = await getAdapter().CreateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Created "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to create event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnUpdateCalendarEvent: async (draft) => {
+        const res = await getAdapter().UpdateCalendarEvent(draft);
+        if (res.Success) {
+          this.Notification.emit({ Message: `Updated "${draft.Subject}"`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to update event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCancelCalendarEvent: async (event) => {
+        const res = await getAdapter().CancelCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+        );
+        if (res.Success) {
+          this.Notification.emit({ Message: `Cancelled "${event.Subject}"`, Style: 'info' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to cancel event.', Style: 'error' });
+        }
+        return res;
+      },
+      OnRespondToCalendarEvent: async (event, response) => {
+        const res = await getAdapter().RespondToCalendarEvent(
+          event.AccountID,
+          event.CalendarID,
+          event.ExternalEventID,
+          response,
+        );
+        if (res.Success) {
+          const label = response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+          this.Notification.emit({ Message: `RSVP updated: ${label}`, Style: 'success' });
+        } else {
+          this.Notification.emit({ Message: res.ErrorMessage || 'Failed to submit RSVP.', Style: 'error' });
+        }
+        return res;
+      },
+      OnCheckInviteConflicts: async (messageID) => getAdapter().CheckInviteConflicts(messageID),
+      OnSearchCalendarAttendees: async (query) => {
+        const candidates = await getAdapter().SearchRecipientCandidates(
+          query,
+          this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+        );
+        return candidates.map((c) => ({
+          Email: c.Address,
+          DisplayName: c.Name || c.Address,
+          SourceLabel: c.Source,
+        }));
       },
       OnRespondToMeetingInvite: async (request) => {
         const res = await getAdapter().RespondToMeetingInvite(

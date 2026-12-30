@@ -40,6 +40,7 @@
     "@memberjunction/ai-engine-base": "6.3.0-edge.8",
     "@memberjunction/ai-realtime-client": "6.3.0-edge.8",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.8",
+    "@memberjunction/artifacts-core": "6.3.0-edge.8",
     "@memberjunction/connected-accounts-core": "6.3.0-edge.8",
     "@memberjunction/conversations-runtime": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",

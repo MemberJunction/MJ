@@ -6,6 +6,7 @@
 export * from './types/inbox-models.js';
 export * from './events/inbox-events.js';
 export * from './engines/stream-state.engine.js';
+export * from './engines/multi-select.engine.js';
 export * from './engines/compose-reply.engine.js';
 export * from './engines/governance-settings.engine.js';
 export * from './engines/redaction-preflight.engine.js';
@@ -31,3 +32,8 @@ export * from './engines/user-view-smart-filter.engine.js';
 export * from './engines/semantic-mention-feedback.engine.js';
 export * from './engines/semantic-mention-decoration.engine.js';
 export * from './engines/semantic-mention-ranges.engine.js';
+export * from './types/calendar-models.js';
+export * from './engines/calendar-layout.engine.js';
+export * from './engines/calendar-conflict.engine.js';
+export * from './engines/calendar-capability.engine.js';
+export * from './engines/calendar-icf-fixtures.js';

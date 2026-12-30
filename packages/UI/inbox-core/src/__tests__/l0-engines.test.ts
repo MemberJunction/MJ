@@ -951,9 +951,11 @@ describe('Inbox layout preferences', () => {
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, PreviewPaneWidth: 480, ThreadViewMode: 'classic',
       HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
       AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
+      MirrorSnoozeToFolder: false,
       AutoMarkReadMode: 'on-open', AutoMarkReadDelaySeconds: 2, TrustedImageSenders: [],
       DefaultEmailReplyMode: 'reply', AlwaysShowEmailComposer: false,
       ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
+      ShowMyDayRail: false, CalendarViewMode: 'week',
     });
     const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 }, old);
     expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 });
@@ -969,6 +971,8 @@ describe('Inbox layout preferences', () => {
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);
     expect(NormalizeInboxLayoutPrefs({ NavCollapsed: false }, old).NavMode).toBe('full');
+    expect(NormalizeInboxLayoutPrefs({ MirrorSnoozeToFolder: true }, old).MirrorSnoozeToFolder).toBe(true);
+    expect(ParseInboxUserSettings(null, null, null, 'true').Sync.MirrorSnoozeToFolder).toBe(true);
   });
 });
 

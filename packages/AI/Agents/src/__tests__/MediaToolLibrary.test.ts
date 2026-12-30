@@ -1107,4 +1107,80 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect(requestRenditionSpy).toHaveBeenCalledTimes(2);
         expect(requestRenditionSpy.mock.calls[1][0].CancellationToken).toBe(managerSignalController.signal);
     });
+
+    it('supports set_narration_settings and extended set_speaker TTS model/tuning fields while invalidating stale audio', async () => {
+        const lib = new MediaToolLibrary();
+        const audioSpec = CreateAudioMediaProjectSpec('aud-tts-cfg', 'TTS Configurable Briefing', {
+            Title: 'TTS Configurable Briefing',
+            Objective: 'Verify catalog TTS settings mutation',
+            Audience: 'Executives',
+            FormatStyle: 'briefing',
+        });
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Opening', DurationTicks: 5000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Quarterly highlights.';
+        audioSpec.Audio.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-1',
+            OrderKey: 'V',
+            SpeakerID: 'spk-1',
+            AudioFileID: '77777777-7777-4777-8777-777777777777',
+            StagedPath: 'audio/narration-stem-old.mp3',
+            DurationTicks: 3000,
+        };
+
+        const ctx = makeContext();
+        const settingsRes = await lib.InvokeTool(
+            'set_narration_settings',
+            {
+                inheritFromBrandKit: false,
+                ttsModelId: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+                ttsModelName: 'OpenAI TTS',
+                ttsVendorName: 'OpenAI',
+                voiceId: 'coral',
+                voiceName: 'Coral',
+                speed: 1.05,
+                instructions: 'Warm executive broadcast',
+            },
+            JSON.stringify(audioSpec),
+            ctx,
+        );
+        expect(settingsRes.success, settingsRes.errorMessage).toBe(true);
+        const afterSettings = JSON.parse(
+            String((settingsRes.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'audio' }>;
+        expect(afterSettings.Audio.NarrationSettings).toEqual(
+            expect.objectContaining({
+                InheritFromBrandKit: false,
+                TTSModelID: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+                TTSModelName: 'OpenAI TTS',
+                VoiceID: 'coral',
+                Speed: 1.05,
+                Instructions: 'Warm executive broadcast',
+            }),
+        );
+        expect(afterSettings.Audio.LineMetaById['line-1'].AudioFileID).toBeUndefined();
+
+        const spkRes = await lib.InvokeTool(
+            'set_speaker',
+            {
+                speakerId: 'spk-1',
+                name: 'Claire Dubois',
+                ttsModelId: 'F2B9433E-F36B-1410-8DA0-00021F8B792E',
+                ttsModelName: 'OpenAI TTS',
+                provider: 'OpenAI',
+                voiceId: 'sage',
+                voiceName: 'Sage',
+                instructions: 'Calm analytical tone',
+            },
+            JSON.stringify(afterSettings),
+            ctx,
+        );
+        expect(spkRes.success, spkRes.errorMessage).toBe(true);
+        const afterSpk = JSON.parse(
+            String((spkRes.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'audio' }>;
+        expect(afterSpk.Audio.SpeakersById['spk-1'].TTSModelID).toBe('F2B9433E-F36B-1410-8DA0-00021F8B792E');
+        expect(afterSpk.Audio.SpeakersById['spk-1'].VoiceName).toBe('Sage');
+        expect(afterSpk.Audio.SpeakersById['spk-1'].Instructions).toBe('Calm analytical tone');
+    });
 });

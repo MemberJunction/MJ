@@ -253,6 +253,41 @@ export interface ImageProductionSpec {
 // Shared Timeline, Narration, Speaker & Audio Track Models (Audio & Video)
 // ---------------------------------------------------------------------------
 
+/**
+ * Per-production TTS model, vendor, voice, and provider-capability-aware delivery settings
+ * shared across Audio and Video productions (with optional Brand Kit default inheritance).
+ */
+export interface MediaTTSSettings {
+  /** When `true`, inherits TTS model/voice defaults from the pinned/active Brand Kit unless overridden. */
+  InheritFromBrandKit?: boolean;
+  /** Selected `MJ: AI Models.ID` for text-to-speech synthesis. */
+  TTSModelID?: string;
+  /** Human-readable `MJ: AI Models.Name` snapshot for display and resilient fallback matching. */
+  TTSModelName?: string;
+  /** Selected `MJ: AI Vendors.ID` when multiple inference vendors serve the chosen model. */
+  TTSVendorID?: string;
+  /** Human-readable `MJ: AI Vendors.Name` snapshot (e.g. `'OpenAI'`, `'Eleven Labs'`, `'Google'`). */
+  TTSVendorName?: string;
+  /** Provider-specific voice identifier (e.g. `'coral'`, `'21m00Tcm4TlvDq8ikWAM'`, `'Kore'`). */
+  VoiceID?: string;
+  /** Human-readable voice display name (e.g. `'Coral'`, `'Rachel'`, `'Kore'`). */
+  VoiceName?: string;
+  /** Speaking rate multiplier (`0.5`–`2.0`, default `1.0`). */
+  Speed?: number;
+  /** Voice stability (`0`–`1`) for providers supporting stability tuning. */
+  Stability?: number;
+  /** Voice similarity boost (`0`–`1`) for providers supporting similarity boost tuning. */
+  SimilarityBoost?: number;
+  /** Expressive style intensity (`0`–`1`) for providers supporting style exaggeration. */
+  Style?: number;
+  /** Speaker clarity boost flag for providers supporting speaker boost. */
+  UseSpeakerBoost?: boolean;
+  /** Natural-language delivery/tone/style instructions (e.g. `"Warm, authoritative executive briefing"`). */
+  Instructions?: string;
+  /** Optional BCP-47 / ISO-639 language hint for speech synthesis. */
+  Language?: string;
+}
+
 /** Voice/speaker definition referenced by narration lines in Audio and Video productions. */
 export interface MediaSpeakerSpec extends MediaTombstonedRecord {
   SpeakerID: string;
@@ -260,8 +295,28 @@ export interface MediaSpeakerSpec extends MediaTombstonedRecord {
   Role?: string;
   Provider: string;
   VoiceID: string;
+  /** Optional human-readable voice display name. */
+  VoiceName?: string;
+  /** Optional per-speaker `MJ: AI Models.ID` override (inherits production `NarrationSettings.TTSModelID` when unset). */
+  TTSModelID?: string;
+  /** Optional human-readable `MJ: AI Models.Name` snapshot. */
+  TTSModelName?: string;
+  /** Optional per-speaker `MJ: AI Vendors.ID` override. */
+  TTSVendorID?: string;
+  /** Optional human-readable `MJ: AI Vendors.Name` snapshot. */
+  TTSVendorName?: string;
   Language?: string;
   SpeakingRate?: number;
+  /** Optional per-speaker stability override (`0`–`1`). */
+  Stability?: number;
+  /** Optional per-speaker similarity boost override (`0`–`1`). */
+  SimilarityBoost?: number;
+  /** Optional per-speaker style intensity override (`0`–`1`). */
+  Style?: number;
+  /** Optional per-speaker speaker-boost toggle. */
+  UseSpeakerBoost?: boolean;
+  /** Optional per-speaker delivery/tone/style instructions. */
+  Instructions?: string;
 }
 
 /**
@@ -381,6 +436,8 @@ export interface AudioProductionBrief {
 /** Complete Audio Production payload stored inside `MediaProjectSpec` when `MediaKind === 'audio'`. */
 export interface AudioProductionSpec {
   Brief: AudioProductionBrief;
+  /** Optional per-production TTS model, vendor, default voice, and delivery settings (with Brand Kit inheritance). */
+  NarrationSettings?: MediaTTSSettings;
   SpeakersById: Record<string, MediaSpeakerSpec>;
   BeatsById: Record<string, MediaBeatSpec>;
   NarrationLinesById: Record<string, string>;
@@ -534,6 +591,8 @@ export interface VideoProductionSpec {
   ImportedTiming?: VideoImportedTimingSnapshot;
   CaptionsMode: 'None' | 'Burned' | 'Sidecar';
   NarrationEnabled?: boolean;
+  /** Optional per-production TTS model, vendor, voice, and delivery settings (with Brand Kit inheritance). */
+  NarrationSettings?: MediaTTSSettings;
   StateList?: string[];
   Style?: Record<string, unknown>;
   AssetsMeta?: {

@@ -5123,6 +5123,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../../../MJGlobal
+      '@memberjunction/ng-auth-services':
+        specifier: 6.3.0-edge.8
+        version: link:../../Generic/auth-services
       golden-layout:
         specifier: ^2.6.0
         version: 2.6.0
@@ -7115,6 +7118,9 @@ importers:
       '@memberjunction/ai-diagrams':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/Diagrams
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.8
+        version: link:../../../AI/BaseAIEngine
       '@memberjunction/artifacts-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/artifacts-core
@@ -8205,6 +8211,9 @@ importers:
       '@memberjunction/ai-vectors-memory':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/Vectors/Memory
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/artifacts-core
       '@memberjunction/connected-accounts-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/connected-accounts-core
@@ -10153,6 +10162,9 @@ importers:
       '@angular/core':
         specifier: ^21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.8
         version: link:../../../MJCore
@@ -16946,6 +16958,9 @@ importers:
       '@inquirer/prompts':
         specifier: ^8.2.0
         version: 8.2.0(@types/node@24.10.11)
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.8
+        version: link:../AI/CorePlus
       '@memberjunction/cli-core':
         specifier: 6.3.0-edge.8
         version: link:../CLICore
@@ -17667,6 +17682,12 @@ importers:
       '@fortawesome/fontawesome-free':
         specifier: 6.7.2
         version: 6.7.2
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../UI/artifacts-core
+      '@memberjunction/artifacts-react':
+        specifier: 6.3.0-edge.8
+        version: link:../../UI/artifacts-react
       '@memberjunction/connected-accounts-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/connected-accounts-core
@@ -20485,6 +20506,58 @@ importers:
       jsdom:
         specifier: 26.1.0
         version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/artifacts-react:
+    dependencies:
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.8
+        version: link:../../AI/BaseAIEngine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.8
+        version: link:../artifacts-core
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.8
+        version: link:../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../MJGlobal
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.8
+        version: link:../../GraphQLDataProvider
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10

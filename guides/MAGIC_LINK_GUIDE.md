@@ -172,11 +172,26 @@ for `Magic Link Baseline` is just these **9** grants:
 
 | Entity | Grant | Why |
 |---|---|---|
-| `MJ: Workspaces`, `MJ: Workspace Items` | **CRUD** | Explorer creates + persists a per-user default workspace on first load. `CanCreate` is required — a read-only grant still hangs. |
+| `MJ: Workspaces`, `MJ: Workspace Items` | **CRUD** | Explorer creates and saves a default workspace for a **named** magic-link user on first load. `CanCreate` is required — a read-only grant still hangs. |
 | `MJ: User Settings`, `MJ: User Favorites`, `MJ: User Record Logs`, `MJ: User Notification Preferences` | **CRUD** | `UserInfoEngine` bootstraps these per-user stores; preferences are written back. |
 | `MJ: User Roles` | **Read** | Server-side `CurrentUserAndRoles` resolves the user's own roles through a permission-checked field — needed to establish `CurrentUser`. |
 | `MJ: User Applications` | **Read** | App access check (`CheckUserApplicationAccess`). Without it the invited app reads as "not installed." |
 | `MJ: Application Roles` | **Read** | App authorization (the role's `CanAccess` to the invited app). |
+
+Every grant is limited to the guest's own rows by a row-level filter: `Magic Link: Own Rows by UserID`
+(User Roles), `Magic Link: Own Application Roles` (Application Roles), `Magic Link: Own Workspace Items`
+(Workspace Items, through the parent workspace), and `Magic Link: Own Non-Anonymous Rows by UserID` for
+the rest.
+
+**Anonymous visitors get no saved rows.** Every anonymous magic-link visitor signs in as one shared
+`Anonymous` user (`SHARED_ANONYMOUS_USER_ID`), so "own rows" would be one set of rows shared by all of
+them: one visitor would see another's open tabs, settings and recently viewed records. The
+non-anonymous filters give that user no rows, and Explorer keeps an anonymous session's state in the
+browser instead: the workspace in a `sessionStorage` journal keyed by the tab's magic-link session
+(a new invite or another visitor in the same tab starts clean), settings in memory for the visit, and
+no recently-viewed log. Client code recognises the shared user with `IsSharedAnonymousUserID` from
+`@memberjunction/core`; the server-only `UserInfo.IsMagicLinkAnonymous` flag is not sent to the
+browser. Named magic-link users keep all of their saved rows.
 
 This baseline is **framework-level** (every magic-link Explorer user needs it) and
 is distinct from the **scenario data perms** in Step 2 (your `Candidates`-style
@@ -184,11 +199,9 @@ grants, per-deployment). If you define a scenario-specific role instead of reusi
 `Magic Link Baseline`, **copy this baseline onto that role too**, or the shell won't
 boot. It grants no business data — only the shell plumbing and the app-scope tables.
 
-> The three `Read` grants (`User Roles`, `User Applications`, `Application Roles`)
-> are *entity-wide* reads under MJ's permission model, so a guest could in principle
-> query all rows, not just their own. They're the minimum needed to boot + resolve
-> app scope. Narrowing these to the current user's own rows is a tracked follow-up
-> (server-side: `CurrentUserAndRoles` shouldn't require a blanket entity read).
+> The three `Read` grants (`User Roles`, `User Applications`, `Application Roles`) are the
+> minimum needed to boot and resolve app scope. Like the rest of the baseline, each is filtered to
+> the guest's own rows (above).
 
 <a id="engine-degradation"></a>
 **Engine degradation (why the baseline is small).** `BaseEngine.HandleSingleViewResult`

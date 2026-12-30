@@ -25,3 +25,16 @@ export {
   type MJInboxAttachmentPreviewModalProps,
   type MJInboxRulesModalProps,
 } from './components/inbox-react-wrappers.js';
+
+export {
+  MJInboxCalendarWorkspace,
+  MJInboxMyDayRail,
+  MJInboxCalendarEventModal,
+  MJInboxCalendarSplitView,
+  type MJInboxCalendarWorkspaceHandle,
+  type MJInboxCalendarWorkspaceProps,
+  type MJInboxMyDayRailProps,
+  type MJInboxCalendarEventModalHandle,
+  type MJInboxCalendarEventModalProps,
+  type MJInboxCalendarSplitViewProps,
+} from './components/inbox-calendar-react-wrappers.js';

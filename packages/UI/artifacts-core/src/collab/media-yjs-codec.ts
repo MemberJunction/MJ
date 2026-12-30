@@ -43,6 +43,7 @@ import {
   type MediaSlottedBeatModuleSpec,
   type MediaSourceRef,
   type MediaSpeakerSpec,
+  type MediaTTSSettings,
   type VideoImportedTimingSnapshot,
   type VideoProductionBrief,
   type VideoProductionSpec,
@@ -420,6 +421,7 @@ function writeKindSpecificPayload(
 
   if (spec.MediaKind === 'audio') {
     setOrDeleteMetaJson(meta, 'AudioBrief', spec.Audio.Brief);
+    setOrDeleteMetaJson(meta, 'AudioNarrationSettings', spec.Audio.NarrationSettings);
     setOrDeleteMeta(meta, 'AudioTargetLoudnessLufs', String(spec.Audio.TargetLoudnessLufs));
     setOrDeleteMeta(meta, 'AudioMaxDurationSeconds', String(spec.Audio.MaxDurationSeconds));
     setOrDeleteMeta(meta, 'AudioOutputFormat', spec.Audio.OutputFormat);
@@ -453,6 +455,7 @@ function writeKindSpecificPayload(
     'VideoNarrationEnabled',
     spec.Video.NarrationEnabled === undefined ? undefined : String(spec.Video.NarrationEnabled),
   );
+  setOrDeleteMetaJson(meta, 'VideoNarrationSettings', spec.Video.NarrationSettings);
   setOrDeleteMetaJson(meta, 'VideoStateList', spec.Video.StateList);
   setOrDeleteMetaJson(meta, 'VideoStyle', spec.Video.Style);
   setOrDeleteMetaJson(meta, 'VideoAssetsMeta', spec.Video.AssetsMeta);
@@ -474,6 +477,7 @@ function writeKindSpecificPayload(
 function clearAudioMetaKeys(meta: Y.Map<string>): void {
   for (const key of [
     'AudioBrief',
+    'AudioNarrationSettings',
     'AudioTargetLoudnessLufs',
     'AudioMaxDurationSeconds',
     'AudioOutputFormat',
@@ -494,6 +498,7 @@ function clearVideoMetaKeys(meta: Y.Map<string>): void {
     'VideoBrief',
     'VideoCaptionsMode',
     'VideoNarrationEnabled',
+    'VideoNarrationSettings',
     'VideoStateList',
     'VideoStyle',
     'VideoAssetsMeta',
@@ -902,6 +907,7 @@ function readAudioVariantFromDoc(
   base: Omit<MediaProjectSpec, 'MediaKind' | 'Image' | 'Audio' | 'Video'>,
 ): MediaProjectSpec | null {
   const brief = safeParseJson<AudioProductionBrief>(readMetaString(meta, 'AudioBrief'));
+  const narrationSettings = safeParseJson<MediaTTSSettings>(readMetaString(meta, 'AudioNarrationSettings')) ?? undefined;
   const timeline = readTimelineMapsFromDoc(doc);
   if (!brief || !timeline) {
     return null;
@@ -911,6 +917,7 @@ function readAudioVariantFromDoc(
   const includePeaks = parseOptionalBool(readMetaString(meta, 'AudioIncludeWaveformPeaks'));
   const audio: AudioProductionSpec = {
     Brief: brief,
+    ...(narrationSettings ? { NarrationSettings: narrationSettings } : {}),
     ...timeline,
     TargetLoudnessLufs: parseNumberOrDefault(
       readMetaString(meta, 'AudioTargetLoudnessLufs'),
@@ -945,6 +952,7 @@ function readVideoVariantFromDoc(
       ? captionsRaw
       : 'Sidecar';
   const narrationEnabled = parseOptionalBool(readMetaString(meta, 'VideoNarrationEnabled'));
+  const narrationSettings = safeParseJson<MediaTTSSettings>(readMetaString(meta, 'VideoNarrationSettings')) ?? undefined;
   const archetype = safeParseJson<VideoProductionSpec['Archetype']>(readMetaString(meta, 'VideoArchetype')) ?? undefined;
   const stateList = safeParseJson<string[]>(readMetaString(meta, 'VideoStateList')) ?? undefined;
   const style = safeParseJson<Record<string, unknown>>(readMetaString(meta, 'VideoStyle')) ?? undefined;
@@ -968,6 +976,7 @@ function readVideoVariantFromDoc(
     ...(importedTiming ? { ImportedTiming: importedTiming } : {}),
     CaptionsMode: captionsMode,
     ...(narrationEnabled !== undefined ? { NarrationEnabled: narrationEnabled } : {}),
+    ...(narrationSettings ? { NarrationSettings: narrationSettings } : {}),
     ...(stateList ? { StateList: stateList } : {}),
     ...(style ? { Style: style } : {}),
     ...(assetsMeta ? { AssetsMeta: assetsMeta } : {}),
@@ -1096,10 +1105,11 @@ const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const MEDIA_META_IMAGE_JSON_KEYS: ReadonlySet<string> = new Set(['ImageBrief']);
-const MEDIA_META_AUDIO_JSON_KEYS: ReadonlySet<string> = new Set(['AudioBrief']);
+const MEDIA_META_AUDIO_JSON_KEYS: ReadonlySet<string> = new Set(['AudioBrief', 'AudioNarrationSettings']);
 const MEDIA_META_VIDEO_JSON_KEYS: ReadonlySet<string> = new Set([
   'VideoArchetype',
   'VideoBrief',
+  'VideoNarrationSettings',
   'VideoStateList',
   'VideoStyle',
   'VideoAssetsMeta',
