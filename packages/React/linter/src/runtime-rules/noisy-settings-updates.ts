@@ -1,8 +1,24 @@
-import { Traverse, NodePath } from '../lint-utils';
+import { Traverse, NodePath, Unwrap } from '../lint-utils';
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
+
+/** Climbs out of TypeScript expression wrappers (`as`, `!`, `satisfies`, `<T>`, parens). */
+function unwrapParentPath(path: NodePath): NodePath {
+  let current = path;
+  while (
+    current.parentPath &&
+    (t.isTSAsExpression(current.parentPath.node) ||
+      t.isTSNonNullExpression(current.parentPath.node) ||
+      t.isTSSatisfiesExpression(current.parentPath.node) ||
+      t.isTSTypeAssertion(current.parentPath.node) ||
+      t.isParenthesizedExpression(current.parentPath.node))
+  ) {
+    current = current.parentPath;
+  }
+  return current;
+}
 
 /**
  * Helper function to extract function name from a NodePath
@@ -15,9 +31,11 @@ function getFunctionName(path: NodePath): string | null {
     return node.id.name;
   }
 
+  const effective = unwrapParentPath(path);
+
   // Check for arrow function assigned to variable
   if (t.isArrowFunctionExpression(node) || t.isFunctionExpression(node)) {
-    const parent = path.parent;
+    const parent = effective.parent;
     if (t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
       return parent.id.name;
     }
@@ -25,15 +43,16 @@ function getFunctionName(path: NodePath): string | null {
 
   // Check for function assigned as property
   if (t.isArrowFunctionExpression(node) || t.isFunctionExpression(node)) {
-    const parent = path.parent;
+    const parent = effective.parent;
     if (t.isObjectProperty(parent) && t.isIdentifier(parent.key)) {
       return parent.key.name;
     }
   }
 
   // Check for `const handleX = useCallback((e) => {...}, [deps])`
-  if ((t.isArrowFunctionExpression(node) || t.isFunctionExpression(node)) && isUseCallbackArgument(path)) {
-    const declarator = path.parentPath?.parent;
+  if ((t.isArrowFunctionExpression(node) || t.isFunctionExpression(node)) && isUseCallbackArgument(effective)) {
+    const callPath = effective.parentPath;
+    const declarator = callPath ? unwrapParentPath(callPath).parent : null;
     if (t.isVariableDeclarator(declarator) && t.isIdentifier(declarator.id)) {
       return declarator.id.name;
     }
@@ -44,20 +63,22 @@ function getFunctionName(path: NodePath): string | null {
 
 /** True when the function at `path` is the first argument of `useCallback(...)` or `React.useCallback(...)`. */
 function isUseCallbackArgument(path: NodePath): boolean {
-  const call = path.parent;
-  if (!t.isCallExpression(call) || call.arguments[0] !== path.node) return false;
-  const callee = call.callee;
+  const effective = unwrapParentPath(path);
+  const call = effective.parent;
+  if (!t.isCallExpression(call) || call.arguments[0] !== effective.node) return false;
+  const callee = Unwrap(call.callee);
   return (t.isIdentifier(callee) && callee.name === 'useCallback') ||
     (t.isMemberExpression(callee) && t.isIdentifier(callee.property) && callee.property.name === 'useCallback');
 }
 
 /** True for `onSaveUserSettings(...)`, `onSaveUserSettings?.(...)` and `props.onSaveUserSettings(...)`. */
 function isSaveSettingsCallee(callee: t.Node): boolean {
-  if (t.isIdentifier(callee)) return callee.name === 'onSaveUserSettings';
-  return (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) &&
-    !callee.computed &&
-    t.isIdentifier(callee.property) &&
-    callee.property.name === 'onSaveUserSettings';
+  const unwrapped = Unwrap(callee);
+  if (t.isIdentifier(unwrapped)) return unwrapped.name === 'onSaveUserSettings';
+  return (t.isMemberExpression(unwrapped) || t.isOptionalMemberExpression(unwrapped)) &&
+    !unwrapped.computed &&
+    t.isIdentifier(unwrapped.property) &&
+    unwrapped.property.name === 'onSaveUserSettings';
 }
 
 /** True when the function body names a debounce or a timer (`setTimeout`, `debounce`, `lastDebounceAt`, ...). */
@@ -128,6 +149,10 @@ function isTextInputElement(opening: t.JSXOpeningElement): boolean {
   );
   if (!typeAttr?.value) return true; // no type: a text input
   if (t.isStringLiteral(typeAttr.value)) return TEXT_INPUT_TYPES.has(typeAttr.value.value);
+  if (t.isJSXExpressionContainer(typeAttr.value) && !t.isJSXEmptyExpression(typeAttr.value.expression)) {
+    const inner = Unwrap(typeAttr.value.expression);
+    if (t.isStringLiteral(inner)) return TEXT_INPUT_TYPES.has(inner.value);
+  }
   return true; // dynamic type: assume text
 }
 

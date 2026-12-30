@@ -313,35 +313,19 @@ export class ComponentCompiler {
 
     const componentDeclarations = uniqueDependencies.length > 0
       ? uniqueDependencies
-          .map(dep => {
-            if (dep.language === 'ts' || dep.type === 'utility') {
-              return `if (!${dep.name} && componentsOuter?.['${dep.name}']) { ${dep.name} = componentsOuter['${dep.name}']; }`;
-            }
-            return `const ${dep.name}Raw = componentsOuter['${dep.name}'];
-        ${debug ? `console.log('[React-Runtime-JS] Extracting ${dep.name}:');
-        console.log('  - Raw value type:', typeof ${dep.name}Raw);
-        console.log('  - Raw value:', ${dep.name}Raw);
-        if (${dep.name}Raw && typeof ${dep.name}Raw === 'object') {
-          console.log('  - Has .component property:', 'component' in ${dep.name}Raw);
-          console.log('  - .component type:', typeof ${dep.name}Raw.component);
-        }` : ''}
-        const ${dep.name}Unwrapped = ${dep.name}Raw?.component || ${dep.name}Raw;
-        const ${dep.name} = (${dep.name}Raw && ${dep.name}Raw[Symbol.for('mj.component.utility')])
-          ? ${dep.name}Raw
-          : (props) => React.createElement(
-              'div',
-              { 'data-mj-component': '${dep.name}', style: { display: 'contents' } },
-              React.createElement(${dep.name}Unwrapped, props)
-            );
-        ${debug ? `console.log('  - Final ${dep.name} type:', typeof ${dep.name});
-        console.log('  - Final ${dep.name} is function:', typeof ${dep.name} === 'function');` : ''}`;
-          })
+          .filter(dep => dep.language === 'ts' || dep.type === 'utility')
+          .map(dep => `if (!${dep.name} && componentsOuter?.['${dep.name}']) { ${dep.name} = componentsOuter['${dep.name}']; }`)
           .join('\n        ')
       : '';
     
     const componentLogChecks = uniqueDependencies.length > 0
       ? uniqueDependencies
-          .map(dep => `if (!${dep.name}) { console.error('[React-Runtime-JS] Dependency "${dep.name}" is not defined'); } else { ${debug ? `console.log('[React-Runtime-JS] Dependency "${dep.name}" is defined');` : ''} }`)
+          .map(dep => {
+            const checkExpr = (dep.language === 'ts' || dep.type === 'utility')
+              ? `!${dep.name}`
+              : `!componentsOuter?.['${dep.name}']`;
+            return `if (${checkExpr}) { console.error('[React-Runtime-JS] Dependency "${dep.name}" is not defined'); } else { ${debug ? `console.log('[React-Runtime-JS] Dependency "${dep.name}" is defined');` : ''} }`;
+          })
           .join('\n        ')
       : '';
  
@@ -404,12 +388,8 @@ export class ComponentCompiler {
 
         let componentsOuter = null, utilitiesOuter = null;
         const DestructureWrapperUserComponent = (props) => {
-          if (!componentsOuter) {
-            componentsOuter = props?.components || components;
-          }
-          if (!utilitiesOuter) {
-            utilitiesOuter = props?.utilities;
-          }
+          componentsOuter = props?.components || components;
+          utilitiesOuter = props?.utilities;
           ${debug ? `
           console.log('[React-Runtime-JS] DestructureWrapperUserComponent for ${componentName}:');
           console.log('  - Props:', props);
@@ -439,14 +419,18 @@ export class ComponentCompiler {
             ...props,
             components: componentsOuter,
             utilities: utilitiesOuter 
-          }
+          };
           return ActualComponent(newProps);
         };
         
         // Create a fresh method registry for each factory call
         const methodRegistry = new Map();
         
-        // Create a wrapper component that provides RegisterMethod in callbacks.
+        // Create a wrapper component that provides RegisterMethod in callbacks and
+        // auto-forwards standard MJ host props (utilities, styles, callbacks, primitives,
+        // displays, components) to child components referenced via props.components while
+        // preserving referential identity across re-renders (no child remounts) and letting
+        // explicit child props win.
         // NOTE: Do NOT clear methodRegistry inside an effect here. React runs
         // child effects before parent effects, so the user component's mount
         // effect (which calls RegisterMethod) fires before this wrapper effect.
@@ -454,6 +438,75 @@ export class ComponentCompiler {
         // hasMethod()/invokeMethod(). Cleanup is handled by the component's own
         // re-renders and by garbage collection when the factory closure is freed.
         const ComponentWithMethodRegistry = (props) => {
+          const hasUseRef = typeof React.useRef === 'function';
+          const latestInheritedRef = hasUseRef ? React.useRef(null) : { current: null };
+          const wrappedEntryCacheRef = hasUseRef ? React.useRef(null) : { current: null };
+          const wrappedMapCacheRef = hasUseRef ? React.useRef(null) : { current: null };
+          if (!wrappedEntryCacheRef.current) {
+            wrappedEntryCacheRef.current = new Map();
+          }
+
+          const rawComponents = props?.components || components || {};
+          const resolvedUtilities = props?.utilities;
+          const resolvedStyles = props?.styles !== undefined ? props.styles : styles;
+          // Forward incoming props.callbacks BEFORE adding this component's RegisterMethod so
+          // each child component binds RegisterMethod to its own methodRegistry.
+          const resolvedCallbacks = props?.callbacks;
+          const resolvedPrimitives = props?.primitives;
+          const resolvedDisplays = props?.displays;
+
+          let wrappedComponents;
+          if (wrappedMapCacheRef.current && wrappedMapCacheRef.current.rawMap === rawComponents) {
+            wrappedComponents = wrappedMapCacheRef.current.wrappedMap;
+          } else {
+            wrappedComponents = {};
+            if (rawComponents && typeof rawComponents === 'object') {
+              for (const key of Object.keys(rawComponents)) {
+                const rawEntry = rawComponents[key];
+                if (!rawEntry || rawEntry[Symbol.for('mj.component.utility')]) {
+                  wrappedComponents[key] = rawEntry;
+                  continue;
+                }
+                const targetFn = (typeof rawEntry === 'object' && 'component' in rawEntry)
+                  ? rawEntry.component
+                  : rawEntry;
+                if (typeof targetFn !== 'function') {
+                  wrappedComponents[key] = rawEntry;
+                  continue;
+                }
+                const cached = wrappedEntryCacheRef.current.get(key);
+                if (cached && cached.raw === targetFn) {
+                  wrappedComponents[key] = cached.wrapped;
+                } else {
+                  const WrappedChild = (childProps) => {
+                    const inherited = latestInheritedRef.current || {};
+                    const merged = childProps ? { ...childProps } : {};
+                    if (merged.utilities === undefined && inherited.utilities !== undefined) merged.utilities = inherited.utilities;
+                    if (merged.styles === undefined && inherited.styles !== undefined) merged.styles = inherited.styles;
+                    if (merged.callbacks === undefined && inherited.callbacks !== undefined) merged.callbacks = inherited.callbacks;
+                    if (merged.primitives === undefined && inherited.primitives !== undefined) merged.primitives = inherited.primitives;
+                    if (merged.displays === undefined && inherited.displays !== undefined) merged.displays = inherited.displays;
+                    if (merged.components === undefined && inherited.components !== undefined) merged.components = inherited.components;
+                    return React.createElement(targetFn, merged);
+                  };
+                  WrappedChild.displayName = 'MJAutoForward(' + key + ')';
+                  wrappedEntryCacheRef.current.set(key, { raw: targetFn, wrapped: WrappedChild });
+                  wrappedComponents[key] = WrappedChild;
+                }
+              }
+            }
+            wrappedMapCacheRef.current = { rawMap: rawComponents, wrappedMap: wrappedComponents };
+          }
+
+          latestInheritedRef.current = {
+            utilities: resolvedUtilities,
+            styles: resolvedStyles,
+            callbacks: resolvedCallbacks,
+            primitives: resolvedPrimitives,
+            displays: resolvedDisplays,
+            components: wrappedComponents
+          };
+
           // Create enhanced callbacks with RegisterMethod
           const enhancedCallbacks = React.useMemo(() => {
             if (!props.callbacks) return {};
@@ -467,16 +520,22 @@ export class ComponentCompiler {
               }
             };
           }, [props.callbacks]);
+
+          const forwardedProps = {
+            ...props,
+            components: wrappedComponents,
+            callbacks: enhancedCallbacks
+          };
+          if (resolvedStyles !== undefined && forwardedProps.styles === undefined) {
+            forwardedProps.styles = resolvedStyles;
+          }
           
           // Render the original component with enhanced callbacks, wrapped in a DOM marker div
           return React.createElement('div', {
             'data-mj-component': '${componentName}',
             'data-mj-root': 'true',
             style: { display: 'contents' }
-          }, React.createElement(DestructureWrapperUserComponent, {
-            ...props,
-            callbacks: enhancedCallbacks
-          }));
+          }, React.createElement(DestructureWrapperUserComponent, forwardedProps));
         };
 
         ComponentWithMethodRegistry.displayName = '${componentName}WithMethods';

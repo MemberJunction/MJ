@@ -1,9 +1,23 @@
-import { Traverse, NodePath, IsNullOrUndefined, IsStringLike, IsNumberLike, IsObjectLike } from '../lint-utils';
+import {
+  Traverse,
+  NodePath,
+  IsNullOrUndefined,
+  IsStringLike,
+  IsNumberLike,
+  IsObjectLike,
+  GetUtilitiesCallInfo,
+  Unwrap,
+} from '../lint-utils';
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
-import { ComponentSpec, ComponentQueryDataRequirement, ComponentQueryParameterValue } from '@memberjunction/interactive-component-types';
+import {
+  ComponentSpec,
+  ComponentQueryDataRequirement,
+  ComponentQueryParameterValue,
+  ResolveComponentLanguage,
+} from '@memberjunction/interactive-component-types';
 import { MapSQLTypeToJSType, TypeContext } from '../type-context';
 
 /**
@@ -93,17 +107,131 @@ await utilities.rq.RunQuery({
 
 // ── Callee matching ──────────────────────────────────────────────────
 
-function isRunQueryCallee(callee: t.Expression | t.V8IntrinsicIdentifier): boolean {
-  return (
-    t.isMemberExpression(callee) &&
-    t.isMemberExpression(callee.object) &&
-    t.isIdentifier(callee.object.object) &&
-    callee.object.object.name === 'utilities' &&
-    t.isIdentifier(callee.object.property) &&
-    callee.object.property.name === 'rq' &&
-    t.isIdentifier(callee.property) &&
-    callee.property.name === 'RunQuery'
+type QueryCallKind = 'RunQuery' | 'ExecuteQuery';
+
+function getQueryCallKind(callee: t.Expression | t.V8IntrinsicIdentifier): QueryCallKind | null {
+  const info = GetUtilitiesCallInfo(callee);
+  if (!info) return null;
+  if (info.service === 'rq' && info.method === 'RunQuery') return 'RunQuery';
+  if (info.service === 'queries' && info.method === 'ExecuteQuery') return 'ExecuteQuery';
+  return null;
+}
+
+const DATE_SQL_TYPES = new Set([
+  'date', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset',
+]);
+
+function isDateParameterType(paramType: string | undefined): boolean {
+  if (!paramType) return false;
+  const lower = paramType.toLowerCase().replace(/\(.*\)/, '').trim();
+  return DATE_SQL_TYPES.has(lower);
+}
+
+/**
+ * Validates ISO date string literals passed to date query parameters (both RunQuery and ExecuteQuery),
+ * rejecting empty strings, non-ISO strings, and invalid calendar dates (including rollover like 2024-02-30).
+ */
+function validateDateLiteralValue(
+  paramName: string,
+  valueNode: t.Node,
+  isRequired: boolean,
+  violations: Violation[],
+): void {
+  const unwrapped = Unwrap(valueNode);
+
+  // Check both branches of logical fallback/guard expressions (`x || '2024-02-30'`, `x ?? ''`)
+  if (t.isLogicalExpression(unwrapped) && (unwrapped.operator === '||' || unwrapped.operator === '??' || unwrapped.operator === '&&')) {
+    validateDateLiteralValue(paramName, unwrapped.left, isRequired, violations);
+    validateDateLiteralValue(paramName, unwrapped.right, isRequired, violations);
+    return;
+  }
+
+  let literal: string | null = null;
+  if (t.isStringLiteral(unwrapped)) {
+    literal = unwrapped.value;
+  } else if (t.isTemplateLiteral(unwrapped) && unwrapped.expressions.length === 0 && unwrapped.quasis.length === 1) {
+    literal = unwrapped.quasis[0].value.cooked ?? unwrapped.quasis[0].value.raw;
+  }
+  if (literal === null) {
+    return;
+  }
+
+  const line = unwrapped.loc?.start.line || 0;
+  const column = unwrapped.loc?.start.column || 0;
+
+  if (literal === '') {
+    const message = isRequired
+      ? `Parameter "${paramName}" is required and must have a valid ISO date value (e.g., '2024-01-01'). Empty strings are not allowed.`
+      : `Parameter "${paramName}" is an optional date parameter but has an empty string value. Either provide a valid ISO date (e.g., '2024-01-01') or omit the parameter.`;
+    violations.push({
+      rule: RULE_NAME,
+      severity: 'critical',
+      line,
+      column,
+      message,
+      code: `${paramName}: ''`,
+    });
+    return;
+  }
+
+  const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}:\d{2}(\.\d{3})?(Z|[+-]\d{2}:\d{2})?)?$/.exec(literal);
+  if (!isoDateMatch) {
+    violations.push({
+      rule: RULE_NAME,
+      severity: 'critical',
+      line,
+      column,
+      message: `Parameter "${paramName}" is a date parameter but value '${literal}' is not a valid ISO date format. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS format.`,
+      code: `${paramName}: '${literal}'`,
+    });
+    return;
+  }
+
+  const year = Number(isoDateMatch[1]);
+  const month = Number(isoDateMatch[2]);
+  const day = Number(isoDateMatch[3]);
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  const isCalendarValid =
+    !isNaN(checkDate.getTime()) &&
+    checkDate.getUTCFullYear() === year &&
+    checkDate.getUTCMonth() + 1 === month &&
+    checkDate.getUTCDate() === day;
+  const parsedFull = new Date(literal);
+  if (!isCalendarValid || isNaN(parsedFull.getTime())) {
+    violations.push({
+      rule: RULE_NAME,
+      severity: 'critical',
+      line,
+      column,
+      message: `Parameter "${paramName}" has an invalid calendar date value '${literal}'.`,
+      code: `${paramName}: '${literal}'`,
+    });
+  }
+}
+
+function validateDateParametersInObject(
+  paramsObj: t.ObjectExpression,
+  specQuery: ComponentQueryDataRequirement | undefined,
+  violations: Violation[],
+): void {
+  if (!specQuery?.parameters || specQuery.parameters.length === 0) return;
+  const paramByName = new Map<string, ComponentQueryParameterValue>(
+    specQuery.parameters.map((p) => [p.name, p]),
   );
+  for (const prop of paramsObj.properties) {
+    if (!t.isObjectProperty(prop)) continue;
+    const keyName = t.isIdentifier(prop.key)
+      ? prop.key.name
+      : t.isStringLiteral(prop.key)
+        ? prop.key.value
+        : null;
+    if (!keyName) continue;
+    const specParam = paramByName.get(keyName);
+    if (specParam && isDateParameterType(specParam.type)) {
+      const isRequired = specParam.isRequired === true || specParam.value === '@runtime';
+      validateDateLiteralValue(keyName, prop.value, isRequired, violations);
+    }
+  }
 }
 
 // ── useState init collector ──────────────────────────────────────────
@@ -190,7 +318,7 @@ function buildInvalidRunQueryPropertyMessage(propName: string): string {
 
 function validateRunQueryPropertyType(
   propName: string,
-  value: t.Expression | t.PatternLike,
+  value: t.Node,
   prop: t.ObjectProperty,
   violations: Violation[],
 ): void {
@@ -771,16 +899,27 @@ export class RunQueryCallValidationRule extends BaseLintRule {
 
   Test(ast: t.File, _componentName: string, componentSpec?: ComponentSpec, _options?: unknown, typeContext?: TypeContext): Violation[] {
     const violations: Violation[] = [];
+    const isTsx = componentSpec ? ResolveComponentLanguage(componentSpec) === 'tsx' : false;
 
-    // Pre-collect useState initializers for type checking
-    const stateInits = collectUseStateInits(ast);
+    // Pre-collect useState initializers for type checking (JSX mode)
+    const stateInits = isTsx ? new Map<string, { category: string; description: string }>() : collectUseStateInits(ast);
 
-    Traverse(ast, {
-      CallExpression(path: NodePath<t.CallExpression>) {
-        if (!isRunQueryCallee(path.node.callee)) return;
+    const inspectCall = (path: NodePath<t.CallExpression | t.OptionalCallExpression>) => {
+      const callKind = getQueryCallKind(path.node.callee);
+      if (!callKind) return;
 
-        // A. Argument structure checks
-        if (!path.node.arguments[0]) {
+      const isExecuteQuery = callKind === 'ExecuteQuery';
+      const namePropKey = isExecuteQuery ? 'queryName' : 'QueryName';
+      const idPropKey = isExecuteQuery ? 'queryId' : 'QueryID';
+      const categoryPropKey = isExecuteQuery ? 'categoryPath' : 'CategoryPath';
+      const paramsPropKey = isExecuteQuery ? 'parameters' : 'Parameters';
+
+      const rawFirstArg = path.node.arguments[0];
+      const firstArg = rawFirstArg ? Unwrap(rawFirstArg) : undefined;
+
+      // A. Argument structure checks (JSX RunQuery only — TS checks shape in TSX mode)
+      if (!firstArg) {
+        if (!isTsx && !isExecuteQuery) {
           violations.push({
             rule: RULE_NAME,
             severity: 'critical',
@@ -799,18 +938,20 @@ Use: RunQuery({
             code: `RunQuery()`,
             suggestion: DEFAULT_SUGGESTION,
           });
-          return;
         }
+        return;
+      }
 
-        if (t.isIdentifier(path.node.arguments[0])) return; // Variable — skip
+      if (t.isIdentifier(firstArg)) return; // Variable — skip
 
-        if (!t.isObjectExpression(path.node.arguments[0])) {
-          const argType = t.isStringLiteral(path.node.arguments[0]) ? 'string' : 'non-object';
+      if (!t.isObjectExpression(firstArg)) {
+        if (!isTsx && !isExecuteQuery) {
+          const argType = t.isStringLiteral(firstArg) ? 'string' : 'non-object';
           violations.push({
             rule: RULE_NAME,
             severity: 'critical',
-            line: path.node.arguments[0].loc?.start.line || 0,
-            column: path.node.arguments[0].loc?.start.column || 0,
+            line: firstArg.loc?.start.line || 0,
+            column: firstArg.loc?.start.column || 0,
             message: `RunQuery expects a RunQueryParams object, not a ${argType}.
 Use: RunQuery({
   QueryName: 'YourQuery',             // Or use QueryID: 'uuid'
@@ -826,36 +967,39 @@ Valid properties: QueryID, QueryName, CategoryID, CategoryPath, Parameters, MaxR
             code: path.toString().substring(0, 100),
             suggestion: DEFAULT_SUGGESTION,
           });
-          return;
         }
+        return;
+      }
 
-        const config = path.node.arguments[0];
+      const config = firstArg;
 
-        // B. Extract properties and validate
-        let hasQueryID = false;
-        let hasQueryName = false;
-        let hasCategoryPath = false;
-        let queryName: string | null = null;
-        let parametersNode: t.ObjectProperty | null = null;
-        let queryNameProp: t.ObjectProperty | undefined;
-        const foundProps: string[] = [];
+      // B. Extract properties and validate
+      let hasQueryID = false;
+      let hasQueryName = false;
+      let hasCategoryPath = false;
+      let queryName: string | null = null;
+      let parametersNode: t.ObjectProperty | null = null;
+      let queryNameProp: t.ObjectProperty | undefined;
+      const foundProps: string[] = [];
 
-        for (const prop of config.properties) {
-          if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) continue;
+      for (const prop of config.properties) {
+        if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) continue;
 
-          const propName = prop.key.name;
-          foundProps.push(propName);
+        const propName = prop.key.name;
+        foundProps.push(propName);
 
-          if (propName === 'QueryID') hasQueryID = true;
-          if (propName === 'QueryName') {
-            hasQueryName = true;
-            queryNameProp = prop;
-            if (t.isStringLiteral(prop.value)) queryName = prop.value.value;
-          }
-          if (propName === 'CategoryPath') hasCategoryPath = true;
-          if (propName === 'Parameters') parametersNode = prop;
+        if (propName === idPropKey) hasQueryID = true;
+        if (propName === namePropKey) {
+          hasQueryName = true;
+          queryNameProp = prop;
+          const valUnwrapped = Unwrap(prop.value);
+          if (t.isStringLiteral(valUnwrapped)) queryName = valUnwrapped.value;
+        }
+        if (propName === categoryPropKey) hasCategoryPath = true;
+        if (propName === paramsPropKey) parametersNode = prop;
 
-          // Check invalid property names
+        // Property name & value type checks (JSX RunQuery only — TS checks shape in TSX)
+        if (!isTsx && !isExecuteQuery) {
           if (!VALID_RUNQUERY_PROPS.has(propName)) {
             violations.push({
               rule: RULE_NAME,
@@ -867,108 +1011,129 @@ Valid properties: QueryID, QueryName, CategoryID, CategoryPath, Parameters, MaxR
               suggestion: DEFAULT_SUGGESTION,
             });
           } else {
-            // Validate property types
-            validateRunQueryPropertyType(propName, prop.value, prop, violations);
+            validateRunQueryPropertyType(propName, Unwrap(prop.value), prop, violations);
           }
         }
+      }
 
-        // Must have QueryID or QueryName
-        if (!hasQueryID && !hasQueryName) {
-          const propsContext = foundProps.length > 0 ? ` Found properties: ${foundProps.join(', ')}.` : '';
-          const message = hasCategoryPath
-            ? `RunQuery requires QueryName (or QueryID). CategoryPath alone is insufficient - it's only used to help filter when QueryName is ambiguous.${propsContext}`
-            : `RunQuery requires either QueryID or QueryName property to identify which query to run.${propsContext}`;
+      // Must have QueryID or QueryName (JSX RunQuery only — TS enforces in TSX)
+      if (!isTsx && !isExecuteQuery && !hasQueryID && !hasQueryName) {
+        const propsContext = foundProps.length > 0 ? ` Found properties: ${foundProps.join(', ')}.` : '';
+        const message = hasCategoryPath
+          ? `RunQuery requires QueryName (or QueryID). CategoryPath alone is insufficient - it's only used to help filter when QueryName is ambiguous.${propsContext}`
+          : `RunQuery requires either QueryID or QueryName property to identify which query to run.${propsContext}`;
 
-          const exampleQueryName = componentSpec?.dataRequirements?.queries?.[0]?.name || 'YourQueryName';
-          violations.push({
-            rule: RULE_NAME,
-            severity: 'critical',
-            line: config.loc?.start.line || 0,
-            column: config.loc?.start.column || 0,
-            message,
-            code: `RunQuery({ QueryName: '${exampleQueryName}', ... })`,
-            suggestion: {
-              text: 'Add QueryName property to identify the query',
-              example: `await utilities.rq.RunQuery({\n  QueryName: '${exampleQueryName}',${hasCategoryPath ? "\n  CategoryPath: '...',  // Optional, helps disambiguate" : ''}\n  Parameters: { ... }  // Optional query parameters\n})`,
-            },
-          });
+        const exampleQueryName = componentSpec?.dataRequirements?.queries?.[0]?.name || 'YourQueryName';
+        violations.push({
+          rule: RULE_NAME,
+          severity: 'critical',
+          line: config.loc?.start.line || 0,
+          column: config.loc?.start.column || 0,
+          message,
+          code: `RunQuery({ QueryName: '${exampleQueryName}', ... })`,
+          suggestion: {
+            text: 'Add QueryName property to identify the query',
+            example: `await utilities.rq.RunQuery({\n  QueryName: '${exampleQueryName}',${hasCategoryPath ? "\n  CategoryPath: '...',  // Optional, helps disambiguate" : ''}\n  Parameters: { ... }  // Optional query parameters\n})`,
+          },
+        });
+      }
+
+      // CategoryPath without QueryName — specific anti-pattern (JSX RunQuery only)
+      if (!isTsx && !isExecuteQuery && !hasQueryID && !hasQueryName && hasCategoryPath) {
+        const exampleQueryName = componentSpec?.dataRequirements?.queries?.[0]?.name || 'YourQueryName';
+        const categoryPathProp = config.properties.find((p) => t.isObjectProperty(p) && t.isIdentifier(p.key) && p.key.name === 'CategoryPath') as
+          | t.ObjectProperty
+          | undefined;
+
+        violations.push({
+          rule: RULE_NAME,
+          severity: 'critical',
+          line: categoryPathProp?.loc?.start.line || config.loc?.start.line || 0,
+          column: categoryPathProp?.loc?.start.column || config.loc?.start.column || 0,
+          message: `CategoryPath cannot be used alone - it requires QueryName. CategoryPath is only used to disambiguate when multiple queries share the same name. You must specify which query to run using QueryName.`,
+          code: `CategoryPath: '...'  // Missing: QueryName`,
+          suggestion: {
+            text: 'Add QueryName property alongside CategoryPath. The query name should come from your dataRequirements.queries[].name',
+            example: `// Query name from your spec: "${exampleQueryName}"\nawait utilities.rq.RunQuery({\n  QueryName: '${exampleQueryName}',  // Required: identifies which query to run\n  CategoryPath: '...',  // Optional: helps disambiguate if multiple queries have same name\n  Parameters: {\n    // Your query parameters here\n  }\n})`,
+          },
+        });
+      }
+
+      // C. Query existence (JSX) + SQL injection detection (BOTH JSX & TSX, RunQuery & ExecuteQuery)
+      const knownQueryNames = new Set<string>(
+        componentSpec?.dataRequirements?.queries?.map((q) => q.name).filter(Boolean) ?? [],
+      );
+      const callPath = path as NodePath<t.CallExpression>;
+      if (queryName) {
+        if (!isTsx) {
+          validateQueryExistence(queryName, componentSpec, callPath, violations);
         }
-
-        // CategoryPath without QueryName — specific anti-pattern
-        if (!hasQueryID && !hasQueryName && hasCategoryPath) {
-          const exampleQueryName = componentSpec?.dataRequirements?.queries?.[0]?.name || 'YourQueryName';
-          const categoryPathProp = config.properties.find((p) => t.isObjectProperty(p) && t.isIdentifier(p.key) && p.key.name === 'CategoryPath') as
-            | t.ObjectProperty
-            | undefined;
-
-          violations.push({
-            rule: RULE_NAME,
-            severity: 'critical',
-            line: categoryPathProp?.loc?.start.line || config.loc?.start.line || 0,
-            column: categoryPathProp?.loc?.start.column || config.loc?.start.column || 0,
-            message: `CategoryPath cannot be used alone - it requires QueryName. CategoryPath is only used to disambiguate when multiple queries share the same name. You must specify which query to run using QueryName.`,
-            code: `CategoryPath: '...'  // Missing: QueryName`,
-            suggestion: {
-              text: 'Add QueryName property alongside CategoryPath. The query name should come from your dataRequirements.queries[].name',
-              example: `// Query name from your spec: "${exampleQueryName}"\nawait utilities.rq.RunQuery({\n  QueryName: '${exampleQueryName}',  // Required: identifies which query to run\n  CategoryPath: '...',  // Optional: helps disambiguate if multiple queries have same name\n  Parameters: {\n    // Your query parameters here\n  }\n})`,
-            },
-          });
+        if (queryNameProp) {
+          detectSQLInjection(Unwrap(queryNameProp.value) as t.Expression, callPath, violations, knownQueryNames);
         }
+      } else if (hasQueryName && queryNameProp) {
+        // Dynamic query name — still check for SQL injection
+        detectSQLInjection(Unwrap(queryNameProp.value) as t.Expression, callPath, violations, knownQueryNames);
+      }
 
-        // C. Query existence + SQL injection detection
-        const knownQueryNames = new Set<string>(
-          componentSpec?.dataRequirements?.queries?.map(q => q.name).filter(Boolean) ?? []
-        );
+      // D. CategoryPath missing when spec requires it (BOTH JSX & TSX, RunQuery & ExecuteQuery)
+      if (queryName) {
+        validateCategoryPath(queryName, hasCategoryPath, queryNameProp, callPath, componentSpec, violations);
+      }
+
+      const specQuery = queryName
+        ? componentSpec?.dataRequirements?.queries?.find((q) => q.name === queryName)
+        : undefined;
+
+      // E. Parameters validation
+      if (!parametersNode) {
+        // Check if missing Parameters is a problem (BOTH JSX & TSX for @runtime / required params)
         if (queryName) {
-          validateQueryExistence(queryName, componentSpec, path, violations);
-          if (queryNameProp) {
-            detectSQLInjection(queryNameProp.value, path, violations, knownQueryNames);
-          }
-        } else if (hasQueryName && queryNameProp) {
-          // Dynamic query name — still check for SQL injection
-          detectSQLInjection(queryNameProp.value, path, violations, knownQueryNames);
+          validateMissingParametersProperty(queryName, specQuery, callPath, violations);
         }
+        return;
+      }
 
-        // D. CategoryPath missing when spec requires it
-        if (queryName) {
-          validateCategoryPath(queryName, hasCategoryPath, queryNameProp, path, componentSpec, violations);
+      const paramValue = Unwrap(parametersNode.value);
+
+      // Date literal validation runs in BOTH JSX and TSX (TypeScript cannot check ISO calendar validity)
+      if (t.isObjectExpression(paramValue)) {
+        validateDateParametersInObject(paramValue, specQuery, violations);
+      }
+
+      // In TSX mode, TypeScript enforces parameter keys & types; skip legacy JS shape checks
+      if (isTsx) {
+        return;
+      }
+
+      if (t.isArrayExpression(paramValue)) {
+        validateParametersArray(paramValue, parametersNode, specQuery, violations);
+      } else if (t.isObjectExpression(paramValue)) {
+        // Validate param names against spec
+        if (specQuery) {
+          validateParametersObject(paramValue, parametersNode, queryName!, specQuery, violations);
         }
-
-        // E. Parameters validation
-        if (!parametersNode) {
-          // Check if missing Parameters is a problem
-          if (queryName) {
-            const specQuery = componentSpec?.dataRequirements?.queries?.find((q) => q.name === queryName);
-            validateMissingParametersProperty(queryName, specQuery, path, violations);
-          }
-          return;
+        // Validate parameter value types
+        if (queryName && componentSpec) {
+          validateParameterValueTypes(paramValue, queryName, componentSpec, violations);
+          validateIndividualParamValues(paramValue, queryName, componentSpec, stateInits, violations);
         }
-
-        const paramValue = parametersNode.value;
-        const specQuery = queryName
-          ? componentSpec?.dataRequirements?.queries?.find((q) => q.name === queryName)
-          : undefined;
-
-        if (t.isArrayExpression(paramValue)) {
-          validateParametersArray(paramValue, parametersNode, specQuery, violations);
-        } else if (t.isObjectExpression(paramValue)) {
-          // Validate param names against spec
-          if (specQuery) {
-            validateParametersObject(paramValue, parametersNode, queryName!, specQuery, violations);
-          }
-          // Validate parameter value types
-          if (queryName && componentSpec) {
-            validateParameterValueTypes(paramValue, queryName, componentSpec, violations);
-            validateIndividualParamValues(paramValue, queryName, componentSpec, stateInits, violations);
-          }
-        } else if (t.isIdentifier(paramValue)) {
-          if (specQuery && queryName) {
-            validateParametersVariable(paramValue, parametersNode, queryName, specQuery, typeContext, violations);
-          }
-        } else {
-          // Other invalid type
-          validateParametersOtherType(parametersNode, specQuery, violations);
+      } else if (t.isIdentifier(paramValue)) {
+        if (specQuery && queryName) {
+          validateParametersVariable(paramValue, parametersNode, queryName, specQuery, typeContext, violations);
         }
+      } else {
+        // Other invalid type
+        validateParametersOtherType(parametersNode, specQuery, violations);
+      }
+    };
+
+    Traverse(ast, {
+      CallExpression(path: NodePath<t.CallExpression>) {
+        inspectCall(path);
+      },
+      OptionalCallExpression(path: NodePath<t.OptionalCallExpression>) {
+        inspectCall(path);
       },
     });
 

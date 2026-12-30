@@ -1,4 +1,4 @@
-import { Traverse, NodePath } from '../lint-utils';
+import { Traverse, NodePath, Unwrap } from '../lint-utils';
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
@@ -32,6 +32,8 @@ export class UseeffectUnstableDependenciesRule extends BaseLintRule {
       'components',
       'callbacks',
       'styles',
+      'primitives',
+      'displays',
       'savedUserSettings', // Can be unstable if not memoized by parent
     ]);
 
@@ -125,8 +127,9 @@ export class UseeffectUnstableDependenciesRule extends BaseLintRule {
           const paramsWithObjectDefaults = findComponentParams(path);
 
           // Check each dependency
-          for (const dep of depsArg.elements) {
-            if (!dep) continue;
+          for (const rawDep of depsArg.elements) {
+            if (!rawDep || t.isSpreadElement(rawDep)) continue;
+            const dep = Unwrap(rawDep);
 
             let unstableDep: string | null = null;
             let severity: 'critical' | 'high' = 'high';
@@ -138,9 +141,9 @@ export class UseeffectUnstableDependenciesRule extends BaseLintRule {
               const memberExpr = dep as t.MemberExpression;
 
               // Get the root object (e.g., 'utilities' from 'utilities.rq.RunQuery')
-              let rootObj: t.Expression = memberExpr.object;
+              let rootObj: t.Node = Unwrap(memberExpr.object);
               while ((t.isMemberExpression(rootObj) || t.isOptionalMemberExpression(rootObj)) && 'object' in rootObj) {
-                rootObj = rootObj.object;
+                rootObj = Unwrap(rootObj.object);
               }
 
               if (t.isIdentifier(rootObj) && unstablePropNames.has(rootObj.name)) {

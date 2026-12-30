@@ -55,6 +55,8 @@ export const DEFAULT_GRID_CONFIG: Readonly<GridViewConfigSpec> = {
   allowCellFocus: true,
   enableInlineEdit: false,
   enableQuickAddRow: false,
+  selectionMode: 'none',
+  allowMultiSelect: true,
   showBulkActionBar: false,
   showTotalsFooter: false,
   columnSummaries: {},

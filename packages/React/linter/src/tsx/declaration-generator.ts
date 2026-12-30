@@ -5,6 +5,7 @@ import {
   IsComponentOperationDataRequirement,
   IsJsonObject,
   ResolveAllowedOperations,
+  ResolveAllowedViews,
   ResolveComponentLanguage,
   type ComponentDataRequirements,
   type ComponentLibraryDependency,
@@ -17,6 +18,7 @@ import {
   type ComponentQueryParameterValue,
   type ComponentSpec,
   type ComponentTypeDefinition,
+  type ComponentViewDataRequirement,
   type JsonObject,
   type SimpleEntityFieldInfo,
   type SimpleQueryFieldInfo,
@@ -391,7 +393,7 @@ function buildQueryContracts(
     }
 
     const parameters = Array.isArray(query.parameters) ? query.parameters : [];
-    const hasRequiredParams = parameters.some((p) => p.isRequired === true);
+    const hasRequiredParams = parameters.some((p) => p.isRequired === true || p.value === '@runtime');
 
     contracts.push({
       QueryName: query.name,
@@ -442,16 +444,34 @@ function collectAllowedOperations(
   return merged;
 }
 
+type PropertyTypeTranslationContext = 'root-prop' | 'dependency-prop' | 'event-param';
+
 function splitTopLevelTypeArgs(input: string, delimiter: string): string[] {
   const parts: string[] = [];
   let angleDepth = 0;
   let parenDepth = 0;
   let braceDepth = 0;
   let bracketDepth = 0;
+  let quote: "'" | '"' | null = null;
   let current = '';
 
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
+    if (quote !== null) {
+      current += ch;
+      if (ch === '\\' && i + 1 < input.length) {
+        current += input[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+
     if (ch === '<') angleDepth++;
     else if (ch === '>' && angleDepth > 0) angleDepth--;
     else if (ch === '(') parenDepth++;
@@ -480,24 +500,213 @@ function splitTopLevelTypeArgs(input: string, delimiter: string): string[] {
   return parts;
 }
 
+function splitTopLevelObjectMembers(body: string): string[] {
+  const parts: string[] = [];
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let quote: "'" | '"' | null = null;
+  let current = '';
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote !== null) {
+      current += ch;
+      if (ch === '\\' && i + 1 < body.length) {
+        current += body[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '<') angleDepth++;
+    else if (ch === '>' && angleDepth > 0) angleDepth--;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}' && braceDepth > 0) braceDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+
+    if (
+      angleDepth === 0 &&
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      (ch === ',' || ch === ';')
+    ) {
+      if (current.trim().length > 0) {
+        parts.push(current.trim());
+      }
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0) {
+    parts.push(current.trim());
+  }
+  return parts;
+}
+
+function findTopLevelColon(member: string): number {
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let quote: "'" | '"' | null = null;
+
+  for (let i = 0; i < member.length; i++) {
+    const ch = member[i];
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < member.length) {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '<') angleDepth++;
+    else if (ch === '>' && angleDepth > 0) angleDepth--;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}' && braceDepth > 0) braceDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+    else if (
+      ch === ':' &&
+      angleDepth === 0 &&
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      bracketDepth === 0
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function hasBalancedOuterParens(input: string): boolean {
+  if (!input.startsWith('(') || !input.endsWith(')')) {
+    return false;
+  }
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < input.length) {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0 && i < input.length - 1) {
+        return false;
+      }
+    }
+  }
+  return depth === 0;
+}
+
+function translateInlineObjectType(
+  trimmed: string,
+  typeDefNameMap: ReadonlyMap<string, string>,
+  context: PropertyTypeTranslationContext,
+): string {
+  const inner = trimmed.slice(1, -1).trim();
+  if (inner.length === 0) {
+    return 'Record<string, never>';
+  }
+  const members = splitTopLevelObjectMembers(inner);
+  if (members.length === 0) {
+    return 'Record<string, never>';
+  }
+
+  const emitted: string[] = [];
+  for (const member of members) {
+    const colonIdx = findTopLevelColon(member);
+    if (colonIdx === -1) {
+      return context === 'dependency-prop'
+        ? 'Readonly<Record<string, MJRunViewCellValue>>'
+        : 'Record<string, MJJsonValue>';
+    }
+    const rawKey = member.slice(0, colonIdx).trim();
+    const rawVal = member.slice(colonIdx + 1).trim();
+    const valTs = translatePropertyTypeToTs(rawVal, typeDefNameMap, context);
+
+    // Index signature: `[key: string]: ValueType`
+    const indexSigMatch = /^\[(\w+)\s*:\s*(string|number)\]$/.exec(rawKey);
+    if (indexSigMatch) {
+      emitted.push(`[${indexSigMatch[1]}: ${indexSigMatch[2]}]: ${valTs}`);
+      continue;
+    }
+
+    const optional = rawKey.endsWith('?');
+    const keyPart = (optional ? rawKey.slice(0, -1) : rawKey).trim();
+    const unquoted =
+      (keyPart.startsWith("'") && keyPart.endsWith("'")) ||
+      (keyPart.startsWith('"') && keyPart.endsWith('"'))
+        ? keyPart.slice(1, -1)
+        : keyPart;
+    if (unquoted.length === 0) {
+      return context === 'dependency-prop'
+        ? 'Readonly<Record<string, MJRunViewCellValue>>'
+        : 'Record<string, MJJsonValue>';
+    }
+    emitted.push(`${normalizePropertyKey(unquoted)}${optional ? '?' : ''}: ${valTs}`);
+  }
+  return `{ ${emitted.join('; ')} }`;
+}
+
 /**
  * Translates legacy `ComponentProperty.type` / `ComponentTypeProperty.type` strings
- * (such as `'array'`, `'object'`, `'function'`, `'any'`, `'Array<ColumnDef>'`, unions,
- * or custom `typeDefinitions` identifiers) into strict, `any`-free TypeScript types.
+ * (such as `'array'`, `'object'`, `'function'`, `'any'`, `'Array<ColumnDef>'`, inline object
+ * literals `{ key: Type }`, unions, or custom `typeDefinitions` identifiers) into strict,
+ * `any`-free TypeScript types.
  */
 function translatePropertyTypeToTs(
   rawType: string | undefined,
   typeDefNameMap: ReadonlyMap<string, string>,
+  context: PropertyTypeTranslationContext = 'root-prop',
 ): string {
   if (!rawType || rawType.trim().length === 0) {
-    return 'MJJsonValue';
+    return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
   }
-  const trimmed = rawType.trim();
+  let trimmed = rawType.trim();
+  while (hasBalancedOuterParens(trimmed)) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
 
   // Union splitting at top level
   const unionParts = splitTopLevelTypeArgs(trimmed, '|');
   if (unionParts.length > 1) {
-    return unionParts.map((part) => translatePropertyTypeToTs(part, typeDefNameMap)).join(' | ');
+    return unionParts.map((part) => translatePropertyTypeToTs(part, typeDefNameMap, context)).join(' | ');
+  }
+
+  // Inline object literal `{ key?: Type; ... }`
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    return translateInlineObjectType(trimmed, typeDefNameMap, context);
   }
 
   // Literal string/number/boolean
@@ -514,7 +723,7 @@ function translatePropertyTypeToTs(
   // Trailing array syntax `T[]`
   if (trimmed.endsWith('[]')) {
     const inner = trimmed.slice(0, -2).trim();
-    const mappedInner = translatePropertyTypeToTs(inner, typeDefNameMap);
+    const mappedInner = translatePropertyTypeToTs(inner, typeDefNameMap, context);
     const needsParens = mappedInner.includes('|') || mappedInner.includes('=>');
     return needsParens ? `Array<${mappedInner}>` : `${mappedInner}[]`;
   }
@@ -522,16 +731,23 @@ function translatePropertyTypeToTs(
   // Generic `Array<T>`
   const arrayGenericMatch = /^Array<(.+)>$/.exec(trimmed);
   if (arrayGenericMatch) {
-    const inner = translatePropertyTypeToTs(arrayGenericMatch[1], typeDefNameMap);
+    const inner = translatePropertyTypeToTs(arrayGenericMatch[1], typeDefNameMap, context);
     return `Array<${inner}>`;
   }
 
-  // Generic `Record<K, V>`
+  // Generic `Record<K, V>` (Check 1B: `Record<K, any|unknown>` widens to `MJRunViewCellValue`
+  // so spec-typed EntityRow_* records with Date cells pass cleanly into legacy generics like MJFormFields)
   const recordMatch = /^Record<(.+)>$/.exec(trimmed);
   if (recordMatch) {
     const args = splitTopLevelTypeArgs(recordMatch[1], ',');
     if (args.length === 2) {
-      return `Record<${translatePropertyTypeToTs(args[0], typeDefNameMap)}, ${translatePropertyTypeToTs(args[1], typeDefNameMap)}>`;
+      const keyTs = translatePropertyTypeToTs(args[0], typeDefNameMap, context);
+      const valRawLower = args[1].trim().toLowerCase();
+      const valTs =
+        valRawLower === 'any' || valRawLower === 'unknown'
+          ? 'MJRunViewCellValue'
+          : translatePropertyTypeToTs(args[1], typeDefNameMap, context);
+      return `Record<${keyTs}, ${valTs}>`;
     }
   }
 
@@ -553,20 +769,22 @@ function translatePropertyTypeToTs(
     case 'date':
       return 'Date';
     case 'array':
-      return 'readonly MJJsonValue[]';
+      return context === 'dependency-prop' ? 'readonly MJRunViewCellValue[]' : 'readonly MJJsonValue[]';
     case 'object':
-      return 'Record<string, MJJsonValue>';
+      return context === 'dependency-prop'
+        ? 'Readonly<Record<string, MJRunViewCellValue>>'
+        : 'Record<string, MJJsonValue>';
     case 'function':
       return 'MJComponentCallbackFn';
     case 'any':
     case 'unknown':
-      return 'MJJsonValue';
+      return context === 'dependency-prop' || context === 'event-param' ? 'MJRunViewCellValue' : 'MJJsonValue';
     default:
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
-        // Unresolved non-TS custom name falls back safely to MJJsonValue
-        return 'MJJsonValue';
+        // Unresolved non-TS custom name falls back safely
+        return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
       }
-      return 'MJJsonValue';
+      return context === 'dependency-prop' ? 'MJRunViewCellValue' : 'MJJsonValue';
   }
 }
 
@@ -681,7 +899,7 @@ function buildEventSignature(
   }
   const formatted = params.map((p, idx) => {
     const safeParam = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(p.name) ? p.name : `arg${idx}`;
-    const tsType = translatePropertyTypeToTs(p.type, typeDefNameMap);
+    const tsType = translatePropertyTypeToTs(p.type, typeDefNameMap, 'event-param');
     return `${safeParam}: ${tsType}`;
   });
   return `(${formatted.join(', ')}) => void`;
@@ -742,7 +960,55 @@ function buildDependencyContracts(
   return contracts;
 }
 
-function emitBaseRuntimePrelude(): string {
+function emitDeclaredNameTypes(
+  entities: readonly ResolvedEntityContract[],
+  allowedViews: readonly ComponentViewDataRequirement[],
+  queries: readonly ResolvedQueryContract[],
+): string {
+  const entityNames = new Set<string>();
+  for (const e of entities) {
+    entityNames.add(e.EntityName);
+  }
+  for (const v of allowedViews) {
+    if (v.entityName) {
+      entityNames.add(v.entityName);
+    }
+  }
+  const declaredEntityType =
+    entityNames.size > 0
+      ? [...entityNames].map((n) => `'${escapeStringLiteral(n)}'`).join(' | ')
+      : 'string';
+
+  // Only narrow viewName to literal view names when every allowedViews entry specifies
+  // an explicit viewName (an entity-wide entry allows any view name on that entity).
+  const hasEntityWideViewEntry = allowedViews.some((v) => !v.viewName);
+  const viewNames = new Set<string>();
+  if (!hasEntityWideViewEntry) {
+    for (const v of allowedViews) {
+      if (v.viewName) {
+        viewNames.add(v.viewName);
+      }
+    }
+  }
+  const declaredViewType =
+    viewNames.size > 0
+      ? [...viewNames].map((n) => `'${escapeStringLiteral(n)}'`).join(' | ')
+      : 'string';
+
+  const queryNames = new Set<string>(queries.map((q) => q.QueryName));
+  const declaredQueryType =
+    queryNames.size > 0
+      ? [...queryNames].map((n) => `'${escapeStringLiteral(n)}'`).join(' | ')
+      : 'string';
+
+  return [
+    `type MJDeclaredEntityName = ${declaredEntityType};`,
+    `type MJDeclaredViewName = ${declaredViewType};`,
+    `type MJDeclaredQueryName = ${declaredQueryType};`,
+  ].join('\n');
+}
+
+function emitBaseRuntimePrelude(declaredNamesBlock: string): string {
   return `type MJJsonPrimitive = string | number | boolean | null;
 type MJJsonArray = ReadonlyArray<MJJsonValue>;
 type MJJsonObject = { readonly [key: string]: MJJsonValue };
@@ -952,20 +1218,37 @@ interface MJComponentCallbacks {
   OpenUserView?: (options: MJOpenUserViewOptions) => void;
 }
 
-interface MJRunViewResult<TRow = Record<string, MJRunViewCellValue>> {
-  Success: boolean;
-  Results: TRow[];
-  RowCount: number;
-  TotalRowCount: number;
-  ErrorMessage?: string;
-}
+type MJRunViewResult<TRow = Record<string, MJRunViewCellValue>> =
+  | {
+      Success: true;
+      Results: TRow[];
+      RowCount: number;
+      TotalRowCount: number;
+      ErrorMessage?: string;
+    }
+  | {
+      Success: false;
+      Results?: undefined;
+      RowCount?: number;
+      TotalRowCount?: number;
+      ErrorMessage?: string;
+    };
 
-interface MJRunQueryResult<TRow = Record<string, MJJsonValue>> {
-  Success: boolean;
-  Results: TRow[];
-  RowCount: number;
-  ErrorMessage?: string;
-}
+type MJRunQueryResult<TRow = Record<string, MJJsonValue>> =
+  | {
+      Success: true;
+      Results: TRow[];
+      RowCount: number;
+      TotalRowCount?: number;
+      ErrorMessage?: string;
+    }
+  | {
+      Success: false;
+      Results?: undefined;
+      RowCount?: number;
+      TotalRowCount?: number;
+      ErrorMessage?: string;
+    };
 
 interface MJOperationExecuteResult<TOutput extends MJJsonValue = MJJsonValue> {
   Success: boolean;
@@ -975,6 +1258,8 @@ interface MJOperationExecuteResult<TOutput extends MJJsonValue = MJJsonValue> {
   Handle?: string;
   ExecutionTimeMs?: number;
 }
+
+${declaredNamesBlock}
 
 ${EmitCatalogDeclarations()}
 
@@ -1075,7 +1360,9 @@ function emitEntityDeclarations(entities: readonly ResolvedEntityContract[]): st
   }
   const blocks: string[] = [];
   for (const entity of entities) {
-    const lines: string[] = [`interface ${entity.InterfaceName} {`];
+    // Emit `type` alias rather than `interface` so spec-typed rows have implicit index
+    // signature compatibility with Readonly<Record<string, MJRunViewCellValue>> (displays, helpers).
+    const lines: string[] = [`type ${entity.InterfaceName} = {`];
     for (const field of entity.Fields) {
       const tsType = mapSqlTypeToWireTs(field.Type, field.AllowsNull, field.PossibleValues, 'runview');
       lines.push(`  ${normalizePropertyKey(field.Name)}: ${tsType};`);
@@ -1083,7 +1370,7 @@ function emitEntityDeclarations(entities: readonly ResolvedEntityContract[]): st
     if (entity.HasOpenIndexFallback) {
       lines.push('  [fieldName: string]: MJRunViewCellValue;');
     }
-    lines.push('}');
+    lines.push('};');
     blocks.push(lines.join('\n'));
   }
   return blocks.join('\n\n');
@@ -1095,7 +1382,7 @@ function emitQueryDeclarations(queries: readonly ResolvedQueryContract[]): strin
   }
   const blocks: string[] = [];
   for (const query of queries) {
-    const rowLines: string[] = [`interface ${query.RowInterfaceName} {`];
+    const rowLines: string[] = [`type ${query.RowInterfaceName} = {`];
     for (const field of query.Fields) {
       // S1-Sandbox / row-type-shaping parity: RunQuery date columns remain ISO strings on the wire.
       const tsType = mapSqlTypeToWireTs(field.Type, field.AllowsNull, field.PossibleValues, 'runquery');
@@ -1104,13 +1391,13 @@ function emitQueryDeclarations(queries: readonly ResolvedQueryContract[]): strin
     if (query.HasOpenIndexFallback) {
       rowLines.push('  [columnName: string]: MJJsonValue;');
     }
-    rowLines.push('}');
+    rowLines.push('};');
     blocks.push(rowLines.join('\n'));
 
     const paramLines: string[] = [`interface ${query.ParamsInterfaceName} {`];
     for (const param of query.Parameters) {
       const tsType = mapSqlTypeToWireTs(param.type, false, undefined, 'runquery');
-      const opt = param.isRequired ? '' : '?';
+      const opt = param.isRequired === true || param.value === '@runtime' ? '' : '?';
       paramLines.push(`  ${normalizePropertyKey(param.name)}${opt}: ${tsType};`);
     }
     paramLines.push('}');
@@ -1173,6 +1460,47 @@ function buildGetEntityObjectMembers(entities: readonly ResolvedEntityContract[]
   return members;
 }
 
+const EXECUTE_VIEW_COMMON_PARAMS =
+  'viewId?: string; viewName?: MJDeclaredViewName; extraFilter?: string | null; draftFilter?: Record<string, MJJsonValue> | null; replaceViewWhereClause?: boolean; orderBy?: string | null; fields?: string[]; userSearchString?: string | null; maxRows?: number; startRow?: number; cacheLocal?: boolean; ignoreMaxRows?: boolean; alternateBaseView?: string | null';
+
+function buildExecuteViewMembers(entities: readonly ResolvedEntityContract[]): string[] {
+  if (entities.length === 0) {
+    return [
+      `  ExecuteView(params: { entityName?: MJDeclaredEntityName; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<Record<string, MJRunViewCellValue>>>;`,
+    ];
+  }
+  const overloads = entities.map(
+    (e) =>
+      `  ExecuteView(params: { entityName: '${escapeStringLiteral(e.EntityName)}'; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<${e.InterfaceName}>>;`,
+  );
+  // Allow viewId / viewName-only execution without repeating entityName while still rejecting undeclared entityName literals
+  overloads.push(
+    `  ExecuteView(params: { entityName?: undefined; ${EXECUTE_VIEW_COMMON_PARAMS} }): Promise<MJExecuteViewResult<Record<string, MJRunViewCellValue>>>;`,
+  );
+  return overloads;
+}
+
+function buildExecuteQueryMembers(queries: readonly ResolvedQueryContract[]): string[] {
+  if (queries.length === 0) {
+    return [
+      `  ExecuteQuery(params: { queryId?: string; queryName?: MJDeclaredQueryName; categoryPath?: string; parameters?: Record<string, MJJsonValue>; maxRows?: number; startRow?: number; cacheLocal?: boolean }): Promise<MJExecuteQueryResult<Record<string, MJJsonValue>>>;`,
+    ];
+  }
+  const overloads = queries.map((q) => {
+    const paramsProp =
+      q.Parameters.length > 0
+        ? q.HasRequiredParams
+          ? `parameters: ${q.ParamsInterfaceName}`
+          : `parameters?: ${q.ParamsInterfaceName}`
+        : 'parameters?: Record<string, never>';
+    return `  ExecuteQuery(params: { queryId?: string; queryName: '${escapeStringLiteral(q.QueryName)}'; categoryPath?: string; ${paramsProp}; maxRows?: number; startRow?: number; cacheLocal?: boolean }): Promise<MJExecuteQueryResult<${q.RowInterfaceName}>>;`;
+  });
+  overloads.push(
+    `  ExecuteQuery(params: { queryId: string; queryName?: undefined; categoryPath?: string; parameters?: Record<string, MJJsonValue>; maxRows?: number; startRow?: number; cacheLocal?: boolean }): Promise<MJExecuteQueryResult<Record<string, MJJsonValue>>>;`,
+  );
+  return overloads;
+}
+
 function emitUtilitiesDeclarations(
   entities: readonly ResolvedEntityContract[],
   queries: readonly ResolvedQueryContract[],
@@ -1180,6 +1508,8 @@ function emitUtilitiesDeclarations(
   usedNames: Set<string>,
 ): string {
   const rvOverloads = buildRunViewMembers(entities);
+  const executeViewOverloads = buildExecuteViewMembers(entities);
+  const executeQueryOverloads = buildExecuteQueryMembers(queries);
   const entityTypes = buildEntityLookupTypes(entities);
 
   const rqOverloads: string[] = [];
@@ -1241,36 +1571,33 @@ function emitUtilitiesDeclarations(
   readonly LatestResult?: { readonly Success?: boolean; readonly Message?: string; readonly CompleteMessage?: string } | null;
 }
 
+interface MJExecuteViewResult<TRow = Record<string, MJRunViewCellValue>> {
+  View: MJUserViewInfo | null;
+  RunViewResult: MJRunViewResult<TRow>;
+  TotalRowCount: number;
+  EffectiveFilter?: Record<string, MJJsonValue> | null;
+}
+
+interface MJExecuteQueryResult<TRow = Record<string, MJJsonValue>> {
+  Query: MJQueryInfo | null;
+  RunQueryResult: MJRunQueryResult<TRow>;
+  Schema: MJDatasetSchemaSummary | null;
+  DisplayConfiguration: MJDisplayConfiguration | null;
+  TotalRowCount: number;
+}
+
 interface MJComponentViewingUtilities {
-  GetView: (selector: { viewId?: string; viewName?: string; entityName?: string } | string) => Promise<Record<string, MJJsonValue> | null>;
-  ListViewsForEntity: (entityName: string) => Promise<Array<Record<string, MJJsonValue>>>;
-  SearchViews: (queryOrParams: string | { searchText?: string; entityName?: string; categoryId?: string; viewTypeId?: string; scope?: 'all' | 'mine' | 'shared'; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
-  ExecuteView: (params: {
-    viewId?: string;
-    viewName?: string;
-    entityName?: string;
-    extraFilter?: string | null;
-    draftFilter?: Record<string, MJJsonValue> | null;
-    orderBy?: string | null;
-    fields?: string[];
-    userSearchString?: string | null;
-    maxRows?: number;
-    startRow?: number;
-    cacheLocal?: boolean;
-    ignoreMaxRows?: boolean;
-    alternateBaseView?: string | null;
-  }) => Promise<{
-    View: Record<string, MJJsonValue> | null;
-    RunViewResult: MJRunViewResult<Record<string, MJRunViewCellValue>>;
-    TotalRowCount: number;
-    EffectiveFilter?: Record<string, MJJsonValue> | null;
-  }>;
+  GetView: (selector: { viewId?: string; viewName?: MJDeclaredViewName; entityName?: MJDeclaredEntityName } | string) => Promise<MJUserViewInfo | null>;
+  ListViewsForEntity: (entityName: MJDeclaredEntityName) => Promise<MJUserViewInfo[]>;
+  SearchViews: (queryOrParams: string | { searchText?: string; entityName?: MJDeclaredEntityName; categoryId?: string; viewTypeId?: string; scope?: 'all' | 'mine' | 'shared'; maxResults?: number }) => Promise<MJUserViewInfo[]>;
+${executeViewOverloads.join('\n')}
   BuildFilterPills: (
     filter: Record<string, MJJsonValue> | null | undefined,
     options?: {
       EntityInfo?: MJComponentEntityInfo | Record<string, MJJsonValue> | null;
-      AllowedFields?: ReadonlyArray<string>;
-      DeniedFields?: ReadonlyArray<string>;
+      AllowedFields?: ReadonlySet<string> | ReadonlyArray<string>;
+      DeniedFields?: ReadonlySet<string> | ReadonlyArray<string>;
+      ResolveListName?: (listId: string) => string | undefined;
     },
   ) => Array<{ Id: string; Kind: string; Label: string; Field?: string; Operator?: string; Value?: MJRunViewCellValue; Logic?: string; Quantifier?: string; ListId?: string; RelatedEntity?: string; Path: number[]; Removable: boolean }>;
   RemoveFilterPill: (
@@ -1314,24 +1641,10 @@ ${opOverloads.join('\n')}
 }
 
 interface MJComponentQueryingUtilities {
-  GetQuery: (selector: { queryId?: string; queryName?: string; categoryPath?: string } | string) => Promise<Record<string, MJJsonValue> | null>;
-  ListQueries: (params?: { categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
-  SearchQueries: (queryOrParams: string | { searchText?: string; categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
-  ExecuteQuery: (params: {
-    queryId?: string;
-    queryName?: string;
-    categoryPath?: string;
-    parameters?: Record<string, MJJsonValue>;
-    maxRows?: number;
-    startRow?: number;
-    cacheLocal?: boolean;
-  }) => Promise<{
-    Query: Record<string, MJJsonValue> | null;
-    RunQueryResult: MJRunQueryResult<Record<string, MJJsonValue>>;
-    Schema: MJDatasetSchemaSummary | null;
-    DisplayConfiguration: MJDisplayConfiguration | null;
-    TotalRowCount: number;
-  }>;
+  GetQuery: (selector: { queryId?: string; queryName?: MJDeclaredQueryName; categoryPath?: string } | string) => Promise<MJQueryInfo | null>;
+  ListQueries: (params?: { categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<MJQueryInfo[]>;
+  SearchQueries: (queryOrParams: string | { searchText?: string; categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<MJQueryInfo[]>;
+${executeQueryOverloads.join('\n')}
 }
 
 interface MJComponentUtilities {
@@ -1339,8 +1652,8 @@ interface MJComponentUtilities {
   readonly rv: MJComponentRunView;
   readonly rq: MJComponentRunQuery;
   readonly ops: MJComponentRemoteOperations;
-  readonly views?: MJComponentViewingUtilities;
-  readonly queries?: MJComponentQueryingUtilities;
+  readonly views: MJComponentViewingUtilities;
+  readonly queries: MJComponentQueryingUtilities;
   readonly ai?: {
     ExecutePrompt: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Result?: MJJsonValue; ErrorMessage?: string }>;
     EmbedText: (params: Record<string, MJJsonValue>) => Promise<{ Result: number[] }>;
@@ -1461,7 +1774,7 @@ function emitDependencyDeclarations(
   if (dependencies.length === 0) {
     return {
       declarations: '',
-      componentsMapType: 'Readonly<Record<string, MJComponentType<Record<string, MJChildPropValue>>>>',
+      componentsMapType: '{}',
       ambientVars: '',
     };
   }
@@ -1497,7 +1810,7 @@ function emitDependencyDeclarations(
       seenKeys.add(prop.name);
       const tsType = Array.isArray(prop.possibleValues) && prop.possibleValues.length > 0
         ? prop.possibleValues.map((v) => `'${escapeStringLiteral(v)}'`).join(' | ')
-        : translatePropertyTypeToTs(prop.type, depTypeDefNameMap);
+        : translatePropertyTypeToTs(prop.type, depTypeDefNameMap, 'dependency-prop');
       const opt = prop.required ? '' : '?';
       lines.push(`  ${normalizePropertyKey(prop.name)}${opt}: ${tsType};`);
     }
@@ -1533,9 +1846,6 @@ function emitDependencyDeclarations(
     blocks.push(lines.join('\n'));
 
     mapEntries.push(`  readonly ${normalizePropertyKey(dep.Name)}: MJComponentType<${dep.PropsInterfaceName}>;`);
-    if (dep.Name !== rootComponentName && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(dep.Name)) {
-      ambientDecls.push(`declare const ${dep.Name}: MJComponentType<${dep.PropsInterfaceName}>;`);
-    }
   }
 
   return {
@@ -1699,6 +2009,16 @@ export function GenerateComponentSpecDeclarations(
     'MJComponentEntityInfo',
     'MJComponentViewingUtilities',
     'MJComponentQueryingUtilities',
+    'MJDeclaredEntityName',
+    'MJDeclaredViewName',
+    'MJDeclaredQueryName',
+    'MJUserViewInfo',
+    'MJQueryInfo',
+    'MJExecuteViewResult',
+    'MJExecuteQueryResult',
+    'MJGeoPointResolution',
+    'MJMapGeoResolver',
+    'MJMapBoundingBoxFilter',
     'UIPrimitiveRegistry',
     'MJDisplayRegistry',
     'MJDisplayConfiguration',
@@ -1749,6 +2069,7 @@ export function GenerateComponentSpecDeclarations(
     usedNames,
     warnings,
   );
+  const allowedViews = ResolveAllowedViews(spec.dataRequirements);
   const operations = collectAllowedOperations(spec.dataRequirements, warnings);
   const typeDefResult = emitTypeDefinitions(spec.typeDefinitions, usedNames);
   const dependencies = buildDependencyContracts(spec.dependencies, options, usedNames, warnings);
@@ -1769,10 +2090,11 @@ export function GenerateComponentSpecDeclarations(
   );
 
   const libraryResult = emitLibraryDeclarations(spec.libraries, options, warnings);
+  const declaredNamesBlock = emitDeclaredNameTypes(entities, allowedViews, queries);
 
   const sections = [
     '// Generated by @memberjunction/react-linter (S1-TSX declaration generator)',
-    emitBaseRuntimePrelude(),
+    emitBaseRuntimePrelude(declaredNamesBlock),
     libraryResult.declarations,
     typeDefResult.declarations,
     emitEntityDeclarations(entities),

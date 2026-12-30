@@ -2,10 +2,9 @@
  * Pure L1R `<CalendarDisplay />` containment wrapper over `@memberjunction/display-core/dom` `MJCalendarController`.
  */
 
-import { forwardRef, useMemo, useRef, type ReactNode } from 'react';
+import { forwardRef, useMemo, useRef } from 'react';
 import {
   FormatIsoDateLocal,
-  type CalendarItem,
   type CalendarViewConfigSpec,
   type DisplayRecord,
 } from '@memberjunction/display-core';
@@ -29,7 +28,6 @@ import {
 export interface CalendarDisplayProps extends CommonDisplayWidgetProps {
   Config?: CalendarViewConfigSpec;
   InitialDate?: Date;
-  RenderEvent?: (item: CalendarItem, eventKey: string) => ReactNode;
   OnBeforeCalendarEventMove?: (args: BeforeCalendarEventMoveEventArgs) => void;
   OnAfterCalendarEventMove?: (args: AfterCalendarEventMoveEventArgs) => void;
   OnBeforeCalendarQuickCreate?: (args: BeforeCalendarQuickCreateEventArgs) => void;

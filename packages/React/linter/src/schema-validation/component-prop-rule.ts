@@ -130,6 +130,8 @@ export class ComponentPropRule {
     'styles',
     'components',
     'callbacks',
+    'primitives',
+    'displays',
     'savedUserSettings',
     'onSaveUserSettings',
   ]);
@@ -339,13 +341,31 @@ export class ComponentPropRule {
   }
 
   /**
-   * Get element name from JSX opening element
+   * Get element name from JSX opening element.
+   * Supports bare `<Dep />`, `<components.Dep />`, and `<props.components.Dep />`.
    */
   private getElementName(element: t.JSXOpeningElement): string | null {
     if (t.isJSXIdentifier(element.name)) {
       return element.name.name;
-    } else if (t.isJSXMemberExpression(element.name)) {
-      // Handle cases like <components.EntityDataGrid> - skip for now
+    }
+    if (t.isJSXMemberExpression(element.name)) {
+      const obj = element.name.object;
+      const prop = element.name.property;
+      // <components.Dep />
+      if (t.isJSXIdentifier(obj) && obj.name === 'components' && t.isJSXIdentifier(prop)) {
+        return prop.name;
+      }
+      // <props.components.Dep />
+      if (
+        t.isJSXMemberExpression(obj) &&
+        t.isJSXIdentifier(obj.object) &&
+        obj.object.name === 'props' &&
+        t.isJSXIdentifier(obj.property) &&
+        obj.property.name === 'components' &&
+        t.isJSXIdentifier(prop)
+      ) {
+        return prop.name;
+      }
       return null;
     }
     return null;

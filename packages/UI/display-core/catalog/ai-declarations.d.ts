@@ -140,6 +140,7 @@ export interface MJGraphDisplayKeys {
 /** Tabular grid with column pinning, inline edit, quick-add row, conditional formatting, totals footer, and master-detail row expansion. */
 export interface MJGridDisplayKeys {
   'allowCellFocus': true;
+  'allowMultiSelect': true;
   'columnSummaries': true;
   'conditionalFormatRules': true;
   'density': true;
@@ -150,6 +151,7 @@ export interface MJGridDisplayKeys {
   'pinnedLeftFields': true;
   'pinnedRightFields': true;
   'rowHeight': true;
+  'selectionMode': true;
   'showBulkActionBar': true;
   'showColumnFilters': true;
   'showDensitySelector': true;

@@ -133,38 +133,6 @@ export class StringTemplateValidationRule extends BaseLintRule {
       },
     });
 
-    // Additional check for specific malformed patterns in raw code
-    const code = ast.toString ? ast.toString() : '';
-    const lines = code.split('\n');
-
-    lines.forEach((line, index) => {
-      // Pattern: return ' + something or return " + something
-      const malformedReturn = line.match(/return\s+['"`]\s*\+\s*[\w.()]/);
-      if (malformedReturn) {
-        violations.push({
-          rule: 'string-template-validation',
-          severity: 'critical',
-          line: index + 1,
-          column: malformedReturn.index || 0,
-          message: 'Malformed string return - missing opening quote',
-          code: 'return `${value}`',
-        });
-      }
-
-      // Pattern: unclosed template literal
-      const templateStart = line.match(/`[^`]*\$\{[^}]*$/);
-      if (templateStart && !line.includes('`', templateStart.index! + 1)) {
-        violations.push({
-          rule: 'string-template-validation',
-          severity: 'critical',
-          line: index + 1,
-          column: templateStart.index || 0,
-          message: 'Unclosed template literal',
-          code: 'Close template with backtick',
-        });
-      }
-    });
-
     return violations;
   }
 }

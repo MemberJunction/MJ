@@ -10,6 +10,7 @@ import {
   ComponentLanguage,
   ComponentSpec,
   ComponentQueryDataRequirement,
+  ResolveAllowedViews,
   SimpleEntityFieldInfo,
 } from '@memberjunction/interactive-component-types';
 import type { EntityFieldInfo } from '@memberjunction/core';
@@ -24,6 +25,7 @@ import { SemanticValidator } from './schema-validation';
 import { TypeCompatibilityRule, LintContext as TypeRuleLintContext } from './type-rules/type-compatibility-rule';
 import { ComponentPropRule, type LintContext as PropRuleLintContext } from './schema-validation/component-prop-rule';
 import { BaseLintRule } from './lint-rule';
+import { GetUtilitiesCallInfo, Unwrap } from './lint-utils';
 import { ResolveTsxLanguageInfo, TypeCheckTsxComponentSpec } from './tsx/tsx-type-checker';
 import { MJGlobal } from '@memberjunction/global';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
@@ -57,6 +59,9 @@ export const TSX_SKIPPED_TYPE_RULES: ReadonlySet<string> = new Set([
   'undefined-jsx-component',
   'chart-field-validation',
   'datagrid-field-validation',
+  'runview-call-validation',
+  'server-reload-on-client-operation',
+  'no-data-prop',
 ]);
 
 /**
@@ -70,24 +75,21 @@ export const TS_UTILITY_SKIPPED_RULES: ReadonlySet<string> = new Set([
   'react-component-naming',
   'react-hooks-rules',
   'pass-standard-props',
-  'saved-user-settings-pattern',
   'overflow-hidden-on-layout-container',
   'prefer-jsx-syntax',
-  'no-data-prop',
   'use-function-declaration',
   'no-return-component',
   'component-not-in-dependencies',
   'component-usage-without-destructuring',
   'no-child-implementation',
   'no-react-destructuring',
-  'prop-state-sync',
   'useeffect-unstable-dependencies',
   'no-use-reducer',
-  'runview-call-validation',
   'runquery-call-validation',
   'search-call-validation',
   'required-queries-not-called',
-  'server-reload-on-client-operation',
+  'display-field-validation',
+  'viewer-requires-utilities',
 ]);
 
 function resolveComponentSpecLanguage(componentSpec?: ComponentSpec): ComponentLanguage {
@@ -319,6 +321,7 @@ export class ComponentLinter {
 
       const violations: Violation[] = [];
       let tsxContractHash: string | undefined;
+      let tsxTypeCheckRan = false;
 
       // In TSX and pure-TS mode, run Gate G8 TypeScript compiler verification unless caller opted out
       if (usesTsTypeCheck && componentSpec && !options?.skipTsxTypeCheck) {
@@ -331,10 +334,16 @@ export class ComponentLinter {
         });
         violations.push(...tsxResult.violations);
         tsxContractHash = tsxResult.contractHash;
+        tsxTypeCheckRan = true;
       }
 
       // Run each rule with error handling to prevent crashes
       for (const rule of applicableRules) {
+        // Gate G8 already emits `no-explicit-any` for TSX/TS; avoid duplicate diagnostics while
+        // still letting the Babel rule enforce it when `skipTsxTypeCheck: true` is used.
+        if (tsxTypeCheckRan && rule.Name === 'no-explicit-any') {
+          continue;
+        }
         try {
           const ruleViolations = rule.Test(ast, componentName, componentSpec, options, typeContext);
           violations.push(...ruleViolations);
@@ -396,8 +405,21 @@ export class ComponentLinter {
         }
       }
 
-      // Add data requirements validation if componentSpec is provided
-      if (!isTsUtility && componentSpec?.dataRequirements?.entities) {
+      // Add data requirements validation if componentSpec declares any entities, queries, or views
+      // (either directly or on a dependency spec)
+      const hasDataRequirements =
+        Boolean(componentSpec?.dataRequirements?.entities?.length) ||
+        Boolean(componentSpec?.dataRequirements?.queries?.length) ||
+        Boolean(componentSpec?.dataRequirements?.views?.length) ||
+        Boolean(
+          componentSpec?.dependencies?.some(
+            (dep) =>
+              Boolean(dep.dataRequirements?.entities?.length) ||
+              Boolean(dep.dataRequirements?.queries?.length) ||
+              Boolean(dep.dataRequirements?.views?.length),
+          ),
+        );
+      if (!isTsUtility && componentSpec && hasDataRequirements) {
         try {
           const dataViolations = this.validateDataRequirements(ast, componentSpec, options);
           violations.push(...dataViolations);
@@ -614,82 +636,206 @@ export class ComponentLinter {
       }
     }
 
-    // Find all RunView, RunViews, and RunQuery calls in the code
-    traverse(ast, {
-      CallExpression(path: NodePath<t.CallExpression>) {
-        // Check for utilities.rv.RunView or utilities.rv.RunViews pattern
-        if (
-          t.isMemberExpression(path.node.callee) &&
-          t.isMemberExpression(path.node.callee.object) &&
-          t.isIdentifier(path.node.callee.object.object) &&
-          path.node.callee.object.object.name === 'utilities' &&
-          t.isIdentifier(path.node.callee.object.property) &&
-          path.node.callee.object.property.name === 'rv' &&
-          t.isIdentifier(path.node.callee.property) &&
-          (path.node.callee.property.name === 'RunView' || path.node.callee.property.name === 'RunViews')
-        ) {
-          // For RunViews, it might be an array of configs
-          const configs =
-            path.node.callee.property.name === 'RunViews' && path.node.arguments.length > 0 && t.isArrayExpression(path.node.arguments[0])
-              ? path.node.arguments[0].elements.filter((e) => t.isObjectExpression(e))
-              : path.node.arguments.length > 0 && t.isObjectExpression(path.node.arguments[0])
-                ? [path.node.arguments[0]]
-                : [];
+    // Collect allowed view entity names from dataRequirements.views (root + dependencies)
+    const allowedViewEntities = new Set<string>();
+    for (const v of ResolveAllowedViews(componentSpec.dataRequirements)) {
+      if (v.entityName) {
+        allowedViewEntities.add(v.entityName);
+      }
+    }
+    if (componentSpec.dependencies) {
+      for (const dep of componentSpec.dependencies) {
+        for (const v of ResolveAllowedViews(dep.dataRequirements)) {
+          if (v.entityName) {
+            allowedViewEntities.add(v.entityName);
+          }
+        }
+      }
+    }
 
-          // Check each config object
-          for (const configObj of configs) {
-            if (t.isObjectExpression(configObj)) {
-              // Find EntityName property
-              for (const prop of configObj.properties) {
-                if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'EntityName' && t.isStringLiteral(prop.value)) {
-                  const usedEntity = prop.value.value;
+    const allowedEntitiesOrViews = new Set<string>([...requiredEntities, ...allowedViewEntities]);
 
-                  // Check if this entity is in the required entities
-                  if (requiredEntities.size > 0 && !requiredEntities.has(usedEntity)) {
-                    // Enhanced fuzzy matching for better suggestions
-                    const possibleMatches = Array.from(requiredEntities).filter((e) => {
-                      const eLower = e.toLowerCase();
-                      const usedLower = usedEntity.toLowerCase();
+    const reportUnknownEntity = (
+      usedEntity: string,
+      allowedSet: ReadonlySet<string>,
+      loc: t.SourceLocation | null | undefined,
+      codeSnippet: string,
+    ): void => {
+      const possibleMatches = Array.from(allowedSet).filter((e) => {
+        const eLower = e.toLowerCase();
+        const usedLower = usedEntity.toLowerCase();
+        return (
+          eLower.includes(usedLower) ||
+          usedLower.includes(eLower) ||
+          eLower.replace(/\s+/g, '').includes(usedLower.replace(/\s+/g, '')) ||
+          usedLower.replace(/\s+/g, '').includes(eLower.replace(/\s+/g, '')) ||
+          eLower.replace(/^mj:\s*/i, '').includes(usedLower) ||
+          usedLower.includes(eLower.replace(/^mj:\s*/i, ''))
+        );
+      });
+      const allEntities = Array.from(allowedSet);
+      const entityList =
+        allEntities.length <= 5 ? allEntities.join(', ') : allEntities.slice(0, 5).join(', ') + `, ... (${allEntities.length} total)`;
+      let message = `Entity "${usedEntity}" not found in dataRequirements.`;
+      if (possibleMatches.length > 0) {
+        message += ` Did you mean "${possibleMatches[0]}"?`;
+      }
+      message += ` Available entities: ${entityList}`;
+      violations.push({
+        rule: 'entity-name-mismatch',
+        severity: 'critical',
+        line: loc?.start.line || 0,
+        column: loc?.start.column || 0,
+        message,
+        code: codeSnippet,
+      });
+    };
 
-                      // Check various matching patterns
-                      return (
-                        // Contains match
-                        eLower.includes(usedLower) ||
-                        usedLower.includes(eLower) ||
-                        // Remove spaces and check
-                        eLower.replace(/\s+/g, '').includes(usedLower.replace(/\s+/g, '')) ||
-                        usedLower.replace(/\s+/g, '').includes(eLower.replace(/\s+/g, '')) ||
-                        // Check if the main words match (ignore prefixes like "MJ:")
-                        eLower.replace(/^mj:\s*/i, '').includes(usedLower) ||
-                        usedLower.includes(eLower.replace(/^mj:\s*/i, ''))
-                      );
-                    });
+    const validateQueryUsage = (
+      usedQuery: string,
+      queryNameLoc: t.SourceLocation | null | undefined,
+      paramsObjectExpr: t.ObjectExpression | null,
+      hasDynamicParams: boolean,
+      containerLoc: t.SourceLocation | null | undefined,
+      paramsPropName: string,
+      callSnippet: string,
+    ): void => {
+      if (requiredQueries.size > 0 && !requiredQueries.has(usedQuery)) {
+        const possibleMatches = Array.from(requiredQueries).filter((q) => {
+          const qLower = q.toLowerCase();
+          const usedLower = usedQuery.toLowerCase();
+          return (
+            qLower.includes(usedLower) ||
+            usedLower.includes(qLower) ||
+            qLower.replace(/\s+/g, '').includes(usedLower.replace(/\s+/g, '')) ||
+            usedLower.replace(/\s+/g, '').includes(qLower.replace(/\s+/g, ''))
+          );
+        });
+        const allQueries = Array.from(requiredQueries);
+        const queryList = allQueries.length <= 5 ? allQueries.join(', ') : allQueries.slice(0, 5).join(', ') + `, ... (${allQueries.length} total)`;
+        let message = `Query "${usedQuery}" not found in dataRequirements.`;
+        if (possibleMatches.length > 0) {
+          message += ` Did you mean "${possibleMatches[0]}"?`;
+        }
+        message += ` Available queries: ${queryList}`;
+        violations.push({
+          rule: 'query-name-mismatch',
+          severity: 'critical',
+          line: queryNameLoc?.start.line || 0,
+          column: queryNameLoc?.start.column || 0,
+          message,
+          code: `QueryName: "${usedQuery}"`,
+        });
+        return;
+      }
 
-                    // Always show all available entities for clarity
-                    const allEntities = Array.from(requiredEntities);
-                    const entityList =
-                      allEntities.length <= 5 ? allEntities.join(', ') : allEntities.slice(0, 5).join(', ') + `, ... (${allEntities.length} total)`;
+      if (!queryDefinitionsMap.has(usedQuery) || (hasDynamicParams && !paramsObjectExpr)) {
+        return;
+      }
 
-                    let message = `Entity "${usedEntity}" not found in dataRequirements.`;
+      const queryDef = queryDefinitionsMap.get(usedQuery);
+      if (!queryDef?.parameters || queryDef.parameters.length === 0) {
+        return;
+      }
 
-                    if (possibleMatches.length > 0) {
-                      message += ` Did you mean "${possibleMatches[0]}"?`;
-                    }
+      const requiredParams = queryDef.parameters.filter((p) => p.isRequired === true || p.value === '@runtime');
+      const paramsInCall = new Map<string, t.ObjectProperty>();
+      let hasSpreadInParams = false;
 
-                    message += ` Available entities: ${entityList}`;
+      if (paramsObjectExpr) {
+        for (const paramProp of paramsObjectExpr.properties) {
+          if (t.isSpreadElement(paramProp)) {
+            hasSpreadInParams = true;
+          } else if (t.isObjectProperty(paramProp)) {
+            const keyName = t.isIdentifier(paramProp.key)
+              ? paramProp.key.name
+              : t.isStringLiteral(paramProp.key)
+                ? paramProp.key.value
+                : null;
+            if (keyName) {
+              paramsInCall.set(keyName, paramProp);
+            }
+          }
+        }
 
-                    violations.push({
-                      rule: 'entity-name-mismatch',
-                      severity: 'critical',
-                      line: prop.value.loc?.start.line || 0,
-                      column: prop.value.loc?.start.column || 0,
-                      message,
-                      code: `EntityName: "${usedEntity}"`,
-                    });
-                  } else {
-                    // Entity is valid, now check fields
-                    const entityFields = entityFieldsMap.get(usedEntity);
-                    if (entityFields) {
+        if (!hasSpreadInParams) {
+          for (const reqParam of requiredParams) {
+            if (!paramsInCall.has(reqParam.name)) {
+              violations.push({
+                rule: 'missing-query-parameter',
+                severity: 'critical',
+                line: paramsObjectExpr.loc?.start.line || 0,
+                column: paramsObjectExpr.loc?.start.column || 0,
+                message: `Missing required parameter "${reqParam.name}" for query "${usedQuery}". ${reqParam.description ? `Description: ${reqParam.description}` : ''}`,
+                code: `${paramsPropName}: { ${reqParam.name}: ... }`,
+              });
+            }
+          }
+        }
+
+        const validParamNames = new Set(queryDef.parameters.map((p) => p.name));
+        for (const [paramName, paramNode] of paramsInCall) {
+          if (!validParamNames.has(paramName)) {
+            violations.push({
+              rule: 'unknown-query-parameter',
+              severity: 'high',
+              line: paramNode.loc?.start.line || 0,
+              column: paramNode.loc?.start.column || 0,
+              message: `Unknown parameter "${paramName}" for query "${usedQuery}". Valid parameters: ${Array.from(validParamNames).join(', ')}`,
+              code: `${paramName}: ...`,
+            });
+          }
+        }
+      } else if (requiredParams.length > 0) {
+        violations.push({
+          rule: 'missing-parameters-object',
+          severity: 'critical',
+          line: containerLoc?.start.line || 0,
+          column: containerLoc?.start.column || 0,
+          message: `Query "${usedQuery}" requires parameters but none were provided. Required parameters: ${requiredParams.map((p) => p.name).join(', ')}`,
+          code: callSnippet,
+        });
+      }
+    };
+
+    const inspectCallNode = (callNode: t.CallExpression | t.OptionalCallExpression) => {
+      const callInfo = GetUtilitiesCallInfo(callNode.callee);
+      if (!callInfo) {
+        return;
+      }
+
+      // Check for utilities.rv.RunView or utilities.rv.RunViews pattern
+      if (callInfo.service === 'rv' && (callInfo.method === 'RunView' || callInfo.method === 'RunViews')) {
+        const firstArg = callNode.arguments[0] ? Unwrap(callNode.arguments[0]) : undefined;
+        // For RunViews, it might be an array of configs
+        const configs =
+          callInfo.method === 'RunViews' && firstArg && t.isArrayExpression(firstArg)
+            ? firstArg.elements
+                .map((e) => (e && !t.isSpreadElement(e) ? Unwrap(e) : null))
+                .filter((e): e is t.ObjectExpression => Boolean(e && t.isObjectExpression(e)))
+            : firstArg && t.isObjectExpression(firstArg)
+              ? [firstArg]
+              : [];
+
+        // Check each config object
+        for (const configObj of configs) {
+          if (t.isObjectExpression(configObj)) {
+            // Find EntityName property
+            for (const prop of configObj.properties) {
+              if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'EntityName') {
+                const entityValNode = Unwrap(prop.value);
+                if (!t.isStringLiteral(entityValNode)) {
+                  continue;
+                }
+                const usedEntity = entityValNode.value;
+
+                // Check if this entity is in the required entities
+                if (requiredEntities.size > 0 && !requiredEntities.has(usedEntity)) {
+                  reportUnknownEntity(usedEntity, requiredEntities, entityValNode.loc, `EntityName: "${usedEntity}"`);
+                } else {
+                  // Entity is valid, now check fields
+                  const entityFields = entityFieldsMap.get(usedEntity);
+                  if (entityFields) {
                       // Check Fields array
                       const fieldsProperty = configObj.properties.find((p) => t.isObjectProperty(p) && t.isIdentifier(p.key) && p.key.name === 'Fields');
 
@@ -795,133 +941,137 @@ export class ComponentLinter {
           }
         }
 
-        // Check for utilities.rv.RunQuery pattern
-        if (
-          t.isMemberExpression(path.node.callee) &&
-          t.isMemberExpression(path.node.callee.object) &&
-          t.isIdentifier(path.node.callee.object.object) &&
-          path.node.callee.object.object.name === 'utilities' &&
-          t.isIdentifier(path.node.callee.object.property) &&
-          path.node.callee.object.property.name === 'rv' &&
-          t.isIdentifier(path.node.callee.property) &&
-          path.node.callee.property.name === 'RunQuery'
-        ) {
-          // Check the first argument (should be an object with QueryName)
-          if (path.node.arguments.length > 0 && t.isObjectExpression(path.node.arguments[0])) {
-            const configObj = path.node.arguments[0];
+        // Check for utilities.views.ExecuteView pattern
+        if (callInfo.service === 'views' && callInfo.method === 'ExecuteView') {
+          const firstArg = callNode.arguments[0] ? Unwrap(callNode.arguments[0]) : undefined;
+          if (firstArg && t.isObjectExpression(firstArg)) {
+            for (const prop of firstArg.properties) {
+              if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'entityName') {
+                const valNode = Unwrap(prop.value);
+                if (t.isStringLiteral(valNode) && allowedEntitiesOrViews.size > 0 && !allowedEntitiesOrViews.has(valNode.value)) {
+                  reportUnknownEntity(valNode.value, allowedEntitiesOrViews, valNode.loc, `entityName: "${valNode.value}"`);
+                }
+              }
+            }
+          }
+        }
 
-            // Find QueryName property
-            for (const prop of configObj.properties) {
-              if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'QueryName' && t.isStringLiteral(prop.value)) {
-                const usedQuery = prop.value.value;
+        // Check for utilities.rq.RunQuery and utilities.queries.ExecuteQuery patterns
+        const isRqRunQuery = callInfo.service === 'rq' && callInfo.method === 'RunQuery';
+        const isQueriesExecuteQuery = callInfo.service === 'queries' && callInfo.method === 'ExecuteQuery';
+        if (isRqRunQuery || isQueriesExecuteQuery) {
+          const firstArg = callNode.arguments[0] ? Unwrap(callNode.arguments[0]) : undefined;
+          if (firstArg && t.isObjectExpression(firstArg)) {
+            const nameKey = isRqRunQuery ? 'QueryName' : 'queryName';
+            const paramsKey = isRqRunQuery ? 'Parameters' : 'parameters';
+            let usedQuery: string | null = null;
+            let queryNameLoc: t.SourceLocation | null | undefined;
+            let paramsObj: t.ObjectExpression | null = null;
+            let hasDynamicParams = false;
 
-                // Check if this query is in the required queries
-                if (requiredQueries.size > 0 && !requiredQueries.has(usedQuery)) {
-                  // Enhanced fuzzy matching for better suggestions
-                  const possibleMatches = Array.from(requiredQueries).filter((q) => {
-                    const qLower = q.toLowerCase();
-                    const usedLower = usedQuery.toLowerCase();
+            for (const prop of firstArg.properties) {
+              if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) {
+                continue;
+              }
+              if (prop.key.name === nameKey) {
+                const valNode = Unwrap(prop.value);
+                if (t.isStringLiteral(valNode)) {
+                  usedQuery = valNode.value;
+                  queryNameLoc = valNode.loc;
+                }
+              } else if (prop.key.name === paramsKey) {
+                const valNode = Unwrap(prop.value);
+                if (t.isObjectExpression(valNode)) {
+                  paramsObj = valNode;
+                } else {
+                  hasDynamicParams = true;
+                }
+              }
+            }
 
-                    return (
-                      // Contains match
-                      qLower.includes(usedLower) ||
-                      usedLower.includes(qLower) ||
-                      // Remove spaces and check
-                      qLower.replace(/\s+/g, '').includes(usedLower.replace(/\s+/g, '')) ||
-                      usedLower.replace(/\s+/g, '').includes(qLower.replace(/\s+/g, ''))
-                    );
-                  });
+            if (usedQuery) {
+              validateQueryUsage(
+                usedQuery,
+                queryNameLoc,
+                paramsObj,
+                hasDynamicParams,
+                firstArg.loc,
+                paramsKey,
+                isRqRunQuery
+                  ? `RunQuery({ QueryName: "${usedQuery}", Parameters: { ... } })`
+                  : `ExecuteQuery({ queryName: "${usedQuery}", parameters: { ... } })`,
+              );
+            }
+          }
+        }
+      };
 
-                  // Always show all available queries for clarity
-                  const allQueries = Array.from(requiredQueries);
-                  const queryList = allQueries.length <= 5 ? allQueries.join(', ') : allQueries.slice(0, 5).join(', ') + `, ... (${allQueries.length} total)`;
+    traverse(ast, {
+      CallExpression(path: NodePath<t.CallExpression>) {
+        inspectCallNode(path.node);
+      },
+      OptionalCallExpression(path: NodePath<t.OptionalCallExpression>) {
+        inspectCallNode(path.node);
+      },
+      JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
+        const nameNode = path.node.name;
+        const elementLeaf = t.isJSXIdentifier(nameNode)
+          ? nameNode.name
+          : t.isJSXMemberExpression(nameNode) && t.isJSXIdentifier(nameNode.property)
+            ? nameNode.property.name
+            : null;
+        if (elementLeaf !== 'UserViewViewer' && elementLeaf !== 'QueryViewer') {
+          return;
+        }
 
-                  let message = `Query "${usedQuery}" not found in dataRequirements.`;
+        const getStringAttr = (attrName: string): { value: string; loc?: t.SourceLocation | null } | null => {
+          for (const attr of path.node.attributes) {
+            if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === attrName) {
+              if (t.isStringLiteral(attr.value)) {
+                return { value: attr.value.value, loc: attr.value.loc };
+              }
+              if (t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {
+                const expr = Unwrap(attr.value.expression);
+                if (t.isStringLiteral(expr)) {
+                  return { value: expr.value, loc: expr.loc };
+                }
+              }
+            }
+          }
+          return null;
+        };
 
-                  if (possibleMatches.length > 0) {
-                    message += ` Did you mean "${possibleMatches[0]}"?`;
-                  }
-
-                  if (requiredQueries.size > 0) {
-                    message += ` Available queries: ${queryList}`;
+        if (elementLeaf === 'UserViewViewer') {
+          const entityAttr = getStringAttr('EntityName');
+          if (entityAttr && allowedEntitiesOrViews.size > 0 && !allowedEntitiesOrViews.has(entityAttr.value)) {
+            reportUnknownEntity(entityAttr.value, allowedEntitiesOrViews, entityAttr.loc, `EntityName="${entityAttr.value}"`);
+          }
+        } else if (elementLeaf === 'QueryViewer') {
+          const queryAttr = getStringAttr('QueryName');
+          if (queryAttr) {
+            let paramsObj: t.ObjectExpression | null = null;
+            let hasDynamicParams = false;
+            for (const attr of path.node.attributes) {
+              if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === 'Parameters') {
+                if (t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {
+                  const expr = Unwrap(attr.value.expression);
+                  if (t.isObjectExpression(expr)) {
+                    paramsObj = expr;
                   } else {
-                    message += ` No queries defined in dataRequirements.`;
-                  }
-
-                  violations.push({
-                    rule: 'query-name-mismatch',
-                    severity: 'critical',
-                    line: prop.value.loc?.start.line || 0,
-                    column: prop.value.loc?.start.column || 0,
-                    message,
-                    code: `QueryName: "${usedQuery}"`,
-                  });
-                } else if (queryDefinitionsMap.has(usedQuery)) {
-                  // Query is valid, now check parameters
-                  const queryDef = queryDefinitionsMap.get(usedQuery);
-                  if (queryDef?.parameters && queryDef.parameters.length > 0) {
-                    // Extract parameters from the RunQuery call
-                    const paramsInCall = new Map<string, any>();
-
-                    // Look for Parameters property in the config object
-                    for (const prop of configObj.properties) {
-                      if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'Parameters' && t.isObjectExpression(prop.value)) {
-                        // Extract each parameter from the Parameters object
-                        for (const paramProp of prop.value.properties) {
-                          if (t.isObjectProperty(paramProp) && t.isIdentifier(paramProp.key)) {
-                            paramsInCall.set(paramProp.key.name, paramProp);
-                          }
-                        }
-
-                        // Check for required parameters
-                        const requiredParams = queryDef.parameters.filter((p) => p.value !== '@runtime' || p.value === '@runtime');
-                        for (const reqParam of requiredParams) {
-                          if (!paramsInCall.has(reqParam.name)) {
-                            violations.push({
-                              rule: 'missing-query-parameter',
-                              severity: 'critical',
-                              line: prop.value.loc?.start.line || 0,
-                              column: prop.value.loc?.start.column || 0,
-                              message: `Missing required parameter "${reqParam.name}" for query "${usedQuery}". ${reqParam.description ? `Description: ${reqParam.description}` : ''}`,
-                              code: `Parameters: { ${reqParam.name}: ... }`,
-                            });
-                          }
-                        }
-
-                        // Check for unknown parameters
-                        const validParamNames = new Set(queryDef.parameters.map((p) => p.name));
-                        for (const [paramName, paramNode] of paramsInCall) {
-                          if (!validParamNames.has(paramName)) {
-                            violations.push({
-                              rule: 'unknown-query-parameter',
-                              severity: 'high',
-                              line: (paramNode as any).loc?.start.line || 0,
-                              column: (paramNode as any).loc?.start.column || 0,
-                              message: `Unknown parameter "${paramName}" for query "${usedQuery}". Valid parameters: ${Array.from(validParamNames).join(', ')}`,
-                              code: `${paramName}: ...`,
-                            });
-                          }
-                        }
-
-                        break; // Found Parameters property, no need to continue
-                      }
-                    }
-
-                    // If query has parameters but no Parameters property was found in the call
-                    if (paramsInCall.size === 0 && queryDef?.parameters && queryDef.parameters.length > 0) {
-                      violations.push({
-                        rule: 'missing-parameters-object',
-                        severity: 'critical',
-                        line: configObj.loc?.start.line || 0,
-                        column: configObj.loc?.start.column || 0,
-                        message: `Query "${usedQuery}" requires parameters but none were provided. Required parameters: ${queryDef.parameters.map((p) => p.name).join(', ')}`,
-                        code: `RunQuery({ QueryName: "${usedQuery}", Parameters: { ... } })`,
-                      });
-                    }
+                    hasDynamicParams = true;
                   }
                 }
               }
             }
+            validateQueryUsage(
+              queryAttr.value,
+              queryAttr.loc,
+              paramsObj,
+              hasDynamicParams,
+              path.node.loc,
+              'Parameters',
+              `<QueryViewer QueryName="${queryAttr.value}" Parameters={{ ... }} />`,
+            );
           }
         }
       },

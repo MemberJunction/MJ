@@ -60,15 +60,17 @@ export class ReactComponentNamingRule extends BaseLintRule {
             },
           });
 
-          if (returnsJSX && t.isObjectPattern(firstParam)) {
+          const unwrappedFirstParam = t.isAssignmentPattern(firstParam) ? firstParam.left : firstParam;
+
+          if (returnsJSX && t.isObjectPattern(unwrappedFirstParam)) {
             // Check if any props match component prop pattern
-            const propNames = firstParam.properties
+            const propNames = unwrappedFirstParam.properties
               .filter((p): p is t.ObjectProperty => t.isObjectProperty(p))
               .filter((p) => t.isIdentifier(p.key))
               .map((p) => (p.key as t.Identifier).name);
 
             const hasComponentLikeProps = propNames.some((name) =>
-              ['utilities', 'styles', 'components', 'callbacks', 'savedUserSettings', 'onSaveUserSettings'].includes(
+              ['utilities', 'styles', 'components', 'callbacks', 'primitives', 'displays', 'savedUserSettings', 'onSaveUserSettings'].includes(
                 name
               )
             );

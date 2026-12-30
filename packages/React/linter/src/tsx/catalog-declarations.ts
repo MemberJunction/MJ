@@ -94,16 +94,15 @@ interface RowProps extends MJNullable<MJRowContract> {
   id?: string;
   'aria-label'?: string;
   'data-testid'?: string;
-  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
-  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
+  OnBeforeSelect?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
+  OnAfterSelect?: (event: { Reason?: 'user' }) => void;
 }
 
 interface RovingGroupProps {
   role: 'listbox' | 'menu' | 'menubar';
   'aria-label'?: string;
+  'aria-orientation'?: 'vertical' | 'horizontal';
   className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
   children?: MJReactNode;
 }
 
@@ -202,6 +201,102 @@ interface MJDatasetFieldSummary {
   readonly IsLinkable?: boolean;
   readonly Description?: string;
   readonly Sequence?: number;
+  readonly MJ?: {
+    readonly SourceEntityName?: string;
+    readonly SourceEntityID?: string;
+    readonly SourceFieldName?: string;
+    readonly RelatedEntityName?: string;
+    readonly RelatedEntityID?: string;
+    readonly RelatedEntityFieldName?: string;
+    readonly RelatedEntityNameFieldMap?: string;
+    readonly EntityIDFieldName?: string;
+    readonly IsDeniedByFLS?: boolean;
+    readonly SQLBaseType?: string;
+    readonly SQLFullType?: string;
+    readonly ExtendedType?: string;
+    readonly ValueListType?: string;
+    readonly IsSummary?: boolean;
+    readonly IsComputed?: boolean;
+  };
+}
+
+interface MJUserViewInfo {
+  readonly ID: string;
+  readonly Name: string;
+  readonly Description?: string | null;
+  readonly EntityID: string;
+  readonly Entity: string;
+  readonly CategoryID?: string | null;
+  readonly IsShared: boolean;
+  readonly IsDefault: boolean;
+  readonly UserID: string;
+  readonly UserCanView: boolean;
+  readonly UserCanEdit: boolean;
+  readonly UserCanDelete: boolean;
+  readonly FilterState?: Record<string, MJJsonValue> | null;
+  readonly WhereClause?: string | null;
+  readonly OrderByClause?: string | null;
+  readonly GridState?: {
+    readonly columnSettings?: ReadonlyArray<Record<string, MJJsonValue>>;
+    readonly sortSettings?: ReadonlyArray<{ readonly field: string; readonly dir: 'asc' | 'desc' }>;
+  } | null;
+  readonly DisplayState?: MJDisplayConfiguration | null;
+  readonly ViewTypeID?: string | null;
+  readonly SortState?: ReadonlyArray<{ readonly field: string; readonly direction: 'asc' | 'desc' }> | null;
+  readonly AlternateBaseView?: string | null;
+}
+
+interface MJQueryInfo {
+  readonly ID: string;
+  readonly Name: string;
+  readonly Description?: string | null;
+  readonly CategoryID?: string | null;
+  readonly CategoryPath?: string | null;
+  readonly Status?: string | null;
+  readonly UserQuestion?: string | null;
+  readonly UsesTemplate?: boolean;
+  readonly ViewTypeID?: string | null;
+  readonly DisplayState?: MJDisplayConfiguration | null;
+  readonly Fields: ReadonlyArray<{
+    readonly Name: string;
+    readonly DisplayName?: string;
+    readonly Description?: string | null;
+    readonly Sequence?: number;
+    readonly SQLBaseType?: string | null;
+    readonly SQLFullType?: string | null;
+    readonly SourceEntityID?: string | null;
+    readonly SourceEntity?: string | null;
+    readonly SourceFieldName?: string | null;
+    readonly IsComputed?: boolean;
+    readonly IsSummary?: boolean;
+  }>;
+  readonly Parameters: ReadonlyArray<{
+    readonly Name: string;
+    readonly Type?: string | null;
+    readonly DefaultValue?: string | null;
+    readonly IsRequired: boolean;
+    readonly Description?: string | null;
+    readonly SampleValue?: string | null;
+  }>;
+  readonly UserCanRun: boolean;
+}
+
+interface MJGeoPointResolution {
+  readonly Country?: { readonly ID: string; readonly Name: string; readonly BoundaryGeoJSON?: string | null } | undefined;
+  readonly State?: { readonly ID: string; readonly Name: string; readonly BoundaryGeoJSON?: string | null } | undefined;
+}
+
+interface MJMapGeoResolver {
+  ResolvePointToLocation(lat: number, lng: number): MJGeoPointResolution;
+  EnsureLoaded?: () => Promise<void>;
+  Loaded?: boolean;
+}
+
+interface MJMapBoundingBoxFilter {
+  readonly North: number;
+  readonly South: number;
+  readonly East: number;
+  readonly West: number;
 }
 
 interface MJDatasetSchemaSummary {
@@ -372,12 +467,15 @@ interface MJTimelineFeedItem {
 interface MJDisplayWidgetProps {
   Data: readonly MJDisplayRecord[];
   Schema?: MJDatasetSchemaSummary | null;
+  DeniedFields?: ReadonlySet<string> | readonly string[];
+  KeyField?: string;
   GetRecordKey?: (record: MJDisplayRecord, index: number) => string;
   SelectedKeys?: readonly string[];
   AriaLabel?: string;
   AriaLabelledBy?: string;
   Summary?: string;
   HideTableToggle?: boolean;
+  KeyboardNavigation?: boolean;
   Loading?: boolean;
   ErrorMessage?: string | null;
   ClassName?: string;
@@ -417,7 +515,7 @@ interface MJDisplayDataGridProps extends MJDisplayWidgetProps {
   OnAfterRowExpand?: (args: { RowKey: string; Record: MJDisplayRecord; Expanded: boolean }) => void;
   OnBeforeCellEdit?: (args: MJCancellableDisplayEvent & { RowKey: string; FieldName: string; OldValue: MJRunViewCellValue; NewValue: MJRunViewCellValue; Record: MJDisplayRecord }) => void;
   OnAfterCellEdit?: (args: { RowKey: string; FieldName: string; OldValue: MJRunViewCellValue; NewValue: MJRunViewCellValue }) => void;
-  OnBeforeSortChange?: (args: MJCancellableDisplayEvent & { FieldName: string; NextSort: ReadonlyArray<{ field: string; direction: 'asc' | 'desc' }> }) => void;
+  OnBeforeSortChange?: (args: MJCancellableDisplayEvent & { FieldName: string; NextSort: readonly MJSortState[] | null }) => void;
   OnBeforeQuickAdd?: (args: MJCancellableDisplayEvent & { Payload: Record<string, MJRunViewCellValue> }) => void;
 }
 
@@ -436,6 +534,7 @@ interface MJDisplayRecordCardProps {
   Record: MJDisplayRecord;
   RecordKey: string;
   Schema?: MJDatasetSchemaSummary | null;
+  DeniedFields?: ReadonlySet<string> | readonly string[];
   Template?: MJCardTemplate | null;
   Selected?: boolean;
   ShowQuickActions?: boolean;
@@ -470,7 +569,6 @@ interface MJDisplayChartDisplayProps extends MJDisplayWidgetProps {
 
 interface MJDisplayPivotTableProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJPivotDisplayKeys>;
-  RenderCell?: (context: { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null; Formatted: string }) => MJReactNode;
   OnBeforePivotRowToggle?: (args: MJCancellableDisplayEvent & { RowKey: string; Collapsing: boolean }) => void;
   OnBeforePivotCellClick?: (args: MJCancellableDisplayEvent & { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null }) => void;
   OnAfterPivotCellClick?: (args: { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null }) => void;
@@ -492,8 +590,8 @@ interface MJDisplayGanttChartProps extends MJDisplayWidgetProps {
   OnBeforeTaskResize?: (args: MJCancellableDisplayEvent & { TaskId: string; OldStart: Date; OldEnd: Date; NewStart: Date; NewEnd: Date }) => void;
   OnAfterTaskResize?: (args: { TaskId: string; NewStart: Date; NewEnd: Date }) => void;
   OnBeforeTaskProgressChange?: (args: MJCancellableDisplayEvent & { TaskId: string; OldProgressPct: number; NewProgressPct: number }) => void;
-  OnBeforeLinkCreate?: (args: MJCancellableDisplayEvent & { PredecessorID: string; SuccessorID: string; LinkType: string; LagDays: number }) => void;
-  OnAfterLinkCreate?: (args: { LinkID: string; PredecessorID: string; SuccessorID: string; LinkType: string; LagDays: number }) => void;
+  OnBeforeLinkCreate?: (args: MJCancellableDisplayEvent & { PredecessorID: string; SuccessorID: string; LinkType: MJGanttDependencyType; LagDays: number }) => void;
+  OnAfterLinkCreate?: (args: { LinkID: string; PredecessorID: string; SuccessorID: string; LinkType: MJGanttDependencyType; LagDays: number }) => void;
   OnBeforeLinkDelete?: (args: MJCancellableDisplayEvent & { LinkID: string; PredecessorID: string; SuccessorID: string }) => void;
   OnAfterLinkDelete?: (args: { LinkID: string }) => void;
   OnBeforeGanttRowToggle?: (args: MJCancellableDisplayEvent & { TaskId: string; Collapsing: boolean }) => void;
@@ -502,7 +600,6 @@ interface MJDisplayGanttChartProps extends MJDisplayWidgetProps {
 interface MJDisplayCalendarDisplayProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJCalendarDisplayKeys>;
   InitialDate?: Date;
-  RenderEvent?: (item: MJCalendarItem, eventKey: string) => MJReactNode;
   OnBeforeCalendarEventMove?: (args: MJCancellableDisplayEvent & { EventKey: string; Record: MJDisplayRecord; TargetDate: Date; FieldPatches: Readonly<Record<string, string>> }) => void;
   OnAfterCalendarEventMove?: (args: { EventKey: string; TargetDate: Date; FieldPatches: Readonly<Record<string, string>> }) => void;
   OnBeforeCalendarQuickCreate?: (args: MJCancellableDisplayEvent & { Date: Date }) => void;
@@ -511,13 +608,13 @@ interface MJDisplayCalendarDisplayProps extends MJDisplayWidgetProps {
 
 interface MJDisplayMapDisplayProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJMapDisplayKeys>;
-  GeoResolver?: unknown;
+  GeoResolver?: MJMapGeoResolver | null;
   BoundaryField?: string;
   HasBoundaryField?: boolean;
   ClusterMarkers?: boolean;
   OnBeforeMapPointSelect?: (args: MJCancellableDisplayEvent & { PointKey: string; Lat: number; Lng: number; Record: MJDisplayRecord }) => void;
   OnAfterMapPointSelect?: (args: { PointKey: string; Record: MJDisplayRecord }) => void;
-  OnBeforeBoundsChange?: (args: MJCancellableDisplayEvent & { Bounds: Record<string, number> | null }) => void;
+  OnBeforeBoundsChange?: (args: MJCancellableDisplayEvent & { Bounds: MJMapBoundingBoxFilter | null }) => void;
 }
 
 interface MJDisplayClusterScatterProps extends MJDisplayWidgetProps {
@@ -533,7 +630,6 @@ interface MJDisplayClusterScatterProps extends MJDisplayWidgetProps {
 
 interface MJDisplayWordCloudProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJTagCloudDisplayKeys>;
-  RenderTag?: (item: MJTagCloudItem, selected: boolean) => MJReactNode;
   OnBeforeTagSelect?: (args: MJCancellableDisplayEvent & { Tag: string; Weight: number; RecordCount: number }) => void;
   OnAfterTagSelect?: (args: { Tag: string; MatchingRecords: readonly MJDisplayRecord[] }) => void;
 }
@@ -542,11 +638,10 @@ interface MJDisplayGraphDisplayProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJGraphDisplayKeys>;
   Nodes?: readonly MJGraphNodeInput[];
   Edges?: readonly MJGraphEdgeInput[];
-  RenderNode?: (node: MJPositionedGraphNode, selected: boolean) => MJReactNode;
   OnBeforeGraphNodeSelect?: (args: MJCancellableDisplayEvent & { NodeId: string; Label: string }) => void;
   OnAfterGraphNodeSelect?: (args: { NodeId: string; Label: string }) => void;
   OnBeforeGraphEdgeSelect?: (args: MJCancellableDisplayEvent & { EdgeId: string; SourceID: string; TargetID: string }) => void;
-  OnBeforeGraphLayoutChange?: (args: MJCancellableDisplayEvent & { LayoutMode: string }) => void;
+  OnBeforeGraphLayoutChange?: (args: MJCancellableDisplayEvent & { LayoutMode: 'force' | 'circular' | 'hierarchy' | 'grid' }) => void;
   OnBeforeGraphHopChange?: (args: MJCancellableDisplayEvent & { FocusNodeId: string | null; MaxHops: number }) => void;
 }
 
@@ -574,12 +669,25 @@ interface MJDisplayTreeViewProps extends MJDisplayWidgetProps, MJDisplayHierarch
   RenderNode?: (node: MJPositionedHierarchyNode, selected: boolean) => MJReactNode;
 }
 
-interface MJDisplayDataViewerProps extends MJDisplayWidgetProps {
-  Config?: Record<string, MJJsonValue>;
+interface MJDisplayDataViewerProps {
+  Data: readonly MJDisplayRecord[];
+  Schema?: MJDatasetSchemaSummary | null;
   EntityName?: string;
   ViewType?: MJBuiltInDisplayType | string;
   DisplayConfiguration?: MJDisplayConfiguration | null;
+  Config?: Readonly<Record<string, MJJsonValue>>;
   ShowViewTypeSwitcher?: boolean;
+  ReadOnly?: boolean;
+  SelectedKeys?: readonly string[];
+  GetRecordKey?: (record: MJDisplayRecord, index: number) => string;
+  AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
+  HideTableToggle?: boolean;
+  ClassName?: string;
+  Style?: Record<string, string | number | undefined>;
+  TestId?: string;
+  EmptyLabel?: string;
   Utilities?: MJComponentUtilities;
   Callbacks?: MJComponentCallbacks;
   OnBeforeViewTypeChange?: (args: MJCancellableDisplayEvent & { CurrentViewType: MJBuiltInDisplayType; NextViewType: MJBuiltInDisplayType }) => void;
@@ -592,12 +700,13 @@ interface MJDisplayDataViewerProps extends MJDisplayWidgetProps {
   OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardMove?: (args: MJCancellableDisplayEvent) => void;
   OnAfterCardMove?: (args: object) => void;
+  OnStateChange?: (args: { State?: Record<string, MJJsonValue> }) => void;
 }
 
 interface MJDisplayUserViewViewerProps {
   ViewID?: string;
-  ViewName?: string;
-  EntityName?: string;
+  ViewName?: MJDeclaredViewName;
+  EntityName?: MJDeclaredEntityName;
   ViewType?: MJBuiltInDisplayType | string;
   DisplayConfiguration?: MJDisplayConfiguration | null;
   Config?: Readonly<Record<string, MJJsonValue>>;
@@ -609,6 +718,9 @@ interface MJDisplayUserViewViewerProps {
   PageSize?: number;
   MaxRows?: number;
   ReadOnly?: boolean;
+  AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
@@ -616,7 +728,7 @@ interface MJDisplayUserViewViewerProps {
   Callbacks?: MJComponentCallbacks;
   SavedUserSettings?: Record<string, MJJsonValue>;
   OnSaveUserSettings?: (settings: Record<string, MJJsonValue>) => void;
-  OnViewChanged?: (view: Record<string, MJJsonValue>) => void;
+  OnViewChanged?: (view: MJUserViewInfo) => void;
   OnViewTypeChanged?: (viewType: MJBuiltInDisplayType) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
@@ -628,7 +740,7 @@ interface MJDisplayUserViewViewerProps {
 
 interface MJDisplayQueryViewerProps {
   QueryID?: string;
-  QueryName?: string;
+  QueryName?: MJDeclaredQueryName;
   CategoryPath?: string;
   Parameters?: Record<string, MJJsonValue>;
   ViewType?: MJBuiltInDisplayType | string;
@@ -636,8 +748,10 @@ interface MJDisplayQueryViewerProps {
   Config?: Readonly<Record<string, MJJsonValue>>;
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
-  ShowParameterInputs?: boolean;
   MaxRows?: number;
+  AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
@@ -645,7 +759,7 @@ interface MJDisplayQueryViewerProps {
   Callbacks?: MJComponentCallbacks;
   SavedUserSettings?: Record<string, MJJsonValue>;
   OnSaveUserSettings?: (settings: Record<string, MJJsonValue>) => void;
-  OnQueryChanged?: (query: Record<string, MJJsonValue>) => void;
+  OnQueryChanged?: (query: MJQueryInfo) => void;
   OnViewTypeChanged?: (viewType: MJBuiltInDisplayType) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;

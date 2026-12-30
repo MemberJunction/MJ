@@ -56,7 +56,7 @@ describe('GenerateComponentSpecDeclarations', () => {
     });
 
     expect(result.entityInterfaces).toEqual(['EntityRow_Accounts']);
-    expect(result.declarations).toContain('interface EntityRow_Accounts');
+    expect(result.declarations).toContain('type EntityRow_Accounts = {');
     expect(result.declarations).toContain('ID: string;');
     expect(result.declarations).toContain('Name: string;');
     expect(result.declarations).toContain('CreatedAt: Date | null;');
@@ -106,12 +106,12 @@ describe('GenerateComponentSpecDeclarations', () => {
     const result = GenerateComponentSpecDeclarations(spec);
 
     // RunView entity row: date is Date, possibleValues is literal union
-    expect(result.declarations).toContain('interface EntityRow_Deals');
+    expect(result.declarations).toContain('type EntityRow_Deals = {');
     expect(result.declarations).toContain('CloseDate: Date;');
     expect(result.declarations).toContain("Stage: 'Open' | 'Won' | 'Lost';");
 
     // RunQuery row: date is string (never Date), decimal is number | null
-    expect(result.declarations).toContain('interface QueryRow_Monthly_Deal_Rollup');
+    expect(result.declarations).toContain('type QueryRow_Monthly_Deal_Rollup = {');
     expect(result.declarations).toContain('MonthStart: string;');
     expect(result.declarations).toContain('TotalAmount: number | null;');
     expect(result.declarations).toContain('SinceDate: string;');
@@ -419,7 +419,7 @@ describe('GenerateComponentSpecDeclarations', () => {
 
     const result = GenerateComponentSpecDeclarations(parentSpec);
     expect(result.declarations).toContain('OpenUserView?: (options: MJOpenUserViewOptions) => void;');
-    expect(result.declarations).toContain('readonly views?: MJComponentViewingUtilities;');
+    expect(result.declarations).toContain('readonly views: MJComponentViewingUtilities;');
     expect(result.declarations).toContain('declare namespace MJUtil_ViewingQueryHelpers');
     expect(result.declarations).toContain('export interface CountSummary');
     expect(result.declarations).toContain('export const DEFAULT_PAGE_LIMIT: number;');

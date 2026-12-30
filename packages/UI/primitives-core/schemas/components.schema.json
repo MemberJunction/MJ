@@ -89,7 +89,7 @@
               "required": ["builtInValues", "defaultValue", "description", "kind", "name", "openAxis"],
               "properties": {
                 "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]+$" },
-                "kind": { "type": "string", "enum": ["axis", "boolean", "nullable-boolean", "enum"] },
+                "kind": { "type": "string", "enum": ["axis", "boolean", "nullable-boolean", "enum", "number-array"] },
                 "defaultValue": { "type": ["string", "boolean", "null"] },
                 "builtInValues": {
                   "type": "array",

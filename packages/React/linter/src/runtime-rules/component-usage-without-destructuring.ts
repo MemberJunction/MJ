@@ -1,24 +1,30 @@
-import { Traverse, NodePath } from '../lint-utils';
+import { Traverse, NodePath, Unwrap } from '../lint-utils';
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
 
+const REGISTRY_PROP_NAMES = new Set<string>(['components', 'displays', 'primitives']);
+
 /**
- * True for an expression a component destructures its dependencies from: `components`,
- * `<x>.components`, `<x>?.components`, or any of those followed by `|| {}` / `?? {}`.
+ * True for an expression a component destructures dependencies or host widgets from:
+ * `components` / `displays` / `primitives`, `<x>.<prop>`, `<x>?.<prop>`, TS wrappers
+ * (`as`, `!`, `satisfies`), or any of those followed by `|| {}` / `?? {}`.
  */
-function isComponentsSource(node: t.Node | null | undefined): boolean {
-  if (!node) return false;
-  if (t.isLogicalExpression(node) && (node.operator === '||' || node.operator === '??')) {
-    return isComponentsSource(node.left);
+function isRegistrySource(node: t.Node | null | undefined): boolean {
+  const unwrapped = Unwrap(node);
+  if (!unwrapped) return false;
+  if (t.isLogicalExpression(unwrapped) && (unwrapped.operator === '||' || unwrapped.operator === '??')) {
+    return isRegistrySource(unwrapped.left);
   }
-  if (t.isIdentifier(node)) return node.name === 'components';
-  return (t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) &&
-    !node.computed &&
-    t.isIdentifier(node.property) &&
-    node.property.name === 'components';
+  if (t.isIdentifier(unwrapped)) return REGISTRY_PROP_NAMES.has(unwrapped.name);
+  return (
+    (t.isMemberExpression(unwrapped) || t.isOptionalMemberExpression(unwrapped)) &&
+    !unwrapped.computed &&
+    t.isIdentifier(unwrapped.property) &&
+    REGISTRY_PROP_NAMES.has(unwrapped.property.name)
+  );
 }
 
 /**
@@ -44,41 +50,65 @@ export class ComponentUsageWithoutDestructuringRule extends BaseLintRule {
       return violations;
     }
 
-    // Track dependency names
-    const dependencyNames = new Set(componentSpec.dependencies.map((d) => d.name).filter(Boolean));
+    // Track React component dependency names (exclude pure-TS utilities which are hoisted at runtime)
+    const dependencyNames = new Set(
+      componentSpec.dependencies
+        .filter((d) => d.name && d.language !== 'ts' && d.type !== 'utility')
+        .map((d) => d.name),
+    );
+    if (dependencyNames.size === 0) {
+      return violations;
+    }
 
-    // Track what's been destructured from components prop
-    const destructuredComponents = new Set<string>();
+    // Track what's been bound from components, displays, or primitives props
+    const boundComponentNames = new Set<string>();
+
+    const collectPatternBindings = (pattern: t.ObjectPattern) => {
+      for (const prop of pattern.properties) {
+        if (!t.isObjectProperty(prop)) continue;
+        const target = t.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
+        if (t.isIdentifier(target)) {
+          boundComponentNames.add(target.name);
+        } else if (t.isIdentifier(prop.key)) {
+          boundComponentNames.add(prop.key.name);
+        }
+      }
+    };
 
     Traverse(ast, {
-      // Track destructuring from components
+      // Track destructuring or member binding from components / displays / primitives
       VariableDeclarator(path: NodePath<t.VariableDeclarator>) {
-        if (t.isObjectPattern(path.node.id) && isComponentsSource(path.node.init)) {
-          for (const prop of path.node.id.properties) {
-            if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && dependencyNames.has(prop.key.name)) {
-              destructuredComponents.add(prop.key.name);
-            }
-          }
+        const init = Unwrap(path.node.init);
+        if (!init) return;
+
+        if (t.isObjectPattern(path.node.id) && isRegistrySource(init)) {
+          collectPatternBindings(path.node.id);
+          return;
+        }
+
+        // const DataGrid = components.DataGrid; / displays.DataGrid; / primitives.Card;
+        if (
+          t.isIdentifier(path.node.id) &&
+          (t.isMemberExpression(init) || t.isOptionalMemberExpression(init)) &&
+          !init.computed &&
+          t.isIdentifier(init.property) &&
+          isRegistrySource(init.object)
+        ) {
+          boundComponentNames.add(path.node.id.name);
         }
       },
 
-      // Also check function parameter destructuring
+      // Also check function parameter destructuring (including AssignmentPattern defaults)
       FunctionDeclaration(path: NodePath<t.FunctionDeclaration>) {
         if (path.node.id && path.node.id.name === componentName && path.node.params[0]) {
-          const param = path.node.params[0];
+          const rawParam = path.node.params[0];
+          const param = t.isAssignmentPattern(rawParam) ? rawParam.left : rawParam;
           if (t.isObjectPattern(param)) {
             for (const prop of param.properties) {
-              if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && prop.key.name === 'components') {
-                // Check for nested destructuring like { components: { A, B } }
-                if (t.isObjectPattern(prop.value)) {
-                  for (const innerProp of prop.value.properties) {
-                    if (t.isObjectProperty(innerProp) && t.isIdentifier(innerProp.key)) {
-                      const name = innerProp.key.name;
-                      if (dependencyNames.has(name)) {
-                        destructuredComponents.add(name);
-                      }
-                    }
-                  }
+              if (t.isObjectProperty(prop) && t.isIdentifier(prop.key) && REGISTRY_PROP_NAMES.has(prop.key.name)) {
+                const val = t.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
+                if (t.isObjectPattern(val)) {
+                  collectPatternBindings(val);
                 }
               }
             }
@@ -95,7 +125,7 @@ export class ComponentUsageWithoutDestructuringRule extends BaseLintRule {
           const name = openingElement.name.name;
 
           // Check if this is one of our dependencies being used directly
-          if (dependencyNames.has(name) && !destructuredComponents.has(name)) {
+          if (dependencyNames.has(name) && !boundComponentNames.has(name)) {
             violations.push({
               rule: 'component-usage-without-destructuring',
               severity: 'critical',

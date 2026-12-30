@@ -1072,6 +1072,16 @@
         },
         {
           "builtInValues": [
+            "number[]"
+          ],
+          "defaultValue": null,
+          "description": "Optional numeric series rendered as an inline sparkline inside the stat tile.",
+          "kind": "number-array",
+          "name": "SparklineValues",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
             "neutral",
             "success",
             "warning",

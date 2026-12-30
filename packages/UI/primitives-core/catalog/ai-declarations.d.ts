@@ -153,6 +153,8 @@ export interface MJStatTileContract {
   Selected?: boolean;
   /** Tile scale (xs enables compact desktop-widget 28px control height floor). (default: "md") */
   Size?: 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
+  /** Optional numeric series rendered as an inline sparkline inside the stat tile. (default: null) */
+  SparklineValues?: readonly number[] | null;
   /** Open semantic tone axis (--mj-tone-<name>-*). (default: "neutral") */
   Tone?: 'neutral' | 'success' | 'warning' | 'error' | 'info' | (string & Record<never, never>);
   /** Composed metric trend direction. (default: "flat") */

@@ -1,4 +1,4 @@
-import { Traverse, NodePath, CreateViolation, TruncateCode } from '../lint-utils';
+import { Traverse, NodePath, CreateViolation, TruncateCode, Unwrap } from '../lint-utils';
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseLintRule } from '../lint-rule';
@@ -97,17 +97,32 @@ interface StyleProps {
   node: t.ObjectExpression;
 }
 
+function isTsExpressionWrapper(node: t.Node | null | undefined): boolean {
+  return (
+    t.isTSAsExpression(node) ||
+    t.isTSNonNullExpression(node) ||
+    t.isTSSatisfiesExpression(node) ||
+    t.isTSTypeAssertion(node) ||
+    t.isParenthesizedExpression(node)
+  );
+}
+
 /**
  * Determines if this ObjectExpression is a JSX inline style object.
  * Matches both `style={{ ... }}` and `style={someVar}` where someVar
- * is assigned an object literal.
+ * is assigned an object literal, climbing through TypeScript expression
+ * wrappers (`as React.CSSProperties`, `satisfies ...`, `!`, parentheses).
  */
 function isInlineStyleObject(path: NodePath<t.ObjectExpression>): boolean {
-  const parent = path.parent;
+  let effectivePath: NodePath = path;
+  while (effectivePath.parentPath && isTsExpressionWrapper(effectivePath.parentPath.node)) {
+    effectivePath = effectivePath.parentPath;
+  }
+  const parent = effectivePath.parent;
 
   // Direct: style={{ ... }}
   if (t.isJSXExpressionContainer(parent)) {
-    const grandparent = path.parentPath?.parent;
+    const grandparent = effectivePath.parentPath?.parent;
     if (t.isJSXAttribute(grandparent) &&
         t.isJSXIdentifier(grandparent.name) &&
         grandparent.name.name === 'style') {
@@ -191,19 +206,22 @@ function extractStyleProperties(node: t.ObjectExpression): StyleProps | null {
 }
 
 function extractStringValue(node: t.Node): string | null {
-  if (t.isStringLiteral(node)) return node.value;
+  const unwrapped = Unwrap(node);
+  if (t.isStringLiteral(unwrapped)) return unwrapped.value;
   return null;
 }
 
 function extractStringOrNumberValue(node: t.Node): string | null {
-  if (t.isStringLiteral(node)) return node.value;
-  if (t.isNumericLiteral(node)) return String(node.value);
+  const unwrapped = Unwrap(node);
+  if (t.isStringLiteral(unwrapped)) return unwrapped.value;
+  if (t.isNumericLiteral(unwrapped)) return String(unwrapped.value);
   return null;
 }
 
 function extractFlexValue(node: t.Node): string | number | null {
-  if (t.isNumericLiteral(node)) return node.value;
-  if (t.isStringLiteral(node)) return node.value;
+  const unwrapped = Unwrap(node);
+  if (t.isNumericLiteral(unwrapped)) return unwrapped.value;
+  if (t.isStringLiteral(unwrapped)) return unwrapped.value;
   return null;
 }
 
