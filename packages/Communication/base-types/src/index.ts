@@ -9,3 +9,4 @@ export * from './StructuredError';
 export * from './DispatchTypes';
 export * from './DispatchDrivers';
 export * from './BaseCommunicationConsentBridge';
+export * from './EmailHeaders';

@@ -3,6 +3,9 @@ import dns from "node:dns/promises";
 import {
     BaseCommunicationProvider,
     BaseMessageResult,
+    CompactParsedHeaders,
+    ExtractEmailThreadingHeaders,
+    InboundBinaryAttachment,
     CreateDomainAuthParams,
     CreateDomainAuthResult,
     CreateDraftParams,
@@ -22,12 +25,14 @@ import {
     NormalizedNotification,
     ParseEmailAddressList,
     ParseNotificationResult,
+    ParseRfc5322Headers,
     ProcessedMessage,
     ProviderCredentialsBase,
     ProviderOperation,
     ReplyToMessageParams,
     ReplyToMessageResult,
     resolveCredentialValue,
+    ScrubUrlCredentials,
     SubscriptionCapabilities,
     SubscriptionResult,
     validateRequiredCredentials,
@@ -74,6 +79,13 @@ export interface SendGridCredentials extends ProviderCredentialsBase {
      * signatures that were already validated at HTTP ingress).
      */
     skipReplayWindow?: boolean;
+    /**
+     * Shared secret embedded as Basic Auth password (`https://mj:<secret>@...`) on SendGrid
+     * Inbound Parse webhook URLs. Never logged or stored in subscription records.
+     */
+    inboundSharedSecret?: string;
+    /** Alias for {@link inboundSharedSecret}. */
+    webhookSecret?: string;
 }
 
 /**
@@ -309,6 +321,15 @@ export class SendGridProvider extends BaseCommunicationProvider {
             msg.customArgs = { mj_log_id: logId };
         }
 
+        if (message.Attachments && message.Attachments.length > 0) {
+            msg.attachments = message.Attachments.map((att) => ({
+                content: att.ContentBase64,
+                filename: att.FileName,
+                type: att.ContentType,
+                disposition: 'attachment',
+            }));
+        }
+
         if (message.SendAt) {
             msg.sendAt = Math.floor(message.SendAt.getTime() / 1000);
         }
@@ -383,6 +404,14 @@ export class SendGridProvider extends BaseCommunicationProvider {
             return { Success: false, ErrorMessage: 'NotificationUrl must be an https:// URL' };
         }
 
+        const authUrlResult = this.buildInboundParseWebhookUrl(params.NotificationUrl, credentials);
+        if (!authUrlResult.Url) {
+            return {
+                Success: false,
+                ErrorMessage: authUrlResult.ErrorMessage ?? 'Invalid NotificationUrl for SendGrid Inbound Parse'
+            };
+        }
+
         try {
             const apiKey = this.resolveApiKey(credentials);
             const resp = await fetch(SendGridProvider.PARSE_SETTINGS_URL, {
@@ -393,18 +422,19 @@ export class SendGridProvider extends BaseCommunicationProvider {
                 },
                 body: JSON.stringify({
                     hostname: params.Identifier,
-                    url: params.NotificationUrl,
+                    url: authUrlResult.Url,
                     spam_check: false,
                     send_raw: false
                 })
             });
 
             const text = await resp.text();
+            const scrubbedText = ScrubUrlCredentials(text);
             if (!resp.ok) {
-                LogError(`SendGrid Inbound Parse create failed for hostname '${params.Identifier}' — status ${resp.status}. Response: ${text}`);
+                LogError(`SendGrid Inbound Parse create failed for hostname '${params.Identifier}' — status ${resp.status}. Response: ${scrubbedText}`);
                 return {
                     Success: false,
-                    ErrorMessage: `SendGrid Inbound Parse create failed: ${resp.status} ${text}`
+                    ErrorMessage: `SendGrid Inbound Parse create failed: ${resp.status} ${scrubbedText}`
                 };
             }
 
@@ -412,13 +442,14 @@ export class SendGridProvider extends BaseCommunicationProvider {
                 Success: true,
                 SubscriptionID: params.Identifier, // hostname is the DELETE key
                 ExpiresAt: undefined,               // Inbound Parse settings never expire
-                Result: this.safeParseJsonObject(text)
+                Result: this.scrubSubscriptionResult(this.safeParseJsonObject(scrubbedText))
             };
         } catch (ex) {
-            LogError('Error creating SendGrid Inbound Parse subscription', undefined, ex);
+            const scrubbedMessage = ScrubUrlCredentials(ex instanceof Error ? ex.message : String(ex));
+            LogError(`Error creating SendGrid Inbound Parse subscription: ${scrubbedMessage}`);
             return {
                 Success: false,
-                ErrorMessage: `Error creating subscription: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error creating subscription: ${scrubbedMessage}`
             };
         }
     }
@@ -476,9 +507,8 @@ export class SendGridProvider extends BaseCommunicationProvider {
      * `SignatureValid` is always `undefined`: Inbound Parse has NO signature scheme. See
      * the class-level SECURITY CAVEAT — consumers must protect the endpoint out-of-band.
      *
-     * LIMITATION: binary attachment parts are intentionally NOT decoded. When attachment
-     * parts are present, only their COUNT is recorded (`RawData.attachmentCount`); the
-     * bytes are skipped. Consumers needing attachments must read the raw request directly.
+     * Binary attachment parts are preserved verbatim in `NormalizedNotification.BinaryAttachments`
+     * when `RawBodyBuffer` is supplied (with zero UTF-8 coercion), alongside `RawData.attachmentCount`.
      *
      * @param input - Transport-neutral capture of the inbound webhook request
      * @param _credentials - Unused (no signature scheme to verify)
@@ -605,17 +635,19 @@ export class SendGridProvider extends BaseCommunicationProvider {
             return fail('Missing multipart boundary in content-type header');
         }
 
-        const rawBody = input?.RawBody;
-        if (!rawBody || rawBody.trim().length === 0) {
+        const rawBuffer = this.resolveInboundRawBuffer(input);
+        if (!rawBuffer || rawBuffer.length === 0) {
             return fail('Empty notification body');
         }
 
         let fields: Record<string, string>;
         let attachmentCount: number;
+        let binaryAttachments: InboundBinaryAttachment[];
         try {
-            const parsed = this.parseMultipartFormData(rawBody, boundary);
+            const parsed = this.parseMultipartFormDataFromBuffer(rawBuffer, boundary);
             fields = parsed.Fields;
             attachmentCount = parsed.AttachmentCount;
+            binaryAttachments = parsed.BinaryAttachments;
         } catch (ex) {
             return fail(`Failed to parse multipart body: ${ex instanceof Error ? ex.message : String(ex)}`);
         }
@@ -631,9 +663,20 @@ export class SendGridProvider extends BaseCommunicationProvider {
         const text = fields['text'] ?? '';
         const html = fields['html'] ?? '';
 
+        const parsedHeaders = ParseRfc5322Headers(fields['headers']);
+        const compactHeaders = CompactParsedHeaders(parsedHeaders);
+        const threading = ExtractEmailThreadingHeaders(compactHeaders);
+        const envelopeInfo = this.parseSendGridEnvelope(fields['envelope'], to);
+
         const rawData: Record<string, unknown> = { ...fields };
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
+        }
+        if (envelopeInfo.EnvelopeFrom !== undefined) {
+            rawData['envelopeFrom'] = envelopeInfo.EnvelopeFrom;
+        }
+        if (envelopeInfo.DeliveryRecipients.length > 0) {
+            rawData['envelopeTo'] = envelopeInfo.DeliveryRecipients;
         }
 
         const message: GetMessageMessage = {
@@ -642,14 +685,21 @@ export class SendGridProvider extends BaseCommunicationProvider {
             ToRecipients: ParseEmailAddressList(to),
             CCRecipients: ParseEmailAddressList(cc),
             Subject: subject,
-            Body: text || html || '' // INLINE payload — prefer plain text, fall back to HTML
+            Body: text || html || '', // INLINE payload — prefer plain text, fall back to HTML
+            ...(html ? { HTMLBody: html } : {}),
+            ...(threading.InternetMessageID ? { InternetMessageID: threading.InternetMessageID, ExternalSystemRecordID: threading.InternetMessageID } : {}),
+            ...(threading.InReplyTo ? { InReplyTo: threading.InReplyTo } : {}),
+            ...(threading.References.length > 0 ? { References: threading.References } : {}),
+            ...(Object.keys(compactHeaders).length > 0 ? { Headers: compactHeaders } : {}),
         };
 
         const notification: NormalizedNotification = {
             Kind: 'message',
             ChangeType: 'created',
-            MessageIDs: [], // no message id and no pull path (SendGrid has no inbound-retrieval API)
-            Identifier: this.resolveInboundIdentifier(fields['envelope'], to),
+            MessageIDs: threading.InternetMessageID ? [threading.InternetMessageID] : [],
+            Identifier: envelopeInfo.Identifier,
+            ...(envelopeInfo.DeliveryRecipients.length > 0 ? { DeliveryRecipients: envelopeInfo.DeliveryRecipients } : {}),
+            ...(binaryAttachments.length > 0 ? { BinaryAttachments: binaryAttachments } : {}),
             Message: message,
             RawData: rawData
         };
@@ -679,6 +729,82 @@ export class SendGridProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Standardizes Basic Auth URL construction for SendGrid Inbound Parse webhooks.
+     * When `credentials.inboundSharedSecret` or `webhookSecret` is configured and the URL
+     * has no userinfo, embeds `mj:<secret>`. Rejects mismatched userinfo fail-closed.
+     */
+    private buildInboundParseWebhookUrl(
+        notificationUrl: string,
+        credentials?: SendGridCredentials
+    ): { Url?: string; ErrorMessage?: string } {
+        let parsed: URL;
+        try {
+            parsed = new URL(notificationUrl);
+        } catch {
+            return { ErrorMessage: 'NotificationUrl is not a valid URL' };
+        }
+
+        const configuredSecrets = [credentials?.inboundSharedSecret, credentials?.webhookSecret]
+            .map((v) => v?.trim() ?? '')
+            .filter((v) => v.length > 0);
+
+        if (parsed.username || parsed.password) {
+            if (configuredSecrets.length === 0) {
+                return { Url: parsed.toString() };
+            }
+            const decodedPassword = this.safeDecodeUriComponent(parsed.password);
+            if (decodedPassword && configuredSecrets.includes(decodedPassword)) {
+                return { Url: parsed.toString() };
+            }
+            return {
+                ErrorMessage:
+                    'NotificationUrl contains Basic Auth credentials that do not match the configured inboundSharedSecret/webhookSecret.'
+            };
+        }
+
+        if (configuredSecrets.length > 0) {
+            parsed.username = 'mj';
+            parsed.password = configuredSecrets[0];
+        }
+        return { Url: parsed.toString() };
+    }
+
+    private safeDecodeUriComponent(value: string): string {
+        try {
+            return decodeURIComponent(value);
+        } catch {
+            return value;
+        }
+    }
+
+    private scrubSubscriptionResult(
+        result: Record<string, unknown> | undefined
+    ): Record<string, unknown> | undefined {
+        if (!result) {
+            return undefined;
+        }
+        const cleaned: Record<string, unknown> = { ...result };
+        if (typeof cleaned['url'] === 'string') {
+            cleaned['url'] = ScrubUrlCredentials(cleaned['url']);
+        }
+        return cleaned;
+    }
+
+    /**
+     * Resolves raw webhook payload bytes, preferring `RawBodyBuffer` to avoid UTF-8 coercion
+     * of binary multipart attachments.
+     */
+    private resolveInboundRawBuffer(input: WebhookNotificationInput | undefined): Buffer | null {
+        if (input?.RawBodyBuffer && input.RawBodyBuffer.byteLength > 0) {
+            return Buffer.from(input.RawBodyBuffer.buffer, input.RawBodyBuffer.byteOffset, input.RawBodyBuffer.byteLength);
+        }
+        if (input?.RawBody && input.RawBody.trim().length > 0) {
+            return Buffer.from(input.RawBody, 'utf8');
+        }
+        return null;
+    }
+
+    /**
      * Extracts the multipart boundary from a `content-type` header value. Handles both
      * quoted (`boundary="xyz"`) and unquoted (`boundary=xyz`) forms. Returns `undefined`
      * when no boundary is present.
@@ -689,92 +815,277 @@ export class SendGridProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Small, dependency-free `multipart/form-data` parser. Splits the body on the
-     * `--<boundary>` delimiter and, for each part, reads the `Content-Disposition` header
-     * to get the field `name`, then captures the part body (trimming the single trailing
-     * CRLF that precedes the next delimiter).
-     *
-     * Only TEXT form fields are captured into `Fields`. Parts carrying a `filename=` (file
-     * attachments) are counted in `AttachmentCount` and their bytes are skipped — this
-     * parser deliberately does not decode binary attachment content.
+     * Binary-safe `multipart/form-data` parser operating directly on `Buffer` slices.
+     * Text form fields are UTF-8 decoded into `Fields`; file attachment parts (carrying
+     * `filename=` or `filename*=`) are preserved verbatim as `Uint8Array` bytes in
+     * `BinaryAttachments` with zero UTF-8 coercion.
      */
-    private parseMultipartFormData(rawBody: string, boundary: string): { Fields: Record<string, string>; AttachmentCount: number } {
+    private parseMultipartFormDataFromBuffer(
+        rawBuffer: Buffer,
+        boundary: string
+    ): {
+        Fields: Record<string, string>;
+        AttachmentCount: number;
+        BinaryAttachments: InboundBinaryAttachment[];
+    } {
         const fields: Record<string, string> = {};
+        const binaryAttachments: InboundBinaryAttachment[] = [];
         let attachmentCount = 0;
-        const delimiter = `--${boundary}`;
+        const parts = this.extractMultipartPartBuffers(rawBuffer, boundary);
 
-        for (const segment of rawBody.split(delimiter)) {
-            // Drop a single leading CRLF/LF that follows the delimiter.
-            const part = segment.replace(/^\r?\n/, '');
-            // Skip the preamble (empty) and the closing marker segment (`--` then optional CRLF).
-            if (!part || part.startsWith('--')) {
+        for (const part of parts) {
+            const split = this.splitPartHeadersAndBody(part);
+            if (!split) {
                 continue;
             }
 
-            // Separate part headers from the part body at the first blank line.
-            let sepIdx = part.indexOf('\r\n\r\n');
-            let sepLen = 4;
-            if (sepIdx === -1) {
-                sepIdx = part.indexOf('\n\n');
-                sepLen = 2;
-            }
-            if (sepIdx === -1) {
-                continue; // no header/body separator — not a well-formed part
-            }
-
-            const headerBlock = part.slice(0, sepIdx);
-            const value = part.slice(sepIdx + sepLen).replace(/\r?\n$/, '');
-
-            const disposition = /content-disposition:\s*form-data;([^\r\n]*)/i.exec(headerBlock);
+            const headerText = split.HeaderBuf.toString('utf8');
+            const bodyBuf = split.BodyBuf;
+            const disposition = this.parsePartContentDisposition(headerText);
             if (!disposition) {
                 continue;
             }
-            const nameMatch = /name="([^"]*)"/i.exec(disposition[1]);
-            if (!nameMatch) {
+
+            if (disposition.FileName !== undefined) {
+                attachmentCount++;
+                binaryAttachments.push({
+                    FileName: disposition.FileName,
+                    ContentType: this.extractPartHeader(headerText, 'content-type') ?? 'application/octet-stream',
+                    ContentBytes: Uint8Array.from(bodyBuf),
+                    ...(disposition.ContentID ? { ContentID: disposition.ContentID } : {}),
+                    FieldName: disposition.FieldName,
+                });
                 continue;
             }
 
-            if (/filename="?/i.test(disposition[1])) {
-                attachmentCount++; // attachment part — count it, skip the bytes
-                continue;
-            }
-            fields[nameMatch[1]] = value;
+            fields[disposition.FieldName] = bodyBuf.toString('utf8');
         }
 
-        return { Fields: fields, AttachmentCount: attachmentCount };
+        return { Fields: fields, AttachmentCount: attachmentCount, BinaryAttachments: binaryAttachments };
     }
 
     /**
-     * Determines the receiving identifier for an inbound message. Prefers the parsed
-     * SendGrid `envelope` JSON (`{ "to": [...], "from": "..." }`) `to` value; falls back to
-     * the raw `to` form field. Returns `undefined` when neither is present.
+     * RFC 2046 §5.1.1 binary-safe multipart delimiter-line scanner.
+     * Matches `--<boundary>` ONLY when preceded by start-of-body or a line break (`\r\n` or `\n`)
+     * and followed by optional transport padding (`[ \t]*`) + line break, `--` (closing delimiter),
+     * or end-of-buffer. Embedded boundary-like bytes inside binary attachments are never split.
      */
-    private resolveInboundIdentifier(envelope: string | undefined, toField: string): string | undefined {
+    private extractMultipartPartBuffers(buf: Buffer, boundary: string): Buffer[] {
+        const delimiter = Buffer.from(`--${boundary}`, 'latin1');
+        const matches: Array<{ PartEnd: number; NextStart: number; IsClosing: boolean }> = [];
+        let searchPos = 0;
+        let requireCrLf: boolean | null = null;
+
+        while (searchPos <= buf.length - delimiter.length) {
+            const idx = buf.indexOf(delimiter, searchPos);
+            if (idx === -1) {
+                break;
+            }
+            const lineStartCheck = this.checkPrecedingLineBreak(buf, idx, requireCrLf === true);
+            const afterIdx = idx + delimiter.length;
+            const suffixCheck = this.checkFollowingDelimiterLineEnd(buf, afterIdx, requireCrLf === true);
+            if (lineStartCheck.Valid && suffixCheck.Valid) {
+                if (requireCrLf === null && !suffixCheck.IsClosing) {
+                    // Lock line-ending framing from the first valid delimiter line so bare LF inside
+                    // CRLF-framed binary attachment bytes cannot trigger a false boundary split.
+                    requireCrLf = suffixCheck.UsedCrLf;
+                }
+                matches.push({
+                    PartEnd: lineStartCheck.PartEnd,
+                    NextStart: suffixCheck.NextStart,
+                    IsClosing: suffixCheck.IsClosing,
+                });
+                searchPos = suffixCheck.NextStart;
+                if (suffixCheck.IsClosing) {
+                    break;
+                }
+            } else {
+                searchPos = idx + 1;
+            }
+        }
+
+        const parts: Buffer[] = [];
+        for (let i = 0; i < matches.length - 1; i++) {
+            const current = matches[i];
+            const next = matches[i + 1];
+            if (current.IsClosing) {
+                break;
+            }
+            if (next.PartEnd >= current.NextStart) {
+                parts.push(buf.subarray(current.NextStart, next.PartEnd));
+            }
+        }
+        return parts;
+    }
+
+    private checkPrecedingLineBreak(
+        buf: Buffer,
+        idx: number,
+        requireCrLf: boolean
+    ): { Valid: boolean; PartEnd: number } {
+        if (idx === 0) {
+            return { Valid: true, PartEnd: 0 };
+        }
+        if (idx >= 2 && buf[idx - 2] === 0x0d && buf[idx - 1] === 0x0a) {
+            return { Valid: true, PartEnd: idx - 2 };
+        }
+        if (!requireCrLf && buf[idx - 1] === 0x0a) {
+            return { Valid: true, PartEnd: idx - 1 };
+        }
+        return { Valid: false, PartEnd: idx };
+    }
+
+    private checkFollowingDelimiterLineEnd(
+        buf: Buffer,
+        afterIdx: number,
+        requireCrLf: boolean
+    ): { Valid: boolean; NextStart: number; IsClosing: boolean; UsedCrLf: boolean } {
+        if (afterIdx + 2 <= buf.length && buf[afterIdx] === 0x2d && buf[afterIdx + 1] === 0x2d) {
+            let pos = afterIdx + 2;
+            while (pos < buf.length && (buf[pos] === 0x20 || buf[pos] === 0x09)) {
+                pos++;
+            }
+            if (pos === buf.length) {
+                return { Valid: true, NextStart: pos, IsClosing: true, UsedCrLf: false };
+            }
+            if (pos + 1 < buf.length && buf[pos] === 0x0d && buf[pos + 1] === 0x0a) {
+                return { Valid: true, NextStart: pos + 2, IsClosing: true, UsedCrLf: true };
+            }
+            if (!requireCrLf && buf[pos] === 0x0a) {
+                return { Valid: true, NextStart: pos + 1, IsClosing: true, UsedCrLf: false };
+            }
+            return { Valid: false, NextStart: afterIdx, IsClosing: false, UsedCrLf: false };
+        }
+
+        let pos = afterIdx;
+        while (pos < buf.length && (buf[pos] === 0x20 || buf[pos] === 0x09)) {
+            pos++;
+        }
+        if (pos + 1 < buf.length && buf[pos] === 0x0d && buf[pos + 1] === 0x0a) {
+            return { Valid: true, NextStart: pos + 2, IsClosing: false, UsedCrLf: true };
+        }
+        if (!requireCrLf && pos < buf.length && buf[pos] === 0x0a) {
+            return { Valid: true, NextStart: pos + 1, IsClosing: false, UsedCrLf: false };
+        }
+        return { Valid: false, NextStart: afterIdx, IsClosing: false, UsedCrLf: false };
+    }
+
+    private splitPartHeadersAndBody(part: Buffer): { HeaderBuf: Buffer; BodyBuf: Buffer } | null {
+        const crlfSep = Buffer.from('\r\n\r\n', 'latin1');
+        const crlfIdx = part.indexOf(crlfSep);
+        if (crlfIdx !== -1) {
+            return { HeaderBuf: part.subarray(0, crlfIdx), BodyBuf: part.subarray(crlfIdx + 4) };
+        }
+        const lfSep = Buffer.from('\n\n', 'latin1');
+        const lfIdx = part.indexOf(lfSep);
+        if (lfIdx !== -1) {
+            return { HeaderBuf: part.subarray(0, lfIdx), BodyBuf: part.subarray(lfIdx + 2) };
+        }
+        return null;
+    }
+
+    private parsePartContentDisposition(
+        headerText: string
+    ): { FieldName: string; FileName?: string; ContentID?: string } | null {
+        const disposition = /content-disposition:\s*form-data;([^\r\n]*)/i.exec(headerText);
+        if (!disposition) {
+            return null;
+        }
+        const params = disposition[1];
+        const nameMatch = /\bname="([^"]*)"/i.exec(params);
+        if (!nameMatch) {
+            return null;
+        }
+        const filenameExtMatch = /\bfilename\*=([^;\r\n]+)/i.exec(params);
+        const filenameMatch = /\bfilename="([^"]*)"/i.exec(params) ?? /\bfilename=([^;\s\r\n]+)/i.exec(params);
+        let fileName: string | undefined;
+        if (filenameExtMatch) {
+            const rawExt = filenameExtMatch[1].trim().replace(/^"(.*)"$/, '$1');
+            const parts = rawExt.split("''");
+            fileName = parts.length >= 2 ? this.safeDecodeUriComponent(parts.slice(1).join("''")) : rawExt;
+        } else if (filenameMatch) {
+            fileName = filenameMatch[1];
+        }
+        const rawCid = this.extractPartHeader(headerText, 'content-id');
+        const contentID = rawCid ? rawCid.replace(/^<+|>+$/g, '').trim() : undefined;
+        return {
+            FieldName: nameMatch[1],
+            ...(fileName !== undefined ? { FileName: fileName } : {}),
+            ...(contentID ? { ContentID: contentID } : {}),
+        };
+    }
+
+    private extractPartHeader(headerText: string, headerName: string): string | undefined {
+        const lines = headerText.replace(/\r\n/g, '\n').split('\n');
+        const target = `${headerName.toLowerCase()}:`;
+        for (const line of lines) {
+            if (line.toLowerCase().startsWith(target)) {
+                return line.slice(target.length).trim();
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Parses SendGrid's `envelope` JSON (`{ "to": [...], "from": "..." }`) into all normalized
+     * SMTP delivery recipients, the primary identifier, and the SMTP `envelope.from`.
+     * Falls back to parsing the `to` header when `envelope` is absent or malformed.
+     */
+    private parseSendGridEnvelope(
+        envelope: string | undefined,
+        toField: string
+    ): { Identifier?: string; DeliveryRecipients: string[]; EnvelopeFrom?: string } {
+        const recipients: string[] = [];
+        const seen = new Set<string>();
+        let envelopeFrom: string | undefined;
+
+        const addRecipient = (raw: string): void => {
+            const parsed = ParseEmailAddressList(raw);
+            const candidates = parsed.length > 0 ? parsed : [raw.trim()];
+            for (const candidate of candidates) {
+                const normalized = candidate.trim().toLowerCase();
+                if (normalized && normalized.includes('@') && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    recipients.push(normalized);
+                }
+            }
+        };
+
         if (envelope) {
             try {
                 const parsed: unknown = JSON.parse(envelope);
                 if (parsed && typeof parsed === 'object') {
-                    const to = (parsed as { to?: unknown }).to;
-                    if (Array.isArray(to) && to.length > 0 && typeof to[0] === 'string') {
-                        return to[0];
+                    const obj = parsed as { to?: unknown; from?: unknown };
+                    if (typeof obj.from === 'string') {
+                        envelopeFrom = obj.from;
                     }
-                    if (typeof to === 'string') {
-                        return to;
+                    if (Array.isArray(obj.to)) {
+                        for (const entry of obj.to) {
+                            if (typeof entry === 'string') {
+                                addRecipient(entry);
+                            }
+                        }
+                    } else if (typeof obj.to === 'string') {
+                        addRecipient(obj.to);
                     }
                 }
             } catch {
-                // fall through to the raw 'to' field
+                // Fall through to raw 'to' field below
             }
         }
-        return toField || undefined;
+
+        if (recipients.length === 0 && toField) {
+            addRecipient(toField);
+        }
+
+        return {
+            Identifier: recipients[0] ?? (toField || undefined),
+            DeliveryRecipients: recipients,
+            ...(envelopeFrom !== undefined ? { EnvelopeFrom: envelopeFrom } : {}),
+        };
     }
 
-    /**
-     * `JSON.parse` that returns an object or `undefined` — never throws. Used to attach the
-     * SendGrid REST response body to {@link SubscriptionResult.Result} without risking a
-     * secondary crash on a non-JSON body.
-     */
-    private safeParseJsonObject(text: string): Record<string, unknown> | undefined {
+        private safeParseJsonObject(text: string): Record<string, unknown> | undefined {
         if (!text) {
             return undefined;
         }
