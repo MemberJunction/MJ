@@ -330,6 +330,39 @@ export class ReplyToInboundMessageAction extends BaseAction {
 
         // 4. Resolve user's primary agent instance & active policy
         const resolvedAgent = await this.resolveTargetAgentForUser(identity.AgentID, contextUser, md);
+
+        // 4b. Single outbound governance path for Agent Email: if this agent owns an active
+        //     Unified Inbox account (MJ: Inbox Accounts.AgentID = resolvedAgent.ID), refuse Email
+        //     replies via Reply To Inbound Message so all email sends flow exclusively through
+        //     Unified Inbox (Send Inbox Message / InboxOutboxDispatcher / Pending Approval).
+        if (channel === 'Email') {
+            const inboxAcctRv = RunView.FromMetadataProvider(md);
+            const inboxAcctRes = await inboxAcctRv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Inbox Accounts',
+                    ExtraFilter: `(AgentID='${EscapeSQLString(resolvedAgent.ID)}' OR AgentID='${EscapeSQLString(identity.AgentID)}') AND IsActive=1`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                contextUser
+            );
+            if (!inboxAcctRes.Success) {
+                return {
+                    Success: false,
+                    ResultCode: 'INBOX_ACCOUNT_CHECK_FAILED',
+                    Message: 'Unable to verify whether this agent uses a Unified Inbox email account; refusing Email reply fail-closed.',
+                };
+            }
+            if (Array.isArray(inboxAcctRes.Results) && inboxAcctRes.Results.length > 0) {
+                return {
+                    Success: false,
+                    ResultCode: 'USE_UNIFIED_INBOX_SEND',
+                    Message:
+                        'This agent owns a dedicated Unified Inbox email account. Email replies MUST be sent or drafted via Unified Inbox (Send Inbox Message / Draft Inbox Reply) rather than Reply To Inbound Message.',
+                };
+            }
+        }
         const policyLookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
             resolvedAgent.ID,
             contextUser.ID,

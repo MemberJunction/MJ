@@ -17,11 +17,14 @@
       [ActivePanel]="ActivePanel"
       [PreviewVariantKey]="PreviewVariantKey"
       [PublishingVersionID]="PublishingVersionID"
+      [IsUpdatingPassword]="IsUpdatingPassword"
+      [LastPasswordOutcome]="LastPasswordOutcome"
       (SelectionChanged)="OnSelectionChanged($event)"
       (ActivePanelChanged)="OnActivePanelChanged($event)"
       (PreviewVariantChanged)="OnPreviewVariantChanged($event)"
       (AfterDraftSave)="OnAfterDraftSave($event)"
       (PagePublished)="OnPagePublished($event)"
+      (PasswordChangeRequested)="OnPasswordChangeRequested($event)"
       (RecordOpenRequested)="OnRecordOpenRequested($event)"
       (StateChange)="OnWorkspaceStateChange()">
     </mj-pages-workspace>

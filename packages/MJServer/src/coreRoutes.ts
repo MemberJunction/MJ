@@ -43,6 +43,7 @@ import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRout
 import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { CreatePagesEdgeRouter, PAGES_BEACON_PATH, PAGES_MOUNT_PATH } from './pages/index.js';
+import { PublicClientIdentityResolver, PublicEdgeGuard } from './publicEdge/index.js';
 import { RegisterLiveSchedulingAdapters } from '@memberjunction/inbox-server';
 import {
     CreateBookingApiRouter,
@@ -159,8 +160,25 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
  * Public MJ Pages SSR edge. Only `Published` pages with a published version render; every request
  * runs `PublicEdgeGuard` (CORS, rate limit, frame-ancestors) and gets a fresh-nonce strict CSP. The
  * router brings its own CORS handling through the guard, so no blanket `cors()` is applied here.
+ *
+ * Behind a reverse proxy / CDN, configure `MJ_PAGES_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs)
+ * and/or `MJ_PAGES_TRUSTED_PROXY_COUNT` (non-negative hop count) so per-visitor rate limiting
+ * (including password-gate brute-force throttling) keys off the real client IP rather than the
+ * shared proxy IP.
  */
 function mountPagesPublic(app: Application, log: RouteLog): void {
+    const trustedProxyCidrs = (process.env['MJ_PAGES_TRUSTED_PROXY_CIDRS'] ?? '')
+        .split(',')
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+    const rawProxyCount = process.env['MJ_PAGES_TRUSTED_PROXY_COUNT']?.trim();
+    const parsedProxyCount = rawProxyCount && /^\d+$/.test(rawProxyCount) ? Number.parseInt(rawProxyCount, 10) : 0;
+    const identityResolver = new PublicClientIdentityResolver({
+        TrustedProxyCIDRs: trustedProxyCidrs,
+        TrustedProxyCount: parsedProxyCount,
+    });
+    const guard = new PublicEdgeGuard({ IdentityResolver: identityResolver });
+
     app.use(ApiRoute(PAGES_MOUNT_PATH), CreatePagesEdgeRouter({
         BeaconURL: ApiRoute(`${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`, { absolute: true }),
         ApiBasePath: ApiRootPath(),
@@ -168,6 +186,7 @@ function mountPagesPublic(app: Application, log: RouteLog): void {
         ExplorerBaseUrl: configInfo.magicLink?.explorerUrl,
         TrustForwardedHost: process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true',
         ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
+        Guard: guard,
     }));
     log.LogIf('verbose', `[Pages] Public page SSR routes registered at ${ApiRoute(PAGES_MOUNT_PATH)}/:slug and ${ApiRoute(PAGES_MOUNT_PATH)}/domain/:hostname`);
 }

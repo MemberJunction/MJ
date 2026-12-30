@@ -10631,6 +10631,14 @@ export class MJAIAgent_ {
     @MaxLength(36)
     RedactionModeID?: string;
         
+    @Field({nullable: true, description: "Canonical lowercase email address assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents)."}) 
+    @MaxLength(320)
+    EmailAddress?: string;
+        
+    @Field({nullable: true, description: "Canonical E.164 phone number assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents)."}) 
+    @MaxLength(40)
+    PhoneNumber?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Parent?: string;
@@ -10993,6 +11001,12 @@ export class CreateMJAIAgentInput {
     @Field({ nullable: true })
     RedactionModeID: string | null;
 
+    @Field({ nullable: true })
+    EmailAddress: string | null;
+
+    @Field({ nullable: true })
+    PhoneNumber: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -11266,6 +11280,12 @@ export class UpdateMJAIAgentInput {
 
     @Field({ nullable: true })
     RedactionModeID?: string | null;
+
+    @Field({ nullable: true })
+    EmailAddress?: string | null;
+
+    @Field({ nullable: true })
+    PhoneNumber?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -63241,6 +63261,10 @@ export class MJInboxAccount_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner)."}) 
+    @MaxLength(36)
+    AgentID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63252,6 +63276,10 @@ export class MJInboxAccount_ {
     @Field({nullable: true}) 
     @MaxLength(200)
     Credential?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Agent?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -63305,6 +63333,9 @@ export class CreateMJInboxAccountInput {
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
 
+    @Field({ nullable: true })
+    AgentID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -63356,6 +63387,9 @@ export class UpdateMJInboxAccountInput {
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
+
+    @Field({ nullable: true })
+    AgentID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -64531,7 +64565,7 @@ export class CreateMJInboxGovernancePolicyInput {
     BusyChatCollapseThreshold?: number;
 
     @Field(() => Int, { nullable: true })
-    BodyRetentionDays?: number;
+    BodyRetentionDays?: number | null;
 
     @Field({ nullable: true })
     AllowedChannelTypeIDsJSON: string | null;
@@ -64613,7 +64647,7 @@ export class UpdateMJInboxGovernancePolicyInput {
     BusyChatCollapseThreshold?: number;
 
     @Field(() => Int, { nullable: true })
-    BodyRetentionDays?: number;
+    BodyRetentionDays?: number | null;
 
     @Field({ nullable: true })
     AllowedChannelTypeIDsJSON?: string | null;
@@ -64806,6 +64840,27 @@ export class MJInboxMessage_ {
     @MaxLength(36)
     SendAuthorizedByUserID?: string;
         
+    @Field({nullable: true, description: "Server-controlled trust classification of this message for agent context isolation (Trusted, Untrusted, Quarantined)."}) 
+    @MaxLength(30)
+    TrustState?: string;
+        
+    @Field({nullable: true, description: "Deterministic sanitizer outcome applied to inbound message content (Clean, Sanitized, Flagged, Held)."}) 
+    @MaxLength(30)
+    SanitizerStatus?: string;
+        
+    @Field({nullable: true, description: "Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization."}) 
+    SanitizerSummaryJSON?: string;
+        
+    @Field({nullable: true, description: "Timestamp when an AI Agent processed this message, kept strictly separate from human IsRead state."}) 
+    AgentHandledAt?: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AgentHandledByRunID?: string;
+        
+    @Field({nullable: true, description: "Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling."}) 
+    RuleEvaluationJSON?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
@@ -64821,6 +64876,10 @@ export class MJInboxMessage_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     SendAuthorizedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AgentHandledByRun?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -64931,6 +64990,24 @@ export class CreateMJInboxMessageInput {
     @Field({ nullable: true })
     SendAuthorizedByUserID: string | null;
 
+    @Field({ nullable: true })
+    TrustState?: string;
+
+    @Field({ nullable: true })
+    SanitizerStatus?: string;
+
+    @Field({ nullable: true })
+    SanitizerSummaryJSON: string | null;
+
+    @Field({ nullable: true })
+    AgentHandledAt: Date | null;
+
+    @Field({ nullable: true })
+    AgentHandledByRunID: string | null;
+
+    @Field({ nullable: true })
+    RuleEvaluationJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -65039,6 +65116,24 @@ export class UpdateMJInboxMessageInput {
 
     @Field({ nullable: true })
     SendAuthorizedByUserID?: string | null;
+
+    @Field({ nullable: true })
+    TrustState?: string;
+
+    @Field({ nullable: true })
+    SanitizerStatus?: string;
+
+    @Field({ nullable: true })
+    SanitizerSummaryJSON?: string | null;
+
+    @Field({ nullable: true })
+    AgentHandledAt?: Date | null;
+
+    @Field({ nullable: true })
+    AgentHandledByRunID?: string | null;
+
+    @Field({ nullable: true })
+    RuleEvaluationJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -82091,6 +82186,20 @@ export class MJPage_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page."}) 
+    IsPasswordProtected?: boolean;
+        
+    @Field({nullable: true, description: "Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads."}) 
+    @MaxLength(512)
+    PasswordHash?: string;
+        
+    @Field({nullable: true, description: "Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page."}) 
+    @MaxLength(255)
+    PasswordHint?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions."}) 
+    PasswordUpdatedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(200)
     ParentPage?: string;
@@ -82159,6 +82268,18 @@ export class CreateMJPageInput {
     @Field({ nullable: true })
     Configuration: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -82210,6 +82331,18 @@ export class UpdateMJPageInput {
 
     @Field({ nullable: true })
     Configuration?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash?: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint?: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

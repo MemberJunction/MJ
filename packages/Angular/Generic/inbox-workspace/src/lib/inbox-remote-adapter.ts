@@ -170,6 +170,8 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+} from '@memberjunction/inbox-core';
+import {
   type CalendarConflictCheckResult,
   type CalendarEventDossierModel,
   type CalendarEventDraftInput,
@@ -177,7 +179,7 @@ import {
   type CalendarFreeBusyInterval,
   type CalendarSourceSummary,
   type CalendarSuggestedTimeSlot,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
 const DEFAULT_QUICK_SNOOZE_HOURS = 4; // half-workday default snooze interval
@@ -1645,6 +1647,7 @@ export class InboxRemoteDataAdapter {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
     Limit?: number;
+    HasAttachmentsOnly?: boolean;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
     const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
@@ -1652,6 +1655,7 @@ export class InboxRemoteDataAdapter {
       IncludeViewCounts?: boolean;
     } = {
       ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
+      ...(options?.HasAttachmentsOnly && view !== 'attachments' ? { HasAttachmentsOnly: true } : {}),
       IncludeViewCounts: true,
     };
 
@@ -1764,7 +1768,7 @@ export class InboxRemoteDataAdapter {
         { ChannelTypeID: channelTypeID ?? undefined },
         { provider: this.provider },
       );
-      if (!res.Success || !res.Output?.Success) {
+      if (!res.Success || !res.Output || res.Output.Success === false) {
         return null;
       }
       return this.parseViewCountsJson(res.Output.ViewCountsJSON);

@@ -68,6 +68,7 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       [InitialThreadID]="SelectedThreadID"
       [SchedulingOpen]="SchedulingOpen"
       [SchedulingSubView]="SchedulingSubView"
+      [ExplicitQueryParams]="ExplicitQueryParams"
       (SchedulingModeChanged)="OnSchedulingModeChanged($event)"
       (RecordOpenRequested)="OnRecordOpenRequested($event)"
       (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsRequested($event)"
@@ -102,6 +103,12 @@ export class InboxDashboardResourceComponent
   public SelectedThreadID: string | null = null;
   public SchedulingOpen = false;
   public SchedulingSubView: InboxSchedulingSubView = 'team';
+  public ExplicitQueryParams: {
+    View: boolean;
+    Channel: boolean;
+    Thread: boolean;
+    Scheduling: boolean;
+  } = { View: false, Channel: false, Thread: false, Scheduling: false };
   private lastWorkspaceData: InboxWorkspaceData | null = null;
 
   public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -163,11 +170,11 @@ export class InboxDashboardResourceComponent
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
-    this.SelectedThreadID = args.SelectedThreadID;
+    this.SelectedThreadID = args.View === 'calendar' ? null : args.SelectedThreadID;
     this.UpdateQueryParams({
       view: args.View === 'inbox' ? null : args.View,
       channel: args.ChannelID ?? null,
-      thread: args.SelectedThreadID ?? null,
+      thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
     });
     this.publishAgentContext();
   }
@@ -202,11 +209,23 @@ export class InboxDashboardResourceComponent
 
   private applyQueryParams(params: Record<string, string>): void {
     const rawView = params['view']?.trim().toLowerCase();
+    const rawSchedView = params['schedView']?.trim().toLowerCase();
+    const rawChannel = params['channel']?.trim() || null;
+    const rawThread = params['thread']?.trim() || null;
+    this.ExplicitQueryParams = {
+      View: Boolean(rawView),
+      Channel: Boolean(rawChannel),
+      Thread: Boolean(rawThread),
+      Scheduling: rawView === 'scheduling' || Boolean(rawSchedView),
+    };
     this.SchedulingOpen = rawView === 'scheduling';
-    this.SchedulingSubView = params['schedView']?.trim().toLowerCase() === 'booking' ? 'booking' : 'team';
+    this.SchedulingSubView = rawSchedView === 'booking' ? 'booking' : 'team';
     this.ActiveView = this.SchedulingOpen ? 'inbox' : ParseInboxViewKey(params['view']);
-    this.ActiveChannelID = params['channel']?.trim() || null;
-    this.SelectedThreadID = params['thread']?.trim() || null;
+    this.ActiveChannelID = rawChannel;
+    this.SelectedThreadID =
+      this.SchedulingOpen || this.ActiveView === 'calendar'
+        ? null
+        : rawThread;
   }
 
   private publishAgentContext(): void {

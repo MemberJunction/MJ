@@ -3,7 +3,7 @@ import { CreateMobileCalendarStyles } from './mobile-calendar-screen.styles';
  * @fileoverview Option A Mobile User Calendar screen (Agenda + Day views, 5-day workweek strip,
  * source visibility chips, Up Next spotlight with 1-tap Join, Meeting Prep Dossier sheet,
  * and Create/Edit Event modal). Powered 100% by shared L0 engines from
- * `@memberjunction/inbox-core/calendar` and {@link MobileCalendarStore}. Zero hardcoded colors.
+ * `@memberjunction/calendar-core` and {@link MobileCalendarStore}. Zero hardcoded colors.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -28,7 +28,7 @@ import {
     type CalendarIncompleteSourceModel,
     type CalendarRsvpAction,
     type CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
+} from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
 import {
     MobileCalendarStore,

@@ -1,35 +1,33 @@
 /**
- * L1R / L2R React 19 Calendar wrappers mounting the exact Vanilla DOM controllers from
- * `@memberjunction/inbox-core/dom`. Zero duplicated layout math or HTML templates!
+ * Thin L1R/L2R Inbox Calendar React wrappers composing canonical `@memberjunction/calendar-react`
+ * components (`MJCalendar`, `MJCalendarMyDayRail`, `MJCalendarEventModal`) with Inbox feature flags.
+ * Zero duplicated calendar DOM mounting or markup.
  */
 
-import {
-  forwardRef,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-} from 'react';
+import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
 import type {
   CalendarEventDossierModel,
   CalendarEventModel,
+  CalendarIncompleteSourceModel,
   CalendarSourceSummary,
   CalendarViewMode,
-  InboxWorkspaceData,
-} from '@memberjunction/inbox-core';
-import {
-  MJInboxCalendarEventModalController,
-  MJInboxCalendarWorkspaceController,
-  MJInboxMyDayRailController,
-  type InboxCalendarEventModalCallbacks,
-  type InboxCalendarWorkspaceCallbacks,
-  type InboxMyDayRailCallbacks,
-  type InboxWorkspaceControllerCallbacks,
-  type OpenCalendarEventModalParams,
+} from '@memberjunction/calendar-core';
+import type { InboxWorkspaceData } from '@memberjunction/inbox-core';
+import type {
+  InboxCalendarEventModalCallbacks,
+  InboxCalendarWorkspaceCallbacks,
+  InboxMyDayRailCallbacks,
+  InboxWorkspaceControllerCallbacks,
+  OpenCalendarEventModalParams,
 } from '@memberjunction/inbox-core/dom';
 import {
-  MJInboxWorkspace,
-  type CommonInboxReactProps,
-} from './inbox-react-wrappers.js';
+  MJCalendar,
+  MJCalendarEventModal,
+  MJCalendarMyDayRail,
+  type MJCalendarEventModalHandle,
+  type MJCalendarHandle,
+} from '@memberjunction/calendar-react';
+import { MJInboxWorkspace, type CommonInboxReactProps } from './inbox-react-wrappers.js';
 
 /** Imperative handle exposed by {@link MJInboxCalendarWorkspace}. */
 export interface MJInboxCalendarWorkspaceHandle {
@@ -37,90 +35,89 @@ export interface MJInboxCalendarWorkspaceHandle {
   SelectEventByID: (eventId: string | null) => void;
 }
 
+const DEFAULT_INBOX_CALENDAR_MODES: readonly CalendarViewMode[] = ['week', 'day', 'agenda', 'month'];
+
 /** Props for {@link MJInboxCalendarWorkspace} (L1R). */
 export interface MJInboxCalendarWorkspaceProps extends CommonInboxReactProps {
   Sources: CalendarSourceSummary[];
   Events: CalendarEventModel[];
-  IncompleteSources?: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }>;
+  IncompleteSources?: CalendarIncompleteSourceModel[];
   ViewMode?: CalendarViewMode;
   AnchorDateKey?: string;
   Now?: Date;
   SelectedEventID?: string | null;
   InitialDossier?: CalendarEventDossierModel | null;
+  IsLoading?: boolean;
   Callbacks?: InboxCalendarWorkspaceCallbacks;
 }
 
-/** Pure L1R React 19 wrapper over {@link MJInboxCalendarWorkspaceController}. */
+/** Pure L1R React 19 wrapper composing canonical {@link MJCalendar} with Inbox multi-account flags enabled. */
 export const MJInboxCalendarWorkspace = forwardRef<
   MJInboxCalendarWorkspaceHandle,
   MJInboxCalendarWorkspaceProps
 >(function MJInboxCalendarWorkspace(props, ref) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const ctrlRef = useRef<MJInboxCalendarWorkspaceController | null>(null);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const ctrl = new MJInboxCalendarWorkspaceController({
-      Sources: props.Sources,
-      Events: props.Events,
-      IncompleteSources: props.IncompleteSources,
-      ViewMode: props.ViewMode,
-      AnchorDateKey: props.AnchorDateKey,
-      Now: props.Now,
-      SelectedEventID: props.SelectedEventID,
-      InitialDossier: props.InitialDossier,
-      Callbacks: props.Callbacks,
-    });
-    ctrlRef.current = ctrl;
-    ctrl.Mount(host);
-    return () => {
-      ctrl.Destroy();
-      ctrlRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    ctrlRef.current?.Update({
-      Sources: props.Sources,
-      Events: props.Events,
-      IncompleteSources: props.IncompleteSources,
-      ViewMode: props.ViewMode,
-      AnchorDateKey: props.AnchorDateKey,
-      Now: props.Now,
-      SelectedEventID: props.SelectedEventID,
-      InitialDossier: props.InitialDossier,
-      Callbacks: props.Callbacks,
-    });
-  }, [
-    props.Sources,
-    props.Events,
-    props.IncompleteSources,
-    props.ViewMode,
-    props.AnchorDateKey,
-    props.Now,
-    props.SelectedEventID,
-    props.InitialDossier,
-    props.Callbacks,
-  ]);
+  const calRef = useRef<MJCalendarHandle | null>(null);
 
   useImperativeHandle(
     ref,
     () => ({
-      OpenCreateModal: (dateKey, startHour) => ctrlRef.current?.OpenCreateModal(dateKey, startHour),
-      SelectEventByID: (eventId) => ctrlRef.current?.SelectEventByID(eventId),
+      OpenCreateModal: (dateKey, startHour) => calRef.current?.OpenCreateModal(dateKey, startHour),
+      SelectEventByID: (eventId) => calRef.current?.SelectEventByID(eventId),
     }),
     [],
   );
 
+  const mappedCallbacks = useMemo(
+    () =>
+      props.Callbacks
+        ? {
+            OnViewModeChanged: props.Callbacks.OnViewModeChanged,
+            OnDateRangeChanged: props.Callbacks.OnDateRangeChanged,
+            OnRefresh: props.Callbacks.OnRefresh,
+            OnEventClick: props.Callbacks.OnSelectEvent,
+            OnLoadEventDossier: props.Callbacks.OnLoadEventDossier,
+            OnCreateEvent: props.Callbacks.OnCreateEvent,
+            OnUpdateEvent: props.Callbacks.OnUpdateEvent,
+            OnCancelEvent: props.Callbacks.OnCancelEvent,
+            OnRespondRsvp: props.Callbacks.OnRespondToEvent,
+            OnProposeNewTime: props.Callbacks.OnProposeNewTime,
+            OnAttachEventToRecord: props.Callbacks.OnAttachEventToRecord,
+            OnOpenRecord: props.Callbacks.OnOpenRecord,
+            OnOpenThread: props.Callbacks.OnOpenThread,
+            OnSearchAttendees: props.Callbacks.OnSearchAttendees,
+            OnToggleCalendarSource: props.Callbacks.OnToggleSourceVisibility,
+          }
+        : undefined,
+    [props.Callbacks],
+  );
+
   return (
-    <div
-      ref={hostRef}
-      className={props.ClassName}
-      style={{ display: 'flex', width: '100%', height: '100%', minHeight: 0, ...props.Style }}
-      data-mj-ui-layer="L1R"
-      data-mj-ui-name="MJInboxCalendarWorkspace"
-      data-testid={props.TestId ?? 'mj-inbox-calendar-workspace-react'}
+    <MJCalendar
+      ref={calRef}
+      ClassName={props.ClassName}
+      Style={props.Style}
+      TestId={props.TestId ?? 'mj-inbox-calendar-workspace-react'}
+      InnerTestId="inbox-calendar-workspace"
+      Events={props.Events}
+      CalendarSources={props.Sources}
+      IncompleteSources={props.IncompleteSources}
+      Mode={props.ViewMode}
+      EnabledModes={DEFAULT_INBOX_CALENDAR_MODES}
+      WorkweekOnly={true}
+      AnchorDateKey={props.AnchorDateKey}
+      Now={props.Now}
+      SelectedEventID={props.SelectedEventID}
+      ActiveDossier={props.InitialDossier}
+      IsLoading={props.IsLoading}
+      ShowCalendarSources={true}
+      ShowMiniMonth={true}
+      ShowConflictIndicators={true}
+      ShowRsvpIndicators={true}
+      ShowCurrentTimeLine={true}
+      ShowNewEventButton={true}
+      ShowTimeZonePill={true}
+      ShowDetailDrawer={true}
+      Callbacks={mappedCallbacks}
     />
   );
 });
@@ -134,47 +131,18 @@ export interface MJInboxMyDayRailProps extends CommonInboxReactProps {
   Callbacks?: InboxMyDayRailCallbacks;
 }
 
-/** Pure L1R React 19 wrapper over {@link MJInboxMyDayRailController}. */
+/** Pure L1R React 19 wrapper composing canonical {@link MJCalendarMyDayRail}. */
 export function MJInboxMyDayRail(props: MJInboxMyDayRailProps) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const ctrlRef = useRef<MJInboxMyDayRailController | null>(null);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const ctrl = new MJInboxMyDayRailController({
-      Events: props.Events,
-      SelectedDateKey: props.SelectedDateKey,
-      Now: props.Now,
-      CanCreateEvent: props.CanCreateEvent,
-      Callbacks: props.Callbacks,
-    });
-    ctrlRef.current = ctrl;
-    ctrl.Mount(host);
-    return () => {
-      ctrl.Destroy();
-      ctrlRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    ctrlRef.current?.Update({
-      Events: props.Events,
-      SelectedDateKey: props.SelectedDateKey,
-      Now: props.Now,
-      CanCreateEvent: props.CanCreateEvent,
-      Callbacks: props.Callbacks,
-    });
-  }, [props.Events, props.SelectedDateKey, props.Now, props.CanCreateEvent, props.Callbacks]);
-
   return (
-    <div
-      ref={hostRef}
-      className={props.ClassName}
-      style={props.Style}
-      data-mj-ui-layer="L1R"
-      data-mj-ui-name="MJInboxMyDayRail"
-      data-testid={props.TestId ?? 'mj-inbox-my-day-rail-react'}
+    <MJCalendarMyDayRail
+      ClassName={props.ClassName}
+      Style={props.Style}
+      TestId={props.TestId ?? 'mj-inbox-my-day-rail-react'}
+      Events={props.Events}
+      SelectedDateKey={props.SelectedDateKey}
+      Now={props.Now}
+      CanCreateEvent={props.CanCreateEvent}
+      Callbacks={props.Callbacks}
     />
   );
 }
@@ -190,43 +158,29 @@ export interface MJInboxCalendarEventModalProps extends CommonInboxReactProps {
   Callbacks?: InboxCalendarEventModalCallbacks;
 }
 
-/** Pure L1R React 19 wrapper over {@link MJInboxCalendarEventModalController}. */
+/** Pure L1R React 19 wrapper composing canonical {@link MJCalendarEventModal}. */
 export const MJInboxCalendarEventModal = forwardRef<
   MJInboxCalendarEventModalHandle,
   MJInboxCalendarEventModalProps
 >(function MJInboxCalendarEventModal(props, ref) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const ctrlRef = useRef<MJInboxCalendarEventModalController | null>(null);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const ctrl = new MJInboxCalendarEventModalController(props.Callbacks);
-    ctrlRef.current = ctrl;
-    ctrl.Mount(host);
-    return () => {
-      ctrl.Destroy();
-      ctrlRef.current = null;
-    };
-  }, []);
+  const modalRef = useRef<MJCalendarEventModalHandle | null>(null);
 
   useImperativeHandle(
     ref,
     () => ({
-      Open: (params) => ctrlRef.current?.Open(params),
-      Close: () => ctrlRef.current?.Close(),
+      Open: (params) => modalRef.current?.Open(params),
+      Close: () => modalRef.current?.Close(),
     }),
     [],
   );
 
   return (
-    <div
-      ref={hostRef}
-      className={props.ClassName}
-      style={props.Style}
-      data-mj-ui-layer="L1R"
-      data-mj-ui-name="MJInboxCalendarEventModal"
-      data-testid={props.TestId ?? 'mj-inbox-calendar-event-modal-react'}
+    <MJCalendarEventModal
+      ref={modalRef}
+      ClassName={props.ClassName}
+      Style={props.Style}
+      TestId={props.TestId ?? 'mj-inbox-calendar-event-modal-react'}
+      Callbacks={props.Callbacks}
     />
   );
 });
@@ -238,6 +192,7 @@ export interface MJInboxCalendarSplitViewProps extends CommonInboxReactProps {
   CalendarEvents: CalendarEventModel[];
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
+  CurrentUserID?: string | null;
   ShowMyDayRail?: boolean;
 }
 
@@ -258,6 +213,7 @@ export function MJInboxCalendarSplitView(props: MJInboxCalendarSplitViewProps) {
         Data={props.Data}
         Callbacks={props.Callbacks}
         CurrentUserAddress={props.CurrentUserAddress}
+        CurrentUserID={props.CurrentUserID}
         LayoutPrefs={{ ShowMyDayRail: props.ShowMyDayRail ?? true }}
       />
     </div>

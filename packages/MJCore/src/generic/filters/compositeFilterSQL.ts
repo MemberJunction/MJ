@@ -1,5 +1,6 @@
 import { UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform, type SQLDialect } from '@memberjunction/sql-dialect';
+import { GetDeniedServerOnlyFields } from '../dataHooks';
 import { EntityFieldInfo, EntityInfo, FieldSecurityError } from '../entityInfo';
 import { DEFAULT_DATABASE_PLATFORM } from '../platformSQL';
 import { UserInfo } from '../securityInfo';
@@ -341,10 +342,19 @@ export class CompositeFilterSQLCompiler {
     }
 
     private static resolveDeniedFields(entityInfo: EntityInfo, user?: UserInfo): ReadonlySet<string> {
-        if (!user || !entityInfo?.FieldLevelSecurityApplies || typeof entityInfo.GetDeniedReadFields !== 'function') {
-            return new Set<string>();
+        const serverOnly = entityInfo ? GetDeniedServerOnlyFields(entityInfo.Name) : new Set<string>();
+        const fls =
+            user && entityInfo?.FieldLevelSecurityApplies && typeof entityInfo.GetDeniedReadFields === 'function'
+                ? entityInfo.GetDeniedReadFields(user)
+                : null;
+        if (serverOnly.size === 0) {
+            return fls ?? new Set<string>();
         }
-        return entityInfo.GetDeniedReadFields(user);
+        const merged = new Set<string>(fls ?? []);
+        for (const f of serverOnly) {
+            merged.add(f);
+        }
+        return merged;
     }
 
     private static unwrapDescriptor(

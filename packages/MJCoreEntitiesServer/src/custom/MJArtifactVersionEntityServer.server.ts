@@ -482,6 +482,8 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
 
     const preResolved = ConsumePreResolvedIdsForParams(params);
     const readAllowedByArtifact = new Map<string, boolean>(preResolved);
+    const resolvedPermsByArtifact = new Map<string, Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>>();
+    const hasVersionDelegates = ArtifactPermissionEngine.Instance.HasVersionLevelDelegates();
 
     const rowArtifactIds: Array<string | null> = [];
     const unresolvedIds: string[] = [];
@@ -514,7 +516,12 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
                 contextUser
             );
             for (const artifactId of unresolvedIds) {
-                readAllowedByArtifact.set(NormalizeUUID(artifactId), Boolean(batchPerms.get(artifactId)?.CanRead));
+                const perms = batchPerms.get(artifactId);
+                const normId = NormalizeUUID(artifactId);
+                readAllowedByArtifact.set(normId, Boolean(perms?.CanRead));
+                if (perms) {
+                    resolvedPermsByArtifact.set(normId, perms);
+                }
             }
         } catch (error) {
             LogError(
@@ -535,7 +542,26 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
             // Fail CLOSED on unclassifiable rows (no ArtifactID, no single-artifact filter, and no resolvable ID).
             continue;
         }
-        if (readAllowedByArtifact.get(NormalizeUUID(artifactId))) {
+        const normId = NormalizeUUID(artifactId);
+        if (readAllowedByArtifact.get(normId)) {
+            const resolvedPerms = resolvedPermsByArtifact.get(normId);
+            const shouldCheckVersion =
+                hasVersionDelegates && (resolvedPerms === undefined || resolvedPerms.Source === 'Delegate');
+            if (shouldCheckVersion) {
+                const versionRowId = readVersionRowId(rawRows[i]);
+                if (versionRowId) {
+                    const versionAllowed = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+                        provider,
+                        artifactId,
+                        versionRowId,
+                        contextUser,
+                        resolvedPerms,
+                    );
+                    if (!versionAllowed) {
+                        continue;
+                    }
+                }
+            }
             keptRows.push(StripSyntheticFieldsFromRow(rawRows[i], originalFields));
         }
     }
@@ -622,6 +648,19 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             if (!perms.CanRead) {
                 this.NewRecord();
                 return false;
+            }
+            if (perms.Source === 'Delegate' && ArtifactPermissionEngine.Instance.HasVersionLevelDelegates()) {
+                const canReadVersion = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+                    provider,
+                    this.ArtifactID,
+                    this.ID,
+                    actor,
+                    perms
+                );
+                if (!canReadVersion) {
+                    this.NewRecord();
+                    return false;
+                }
             }
         }
 

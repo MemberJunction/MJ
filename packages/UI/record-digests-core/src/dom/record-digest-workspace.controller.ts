@@ -62,7 +62,9 @@ export class RecordDigestWorkspaceController {
     public SetState(nextState: RecordDigestWorkspaceState): void {
         if (this.destroyed) return;
         this.state = nextState;
-        if (!nextState.Studio.EditedSourceKeys || nextState.Studio.EditedSourceKeys.length === 0) {
+        if (nextState.Studio.CommittedSourceEnabled) {
+            this.baselineSourceEnabled = new Map(Object.entries(nextState.Studio.CommittedSourceEnabled));
+        } else if (!nextState.Studio.EditedSourceKeys || nextState.Studio.EditedSourceKeys.length === 0) {
             this.captureSourceBaseline(nextState.Studio.Sources);
         }
         this.Render();
@@ -575,16 +577,19 @@ export class RecordDigestWorkspaceController {
         actions.appendChild(saveBtn);
 
         const salesRemoved = s.UninstalledApps.includes('bizapps-sales');
-        const uninstallBtn = el('button', 'mj-rd-btn mj-rd-btn-warning', salesRemoved ? 'Reinstall bizapps-sales' : 'Simulate Uninstall: bizapps-sales');
-        uninstallBtn.type = 'button';
-        uninstallBtn.addEventListener('click', () => {
-            const nextUninstalled = salesRemoved
-                ? s.UninstalledApps.filter((a) => a !== 'bizapps-sales')
-                : [...s.UninstalledApps, 'bizapps-sales'];
-            this.state = { ...this.state, Studio: { ...s, UninstalledApps: nextUninstalled } };
-            this.Render();
-        });
-        actions.appendChild(uninstallBtn);
+        const showDemoControls = s.ShowDemoControls ?? (this.mode !== 'live');
+        if (showDemoControls) {
+            const uninstallBtn = el('button', 'mj-rd-btn mj-rd-btn-warning', salesRemoved ? 'Reinstall bizapps-sales' : 'Simulate Uninstall: bizapps-sales');
+            uninstallBtn.type = 'button';
+            uninstallBtn.addEventListener('click', () => {
+                const nextUninstalled = salesRemoved
+                    ? s.UninstalledApps.filter((a) => a !== 'bizapps-sales')
+                    : [...s.UninstalledApps, 'bizapps-sales'];
+                this.state = { ...this.state, Studio: { ...s, UninstalledApps: nextUninstalled } };
+                this.Render();
+            });
+            actions.appendChild(uninstallBtn);
+        }
         header.appendChild(actions);
         wrap.appendChild(header);
 
@@ -677,8 +682,10 @@ export class RecordDigestWorkspaceController {
                 const nextEdited = baseline === undefined || chk.checked !== baseline
                     ? [...prevEdited, editToken]
                     : prevEdited;
-                this.state = { ...this.state, Studio: { ...s, Sources: updatedSources, EditedSourceKeys: nextEdited } };
+                const nextStudio = { ...s, Sources: updatedSources, EditedSourceKeys: nextEdited };
+                this.state = { ...this.state, Studio: nextStudio };
                 this.callbacks.OnToggleSourceEnabled?.(src.SourceKey, chk.checked);
+                this.callbacks.OnStudioStateChanged?.(nextStudio);
                 this.Render();
             });
             tdToggle.appendChild(chk);
@@ -707,30 +714,62 @@ export class RecordDigestWorkspaceController {
         const meta = el('div', 'mj-rd-entity-meta');
         const h2 = el('h2');
         h2.appendChild(document.createTextNode(q.ProcessName));
+        if (q.WorkType) {
+            h2.appendChild(el('span', 'mj-rd-badge mj-rd-badge-violet', `WorkType: ${q.WorkType}`));
+        }
         h2.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', `ExecutionMode: ${q.ExecutionMode}`));
-        const stateClass = q.RunStatus === 'Running'
-            ? 'mj-rd-badge mj-rd-badge-success'
-            : q.RunStatus === 'Paused'
-                ? 'mj-rd-badge mj-rd-badge-warning'
-                : 'mj-rd-badge mj-rd-badge-error';
-        const stateText = q.RunStatus === 'Running'
-            ? `Running · Gen ${q.ControlGeneration}`
-            : q.RunStatus === 'Paused'
-                ? `Paused · Resumable (Cursor #${q.ProcessedCount.toLocaleString()})`
-                : 'Cancelled · Terminal (Charges Settled)';
+        const stateClass =
+            q.RunStatus === 'Running'
+                ? 'mj-rd-badge mj-rd-badge-success'
+                : q.RunStatus === 'Pending' || q.RunStatus === 'Paused'
+                    ? 'mj-rd-badge mj-rd-badge-warning'
+                    : q.RunStatus === 'Completed'
+                        ? 'mj-rd-badge mj-rd-badge-info'
+                        : q.RunStatus === 'Idle'
+                            ? 'mj-rd-badge mj-rd-badge-neutral'
+                            : 'mj-rd-badge mj-rd-badge-error';
+        const stateText =
+            q.RunStatus === 'Running'
+                ? `Running · Gen ${q.ControlGeneration}`
+                : q.RunStatus === 'Pending'
+                    ? `Pending · Gen ${q.ControlGeneration}`
+                    : q.RunStatus === 'Paused'
+                        ? `Paused · Resumable (Cursor #${q.ProcessedCount.toLocaleString()})`
+                        : q.RunStatus === 'Completed'
+                            ? `Completed · Gen ${q.ControlGeneration}`
+                            : q.RunStatus === 'Failed'
+                                ? `Failed · Gen ${q.ControlGeneration}`
+                                : q.RunStatus === 'Idle'
+                                    ? 'Idle · No Runs Recorded'
+                                    : 'Cancelled · Terminal (Charges Settled)';
         h2.appendChild(el('span', stateClass, stateText));
         meta.appendChild(h2);
         meta.appendChild(el('div', 'mj-rd-entity-sub', `Scope: ${q.ScopeLabel} · Schedule: ${q.ScheduleLabel} · Missed-Run Policy: ${q.MissedRunPolicy}`));
         ident.appendChild(meta);
         header.appendChild(ident);
 
+        const intent = q.ControlIntent ?? 'None';
+        const isMaterialized = q.IsMaterialized ?? true;
+        // Exact parity with RecordProcessControlOperations.ts: allow Resume on Paused runs AND to withdraw
+        // a pending Pause intent on a Running run, while refusing unmaterialized Queue runs (H19).
+        const canResume =
+            intent !== 'Cancel' &&
+            (q.RunStatus === 'Paused' || (q.RunStatus === 'Running' && intent === 'Pause')) &&
+            (q.ExecutionMode !== 'Queue' || isMaterialized);
+        // Server explicitly refuses Pause on Pending runs; only Running without a pending Pause/Cancel intent can Pause (H19)
+        const canPause = q.RunStatus === 'Running' && intent !== 'Pause' && intent !== 'Cancel';
+        const canCancel =
+            (q.RunStatus === 'Running' || q.RunStatus === 'Pending' || q.RunStatus === 'Paused') &&
+            intent !== 'Cancel';
+
         // Primary Resume CTA ALWAYS leftmost
         const actions = el('div', 'mj-rd-btn-group');
         const resumeBtn = el('button', 'mj-rd-btn mj-rd-btn-primary', 'Resume Run');
         resumeBtn.type = 'button';
         resumeBtn.dataset.rdQueueAction = 'resume';
+        resumeBtn.disabled = !canResume;
         resumeBtn.addEventListener('click', () => {
-            if (q.RunStatus === 'Cancelled') return; // RSP-1: terminal Cancel cannot be resumed
+            if (!canResume) return;
             if (this.mode === 'live') {
                 this.callbacks.OnQueueControlAction?.('Resume');
                 return;
@@ -747,8 +786,9 @@ export class RecordDigestWorkspaceController {
         const pauseBtn = el('button', 'mj-rd-btn mj-rd-btn-warning', 'Pause (Resumable)');
         pauseBtn.type = 'button';
         pauseBtn.dataset.rdQueueAction = 'pause';
+        pauseBtn.disabled = !canPause;
         pauseBtn.addEventListener('click', () => {
-            if (q.RunStatus === 'Cancelled') return;
+            if (!canPause) return;
             if (this.mode === 'live') {
                 this.callbacks.OnQueueControlAction?.('Pause');
                 return;
@@ -765,7 +805,9 @@ export class RecordDigestWorkspaceController {
         const cancelBtn = el('button', 'mj-rd-btn mj-rd-btn-danger', 'Cancel (Terminal)');
         cancelBtn.type = 'button';
         cancelBtn.dataset.rdQueueAction = 'cancel';
+        cancelBtn.disabled = !canCancel;
         cancelBtn.addEventListener('click', () => {
+            if (!canCancel) return;
             if (this.mode === 'live') {
                 this.callbacks.OnQueueControlAction?.('Cancel');
                 return;
@@ -781,15 +823,21 @@ export class RecordDigestWorkspaceController {
         header.appendChild(actions);
         wrap.appendChild(header);
 
-        // 4 KPI Cards
+        // 4 KPI Cards (measured values only on live surfaces)
         const pct = q.TotalCount > 0 ? ((q.ProcessedCount / q.TotalCount) * 100).toFixed(1) : '0.0';
         const skipPct = q.ProcessedCount > 0 ? ((q.UnchangedSkippedCount / q.ProcessedCount) * 100).toFixed(1) : '0.0';
         const kpis = el('div', 'mj-rd-kpi-grid');
+        const savingsSub =
+            q.EstimatedSavingsLabel !== undefined
+                ? (q.EstimatedSavingsLabel ?? 'Unchanged records skipped before synthesis')
+                : `Saved ~$${q.EstimatedSavingsUSD.toFixed(2)} in synthesis LLM spend`;
+        const workerVal = q.WorkerMetricLabel ?? `${q.ActiveWorkerCount} Workers`;
+        const healthSub = q.HealthSubLabel ?? `${q.RetriedCount} errors · ${q.ReviewHoldCount} review holds`;
         const kpiDefs: Array<[string, string, string]> = [
-            ['Run Progress (Combined Across Workers)', `${q.ProcessedCount.toLocaleString()} / ${q.TotalCount.toLocaleString()}`, `${pct}% complete · ${q.DailySlotAverage} records/day steady slot`],
-            ['SourceHash Unchanged Skips', `${q.UnchangedSkippedCount.toLocaleString()} (${skipPct}%)`, `Saved ~$${q.EstimatedSavingsUSD.toFixed(2)} in synthesis LLM spend`],
-            [`Run Cost Ledger (Q1a Cap: $${q.CostCapUSD.toFixed(2)})`, `$${q.SettledCostUSD.toFixed(2)}`, `Reserved: $${q.ReservedCostUSD.toFixed(2)} · Hard admission stop active`],
-            ['Queue Health & Idempotency', `${q.ActiveWorkerCount} Workers`, `${q.RetriedCount} retried · 0 duplicate bills · ${q.ReviewHoldCount} review holds`],
+            ['Run Progress', `${q.ProcessedCount.toLocaleString()} / ${q.TotalCount.toLocaleString()}`, q.SlotHistogram.length > 0 ? `${pct}% complete · ${q.DailySlotAverage} avg/slot` : `${pct}% complete`],
+            ['SourceHash Unchanged Skips', `${q.UnchangedSkippedCount.toLocaleString()} (${skipPct}%)`, savingsSub],
+            [`Run Cost Ledger (Cap: $${q.CostCapUSD.toFixed(2)})`, `$${q.SettledCostUSD.toFixed(2)}`, `Reserved: $${q.ReservedCostUSD.toFixed(2)} · Hard admission stop active`],
+            ['Concurrency & Errors', workerVal, healthSub],
         ];
         for (const [label, val, sub] of kpiDefs) {
             const card = el('div', 'mj-rd-kpi-card');
@@ -805,32 +853,59 @@ export class RecordDigestWorkspaceController {
 
         const histCard = el('section', 'mj-rd-card');
         const hh = el('div', 'mj-rd-card-header');
-        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Monthly Slot Distribution (${q.TotalCount.toLocaleString()} CEOs)`));
+        const unitLabel = q.RecordUnitLabel ?? 'records';
+        const periodTotal = q.PeriodTotalCount ?? q.TotalCount;
+        const histTitle = q.SlotHistogramUnavailableReason
+            ? 'Evenly Spread Slot Distribution (unavailable)'
+            : `Evenly Spread Slot Distribution (${periodTotal.toLocaleString()} ${unitLabel})`;
+        hh.appendChild(el('h3', 'mj-rd-card-title', histTitle));
         hh.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', 'Deterministic Hash · List-Edit Stable'));
         histCard.appendChild(hh);
 
         const hb = el('div', 'mj-rd-card-body');
-        const activeCount = q.SlotHistogram[q.ActiveSlotIndex] ?? 0;
-        hb.appendChild(el('p', undefined, `Each record receives a stable day slot via offset = (u × D) div 2⁶⁴. Adding or removing list members never shifts existing records. Day ${q.ActiveSlotIndex + 1} (green) is today’s active slice (${activeCount} records).`));
+        if (q.SlotHistogramUnavailableReason) {
+            hb.appendChild(
+                el(
+                    'p',
+                    'mj-rd-histogram-error',
+                    `Schedule slot histogram unavailable: ${q.SlotHistogramUnavailableReason}`,
+                ),
+            );
+        } else if (q.SlotHistogram.length === 0) {
+            hb.appendChild(
+                el(
+                    'p',
+                    undefined,
+                    `No evenly-spread schedule slot states are materialized for this process (${q.ScheduleLabel}). Spread slot histograms populate automatically for evenly-spread schedules once slots execute.`,
+                ),
+            );
+        } else {
+            const clampedActive = Math.min(Math.max(0, q.ActiveSlotIndex), q.SlotHistogram.length - 1);
+            const activeCount = q.SlotHistogram[clampedActive] ?? 0;
+            hb.appendChild(el('p', undefined, `Each record receives a stable slot via offset = (u × D) div 2⁶⁴. Adding or removing list members never shifts existing records. Slot ${clampedActive + 1} (green) is the active slice (${activeCount} ${unitLabel}).`));
 
-        const histWrap = el('div', 'mj-rd-hist-wrap');
-        histWrap.setAttribute('role', 'img');
-        histWrap.setAttribute('aria-label', `${q.SlotHistogram.length}-day spread schedule histogram averaging ${q.DailySlotAverage} records per day`);
-        const maxBucket = Math.max(1, ...q.SlotHistogram);
-        q.SlotHistogram.forEach((count, idx) => {
-            const bar = el('div', idx === q.ActiveSlotIndex ? 'mj-rd-hist-bar is-today' : 'mj-rd-hist-bar');
-            bar.style.height = `${Math.max(10, Math.round((count / maxBucket) * 100))}%`;
-            bar.title = `Day ${idx + 1}: ${count} records`;
-            histWrap.appendChild(bar);
-        });
-        hb.appendChild(histWrap);
+            const histWrap = el('div', 'mj-rd-hist-wrap');
+            histWrap.setAttribute('role', 'img');
+            histWrap.setAttribute('aria-label', `${q.SlotHistogram.length}-slot spread schedule histogram averaging ${q.DailySlotAverage} ${unitLabel} per slot`);
+            const maxBucket = Math.max(1, ...q.SlotHistogram);
+            q.SlotHistogram.forEach((count, idx) => {
+                const bar = el('div', idx === clampedActive ? 'mj-rd-hist-bar is-today' : 'mj-rd-hist-bar');
+                bar.style.height = `${Math.max(10, Math.round((count / maxBucket) * 100))}%`;
+                bar.title = `Slot ${idx + 1}: ${count} ${unitLabel}`;
+                histWrap.appendChild(bar);
+            });
+            hb.appendChild(histWrap);
 
-        const axis = el('div', 'mj-rd-hist-axis');
-        axis.appendChild(el('span', undefined, `Day 1 (${q.SlotHistogram[0] ?? 0})`));
-        axis.appendChild(el('span', undefined, `Day 10 (${q.SlotHistogram[9] ?? 0})`));
-        axis.appendChild(el('span', 'mj-rd-hist-today-label', `Day ${q.ActiveSlotIndex + 1} · Today (${activeCount})`));
-        axis.appendChild(el('span', undefined, `Day ${q.SlotHistogram.length} · LastDay supported (${q.SlotHistogram[q.SlotHistogram.length - 1] ?? 0})`));
-        hb.appendChild(axis);
+            const midIdx = Math.floor((q.SlotHistogram.length - 1) / 2);
+            const axis = el('div', 'mj-rd-hist-axis');
+            axis.appendChild(el('span', undefined, `Slot 1 (${q.SlotHistogram[0] ?? 0})`));
+            if (q.SlotHistogram.length > 2) {
+                axis.appendChild(el('span', undefined, `Slot ${midIdx + 1} (${q.SlotHistogram[midIdx] ?? 0})`));
+            }
+            axis.appendChild(el('span', 'mj-rd-hist-today-label', `Slot ${clampedActive + 1} · Active (${activeCount})`));
+            axis.appendChild(el('span', undefined, `Slot ${q.SlotHistogram.length} (${q.SlotHistogram[q.SlotHistogram.length - 1] ?? 0})`));
+            hb.appendChild(axis);
+        }
         histCard.appendChild(hb);
         twoCol.appendChild(histCard);
 

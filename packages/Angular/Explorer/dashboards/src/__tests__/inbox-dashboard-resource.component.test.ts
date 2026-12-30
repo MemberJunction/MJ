@@ -107,13 +107,28 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
   });
 
   it('reads initial query params on ngOnInit and calls NotifyLoadComplete()', () => {
+    initialQueryParams = {};
+    comp.ngOnInit();
+    expect(comp.ExplicitQueryParams).toEqual({
+      View: false,
+      Channel: false,
+      Thread: false,
+      Scheduling: false,
+    });
+
     initialQueryParams = { view: 'archive', channel: 'ch-outlook', thread: 'thr-42' };
     comp.ngOnInit();
 
     expect(comp.ActiveView).toBe('archive');
     expect(comp.ActiveChannelID).toBe('ch-outlook');
     expect(comp.SelectedThreadID).toBe('thr-42');
-    expect(notifyLoadCompleteSpy).toHaveBeenCalledTimes(1);
+    expect(comp.ExplicitQueryParams).toEqual({
+      View: true,
+      Channel: true,
+      Thread: true,
+      Scheduling: false,
+    });
+    expect(notifyLoadCompleteSpy).toHaveBeenCalledTimes(2);
   });
 
   it('round-trips query params on OnViewStateChanged and handles popstate/deeplink OnQueryParamsChanged', () => {
@@ -149,6 +164,26 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     expect(comp.ActiveView).toBe('sent');
     expect(comp.ActiveChannelID).toBeNull();
     expect(comp.SelectedThreadID).toBeNull();
+
+    // Switching to Calendar clears thread query param so round-trip never feeds a stale thread back into Calendar
+    comp.OnViewStateChanged(new InboxViewStateChangedEventArgs('calendar', null, 'thr-99'));
+    expect(comp.ActiveView).toBe('calendar');
+    expect(comp.SelectedThreadID).toBeNull();
+    expect(updateQueryParamsSpy).toHaveBeenLastCalledWith({
+      view: 'calendar',
+      channel: null,
+      thread: null,
+    });
+
+    // Even a dirty deep link (?view=calendar&thread=thr-99) clears SelectedThreadID before calling ApplyNavigationState
+    comp.OnQueryParamsChanged({ view: 'calendar', thread: 'thr-99' }, 'deeplink');
+    expect(comp.ActiveView).toBe('calendar');
+    expect(comp.SelectedThreadID).toBeNull();
+    expect(comp.workspace.ApplyNavigationState).toHaveBeenLastCalledWith({
+      View: 'calendar',
+      ChannelTypeID: null,
+      SelectedThreadID: null,
+    });
   });
 
   it('routes RecordOpenRequested to NavigationService.OpenEntityRecord and OpenConnectedAccountsRequested to My Connected Accounts', async () => {

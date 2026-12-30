@@ -115,8 +115,8 @@ describe('ResolvePageByIDOrName', () => {
 });
 
 describe('IsPagesAgentPanel', () => {
-    it('accepts only the three workspace panels', () => {
-        expect(['compose', 'versions', 'domains'].every(IsPagesAgentPanel)).toBe(true);
-        expect(IsPagesAgentPanel('settings')).toBe(false);
+    it('accepts only the four workspace panels', () => {
+        expect(['compose', 'versions', 'domains', 'settings'].every(IsPagesAgentPanel)).toBe(true);
+        expect(IsPagesAgentPanel('unknown')).toBe(false);
     });
 });

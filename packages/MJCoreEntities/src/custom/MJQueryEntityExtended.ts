@@ -390,6 +390,19 @@ export class MJQueryEntityExtended extends MJQueryEntity {
         dialect: SQLScreeningDialect,
         options?: RenderedSQLCheckOptions,
     ): RenderedSQLCheckResult {
+        // Server-only entity fields (e.g., MJ: Pages.PasswordHash) are ALWAYS refused in saved
+        // queries outside a trusted server read scope — even when the query carries a role list.
+        // Intentionally omit ProjectionStarOffsets so `SELECT *` on a server-only entity is refused.
+        const serverOnlyViolation = FieldSecuritySQLGate.FindServerOnlyFieldViolation(renderedSQL, {
+            User: user,
+            Dialect: dialect,
+            Catalog: catalog,
+            ReadEntities: this.declaredEntities(catalog),
+        });
+        if (serverOnlyViolation) {
+            return { canRun: false, deniedEntities: [], fieldSecurityViolation: serverOnlyViolation };
+        }
+
         const permissions = this.QueryPermissions;
         if (permissions && permissions.length > 0) {
             return { canRun: this.UserHasRunPermissions(user), deniedEntities: [] };
