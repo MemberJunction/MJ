@@ -422,7 +422,8 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanEdit: false,
       CanDelete: false,
       CanShare: false,
-      Source: 'Share',
+      Source: 'ArtifactPermission',
+      Reason: 'Test shared permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-restricted', Name: 'ICF Reader', Email: 'reader@icf.example' });
@@ -511,7 +512,8 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanEdit: false,
       CanDelete: false,
       CanShare: false,
-      Source: 'Share',
+      Source: 'ArtifactPermission',
+      Reason: 'Test shared permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-restricted', Name: 'ICF Reader', Email: 'reader@icf.example' });
@@ -609,6 +611,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
@@ -746,7 +749,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
     const reloadComp = reloadFixture.componentInstance;
 
     await flushMicrotasks();
-    reloadComp.ShowObjectsPane = true;
+    if (!reloadComp.ShowChartsPanel) reloadComp.ToggleChartsPanel();
     reloadFixture.detectChanges();
 
     const reloadedEmb = reloadComp.Workbook.Worksheets[0].EmbeddedArtifacts[0];
@@ -792,6 +795,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
@@ -893,7 +897,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
               ArtifactContentSnapshot: JSON.stringify(liveSceneV2),
               ArtifactTypeSnapshot: 'Diagram',
               SecurityWarningAcknowledged: true,
-              Binding: BuildBlockIdentityBinding({ ...parsed, Mode: 'Frozen', VersionID: DIAG_VER_2_ID }, HOST_DOC_ID),
+              Binding: BuildBlockIdentityBinding(parsed, HOST_DOC_ID),
               SnapshotContentHash: 'hmac-sha256:refrozen',
             },
           };
@@ -1011,6 +1015,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
@@ -1140,7 +1145,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       },
     });
     const comp = fixture.componentInstance;
-    comp.ShowObjectsPane = true;
+    if (!comp.ShowChartsPanel) comp.ToggleChartsPanel();
     fixture.detectChanges();
     await flushMicrotasks();
     fixture.detectChanges();
@@ -1204,6 +1209,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     });
 
     const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
@@ -1356,7 +1362,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       artifactId: string,
       initialContent: string,
       collabUser: { id: string; name: string; email?: string; color?: string },
-      canEdit: boolean,
+      canEdit?: boolean,
     ) {
       // No live WS server in JSDOM: open a local-synced session so editing & re-freeze are enabled
       // while GraphQL verification, ExecuteDocumentLiveBlock, FreezeDocumentLiveBlock, and CreateInlineDelegatedArtifact still run.
@@ -1429,7 +1435,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
               ArtifactTypeSnapshot: 'Diagram',
               SecurityWarningAcknowledged: true,
               Binding: BuildBlockIdentityBinding(
-                { ...parsed, Mode: 'Frozen', VersionID: '55555555-5555-4555-8555-1234567890ab' },
+                parsed,
                 HOST_DECK_ID,
               ),
               SnapshotContentHash: 'hmac-sha256:slide-refrozen',
@@ -1547,12 +1553,13 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
     ]);
 
     vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(async (_p, artifactId) => ({
-      ArtifactID: artifactId,
+      ArtifactID: artifactId ?? '',
       CanRead: true,
       CanEdit: true,
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     }));
 
     const origCreateSession = DocumentCollaborationService.prototype.CreateSession;
@@ -1561,7 +1568,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       artifactId: string,
       initialContent: string,
       collabUser: { id: string; name: string; email?: string; color?: string },
-      canEdit: boolean,
+      canEdit?: boolean,
     ) {
       return origCreateSession.call(this, artifactId, initialContent, collabUser, canEdit, false);
     });
@@ -1858,7 +1865,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
               },
             },
           ],
-          Notes: '',
+          SpeakerNotes: '',
         },
       ],
     };
@@ -2013,7 +2020,7 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
       },
     });
     const sheetComp = sheetFixture.componentInstance;
-    sheetComp.ShowObjectsPane = true;
+    if (!sheetComp.ShowChartsPanel) sheetComp.ToggleChartsPanel();
     sheetFixture.detectChanges();
     await flushMicrotasks();
     sheetFixture.detectChanges();

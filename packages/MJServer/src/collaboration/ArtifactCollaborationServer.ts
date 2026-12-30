@@ -2615,7 +2615,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 mediaCheck.Reason ?? 'invalid Media state'
                             }`
                         );
-                        return { Valid: false, ErrorMessage: mediaCheck.Reason };
+                        return { Valid: false };
                     }
                     return { Valid: true };
                 }
@@ -2626,7 +2626,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             mediaCheck.Reason ?? 'invalid Media state'
                         }`
                     );
-                    return { Valid: false, ErrorMessage: mediaCheck.Reason };
+                    return { Valid: false };
                 }
                 const roomStateValidation = ValidateRoomDocStateForKind(room.RoomKind, room.Doc, contentStr, {
                     AllowLegacyContentMirror: room.RoomKind === 'deck' || room.RoomKind === 'workbook',
@@ -2644,7 +2644,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (slidesPresent) {
                 currentContent = this.extractRoomSerializedContent(room.Doc);
                 const stateCheck = validateCompactionRoomState(currentContent);
-                if (!stateCheck.Valid) return { Saved: false, ErrorMessage: stateCheck.ErrorMessage };
+                if (!stateCheck.Valid) return stateCheck.ErrorMessage ? { Saved: false, ErrorMessage: stateCheck.ErrorMessage } : { Saved: false };
                 const mirror = room.Doc.getText('content');
                 const previous = mirror.toString();
                 if (previous !== currentContent) {
@@ -2666,7 +2666,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 roomSuggestions = this.readSuggestionsFromDoc(room.Doc);
                 currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
                 const stateCheck = validateCompactionRoomState(currentContent);
-                if (!stateCheck.Valid) return { Saved: false, ErrorMessage: stateCheck.ErrorMessage };
+                if (!stateCheck.Valid) return stateCheck.ErrorMessage ? { Saved: false, ErrorMessage: stateCheck.ErrorMessage } : { Saved: false };
             }
             const latestSuggestions = latest
                 ? this.readSuggestionsFromVersionConfiguration(latest.Configuration)

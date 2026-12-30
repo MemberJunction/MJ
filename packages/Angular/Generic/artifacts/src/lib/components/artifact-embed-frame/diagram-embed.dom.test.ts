@@ -408,6 +408,7 @@ describe('PR1-S43 Diagram & Workflow embeds across Docs, Sheets, and Slides (§2
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Test owner permission',
     });
 
     const requestedEntities: Array<{ EntityName: string; Fields?: string[]; ResultType?: string }> = [];
