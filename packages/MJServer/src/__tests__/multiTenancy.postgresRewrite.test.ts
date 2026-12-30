@@ -99,10 +99,9 @@ function tenantConfig(): MultiTenancyConfig {
 function whereOf(provider: RecordingPostgreSQLProvider): string {
     expect(provider.ExecutedSQL).toHaveLength(1);
     const sql = provider.ExecutedSQL[0];
-    // Default MaxViewRows (10,000) plus one row to detect truncation.
-    const limit = ' LIMIT 10001';
-    expect(sql.endsWith(limit)).toBe(true);
-    return sql.slice(sql.indexOf(' WHERE ') + ' WHERE '.length, -limit.length);
+    // Direct server reads outside a client read-limits scope are not capped by default MaxViewRows.
+    expect(sql).not.toContain(' LIMIT ');
+    return sql.slice(sql.indexOf(' WHERE ') + ' WHERE '.length);
 }
 
 /**
