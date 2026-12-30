@@ -282,4 +282,39 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
             ConversationUtility.ParseSpecialContent('@{"_mode":123,"type":"user","id":"u1","name":"Alice"}')
         ).toEqual([]);
     });
+
+    it('stays strictly O(N) linear on partially-balanced malformed @{ prefixes with many closing braces (R3 M4)', () => {
+        const halfBalanced = '@{ '.repeat(16000) + '}'.repeat(8000) + ' @{type:"app", app:"Inbox", label:"StillLinear"}';
+        const start = performance.now();
+        const tokens = ConversationUtility.ParseSpecialContent(halfBalanced);
+        const elapsedMs = performance.now() - start;
+
+        expect(tokens).toHaveLength(1);
+        expect((tokens[0].content as MentionContent).label).toBe('StillLinear');
+        expect(elapsedMs).toBeLessThan(80);
+    });
+
+    it('rejects explicitly malformed or overlength nav identifiers instead of silently dropping them (R3 L1)', () => {
+        const overlong = 'N'.repeat(200);
+        expect(NormalizeAppNavPayload({ app: 'Inbox', nav: 42 })).toBeNull();
+        expect(NormalizeAppNavPayload({ app: 'Inbox', nav: overlong })).toBeNull();
+        expect(NormalizeAppNavPayload({ app: 'Inbox', nav: 'javascript:alert(1)' })).toBeNull();
+        expect(ScanWikiAppNavTokens(`[[app:Inbox|${overlong}|view=calendar|BadNav]]`)).toHaveLength(0);
+        expect(ScanWikiAppNavTokens(`[[app:Inbox|javascript:alert(1)|BadNav]]`)).toHaveLength(0);
+
+        // Genuinely omitted/empty nav still succeeds
+        expect(NormalizeAppNavPayload({ app: 'Inbox', nav: '', label: 'Open Inbox' })).toEqual({
+            AppNameOrID: 'Inbox',
+            Label: 'Open Inbox',
+        });
+        expect(ScanWikiAppNavTokens('[[app:Inbox||view=calendar|Calendar]]')).toHaveLength(1);
+    });
+
+    it('does not extract phantom record citations from @{type:"record",...} nested inside a [[app:...]] label (R3 L2)', () => {
+        const reverseNested =
+            '[[app:Inbox|Inbox|view=calendar|Ask @{"type":"record","entityName":"MJ: Users","ID":"u1","name":"Alice"}]]';
+        const parsed = ParseMessageCitations(reverseNested);
+        expect(parsed.Citations).toHaveLength(0);
+        expect(parsed.Occurrences).toHaveLength(0);
+    });
 });

@@ -619,6 +619,19 @@ export class ApplicationManager {
     }
   }
 
+  /**
+   * Synchronously cancels any unfinished `SetActiveApp()` transition so a superseded navigation
+   * (for example, opening a view or record in the current app while another app's `OnActivate()`
+   * is still awaiting) cannot finish committing `activeApp$` to the superseded application.
+   */
+  public CancelPendingAppSwitch(): void {
+    if (this.pendingAppSwitchToken === null) {
+      return;
+    }
+    this.activeAppSwitchToken++;
+    this.pendingAppSwitchToken = null;
+  }
+
   /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
   private async cancelPendingAppSwitch(currentApp: BaseApplication): Promise<void> {
     if (this.pendingAppSwitchToken === null) {
@@ -637,6 +650,9 @@ export class ApplicationManager {
     }
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      if (this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+        await currentApp.OnActivate();
+      }
       return;
     }
 
@@ -645,6 +661,9 @@ export class ApplicationManager {
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
       await newApp.OnDeactivate();
+      if (this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+        await currentApp.OnActivate();
+      }
       return;
     }
 

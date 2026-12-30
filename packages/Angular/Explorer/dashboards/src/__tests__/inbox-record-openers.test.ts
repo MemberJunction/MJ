@@ -148,18 +148,23 @@ describe('Unified Inbox built-in BaseEntityRecordOpeners', () => {
     expect(switchToApp).not.toHaveBeenCalled();
   });
 
-  it('DataExplorerResourceComponent.OnOpenEntityRecord passes ForceEntityForm: true so raw table rows still open Entity Forms', async () => {
+  it('DataExplorerResourceComponent.OnOpenEntityRecord passes ForceEntityForm: true and Provider so raw table rows still open Entity Forms', async () => {
     const { DataExplorerResourceComponent } = await import('../DataExplorer/data-explorer-resource.component');
     const openEntityRecord = vi.fn();
+    const dataExplorerProvider = { CurrentUser: { ID: 'user-data-explorer' } };
     const resource = Object.create(DataExplorerResourceComponent.prototype) as InstanceType<typeof DataExplorerResourceComponent>;
     Object.assign(resource as unknown as Record<string, unknown>, {
+      Provider: dataExplorerProvider,
       navigationService: { OpenEntityRecord: openEntityRecord },
     });
 
     const pkey = CompositeKey.FromID('thr-raw-inspect');
     resource.OnOpenEntityRecord({ EntityName: 'MJ: Inbox Threads', RecordPKey: pkey });
 
-    expect(openEntityRecord).toHaveBeenCalledWith('MJ: Inbox Threads', pkey, { ForceEntityForm: true });
+    expect(openEntityRecord).toHaveBeenCalledWith('MJ: Inbox Threads', pkey, {
+      ForceEntityForm: true,
+      Provider: dataExplorerProvider,
+    });
   });
 
   it('InboxMessageRecordOpener uses SearchResultMetadata ThreadID without issuing RunView (R2 M3)', async () => {

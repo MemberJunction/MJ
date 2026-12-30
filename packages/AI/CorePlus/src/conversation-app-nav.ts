@@ -206,9 +206,12 @@ export function NormalizeAppNavPayload(raw: Record<string, unknown>): AppNavChip
         return null;
     }
 
-    const navItemName = sanitizeIdentifier(
-        raw['nav'] ?? raw['navItem'] ?? raw['navItemName'] ?? raw['NavItemName']
-    );
+    const rawNav = raw['nav'] ?? raw['navItem'] ?? raw['navItemName'] ?? raw['NavItemName'];
+    const hasExplicitNav = rawNav !== undefined && rawNav !== null && (typeof rawNav !== 'string' || rawNav.trim().length > 0);
+    const navItemName = sanitizeIdentifier(rawNav);
+    if (hasExplicitNav && !navItemName) {
+        return null;
+    }
 
     const rawParams = raw['params'] ?? raw['queryParams'] ?? raw['QueryParams'];
     const queryParams = typeof rawParams === 'string'
@@ -335,15 +338,24 @@ function parseWikiAppNavInner(inner: string): AppNavChipPayload | null {
     let rawLabel: string | undefined;
 
     if (parts.length >= 4) {
-        navItemName = sanitizeIdentifier(parts[1]);
+        const rawNavPart = (parts[1] ?? '').trim();
+        if (rawNavPart.length > 0) {
+            navItemName = sanitizeIdentifier(rawNavPart);
+            if (!navItemName) {
+                return null;
+            }
+        }
         queryParams = ParseAppNavQueryString(parts[2] ?? '');
         rawLabel = parts.slice(3).join('|');
     } else if (parts.length === 3) {
         const second = (parts[1] ?? '').trim();
         if (second.includes('=')) {
             queryParams = ParseAppNavQueryString(second);
-        } else {
+        } else if (second.length > 0) {
             navItemName = sanitizeIdentifier(second);
+            if (!navItemName) {
+                return null;
+            }
         }
         rawLabel = parts[2];
     } else if (parts.length === 2) {
@@ -407,35 +419,61 @@ export function ScanWikiAppNavTokens(
 }
 
 /**
- * Precomputes suffix counts of `}` characters so repeated {@link FindMatchingClosingBrace}
- * calls on messages with many malformed/unclosed `@{` prefixes stay strictly linear $O(N)$
- * rather than degrading to quadratic $O(N^2)$ rescans.
+ * Precomputed $O(N)$ brace-matching index so repeated {@link FindMatchingClosingBrace}
+ * lookups across a message with arbitrary malformed or partially balanced `@{` prefixes
+ * execute in $O(1)$ per candidate (strictly linear overall).
  */
 export interface BraceScanIndex {
-    /** Number of `}` characters at indices `>= i`. */
-    readonly RemainingCloseBraces: Int32Array;
-    /** Last index of `"` in the string (or `-1` if none). */
-    readonly LastQuoteIndex: number;
+    /**
+     * For every opening `{` index `i` with a string-aware balanced closing `}`, holds
+     * the closing `}` index; otherwise `-1`.
+     */
+    readonly MatchingCloseBraces: Int32Array;
 }
 
 export function BuildBraceScanIndex(text: string): BraceScanIndex {
     const len = text.length;
-    const remainingCloseBraces = new Int32Array(len + 1);
-    let lastQuoteIndex = -1;
-    let count = 0;
-    for (let i = len - 1; i >= 0; i--) {
+    const matching = new Int32Array(len);
+    matching.fill(-1);
+    const stack: number[] = [];
+    let inString = false;
+
+    for (let i = 0; i < len; i++) {
         const ch = text[i];
-        if (ch === '}') {
-            count++;
-        } else if (ch === '"' && lastQuoteIndex === -1) {
-            lastQuoteIndex = i;
+
+        if (inString) {
+            if (ch === '\\') {
+                i++; // Skip escaped character inside string literal
+                continue;
+            }
+            if (ch === '"') {
+                inString = false;
+                continue;
+            }
+            // Valid JSON string literals never contain unescaped raw line breaks; reset on
+            // CR/LF so an unclosed quote on one line cannot mask valid tokens on later lines.
+            if (ch === '\n' || ch === '\r') {
+                inString = false;
+            }
+            continue;
         }
-        remainingCloseBraces[i] = count;
+
+        if (ch === '"') {
+            if (stack.length > 0) {
+                inString = true;
+            }
+            continue;
+        }
+
+        if (ch === '{') {
+            stack.push(i);
+        } else if (ch === '}' && stack.length > 0) {
+            const openIdx = stack.pop()!;
+            matching[openIdx] = i;
+        }
     }
-    return {
-        RemainingCloseBraces: remainingCloseBraces,
-        LastQuoteIndex: lastQuoteIndex,
-    };
+
+    return { MatchingCloseBraces: matching };
 }
 
 /**
@@ -452,18 +490,14 @@ export function FindMatchingClosingBrace(
         return -1;
     }
 
-    const remainingClose = scanIndex?.RemainingCloseBraces;
-    if (remainingClose && remainingClose[openBraceIndex] === 0) {
-        return -1;
+    if (scanIndex) {
+        return scanIndex.MatchingCloseBraces[openBraceIndex] ?? -1;
     }
 
     let depth = 0;
     let inString = false;
 
     for (let i = openBraceIndex; i < text.length; i++) {
-        if (remainingClose && depth > remainingClose[i]) {
-            return -1;
-        }
         const ch = text[i];
         if (inString) {
             if (ch === '\\') {
@@ -476,17 +510,11 @@ export function FindMatchingClosingBrace(
             continue;
         }
         if (ch === '"') {
-            if (scanIndex && i >= scanIndex.LastQuoteIndex) {
-                return -1; // No closing quote exists anywhere after this position
-            }
             inString = true;
             continue;
         }
         if (ch === '{') {
             depth++;
-            if (remainingClose && depth > remainingClose[i]) {
-                return -1;
-            }
         } else if (ch === '}') {
             depth--;
             if (depth === 0) {

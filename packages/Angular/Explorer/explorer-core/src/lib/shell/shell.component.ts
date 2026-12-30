@@ -3068,6 +3068,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       recordSource: 'none',
       formMode,
       ForceEntityForm: true,
+      Provider: this.ProviderToUse,
     });
     return true;
   }

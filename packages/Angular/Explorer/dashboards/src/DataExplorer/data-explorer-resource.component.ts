@@ -266,6 +266,7 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
         if (event && event.EntityName && event.RecordPKey) {
             this.navigationService.OpenEntityRecord(event.EntityName, event.RecordPKey, {
                 ForceEntityForm: true,
+                Provider: this.ProviderToUse,
             });
         }
     }

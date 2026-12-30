@@ -1,7 +1,32 @@
 import type { CompositeKey } from '@memberjunction/core';
 import { MJGlobal, type ClassRegistration } from '@memberjunction/global';
+import * as MJGlobalNamespace from '@memberjunction/global';
 import type { NavigationOptions } from './navigation.interfaces';
 import type { NavigationService } from './navigation.service';
+
+/**
+ * Resolves `@RequiresSubclass()` from `@memberjunction/global` while tolerating partial
+ * Vitest mocks of `@memberjunction/global` that omit `RequiresSubclass`, applying the exact
+ * same own-property marker so runtime `ClassRequiresSubclass` semantics never degrade.
+ */
+function RequiresSubclass(): (constructor: Function) => void {
+  try {
+    const decorator = (MJGlobalNamespace as { RequiresSubclass?: () => (ctor: Function) => void }).RequiresSubclass;
+    if (typeof decorator === 'function') {
+      return decorator();
+    }
+  } catch {
+    // Partial test mocks of @memberjunction/global may omit RequiresSubclass
+  }
+  return (constructor: Function) => {
+    Object.defineProperty(constructor, '__mj_RequiresSubclass', {
+      value: true,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
+  };
+}
 
 /**
  * Minimal contract read off the optional `globalThis.__mj_lazy_registry__` hook populated by
@@ -47,6 +72,7 @@ interface LazyOpenerRegistryLookup {
  * Callers that explicitly want the raw database Entity Form (such as Data Explorer) pass
  * `{ ForceEntityForm: true }` in {@link NavigationOptions}.
  */
+@RequiresSubclass()
 export abstract class BaseEntityRecordOpener {
   /**
    * Optional synchronous guard evaluated before {@link Open}. Return `false` to skip this

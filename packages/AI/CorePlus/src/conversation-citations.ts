@@ -17,6 +17,7 @@ import {
     IsIndexInCodeRange,
     ScanWikiCitationTokens,
 } from './conversation-citation-scanner';
+import { ScanWikiAppNavTokens } from './conversation-app-nav';
 
 export type MessageCitationKind = 'record' | 'url' | 'artifact';
 
@@ -122,12 +123,23 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
     const codeRanges = FindMarkdownCodeRanges(text);
     const candidates: CandidateOccurrence[] = [];
 
+    // 0. Scan [[app:...]] tokens so any @{type:"record",...} nested inside a bracket app chip
+    //    label is never extracted as a phantom record citation (reverse nesting protection).
+    const wikiAppNavRanges = ScanWikiAppNavTokens(text, codeRanges).map(m => ({
+        Start: m.StartIndex,
+        End: m.EndIndex,
+    }));
+
     // 1. Scan @{...} special content tokens first so any [[...]] text embedded inside an app chip
     //    label, form payload, or other structured token is never double-scanned as a phantom citation.
     const specialTokens = ConversationUtility.ParseSpecialContent(text);
     const occupiedSpecialRanges: Array<{ Start: number; End: number }> = [];
     for (const token of specialTokens) {
         if (IsIndexInCodeRange(token.startIndex, codeRanges)) continue;
+        const insideWikiAppNav = wikiAppNavRanges.some(
+            r => token.startIndex >= r.Start && token.endIndex <= r.End
+        );
+        if (insideWikiAppNav) continue;
         occupiedSpecialRanges.push({ Start: token.startIndex, End: token.endIndex });
 
         if (token.mode !== 'mention') continue;

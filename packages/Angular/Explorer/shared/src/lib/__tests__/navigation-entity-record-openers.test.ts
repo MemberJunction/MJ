@@ -11,6 +11,7 @@ import { CompositeKey } from '@memberjunction/core';
 import { ClassFactory, MJGlobal, RegisterClassEx } from '@memberjunction/global';
 import { NavigationService } from '../navigation.service';
 import { BaseEntityRecordOpener } from '../entity-record-opener';
+import { SetRecordOpenStyle } from '../record-open-style';
 
 vi.mock('@angular/core', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -612,5 +613,111 @@ describe('NavigationService — BaseEntityRecordOpener registry & SwitchToAppByN
 
     expect(switched).toBe(true);
     expect(manager.GetAppTabs(INBOX_APP_ID)[0].configuration?.['queryParams']).toEqual({ thread: 'T1' });
+  });
+
+  it('prevents delayed record-name resolution from retitling a reused preview tab and stops stale assertRecordActivation (R3 M1)', async () => {
+    SetRecordOpenStyle('classic');
+    try {
+      const { service, manager } = createHarness();
+      let resolveName!: (name: string) => void;
+      const namePromise = new Promise<string>(resolve => { resolveName = resolve; });
+      const providerA = {
+        EntityByName: (name: string) => ({ Name: name, DisplayName: name }),
+        GetCachedRecordNameOnlyIfCached: () => undefined,
+        GetEntityRecordName: () => namePromise,
+      };
+      const providerB = {
+        EntityByName: (name: string) => ({ Name: name, DisplayName: name }),
+        GetCachedRecordNameOnlyIfCached: () => 'Todays Task',
+      };
+
+      const firstTabId = service.OpenEntityRecord('MJ: Users', CompositeKey.FromID('u-1'), {
+        Provider: providerA as unknown as import('@memberjunction/core').IMetadataProvider,
+      });
+      const secondTabId = service.OpenEntityRecord('MJ: Tasks', CompositeKey.FromID('t-2'), {
+        Provider: providerB as unknown as import('@memberjunction/core').IMetadataProvider,
+      });
+      expect(secondTabId).toBe(firstTabId);
+      const titleBefore = manager.GetTab(secondTabId)?.title;
+
+      resolveName('Alice');
+      await flushMicrotasks();
+      expect(manager.GetTab(secondTabId)?.title).toBe(titleBefore);
+    } finally {
+      SetRecordOpenStyle('records');
+    }
+
+    // Records mode: assertRecordActivation timer from older record must not steal focus from newer OpenView
+    const { service, manager } = createHarness();
+    const recTabId = service.OpenEntityRecord('MJ: Users', CompositeKey.FromID('u-99'));
+    const viewTabId = service.OpenView('v-1', 'All Users', { forceNewTab: true });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(recTabId).not.toBe(viewTabId);
+    expect(manager.GetActiveTabId()).toBe(viewTabId);
+  });
+
+  it('aborts prior pending navigation when a newer navigation is vetoed and respects reentrant guards (R3 M2)', async () => {
+    const { service, manager, appManager } = createHarness();
+    let resolveNavItems: ((items: NavItem[]) => void) | undefined;
+    const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+    inboxApp.GetNavItems = () => new Promise<NavItem[]>(resolve => { resolveNavItems = resolve; });
+
+    // Start Inbox nav, let resolveMovedNavItem settle so GetNavItems() is in flight, then veto OpenView
+    const setActiveAppSpy = vi.spyOn(appManager, 'SetActiveApp');
+    const inboxPromise = service.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Inbox' });
+    await flushMicrotasks();
+
+    const sub = service.BeforeNavigate$.subscribe(e => {
+      if (e.Target.Kind === 'view') {
+        e.Cancel = true;
+      }
+    });
+    expect(service.OpenView('v-vetoed', 'Vetoed View')).toBe('');
+    sub.unsubscribe();
+
+    expect(resolveNavItems).toBeDefined();
+    resolveNavItems!([{ Label: 'Inbox', Icon: 'fa-solid fa-envelope', ResourceType: 'Custom', DriverClass: 'InboxDashboardResource' }]);
+    expect(await inboxPromise).toBe(false);
+    expect(setActiveAppSpy).not.toHaveBeenCalledWith(INBOX_APP_ID);
+
+    // Reentrant guard opening a newer view during OpenNavItemByName stops the outer call from reclaiming focus
+    const homeApp = appManager.GetAppById(HOME_APP_ID)!;
+    homeApp.GetNavItems = async () => [{ Label: 'Home', Icon: 'fa-solid fa-house', ResourceType: 'Custom', DriverClass: 'HomeDashboard' }];
+    let viewTabId = '';
+    const reentrantSub = service.BeforeNavigate$.subscribe(e => {
+      if (e.Target.Kind === 'nav-item-by-name') {
+        viewTabId = service.OpenView('v-reentrant', 'Reentrant View');
+      }
+    });
+    const navResult = await service.OpenNavItemByName('Home', undefined, HOME_APP_ID);
+    reentrantSub.unsubscribe();
+
+    expect(navResult).toBeNull();
+    expect(manager.GetActiveTabId()).toBe(viewTabId);
+  });
+
+  it('SwitchToApp returns false if a subscriber closes the destination tab during query-param delivery (R3 M3)', async () => {
+    const { service, manager } = createHarness();
+    // Open a pinned Home view tab first so closing the Inbox tab removes it instead of hitting last-tab retention
+    service.OpenView('v-keep', 'Keep Open', { forceNewTab: true, pinTab: true });
+
+    let closed = false;
+    const sub = manager.Configuration.subscribe(cfg => {
+      if (closed) {
+        return;
+      }
+      const inboxTab = cfg?.tabs.find(t => t.applicationId === INBOX_APP_ID && t.configuration?.['queryParams']);
+      if (inboxTab) {
+        closed = true;
+        manager.CloseTab(inboxTab.id);
+      }
+    });
+
+    const switched = await service.SwitchToApp(INBOX_APP_ID, 'Inbox', { thread: 'T1' });
+    sub.unsubscribe();
+
+    expect(closed).toBe(true);
+    expect(switched).toBe(false);
+    expect(manager.GetAppTabs(INBOX_APP_ID)).toHaveLength(0);
   });
 });

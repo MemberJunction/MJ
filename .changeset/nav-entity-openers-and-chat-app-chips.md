@@ -1,12 +1,14 @@
 ---
 "@memberjunction/core": minor
 "@memberjunction/ai-core-plus": minor
+"@memberjunction/ng-base-application": minor
 "@memberjunction/ng-shared": minor
 "@memberjunction/ng-conversations": minor
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-explorer-app": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-bootstrap": minor
+"@memberjunction/mobile-app": minor
 ---
 
 Add two complementary Explorer and Chat navigation primitives:

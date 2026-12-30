@@ -533,11 +533,16 @@ function openEntityRecordByDeepLink(
     return false;
   }
   const key = CompositeKey.FromURLSegment(entityInfo, recordId);
+  const navOptions: { ForceEntityForm?: boolean; queryParams?: Record<string, string>; Provider?: IMetadataProvider } = {};
+  if (deps.Provider) {
+    navOptions.Provider = deps.Provider;
+  }
   if (queryParams && Object.keys(queryParams).length > 0) {
-    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key, {
-      ForceEntityForm: true,
-      queryParams,
-    });
+    navOptions.ForceEntityForm = true;
+    navOptions.queryParams = queryParams;
+  }
+  if (Object.keys(navOptions).length > 0) {
+    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key, navOptions);
   } else {
     deps.NavigationService.OpenEntityRecord(entityInfo.Name, key);
   }
@@ -990,10 +995,18 @@ function navigateToResource(notification: MJUserNotificationEntity, deps: Notifi
         const key = new CompositeKey();
         key.SimpleLoadFromURLSegment(recordId);
         const queryParams = ExtractCommentAnchorQueryParams(config);
+        const navOptions: { ForceEntityForm?: boolean; queryParams?: Record<string, string>; Provider?: IMetadataProvider } = {};
+        if (deps.Provider) {
+          navOptions.Provider = deps.Provider;
+        }
+        if (Object.keys(queryParams).length > 0) {
+          navOptions.ForceEntityForm = true;
+          navOptions.queryParams = queryParams;
+        }
         deps.NavigationService.OpenEntityRecord(
           config.Entity,
           key,
-          Object.keys(queryParams).length > 0 ? { ForceEntityForm: true, queryParams } : undefined
+          Object.keys(navOptions).length > 0 ? navOptions : undefined
         );
         return true;
       }
