@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { Component, Input } from '@angular/core';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { MJLeftNavComponent, type MJLeftNavSection } from './left-nav.component';
 
@@ -20,9 +21,49 @@ const SECTIONS: MJLeftNavSection[] = [
   },
 ];
 
+@Component({
+  standalone: true,
+  imports: [MJLeftNavComponent],
+  template: `
+    <mj-left-nav
+      [Sections]="Sections"
+      [ActiveId]="ActiveId"
+      [Collapsible]="true"
+      [Collapsed]="Collapsed"
+      [Resizable]="Resizable"
+      [Width]="Width"
+      [MinWidth]="MinWidth"
+      [MaxWidth]="MaxWidth"
+      [DefaultWidth]="DefaultWidth"
+      (WidthChange)="Width = $event"
+      (WidthChangeEnd)="LastWidthEnd = $event">
+    </mj-left-nav>
+  `,
+})
+class LeftNavResizableHostComponent {
+  @Input() Sections: MJLeftNavSection[] = SECTIONS;
+  @Input() ActiveId = 'a';
+  @Input() Collapsed = false;
+  @Input() Resizable = true;
+  @Input() Width = 240;
+  @Input() MinWidth = 180;
+  @Input() MaxWidth = 420;
+  @Input() DefaultWidth = 240;
+  LastWidthEnd: number | null = null;
+}
+
 const render = (inputs: Record<string, unknown> = {}) =>
   renderComponentFixture(MJLeftNavComponent, { imports: [MJLeftNavComponent], inputs: { Sections: SECTIONS, ...inputs } });
+const renderResizableHost = (inputs: Partial<LeftNavResizableHostComponent> = {}) =>
+  renderComponentFixture(LeftNavResizableHostComponent, {
+    imports: [LeftNavResizableHostComponent],
+    inputs,
+  });
 const items = (f: ReturnType<typeof render>) => queryAll(f, '.mj-left-nav__item');
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('MJLeftNavComponent (DOM)', () => {
   it('renders the section label and one item button per config item', () => {
@@ -120,6 +161,47 @@ describe('MJLeftNavComponent (DOM)', () => {
       expect(clicked.map((i) => i.id)).toEqual(['credentials-overview']);
       expect(toggled.length).toBe(0);
       expect(f.componentInstance.MobileNavOpen).toBe(false);
+    });
+  });
+
+  describe('resize handle', () => {
+    it('focuses the resize separator on mousedown while preventing text-selection default', () => {
+      const f = renderResizableHost();
+      const handle = query(f, '[role="separator"]') as HTMLElement;
+      expect(handle).not.toBeNull();
+      expect(document.activeElement).not.toBe(handle);
+
+      const mouseDown = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      handle.dispatchEvent(mouseDown);
+      f.detectChanges(false);
+
+      expect(mouseDown.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(handle);
+
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('resizes width via Shift+ArrowRight and ArrowRight after clicking the separator', () => {
+      const f = renderResizableHost();
+      const host = f.componentInstance;
+      const handle = query(f, '[role="separator"]') as HTMLElement;
+
+      handle.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      f.detectChanges(false);
+
+      expect(document.activeElement).toBe(handle);
+
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+      f.detectChanges(false);
+      expect(host.Width).toBe(280);
+      expect(host.LastWidthEnd).toBe(280);
+      expect(handle.getAttribute('aria-valuenow')).toBe('280');
+
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      f.detectChanges(false);
+      expect(host.Width).toBe(288);
+      expect(host.LastWidthEnd).toBe(288);
     });
   });
 });

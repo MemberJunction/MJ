@@ -194,9 +194,9 @@
   background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
 }
 
-.starter-glyph.tone-query {
+.starter-glyph.tone-diagram {
   color: var(--mj-text-violet);
-  background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
+  background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
 }
 
 .starter-glyph.tone-media {
@@ -358,6 +358,41 @@
 .mini-sheet-cells span {
   border-right: 1px solid var(--mj-border-subtle);
   border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+/* Miniature Diagram Stage */
+.mini-diagram-stage {
+  width: 82%;
+  height: 76px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 6px;
+  box-shadow: var(--mj-shadow-sm);
+}
+
+.mini-diagram-node {
+  width: 34px;
+  height: 24px;
+  border-radius: 4px;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-strong);
+}
+
+.mini-diagram-node.accent {
+  background: color-mix(in srgb, var(--mj-text-violet) 16%, var(--mj-bg-surface));
+  border-color: var(--mj-text-violet);
+}
+
+.mini-diagram-edge {
+  width: 22px;
+  height: 2px;
+  background: var(--mj-border-strong);
 }
 
 /* Miniature Presentation Slide Stage */
@@ -1236,8 +1271,15 @@
   height: 100%;
   min-height: 0;
   min-width: 0;
+  container-type: inline-size;
   background: var(--mj-bg-surface);
   border-left: 1px solid var(--mj-border-default);
+}
+
+@container (max-width: 680px) {
+  .split-studio-pane {
+    border-left: 1px solid var(--mj-border-subtle);
+  }
 }
 
 .split-studio-viewer-host {

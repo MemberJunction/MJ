@@ -9,7 +9,171 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-book-atlas"
+      "IconClass": "fa-solid fa-book-atlas",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "7d0d37d1-9797-4685-9cb4-6999da8c6c5f": {
+              "Position": {
+                "X": 256,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "ingest-and-index",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "5ccbac6b-933a-40a0-8b74-ae20f973fa69": {
+              "Position": {
+                "X": 256,
+                "Y": 320
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "ingest-and-index",
+              "Shape": "process",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "d96c77ef-8526-44bb-9394-8ecdd00f6b18": {
+              "Position": {
+                "X": 212,
+                "Y": 588
+              },
+              "Size": {
+                "Width": 364,
+                "Height": 140
+              },
+              "GroupID": "contradiction-sweep",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "db014f4b-2735-475a-9eb9-403d1c6c1d70": {
+              "Position": {
+                "X": 444,
+                "Y": 860
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "contradiction-sweep",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "97305d5b-171f-4177-8ea2-beed21d7d77a": {
+              "Position": {
+                "X": 256,
+                "Y": 1164
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-cycle",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "87e7c54c-9ff5-45b7-b193-c9101fe5da01": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Sources Ingested"
+            },
+            "f6dfd68b-7728-41f3-92a3-356e790456e6": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Vectors Synced"
+            },
+            "14e0784a-37aa-43e5-99f9-fe36c6742bd9": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Conflicts Found"
+            },
+            "edfce509-870f-4f6c-a71a-e1a222a1d32c": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "No Conflicts"
+            },
+            "1a198ef6-5112-4496-aa2c-5c2dc94ef990": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Review Routed"
+            }
+          },
+          "GroupsByID": {
+            "ingest-and-index": {
+              "ID": "ingest-and-index",
+              "Kind": "group",
+              "Label": "1. Ingest & Vector Sync",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 668,
+                "Height": 400
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "contradiction-sweep": {
+              "ID": "contradiction-sweep",
+              "Kind": "group",
+              "Label": "2. Contradiction Sweep & Steward",
+              "Position": {
+                "X": 96,
+                "Y": 532
+              },
+              "Size": {
+                "Width": 668,
+                "Height": 460
+              },
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "finalize-cycle": {
+              "ID": "finalize-cycle",
+              "Kind": "group",
+              "Label": "3. Cycle Finalization",
+              "Position": {
+                "X": 96,
+                "Y": 1108
+              },
+              "Size": {
+                "Width": 668,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "canon-sweep-guards": {
+              "ID": "canon-sweep-guards",
+              "Kind": "callout",
+              "Text": "Preserves compiled per-graph Use permission gates, verdict freshness guards, and hard USD spend caps.",
+              "Position": {
+                "X": 828,
+                "Y": 580
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 124
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "d96c77ef-8526-44bb-9394-8ecdd00f6b18"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -36,10 +200,10 @@
               "IngestPartialFailure": "IngestPartialFailure"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 104,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "7D0D37D1-9797-4685-9CB4-6999DA8C6C5F"
@@ -97,10 +261,10 @@
               "VectorSyncCostUSD": "VectorSyncCostUSD"
             },
             "Status": "Active",
-            "PositionX": 350,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 320,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "5CCBAC6B-933A-40A0-8B74-AE20F973FA69"
@@ -157,10 +321,10 @@
               "NeedsStewardReview": "NeedsStewardReview"
             },
             "Status": "Active",
-            "PositionX": 640,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 212,
+            "PositionY": 588,
+            "Width": 364,
+            "Height": 140
           },
           "primaryKey": {
             "ID": "D96C77EF-8526-44BB-9394-8ECDD00F6B18"
@@ -224,10 +388,10 @@
               "StewardReviewQueueCount": "StewardReviewQueueCount"
             },
             "Status": "Active",
-            "PositionX": 930,
-            "PositionY": 40,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 444,
+            "PositionY": 860,
+            "Width": 276,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "DB014F4B-2735-475A-9EB9-403D1C6C1D70"
@@ -280,10 +444,10 @@
               "OverallSuccess": "OverallSuccess"
             },
             "Status": "Active",
-            "PositionX": 1220,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 1164,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "97305D5B-171F-4177-8EA2-BEED21D7D77A"

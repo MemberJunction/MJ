@@ -327,6 +327,28 @@ function buildMockProvider(options: {
   ExecutedQueries?: Array<{ EntityName: string; ExtraFilter: string; OrderBy?: string }>;
 }): IMetadataProvider {
   const { Entities, Tables, RevokedRecordKeys = new Set<string>(), ExecutedQueries = [] } = options;
+  if (!Tables.has('MJ: Inbox Channel Types') && Tables.has('MJ: Inbox Accounts')) {
+    const seenCt = new Set<string>();
+    const defaults: TestRow[] = [];
+    for (const acct of Tables.get('MJ: Inbox Accounts') ?? []) {
+      const ctId = typeof acct['ChannelTypeID'] === 'string' ? acct['ChannelTypeID'] : '';
+      if (ctId && !seenCt.has(ctId.toLowerCase())) {
+        seenCt.add(ctId.toLowerCase());
+        defaults.push({
+          ID: ctId,
+          Name: 'OutlookGraph',
+          DisplayName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'First Party',
+          IsActive: true,
+          CapabilitiesJSON: '{}',
+        });
+      }
+    }
+    if (defaults.length > 0) {
+      Tables.set('MJ: Inbox Channel Types', defaults);
+    }
+  }
   let nextSeq = 1;
 
   const wrapEntity = (entityName: string, row: TestRow, isSaved: boolean): Record<string, unknown> => {
@@ -2389,6 +2411,7 @@ describe('Round 3 Adversarial Regressions — R3-C1, R3-H1, R2-H1, R2-H6, R2-H9,
         [
           {
             ID: sharedAcctId,
+            ChannelTypeID: '30000000-0000-4000-8000-000000000001',
             OwnerUserID: USER_BOB_ID,
             AccountScope: 'Org Shared',
             IsActive: true,
@@ -3190,7 +3213,10 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
           return { Success: true, Results: [{ ID: thrId, AccountID: acctId, OwnerUserID: alice.ID, DeletionState: 'Active' }] };
         }
         if (p.EntityName === 'MJ: Inbox Accounts') {
-          return { Success: true, Results: [{ ID: acctId, AccountScope: 'Personal', OwnerUserID: alice.ID }] };
+          return { Success: true, Results: [{ ID: acctId, ChannelTypeID: '30000000-0000-4000-8000-000000000001', AccountScope: 'Personal', OwnerUserID: alice.ID }] };
+        }
+        if (p.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: '30000000-0000-4000-8000-000000000001', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }] };
         }
         if (p.EntityName === 'MJ: Inbox Messages') {
           return { Success: true, TotalRowCount: 1, Results: [{ ID: msgA, ThreadID: thrId, AccountID: acctId, OwnerUserID: alice.ID, Direction: 'Inbound', SenderAddress: 'maya@dual.io', SenderName: 'Maya', ReceivedAt: new Date(), MetadataJSON: null, Save: async () => true, LatestResult: { CompleteMessage: '' } }] };
@@ -4646,7 +4672,10 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
             return { Success: true, Results: [{ ID: r2h2ThrId, AccountID: r2h2AcctId, OwnerUserID: alice.ID, IsExternalAudience: false }] };
           }
           if (params.EntityName === 'MJ: Inbox Accounts') {
-            return { Success: true, Results: [{ ID: r2h2AcctId, AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
+            return { Success: true, Results: [{ ID: r2h2AcctId, ChannelTypeID: '30000000-0000-4000-8000-000000000001', AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
+          }
+          if (params.EntityName === 'MJ: Inbox Channel Types') {
+            return { Success: true, Results: [{ ID: '30000000-0000-4000-8000-000000000001', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }] };
           }
           if (params.EntityName === 'MJ: Inbox Messages') {
             return {
@@ -4808,7 +4837,8 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
       RunView: vi.fn(async (params: { EntityName: string }) => {
         if (params.EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [makeThreadRowObj()] };
         if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [makeMsgRowObj()] };
-        if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [{ ID: r2h2AcctId, AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
+        if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [{ ID: r2h2AcctId, ChannelTypeID: '30000000-0000-4000-8000-000000000001', AccountScope: 'Personal', OwnerUserID: alice.ID, IsActive: true }] };
+        if (params.EntityName === 'MJ: Inbox Channel Types') return { Success: true, Results: [{ ID: '30000000-0000-4000-8000-000000000001', Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }] };
         if (params.EntityName === 'MJ: Inbox Entity Links') return { Success: true, Results: [] };
         return { Success: true, Results: [] };
       }),

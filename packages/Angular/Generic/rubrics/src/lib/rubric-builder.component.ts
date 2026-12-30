@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import type { RubricNodeSnapshot, RubricScaleSnapshot, RubricScoreResult, RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import type { NotApplicablePolicy, RubricBandSnapshot } from '@memberjunction/rubrics-base';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import { AddBand, AddNode, DraftProblems, MoveNode, MoveProblem, PatchNode, PreviewScore, RemoveBand, RemoveNode, SampleMatchesTree, SetAnchor, SetGate, SetPolicy, SetScale, SetWeight, UpdateBand, WeightShares, type RubricFormAnswer } from './model.js';
+import { AddBand, AddCriterionExample, AddNode, DraftProblems, MoveNode, MoveProblem, PatchNode, PreviewScore, RemoveBand, RemoveCriterionExample, RemoveNode, SampleMatchesTree, SetAnchor, SetGate, SetPolicy, SetScale, SetWeight, UpdateBand, UpdateCriterionExample, WeightShares, type RubricFormAnswer } from './model.js';
 
 /**
  * Draft author. Edits the tree the host passes in and emits the new tree.
@@ -131,6 +131,55 @@ export class RubricBuilderComponent implements OnChanges {
 
     public OnAnchor(node: RubricNodeSnapshot, levelId: string, event: Event): void {
         this.NodesChange.emit(SetAnchor(this.Nodes, node.id, levelId, (event.target as HTMLInputElement).value));
+    }
+
+    public OnAddExample(node: RubricNodeSnapshot): void {
+        const levels = this.Levels(node);
+        const firstLevelId = levels[0]?.id ?? null;
+        this.NodesChange.emit(
+            AddCriterionExample(this.Nodes, node.id, {
+                scaleLevelId: firstLevelId,
+                numericValue: firstLevelId ? null : 0,
+                sampleAnswer: '',
+                rationale: '',
+            }),
+        );
+    }
+
+    public OnExampleLevel(node: RubricNodeSnapshot, index: number, event: Event): void {
+        const value = (event.target as HTMLSelectElement).value;
+        this.NodesChange.emit(
+            UpdateCriterionExample(this.Nodes, node.id, index, {
+                scaleLevelId: value || null,
+                numericValue: null,
+            }),
+        );
+    }
+
+    public OnExampleNumeric(node: RubricNodeSnapshot, index: number, event: Event): void {
+        const parsed = Number((event.target as HTMLInputElement).value);
+        this.NodesChange.emit(
+            UpdateCriterionExample(this.Nodes, node.id, index, {
+                scaleLevelId: null,
+                numericValue: Number.isFinite(parsed) ? parsed : null,
+            }),
+        );
+    }
+
+    public OnExampleText(node: RubricNodeSnapshot, index: number, field: 'sampleAnswer' | 'rationale', event: Event): void {
+        const value = (event.target as HTMLTextAreaElement).value;
+        this.NodesChange.emit(UpdateCriterionExample(this.Nodes, node.id, index, { [field]: value }));
+    }
+
+    public OnRemoveExample(node: RubricNodeSnapshot, index: number): void {
+        this.NodesChange.emit(RemoveCriterionExample(this.Nodes, node.id, index));
+    }
+
+    public ExampleScoreLabel(node: RubricNodeSnapshot, example: NonNullable<RubricNodeSnapshot['examples']>[number]): string {
+        if (example.scaleLevelId) {
+            return this.Levels(node).find(level => level.id.toLowerCase() === example.scaleLevelId?.toLowerCase())?.label ?? example.scaleLevelId;
+        }
+        return example.numericValue != null ? String(example.numericValue) : '—';
     }
 
     public OnGate(node: RubricNodeSnapshot, event: Event): void {

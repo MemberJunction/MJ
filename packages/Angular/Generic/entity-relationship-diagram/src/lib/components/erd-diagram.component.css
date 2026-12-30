@@ -1,19 +1,10 @@
 /**
- * ERD Diagram Component — MJ Design Tokens.
+ * ERD Diagram Component — MJ Semantic Design Tokens Only.
  *
- * Uses MJ semantic tokens for all colors so the diagram adapts automatically
- * to light/dark mode via the app's global theme.  Per-schema accent colors
- * are OKLCH computed from a hash of the schema name (categorical chart
- * colors, one of the few intentional exceptions to the token rule).
- *
- * Typography: MJ's default UI font inherits; entity/field names use a
- * platform monospace stack so they read as technical identifiers.
+ * Uses MJ semantic tokens and `color-mix()` exclusively so light/dark mode
+ * and Brand Kit theming adapt cleanly without hardcoded colors.
  */
 
-/* !important on display + direction keeps consumer classes (e.g. a host
-   `.something { display: block }`) from collapsing the flex layout — without
-   this the chrome + canvas-wrap stop being flex items and .erd-canvas-wrap's
-   `flex: 1` has no effect, causing the SVG to shrink to its min-height. */
 :host {
   display: flex !important;
   flex-direction: column !important;
@@ -29,13 +20,14 @@
 
 .erd-chrome {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
-  padding: 14px 24px;
+  gap: 10px 14px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface);
   flex-shrink: 0;
-  min-height: 64px;
+  min-height: 56px;
 }
 
 .erd-title-group {
@@ -75,12 +67,13 @@
 .erd-dot { color: var(--mj-text-muted); }
 
 .erd-search {
-  flex: 1;
-  max-width: 440px;
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 380px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
   background: var(--mj-bg-surface-card);
@@ -125,8 +118,9 @@
 
 .erd-chrome-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
   margin-left: auto;
 }
 
@@ -219,6 +213,90 @@
   text-align: right;
 }
 
+/* Export dropdown */
+.erd-export-wrap {
+  position: relative;
+}
+
+.erd-export-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 204px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.erd-export-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mj-text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.erd-export-menu button:hover {
+  background: var(--mj-bg-surface-hover);
+}
+
+.erd-export-menu button i {
+  width: 14px;
+  color: var(--mj-text-muted);
+}
+
+.erd-export-error {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  max-width: 420px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--mj-status-error-bg);
+  border: 1px solid var(--mj-status-error-border);
+  color: var(--mj-status-error-text);
+  font-size: 12px;
+  line-height: 1.4;
+  z-index: 30;
+}
+
+.erd-export-error-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.erd-export-error-close {
+  border: 0;
+  background: transparent;
+  color: var(--mj-status-error-text);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.erd-export-error-close:hover {
+  background: color-mix(in srgb, var(--mj-status-error) 14%, transparent);
+}
+
 /* ═══ CANVAS ══════════════════════════════════════════════════════════ */
 
 .erd-canvas-wrap {
@@ -241,41 +319,76 @@
 
 .erd-canvas text { pointer-events: none; }
 
-/* Schema band — subtle neutral grouping (no per-schema color) */
+/* Shaded SQL Schema group boxes (semantic token tinting via color-mix) */
+.erd-band {
+  --erd-band-accent: var(--mj-brand-primary);
+}
+
+.erd-band-tone-0 { --erd-band-accent: var(--mj-brand-primary); }
+.erd-band-tone-1 { --erd-band-accent: var(--mj-status-info); }
+.erd-band-tone-2 { --erd-band-accent: var(--mj-status-success); }
+.erd-band-tone-3 { --erd-band-accent: var(--mj-status-warning); }
+.erd-band-tone-4 { --erd-band-accent: var(--mj-text-violet); }
+
 .erd-band-rect {
-  fill: color-mix(in srgb, var(--mj-text-primary) 4%, transparent);
-  stroke: var(--mj-border-default);
+  fill: color-mix(in srgb, var(--erd-band-accent) 5%, var(--mj-bg-surface));
+  stroke: color-mix(in srgb, var(--erd-band-accent) 26%, var(--mj-border-default));
+  stroke-width: 1.2;
+}
+
+.erd-band-header {
+  fill: color-mix(in srgb, var(--erd-band-accent) 11%, var(--mj-bg-surface));
+}
+
+.erd-band-divider {
+  stroke: color-mix(in srgb, var(--erd-band-accent) 24%, var(--mj-border-default));
   stroke-width: 1;
 }
 
 .erd-band-title {
   font-family: var(--erd-mono);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  fill: var(--mj-text-muted);
+  fill: var(--mj-text-secondary);
 }
 
 /* Edges */
 .erd-edge {
   stroke: var(--mj-border-strong);
-  stroke-width: 1.2;
+  stroke-width: 1.3;
   transition: stroke-width .15s, opacity .15s;
+}
+
+.erd-edge-optional {
+  stroke-dasharray: 5 3;
 }
 
 .erd-edge-active {
   stroke: var(--mj-brand-primary);
-  stroke-width: 1.8;
+  stroke-width: 1.9;
 }
 
 .erd-edge-dimmed { opacity: 0.18; }
 
-/* Edge labels — FK field name on a small chip along the edge.
-   Background uses surface so the text is legible over crossings. */
+.erd-edge-hit {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: none;
+}
+
+/* Edge labels */
 .erd-edge-label {
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   transition: opacity .15s;
+}
+
+.erd-edge-label-overlay {
+  pointer-events: none;
 }
 
 .erd-edge-label-bg {
@@ -298,19 +411,71 @@
   fill: var(--mj-brand-primary);
 }
 
+.erd-edge-label-overlay .erd-edge-label-bg {
+  stroke-width: 1.1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14));
+}
+
+.erd-edge-label-overlay .erd-edge-label-text {
+  font-weight: 600;
+}
+
 .erd-edge-label-dimmed { opacity: 0.18; }
 
-/* Edge markers (crow's-foot and arrow) */
+/* Edge markers (crow's-foot, cardinality, and arrow) */
 .erd-marker { fill: var(--mj-border-strong); }
+.erd-marker-stroke {
+  stroke: var(--mj-border-strong);
+  stroke-width: 1.4;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.erd-marker-hollow {
+  stroke: var(--mj-border-strong);
+  stroke-width: 1.4;
+  fill: var(--mj-bg-surface);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .erd-marker-active,
-.erd-marker-active.erd-marker,
-.erd-marker-active.erd-marker-stroke { fill: var(--mj-brand-primary); stroke: var(--mj-brand-primary); }
-.erd-marker-stroke { stroke: var(--mj-border-strong); stroke-width: 1.4; fill: none; stroke-linecap: round; }
+.erd-marker-active.erd-marker {
+  fill: var(--mj-brand-primary);
+  stroke: var(--mj-brand-primary);
+}
+.erd-marker-active.erd-marker-stroke {
+  fill: none;
+  stroke: var(--mj-brand-primary);
+}
+.erd-marker-active.erd-marker-hollow {
+  fill: var(--mj-bg-surface);
+  stroke: var(--mj-brand-primary);
+}
+
+/* Snap guides & marquee selection */
+.erd-snap-guide {
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.erd-marquee {
+  fill: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1;
+  stroke-dasharray: 4 2;
+  pointer-events: none;
+}
 
 /* Node card */
 .erd-node {
   cursor: pointer;
   transition: opacity .15s;
+}
+
+.erd-node-dragging {
+  cursor: grabbing;
 }
 
 .erd-node-dimmed { opacity: 0.22; }
@@ -323,14 +488,16 @@
   fill: var(--mj-bg-surface);
 }
 
-/* Outline rendered as a separate rect on top of the header so the focus
-   stroke is visible all the way around the card (otherwise the header
-   fill clips the top edge of the body's stroke). */
 .erd-node-frame {
   fill: none;
   stroke: var(--mj-border-default);
   stroke-width: 1;
   pointer-events: none;
+}
+
+.erd-node-selected .erd-node-frame {
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1.75;
 }
 
 .erd-node-focus .erd-node-frame {
@@ -351,7 +518,6 @@
   stroke-width: 1;
 }
 
-/* Header content (foreignObject) — entity name + row count on one line */
 .erd-node-header-content {
   display: flex;
   align-items: center;
@@ -378,7 +544,6 @@
   flex-shrink: 0;
 }
 
-/* Field row (foreignObject) — chip + name + type, all on one line */
 .erd-field-row {
   display: flex;
   align-items: center;
@@ -428,14 +593,12 @@
   flex-shrink: 0;
   font-size: 10px;
   color: var(--mj-text-muted);
-  /* Cap very long type strings so the field name still has room */
   max-width: 45%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* +N more toggle (foreignObject) */
 .erd-field-more {
   display: flex;
   align-items: center;
@@ -455,9 +618,55 @@
 
 .erd-field-more:hover { opacity: 1; }
 
+/* ═══ MINIMAP ═════════════════════════════════════════════════════════ */
+
+.erd-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: 200px;
+  height: 132px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mj-bg-surface) 92%, transparent);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  cursor: pointer;
+  z-index: 20;
+}
+
+/* Minimap SVG nodes are appended imperatively by RenderDiagramMinimap without Angular _ngcontent attributes */
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-group {
+  fill: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+  stroke: var(--mj-border-default);
+  stroke-width: 6;
+}
+
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-node {
+  fill: var(--mj-bg-surface-card);
+  stroke: var(--mj-border-strong);
+  stroke-width: 5;
+}
+
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-node--selected {
+  fill: color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-bg-surface));
+  stroke: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-viewport {
+  fill: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+  stroke: var(--mj-brand-primary);
+  stroke-width: 8;
+}
+
 /* ═══ EMPTY + LOADING ═════════════════════════════════════════════════ */
 
-/* Overlay the canvas; mj-empty-state owns the centered icon/title/message. */
 .erd-empty {
   position: absolute;
   inset: 0;

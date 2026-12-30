@@ -9,8 +9,8 @@ import {
 class TestToolLibrary extends BaseArtifactToolLibrary {
     GetToolList(): ArtifactToolDefinition[] {
         return [
-            { name: 'test_tool', description: 'A test tool', inputSchema: { type: 'object' } },
-            { name: 'other_tool', description: 'Another tool', inputSchema: {} },
+            { name: 'test_tool', description: 'A test tool', inputSchema: { type: 'object' }, Mutates: false, Permission: 'read' },
+            { name: 'other_tool', description: 'Another tool', inputSchema: {}, Mutates: false, Permission: 'read' },
         ];
     }
 

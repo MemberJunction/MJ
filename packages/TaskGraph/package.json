@@ -25,6 +25,7 @@
     "@memberjunction/aiengine": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
     "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/graph": "6.3.0-edge.8",
     "@memberjunction/notifications": "6.3.0-edge.8",

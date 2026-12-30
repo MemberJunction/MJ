@@ -27,7 +27,8 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@dagrejs/dagre": "^1.1.8"
+    "@dagrejs/dagre": "^1.1.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

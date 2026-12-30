@@ -35,6 +35,7 @@
     "@memberjunction/ai": "6.3.0-edge.8",
     "@memberjunction/artifacts-core": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/interactive-component-types": "6.3.0-edge.8",
     "@memberjunction/theme-engine": "6.3.0-edge.8",

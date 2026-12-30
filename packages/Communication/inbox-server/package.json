@@ -2,7 +2,7 @@
   "name": "@memberjunction/inbox-server",
   "type": "module",
   "version": "6.3.0-edge.8",
-  "description": "MemberJunction Unified Inbox v3 Core Primitive Server Engine — Plugin Registries, 3-Tier Monotonic Governance, Compose/Reply/Undo Outbox, Deterministic Rules, T0 Entity Linking, Promotions, Swappable AI Triage/Draft, RO-3 Operations, and Actions",
+  "description": "MemberJunction Unified Inbox v3 Core Primitive Server Engine \u2014 Plugin Registries, 3-Tier Monotonic Governance, Compose/Reply/Undo Outbox, Deterministic Rules, T0 Entity Linking, Promotions, Swappable AI Triage/Draft, RO-3 Operations, and Actions",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -48,6 +48,7 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/scheduling-core": "6.3.0-edge.8",
     "@memberjunction/pii-protection": "6.3.0-edge.8",
     "@memberjunction/search-engine": "6.3.0-edge.8"
   },

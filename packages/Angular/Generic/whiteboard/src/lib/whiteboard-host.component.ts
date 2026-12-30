@@ -1,6 +1,6 @@
 import {
   ChangeDetectorRef, Component, ElementRef, EventEmitter, HostBinding, HostListener, Input,
-  OnDestroy, OnInit, Output, ViewChild, inject
+  OnDestroy, OnInit, Output, TemplateRef, ViewChild, inject
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
@@ -27,7 +27,9 @@ import {
 } from './whiteboard-tools';
 import {
   RealtimeWhiteboardBoardComponent, WhiteboardAgentPresence,
-  WhiteboardContentAppliedEventArgs, WhiteboardContentApplyingEventArgs
+  WhiteboardContentAppliedEventArgs, WhiteboardContentApplyingEventArgs,
+  type WhiteboardNativeWidgetIntentEvent,
+  type WhiteboardNativeWidgetSlotContext
 } from './whiteboard-board.component';
 import {
   WhiteboardWidgetInteractionEvent, WhiteboardWidgetSubmitEvent, WhiteboardWidgetSubmittingEventArgs
@@ -214,6 +216,10 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * board you cannot change still means moving around it.
    */
   @Input() ReadOnly = false;
+  /** Optional host-supplied template rendered inside native Diagram/Workflow artifact cards (§5.7). */
+  @Input() NativeWidgetTemplate: TemplateRef<WhiteboardNativeWidgetSlotContext> | null = null;
+  /** Host intents emitted by mounted native Diagram/Workflow widget cards. */
+  @Output() NativeWidgetIntent = new EventEmitter<WhiteboardNativeWidgetIntentEvent>();
 
   /**
    * How far the agent may reach into live HTML widgets: `'full'` (default) inspects,
@@ -988,7 +994,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    */
   private showWidgetPresence(itemId: string, acting: boolean): void {
     const item = this.State.GetItem(itemId);
-    if (!item || item.Kind !== 'html') {
+    if (!item || (item.Kind !== 'html' && item.Kind !== 'artifact')) {
       return;
     }
     const verb = acting ? 'is using' : 'is looking at';
@@ -999,7 +1005,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   /** The widget's header title, or `''` (for result summaries). */
   private widgetTitle(itemId: string): string {
     const item = this.State.GetItem(itemId);
-    return item && item.Kind === 'html' ? item.Title ?? '' : '';
+    return item && (item.Kind === 'html' || item.Kind === 'artifact') ? item.Title ?? '' : '';
   }
 
   /** How a widget is named in presence labels and toasts: its title, else its ID. */

@@ -68,11 +68,6 @@ const DEMONSTRATE_ANCHOR_TIMEOUT_MS = 2500;
 /** Maximum ms to wait for an in-flight tour step transition before pushing voice-guide context. */
 const TOUR_STEP_TRANSITION_SETTLE_TIMEOUT_MS = 2500;
 
-/** Info toast shown when a user dismisses a guided tour or tour offer so they know where to find tours later. */
-const TOUR_DISMISS_HINT_TOAST = 'You can restart guided tours anytime from your profile menu.';
-
-/** Duration (ms) for the post-dismiss guidance toast. */
-const TOUR_DISMISS_HINT_DURATION_MS = 4500;
 import {
   BehaviorSubject,
   Observable,
@@ -191,7 +186,6 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private readonly replacingRunIds = new Set<string>();
   private inFlightStartTourCount = 0;
   private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
-  private lastDismissNotifiedRunId: string | null = null;
   private activeContextProvider: IMetadataProvider | null = null;
   private activeContextUserId = '';
   private readonly activeUserOfferKeys = new Set<string>();
@@ -873,11 +867,6 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
     if (matchesCurrent) {
       this.pendingOfferSubject.next(null);
-      MJNotificationService.Instance.CreateSimpleNotification(
-        TOUR_DISMISS_HINT_TOAST,
-        'info',
-        TOUR_DISMISS_HINT_DURATION_MS,
-      );
     }
   }
 
@@ -1087,20 +1076,6 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       ) {
         const isReplacement = this.replacingRunIds.has(view.RunID);
         const deferToStartHandler = this.inFlightStartTourCount > 0;
-        if (
-          view.Status === 'Dismissed' &&
-          !isReplacement &&
-          !deferToStartHandler &&
-          !this.activeTourIsPreview &&
-          this.lastDismissNotifiedRunId !== view.RunID
-        ) {
-          this.lastDismissNotifiedRunId = view.RunID;
-          MJNotificationService.Instance.CreateSimpleNotification(
-            TOUR_DISMISS_HINT_TOAST,
-            'info',
-            TOUR_DISMISS_HINT_DURATION_MS,
-          );
-        }
         if (!isReplacement && !deferToStartHandler) {
           this.activeTourIsPreview = false;
           this.simulatedRolesOverride = null;

@@ -43,6 +43,8 @@ import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type Showcas
 import { HtmlEditorSection } from './HtmlEditorSection.js';
 import { InboxShowcaseTab } from './InboxShowcaseTab.js';
 import { MediaStudioShowcaseTab } from './MediaStudioShowcaseTab.js';
+import { RecordDigestsShowcaseTab } from './RecordDigestsShowcaseTab.js';
+import { SchedulingShowcaseTab } from './SchedulingShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -108,7 +110,7 @@ export function App(props: AppProps) {
   const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>(() => {
     if (typeof window !== 'undefined') {
       const tab = new URLSearchParams(window.location.search).get('tab');
-      if (tab === 'inbox' || tab === 'media') return tab;
+      if (tab === 'inbox' || tab === 'scheduling' || tab === 'media' || tab === 'record-digests' || tab === 'displays') return tab;
     }
     return 'displays';
   });
@@ -547,9 +549,17 @@ export function App(props: AppProps) {
         <div className="showcase-workspace">
           <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
         </div>
+      ) : activeSurfaceTab === 'scheduling' ? (
+        <div className="showcase-workspace">
+          <SchedulingShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
       ) : activeSurfaceTab === 'media' ? (
         <div className="showcase-workspace">
           <MediaStudioShowcaseTab Provider={provider} />
+        </div>
+      ) : activeSurfaceTab === 'record-digests' ? (
+        <div className="showcase-workspace">
+          <RecordDigestsShowcaseTab OnRecordEvent={handleRecordEvent} />
         </div>
       ) : (
         <>

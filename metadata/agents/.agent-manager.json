@@ -892,7 +892,51 @@
             ],
             "PayloadUpstreamPaths": [
               "*"
-            ]
+            ],
+            "TypeConfiguration": {
+              "diagram": {
+                "SchemaVersion": 1,
+                "Direction": "TB",
+                "NodesByStepID": {},
+                "EdgesByPathID": {},
+                "GroupsByID": {
+                  "deprecated-loader": {
+                    "ID": "deprecated-loader",
+                    "Kind": "group",
+                    "Label": "Deprecated Sub-Agent (Disabled)",
+                    "Position": {
+                      "X": 96,
+                      "Y": 48
+                    },
+                    "Size": {
+                      "Width": 360,
+                      "Height": 180
+                    },
+                    "AccentToken": "var(--mj-text-muted)"
+                  }
+                },
+                "AnnotationsByID": {
+                  "loader-deprecation-note": {
+                    "ID": "loader-deprecation-note",
+                    "Kind": "callout",
+                    "Text": "Superseded by the Load Agent Spec action called directly by Agent Manager. Retained as Disabled.",
+                    "Position": {
+                      "X": 520,
+                      "Y": 64
+                    },
+                    "Size": {
+                      "Width": 280,
+                      "Height": 120
+                    },
+                    "Anchor": {
+                      "Kind": "group",
+                      "ElementID": "deprecated-loader"
+                    },
+                    "Tone": "neutral"
+                  }
+                }
+              }
+            }
           },
           "relatedEntities": {
             "MJ: AI Agent Actions": [

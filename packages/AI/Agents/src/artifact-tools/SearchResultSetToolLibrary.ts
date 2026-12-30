@@ -217,6 +217,17 @@ function findRowByAlphaId(spec: SearchResultSetSpec, alphaId: string): SearchRes
  */
 @RegisterClass(BaseArtifactToolLibrary, 'SearchResultSetToolLibrary')
 export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
+    /** Resolves canonical tool definitions including the documented snake_case aliases `follow_source_link` and `rerank_results`. */
+    public GetToolDefinition(toolName: string): ArtifactToolDefinition | undefined {
+        const canonical =
+            toolName === 'follow_source_link'
+                ? 'followSourceLink'
+                : toolName === 'rerank_results'
+                  ? 'rerankInline'
+                  : toolName;
+        return this.GetToolList().find((def) => def.name === canonical);
+    }
+
     /**
      * Tools provided in addition to whatever the parent chain (DataSnapshot
      * → Data → ...) supplies. Naming and shape mirror the spec's mockup #5.
@@ -233,7 +244,7 @@ export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
                         maxScore: { type: 'number', description: 'Maximum rank-based post-fusion Score (0-1, inclusive). Optional.' },
                     },
                     required: ['minScore'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'groupBySourceProvider',
@@ -241,7 +252,7 @@ export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {},
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'getMatchingChunks',
@@ -252,7 +263,7 @@ export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
                         rowId: { type: 'string', description: 'Alpha-sequence row identifier from the result set (A, B, ..., AA).' },
                     },
                     required: ['rowId'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'followSourceLink',
@@ -263,7 +274,7 @@ export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
                         rowId: { type: 'string', description: 'Alpha-sequence row identifier (A, B, ..., AA).' },
                     },
                     required: ['rowId'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
             {
                 name: 'rerankInline',
@@ -274,7 +285,7 @@ export class SearchResultSetToolLibrary extends BaseArtifactToolLibrary {
                         rerankerName: { type: 'string', description: 'Name of the reranker class registered with @RegisterClass(BaseReRanker, ...). E.g. "Cohere", "Voyage", "BGE", "OpenAI".' },
                     },
                     required: ['rerankerName'],
-                },
+                }, Mutates: false, Permission: 'read',
             },
         ];
     }

@@ -27,7 +27,11 @@
       "types": "./dist/dom/index.d.ts",
       "default": "./dist/dom/index.js"
     },
-    "./styles/*": "./styles/*"
+    "./styles/*": "./styles/*",
+    "./diagram": {
+      "types": "./dist/diagram/index.d.ts",
+      "default": "./dist/diagram/index.js"
+    }
   },
   "scripts": {
     "clean": "rimraf dist",
@@ -53,5 +57,8 @@
     "vitest": "^4.0.18",
     "@types/node": "24.10.11",
     "jsdom": "^26.1.0"
+  },
+  "dependencies": {
+    "@memberjunction/diagram-core": "6.3.0-edge.8"
   }
 }

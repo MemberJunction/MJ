@@ -80,6 +80,13 @@ vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
     ENGAGEMENT_BEACON_MOUNT_PATH: '/engagement',
 }));
 vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
+vi.mock('@memberjunction/inbox-server', () => ({ RegisterLiveSchedulingAdapters: vi.fn() }));
+vi.mock('../booking/index.js', () => ({
+    CreateBookingPageRouter: stubRouter,
+    CreateBookingApiRouter: stubRouter,
+    BOOKING_PAGE_MOUNT_PATH: '/book',
+    BOOKING_API_MOUNT_PATH: '/booking',
+}));
 
 import {
     MountHealthcheckRoute,
@@ -138,6 +145,8 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/esignature',
     '/comms',
     '/pages', // MJ Pages SSR edge (Slice 7)
+    '/book', // Public & Team Booking Links SSR
+    '/booking', // Public Booking API & MJ Pages island
     '/media',
     '/realtime/sdp-exchange',
     '/livekit/webhook',

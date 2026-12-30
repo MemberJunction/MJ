@@ -13,6 +13,8 @@ export const COLLABORATIVE_ARTIFACT_TYPES: ReadonlySet<string> = new Set([
   'presentation',
   'whiteboard diagram',
   'whiteboard',
+  'diagram',
+  'workflow',
   'media',
   'image production',
   'video production',
@@ -24,6 +26,8 @@ export const COLLABORATIVE_ARTIFACT_DRIVERS: ReadonlySet<string> = new Set([
   'spreadsheetartifactviewerplugin',
   'slidedeckartifactviewerplugin',
   'whiteboardartifactviewerplugin',
+  'diagramartifactviewerplugin',
+  'workflowartifactviewerplugin',
   'mediastudioviewerplugin',
   'videoproductionviewerplugin',
 ]);
@@ -59,7 +63,16 @@ export function IsComponentArtifactDescriptor(
   return normalizedType === 'component' || normalizedDriver === 'componentartifactviewerplugin';
 }
 
-export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard' | 'media';
+export type ArtifactSelectionDomain =
+  | 'document'
+  | 'spreadsheet'
+  | 'slides'
+  | 'whiteboard'
+  | 'diagram'
+  | 'workflow'
+  | 'media';
+
+export type DiagramSelectionElementKind = 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
 
 export interface ArtifactSelectionAnchor {
   domain: ArtifactSelectionDomain;
@@ -71,6 +84,9 @@ export interface ArtifactSelectionAnchor {
   slideNumber?: number;
   slideId?: string;
   elementId?: string;
+  pageId?: string;
+  elementKind?: DiagramSelectionElementKind;
+  point?: { x: number; y: number };
   mediaKind?: 'image' | 'video' | 'audio';
   beatId?: string;
   lineId?: string;
@@ -100,6 +116,9 @@ export interface ArtifactViewerNavigationAnchor {
   SlideNumber?: number;
   SlideID?: string;
   ElementID?: string;
+  PageID?: string;
+  ElementKind?: DiagramSelectionElementKind;
+  Point?: { X: number; Y: number };
   Heading?: string;
   BlockID?: string;
   BeatID?: string;

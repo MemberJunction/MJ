@@ -1,12 +1,18 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
-import type { DisplayRecord, HierarchyViewConfigSpec } from '@memberjunction/display-core';
+import { ChangeDetectionStrategy, Component, Input, ViewChild } from '@angular/core';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  type DisplayRecord,
+  type HierarchyViewConfigSpec,
+} from '@memberjunction/display-core';
 import {
   HierarchyCanvasComponent,
   type AfterHierarchyNodeSelectEventArgs,
   type AfterNodeReparentEventArgs,
   type BeforeHierarchyNodeSelectEventArgs,
   type BeforeNodeReparentEventArgs,
+  type HierarchyCanvasGroup,
   type HierarchyCanvasNode,
+  type HierarchyCanvasPngExportResult,
   type HierarchyNodeInteractionEventArgs,
 } from '@memberjunction/ng-hierarchy-canvas';
 import { DataViewerNodeReparentEventArgs, DataViewerRowEventArgs } from '../contracts/data-viewer.events';
@@ -21,7 +27,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <mj-hierarchy-canvas
+      #canvas
       [Nodes]="Nodes"
+      [Groups]="Groups"
       [Orientation]="Config.orientation ?? 'top-to-bottom'"
       [NodeStyle]="Config.nodeStyle ?? 'card'"
       [InitialExpandDepth]="Config.initialExpandDepth ?? 0"
@@ -46,11 +54,38 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
 export class HierarchyDataRendererComponent extends BaseDataRendererComponent<HierarchyViewConfigSpec> {
   public readonly ViewTypeName = 'Hierarchy' as const;
 
+  @ViewChild('canvas', { static: false })
+  public Canvas?: HierarchyCanvasComponent<DisplayRecord>;
+
+  private groups: HierarchyCanvasGroup[] = [];
+
+  /** Optional explicit host-supplied Department/Division group descriptors (never inferred from labels). */
+  @Input()
+  public get Groups(): HierarchyCanvasGroup[] {
+    return this.groups;
+  }
+  public set Groups(value: HierarchyCanvasGroup[] | undefined) {
+    const next = Array.isArray(value) ? [...value] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groups, next)) return;
+    this.groups = next;
+  }
+
   public Nodes: HierarchyCanvasNode<DisplayRecord>[] = [];
   public ActiveParentField = '';
 
   public get CanReparent(): boolean {
     return this.CanMutateField(this.ActiveParentField);
+  }
+
+  public ExportAsSVG(): string {
+    return this.Canvas?.ExportAsSVG() ?? '';
+  }
+
+  public async ExportAsPNG(options?: {
+    Scale?: number;
+    TransparentBackground?: boolean;
+  }): Promise<HierarchyCanvasPngExportResult | null> {
+    return this.Canvas ? this.Canvas.ExportAsPNG(options) : null;
   }
 
   protected override OnRendererInputsChanged(): void {

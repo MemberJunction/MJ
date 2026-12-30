@@ -38,7 +38,7 @@ import {
   LibraryItemSummary,
 } from './library.models';
 
-export type LibraryCreateDialogTab = 'blank' | 'upload' | 'synthesize' | 'custom';
+export type LibraryCreateDialogTab = 'blank' | 'media' | 'upload' | 'synthesize' | 'custom';
 
 const SETTING_LAST_SYNTHESIS_TARGET = 'Library/LastSynthesisTargetKind';
 
@@ -104,25 +104,20 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     DefaultName: 'Untitled Presentation',
   },
   {
-    Kind: 'query',
-    Title: 'Data Query (SQL)',
-    Subtitle: 'Versioned SQL script with side-by-side Git diff',
-    Icon: 'fa-solid fa-database',
-    AccentClass: 'accent-query',
-    DefaultName: 'Untitled Data Query',
+    Kind: 'diagram',
+    Title: 'MJ Diagram',
+    Subtitle: 'Multi-page stencils, connectors, Brand Kits & live data cards',
+    Icon: 'fa-solid fa-shapes',
+    AccentClass: 'accent-diagram',
+    DefaultName: 'Untitled Diagram',
   },
-  {
-    Kind: 'image_production',
-    Title: 'Image Production',
-    Subtitle: 'Frontier image variants, brand kits & region pins',
-    Icon: 'fa-solid fa-wand-magic-sparkles',
-    AccentClass: 'accent-media',
-    DefaultName: 'Untitled Image Production',
-  },
+];
+
+const MEDIA_STARTER_TILES: ReadonlyArray<StarterTileOption> = [
   {
     Kind: 'video_production',
     Title: 'Video Production',
-    Subtitle: 'Slotted beats, captions & 1-click governed cuts',
+    Subtitle: 'Slotted beats, captions & governed cuts',
     Icon: 'fa-solid fa-clapperboard',
     AccentClass: 'accent-media',
     DefaultName: 'Untitled Video Production',
@@ -130,12 +125,28 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
   {
     Kind: 'audio_production',
     Title: 'Audio Production',
-    Subtitle: 'Executive audio briefings, waveform & transcript',
+    Subtitle: 'Briefings, waveform & WebVTT transcript',
     Icon: 'fa-solid fa-microphone-lines',
-    AccentClass: 'accent-media',
+    AccentClass: 'accent-diagram',
     DefaultName: 'Untitled Audio Production',
   },
+  {
+    Kind: 'image_production',
+    Title: 'Image Production',
+    Subtitle: 'Frontier variants, Brand Kits & region pins',
+    Icon: 'fa-solid fa-wand-magic-sparkles',
+    AccentClass: 'accent-slide',
+    DefaultName: 'Untitled Image Production',
+  },
 ];
+
+function isMediaStarterKind(kind: LibraryStarterKind): boolean {
+  return (
+    kind === 'video_production' ||
+    kind === 'audio_production' ||
+    kind === 'image_production'
+  );
+}
 
 @Component({
   standalone: false,
@@ -159,9 +170,22 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               [class.active]="ActiveTab === 'blank'"
               [attr.aria-selected]="ActiveTab === 'blank'"
               (click)="SwitchTab('blank')"
+              data-testid="library-create-tab-blank"
             >
-              <i class="fa-solid fa-wand-magic-sparkles"></i>
-              <span>Create Blank</span>
+              <i class="fa-solid fa-file-circle-plus"></i>
+              <span>Blank</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="create-mode-tab"
+              [class.active]="ActiveTab === 'media'"
+              [attr.aria-selected]="ActiveTab === 'media'"
+              (click)="SwitchTab('media')"
+              data-testid="library-create-tab-media"
+            >
+              <i class="fa-solid fa-photo-film"></i>
+              <span>Media</span>
             </button>
             <button
               type="button"
@@ -170,9 +194,10 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               [class.active]="ActiveTab === 'upload'"
               [attr.aria-selected]="ActiveTab === 'upload'"
               (click)="SwitchTab('upload')"
+              data-testid="library-create-tab-upload"
             >
               <i class="fa-solid fa-cloud-arrow-up"></i>
-              <span>Upload / Convert File</span>
+              <span>Upload</span>
             </button>
             <button
               type="button"
@@ -184,7 +209,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               data-testid="library-create-tab-synthesize"
             >
               <i class="fa-solid fa-wand-magic-sparkles"></i>
-              <span>Synthesize with AI</span>
+              <span>Synthesize</span>
             </button>
             <button
               type="button"
@@ -193,32 +218,63 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               [class.active]="ActiveTab === 'custom'"
               [attr.aria-selected]="ActiveTab === 'custom'"
               (click)="SwitchTab('custom')"
+              data-testid="library-create-tab-custom"
             >
               <i class="fa-solid fa-code"></i>
-              <span>Custom Source</span>
+              <span>Custom</span>
             </button>
           </div>
 
-          @if (ActiveTab === 'blank') {
-            <div class="starter-grid">
-              @for (tile of StarterTiles; track tile.Kind) {
-                <button
-                  type="button"
-                  class="starter-option"
-                  [class.selected]="SelectedKind === tile.Kind"
-                  (click)="SelectStarterKind(tile)"
-                  [attr.data-testid]="'dialog-starter-' + tile.Kind"
-                >
-                  <div class="starter-icon" [class]="tile.AccentClass">
-                    <i [class]="tile.Icon"></i>
-                  </div>
-                  <div class="starter-copy">
-                    <div class="starter-title">{{ tile.Title }}</div>
-                    <div class="starter-sub">{{ tile.Subtitle }}</div>
-                  </div>
-                </button>
-              }
-            </div>
+          @if (ActiveTab === 'blank' || ActiveTab === 'media') {
+            @if (ActiveTab === 'blank') {
+              <div class="starter-grid" data-testid="library-create-blank-grid">
+                @for (tile of StarterTiles; track tile.Kind) {
+                  <button
+                    type="button"
+                    class="starter-option"
+                    [class.selected]="SelectedKind === tile.Kind"
+                    (click)="SelectStarterKind(tile)"
+                    [attr.data-testid]="'dialog-starter-' + tile.Kind"
+                  >
+                    <div class="starter-icon" [class]="tile.AccentClass">
+                      <i [class]="tile.Icon"></i>
+                    </div>
+                    <div class="starter-copy">
+                      <div class="starter-title">{{ tile.Title }}</div>
+                      <div class="starter-sub">{{ tile.Subtitle }}</div>
+                    </div>
+                  </button>
+                }
+              </div>
+            } @else {
+              <div class="media-picker-block" data-testid="library-create-media-picker">
+                <div class="field-label">Choose Media Format</div>
+                <div class="media-starter-grid" role="radiogroup" aria-label="Media production format">
+                  @for (tile of MediaStarterTiles; track tile.Kind) {
+                    <button
+                      type="button"
+                      role="radio"
+                      class="media-starter-option"
+                      [class.selected]="SelectedKind === tile.Kind"
+                      [attr.aria-checked]="SelectedKind === tile.Kind"
+                      (click)="SelectStarterKind(tile)"
+                      [attr.data-testid]="'dialog-starter-' + tile.Kind"
+                    >
+                      <div class="media-starter-top">
+                        <div class="starter-icon" [class]="tile.AccentClass">
+                          <i [class]="tile.Icon"></i>
+                        </div>
+                        @if (SelectedKind === tile.Kind) {
+                          <i class="fa-solid fa-circle-check media-starter-check" aria-hidden="true"></i>
+                        }
+                      </div>
+                      <div class="starter-title">{{ tile.Title }}</div>
+                      <div class="starter-sub">{{ tile.Subtitle }}</div>
+                    </button>
+                  }
+                </div>
+              </div>
+            }
 
             <div class="field-group">
               <label class="field-label" for="lib-create-title">Title</label>
@@ -244,7 +300,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               />
             </div>
 
-            @if (IsMediaStarterSelected) {
+            @if (ActiveTab === 'media' && IsMediaStarterSelected) {
               <div class="media-brief-section" data-testid="library-create-media-brief-section">
                 <div class="media-brief-header">
                   <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
@@ -462,7 +518,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               } @else {
                 <div class="drop-primary">Drop a file here or click to browse</div>
                 <div class="drop-secondary">
-                  Supports .docx, .xlsx, .csv, .md, .pdf, images, audio/video, SQL, and JSON
+                  Supports .docx, .xlsx, .csv, .md, .vsdx, .drawio, .lucid, .mmd, .svg, .pdf, images, audio/video, SQL, and JSON
                 </div>
               }
             </label>
@@ -719,7 +775,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               {{ SubmitButtonLabel }}
             }
           </button>
-          @if (ActiveTab === 'blank' && IsMediaStarterSelected) {
+          @if (ActiveTab === 'media' && IsMediaStarterSelected) {
             <button
               type="button"
               mjButton
@@ -817,14 +873,15 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: var(--mj-space-2);
-        padding: 8px 12px;
+        gap: var(--mj-space-1-5, 6px);
+        padding: 8px 10px;
         border: none;
         border-radius: var(--mj-radius-sm);
         background: transparent;
         color: var(--mj-text-secondary);
         font-size: var(--mj-text-sm);
         font-weight: 500;
+        white-space: nowrap;
         cursor: pointer;
         transition: background-color 0.15s ease, color 0.15s ease;
       }
@@ -840,6 +897,55 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: var(--mj-space-3);
+      }
+
+      .media-picker-block {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+      }
+
+      .media-starter-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--mj-space-3);
+      }
+
+      .media-starter-option {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--mj-space-2);
+        padding: var(--mj-space-3);
+        text-align: left;
+        background: var(--mj-bg-surface);
+        border: 1.5px solid var(--mj-border-default);
+        border-radius: var(--mj-radius-md);
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .media-starter-option:hover {
+        border-color: var(--mj-border-strong);
+        background: var(--mj-bg-surface-hover);
+      }
+
+      .media-starter-option.selected {
+        border-color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+      }
+
+      .media-starter-top {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .media-starter-check {
+        color: var(--mj-brand-primary);
+        font-size: 15px;
       }
 
       .starter-option {
@@ -886,6 +992,11 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-diagram {
+        color: var(--mj-text-violet);
+        background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
       }
 
       .starter-icon.accent-media {
@@ -1167,8 +1278,12 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       }
 
       @media (max-width: 600px) {
-        .starter-grid {
+        .starter-grid,
+        .media-starter-grid {
           grid-template-columns: 1fr;
+        }
+        .create-mode-tabs {
+          flex-wrap: wrap;
         }
         .field-row {
           flex-direction: column;
@@ -1179,6 +1294,8 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
 })
 export class LibraryCreateDialogComponent extends BaseAngularComponent {
   private _isOpen = false;
+  private _initialTab: LibraryCreateDialogTab = 'blank';
+  private _initialStarterKind: LibraryStarterKind = 'document';
 
   @Input()
   public set IsOpen(value: boolean) {
@@ -1193,8 +1310,33 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
     return this._isOpen;
   }
 
-  @Input() InitialTab: LibraryCreateDialogTab = 'blank';
-  @Input() InitialStarterKind: LibraryStarterKind = 'document';
+  @Input()
+  public set InitialTab(value: LibraryCreateDialogTab) {
+    const next: LibraryCreateDialogTab = value ?? 'blank';
+    if (next !== this._initialTab) {
+      this._initialTab = next;
+      if (this._isOpen) {
+        this.applyInitialSelection();
+      }
+    }
+  }
+  public get InitialTab(): LibraryCreateDialogTab {
+    return this._initialTab;
+  }
+
+  @Input()
+  public set InitialStarterKind(value: LibraryStarterKind) {
+    const next: LibraryStarterKind = value ?? 'document';
+    if (next !== this._initialStarterKind) {
+      this._initialStarterKind = next;
+      if (this._isOpen) {
+        this.applyInitialSelection();
+      }
+    }
+  }
+  public get InitialStarterKind(): LibraryStarterKind {
+    return this._initialStarterKind;
+  }
   @Input() DefaultCollectionId: string | null = null;
   @Input() Collections: LibraryCollectionNode[] = [];
   @Input() AvailableItems: LibraryItemSummary[] = [];
@@ -1207,6 +1349,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   @Output() Cancelled = new EventEmitter<void>();
 
   public readonly StarterTiles = STARTER_TILES;
+  public readonly MediaStarterTiles = MEDIA_STARTER_TILES;
   public readonly SynthesisTargetOptions = SYNTHESIS_TARGET_OPTIONS;
   public readonly SynthesisGoalPresets = SYNTHESIS_GOAL_PRESETS;
   public ActiveTab: LibraryCreateDialogTab = 'blank';
@@ -1248,20 +1391,54 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   public SynthesisProgressMessage = '';
   public ErrorMessage = '';
 
+  private lastBlankKind: LibraryStarterKind = 'document';
+  private lastMediaKind: LibraryStarterKind = 'video_production';
+
   private readonly creationService = inject(LibraryCreationService);
   private readonly notifications = inject(MJNotificationService);
   private readonly cdr = inject(ChangeDetectorRef);
 
+  private findStarterTile(kind: LibraryStarterKind): StarterTileOption | undefined {
+    return (
+      STARTER_TILES.find((t) => t.Kind === kind) ??
+      MEDIA_STARTER_TILES.find((t) => t.Kind === kind)
+    );
+  }
+
+  private resolveInitialTabAndKind(): { tab: LibraryCreateDialogTab; kind: LibraryStarterKind } {
+    if (this.InitialTab === 'media' || (this.InitialTab === 'blank' && isMediaStarterKind(this.InitialStarterKind))) {
+      const kind = isMediaStarterKind(this.InitialStarterKind) ? this.InitialStarterKind : 'video_production';
+      return { tab: 'media', kind };
+    }
+    if (this.InitialTab === 'blank') {
+      const kind = STARTER_TILES.some((t) => t.Kind === this.InitialStarterKind)
+        ? this.InitialStarterKind
+        : 'document';
+      return { tab: 'blank', kind };
+    }
+    return { tab: this.InitialTab, kind: this.InitialStarterKind };
+  }
+
+  private applyInitialSelection(): void {
+    const initial = this.resolveInitialTabAndKind();
+    this.ActiveTab = initial.tab;
+    this.SelectedKind = initial.kind;
+    if (isMediaStarterKind(initial.kind)) {
+      this.lastMediaKind = initial.kind;
+    } else if (STARTER_TILES.some((t) => t.Kind === initial.kind)) {
+      this.lastBlankKind = initial.kind;
+    }
+    const starter = this.findStarterTile(this.SelectedKind) ?? STARTER_TILES[0];
+    this.Title =
+      this.ActiveTab === 'upload'
+        ? ''
+        : this.ActiveTab === 'synthesize'
+          ? 'Synthesized Executive Brief'
+          : starter.DefaultName;
+  }
+
   private initializeDialogOnOpen(): void {
-      this.ActiveTab = this.InitialTab;
-      this.SelectedKind = this.InitialStarterKind;
-      const starter = STARTER_TILES.find((t) => t.Kind === this.InitialStarterKind) ?? STARTER_TILES[0];
-      this.Title =
-        this.ActiveTab === 'upload'
-          ? ''
-          : this.ActiveTab === 'synthesize'
-            ? 'Synthesized Executive Brief'
-            : starter.DefaultName;
+      this.applyInitialSelection();
       this.Description = '';
       this.MediaPrompt = '';
       this.MediaAudience = '';
@@ -1307,6 +1484,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   }
 
   public get DialogTitle(): string {
+    if (this.ActiveTab === 'media') return 'Create Media Production';
     if (this.ActiveTab === 'upload') return 'Upload or Convert File into Library';
     if (this.ActiveTab === 'synthesize') return 'Synthesize New Artifact with AI';
     if (this.ActiveTab === 'custom') return 'Create Custom Library Item';
@@ -1389,7 +1567,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   }
 
   public get CanSubmit(): boolean {
-    if (this.ActiveTab === 'blank') {
+    if (this.ActiveTab === 'blank' || this.ActiveTab === 'media') {
       return (this.Title ?? '').trim().length > 0;
     }
     if (this.ActiveTab === 'upload') {
@@ -1406,20 +1584,38 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   }
 
   public SwitchTab(tab: LibraryCreateDialogTab): void {
+    const previousDefault = this.findStarterTile(this.SelectedKind)?.DefaultName;
     this.ActiveTab = tab;
     this.ErrorMessage = '';
-    if (tab === 'blank' && !this.Title.trim()) {
-      const starter = STARTER_TILES.find((t) => t.Kind === this.SelectedKind) ?? STARTER_TILES[0];
-      this.Title = starter.DefaultName;
-    }
-    if (tab === 'synthesize' && !this.Title.trim()) {
+    if (tab === 'media') {
+      if (!isMediaStarterKind(this.SelectedKind)) {
+        this.SelectedKind = this.lastMediaKind;
+      }
+      const starter = this.findStarterTile(this.SelectedKind) ?? MEDIA_STARTER_TILES[0];
+      if (!this.Title.trim() || this.Title === previousDefault) {
+        this.Title = starter.DefaultName;
+      }
+    } else if (tab === 'blank') {
+      if (!STARTER_TILES.some((t) => t.Kind === this.SelectedKind)) {
+        this.SelectedKind = this.lastBlankKind;
+      }
+      const starter = this.findStarterTile(this.SelectedKind) ?? STARTER_TILES[0];
+      if (!this.Title.trim() || this.Title === previousDefault) {
+        this.Title = starter.DefaultName;
+      }
+    } else if (tab === 'synthesize' && !this.Title.trim()) {
       this.Title = 'Synthesized Executive Brief';
     }
   }
 
   public SelectStarterKind(tile: StarterTileOption): void {
-    const previousDefault = STARTER_TILES.find((t) => t.Kind === this.SelectedKind)?.DefaultName;
+    const previousDefault = this.findStarterTile(this.SelectedKind)?.DefaultName;
     this.SelectedKind = tile.Kind;
+    if (isMediaStarterKind(tile.Kind)) {
+      this.lastMediaKind = tile.Kind;
+    } else {
+      this.lastBlankKind = tile.Kind;
+    }
     if (!this.Title.trim() || this.Title === previousDefault) {
       this.Title = tile.DefaultName;
     }
@@ -1485,7 +1681,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
       let created: CreatedLibraryArtifactResult;
 
-      if (this.ActiveTab === 'blank') {
+      if (this.ActiveTab === 'blank' || this.ActiveTab === 'media') {
         created = await this.creationService.CreateBlankArtifact({
           Kind: this.SelectedKind,
           Title: this.Title,
@@ -1523,7 +1719,19 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
         });
       }
 
-      this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      const lossCount = created.Losses?.length ?? 0;
+      const warnCount = created.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (created.Losses?.[0] ?? created.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Created "${created.Artifact.Name}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      }
       this.Created.emit(created);
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to create item.';
@@ -1546,7 +1754,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
   private applySelectedFile(file: File): void {
     this.SelectedFile = file;
-    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name);
+    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name) && !file.name.trim().toLowerCase().endsWith('.svg');
     if (!this.Title.trim()) {
       const dot = file.name.lastIndexOf('.');
       this.Title = dot > 0 ? file.name.slice(0, dot) : file.name;
@@ -1619,12 +1827,16 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
   private async ensureArtifactTypesLoaded(): Promise<void> {
     if (this.ArtifactTypes.length > 0) return;
-    this.ArtifactTypes = await this.creationService.LoadEnabledArtifactTypes(this.CurrentUser, this.ProviderToUse);
-    if (this.ArtifactTypes.length > 0 && !this.SelectedCustomTypeId) {
-      const md = this.ArtifactTypes.find((t) => t.DriverClass === 'MarkdownArtifactViewerPlugin') ?? this.ArtifactTypes[0];
-      this.SelectedCustomTypeId = md.ID;
+    try {
+      this.ArtifactTypes = await this.creationService.LoadEnabledArtifactTypes(this.CurrentUser, this.ProviderToUse);
+      if (this.ArtifactTypes.length > 0 && !this.SelectedCustomTypeId) {
+        const md = this.ArtifactTypes.find((t) => t.DriverClass === 'MarkdownArtifactViewerPlugin') ?? this.ArtifactTypes[0];
+        this.SelectedCustomTypeId = md.ID;
+      }
+      this.cdr.detectChanges();
+    } catch {
+      // Non-fatal in standalone test doubles without metadata provider
     }
-    this.cdr.detectChanges();
   }
 
   private restoreSynthesisTargetPreference(): void {
@@ -1912,11 +2124,23 @@ export class LibraryExportDriveDialogComponent extends BaseAngularComponent {
       });
 
       this.PendingOverwritePath = null;
-      this.notifications.CreateSimpleNotification(
-        `Published "${published.ObjectPath}" to Connected Drive`,
-        'success',
-        3500,
-      );
+      const lossCount = published.Losses?.length ?? 0;
+      const warnCount = published.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (published.Losses?.[0] ?? published.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" to Connected Drive`,
+          'success',
+          3500,
+        );
+      }
       this.Published.emit({
         AccountId: this.SelectedAccountId,
         ObjectPath: published.ObjectPath,

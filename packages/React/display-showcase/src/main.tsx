@@ -10,6 +10,7 @@ import '@memberjunction/html-editor-core/styles.css';
 import '@memberjunction/inbox-core/inbox-tokens.css';
 import '@memberjunction/inbox-core/inbox-widgets.css';
 import '@memberjunction/record-preview-core/styles.css';
+import '@memberjunction/record-digests-core/styles.css';
 import './styles/app.css';
 import { InstallLayerXRay } from '@memberjunction/display-core/dom';
 import { App } from './components/App.js';

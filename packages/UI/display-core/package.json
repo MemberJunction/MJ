@@ -74,6 +74,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/geo-maps": "6.3.0-edge.8",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.8",
     "ag-grid-community": "^35.0.1",

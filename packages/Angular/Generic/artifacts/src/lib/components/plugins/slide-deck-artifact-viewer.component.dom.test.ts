@@ -29,9 +29,25 @@ import { ArtifactCommandPaletteComponent } from './artifact-command-palette.comp
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
 import {
-  StubArtifactEmbedFrameComponent,
+  StubArtifactEmbedFrameComponent as BaseStubArtifactEmbedFrameComponent,
   StubUniversalEmbedPickerComponent,
 } from '../artifact-embed-frame/embed-test-stubs';
+
+@Component({
+  standalone: true,
+  selector: 'mj-artifact-embed-frame',
+  template: `<div
+    class="stub-artifact-embed-frame"
+    data-testid="stub-artifact-embed-frame"
+    [attr.data-source-kind]="Spec?.SourceKind || ''"
+    [attr.data-display-mode]="PresentationMode ? 'snapshot' : Spec?.DisplayMode || ''"
+    [attr.data-presentation-mode]="PresentationMode"
+  ></div>`,
+})
+class StubArtifactEmbedFrameComponent extends BaseStubArtifactEmbedFrameComponent {
+  @Input() HostArtifactID: string | null = null;
+  @Input() PageID: string | null = null;
+}
 
 @Component({
   standalone: true,

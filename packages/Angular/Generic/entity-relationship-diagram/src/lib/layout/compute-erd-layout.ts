@@ -17,7 +17,11 @@
  *   - Self-reference: loop above the source card.
  */
 
-import type { ERDNode, ERDField } from '../interfaces/erd-types';
+import { NormalizeUUID } from '@memberjunction/global';
+import type { DiagramDocument, DiagramRouteCache } from '@memberjunction/diagram-core';
+import type { ERDCardinality, ERDNode, ERDField, ERDRouteDiagnostics } from '../interfaces/erd-types';
+import { BuildNormalizedDeniedFieldsMap } from '../utils/entity-to-erd-adapter';
+import { MeasureErdCardFields, RouteErdLayoutWithDiagramCore } from './diagram-erd';
 
 // ──────────────────────────────────────────────────────────────────────────
 // Public types
@@ -48,6 +52,20 @@ export interface LaidOutEdge {
     goingRight: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** The source field that owns the FK. */
     sourceField: ERDField;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Rounded orthogonal SVG path produced by `@memberjunction/diagram-core`. */
+    pathD?: string;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** Source endpoint crow's-foot cardinality. */
+    sourceCardinality?: ERDCardinality;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** Target endpoint crow's-foot cardinality. */
+    targetCardinality?: ERDCardinality;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** Unobstructed label center point from `@memberjunction/diagram-core`. */
+    labelPoint?: { x: number; y: number };  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** True when obstacle clearance was geometrically impossible. */
+    degraded?: boolean;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** True when routing fell back to a perimeter/channel highway candidate. */
+    usedFallback?: boolean;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
+    /** True when the edge label pill overlaps an obstacle or sibling label. */
+    labelOverlapsObstacle?: boolean;  // case-violation-ok-legacy-back-compat: matches LaidOutEdge camelCase contract
 }
 
 export interface LaidOutBand {
@@ -64,6 +82,10 @@ export interface ErdLayout {
     bands: LaidOutBand[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     totalWidth: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     totalHeight: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Separate routing diagnostics (degraded, fallback, label overlap counts). */
+    routeDiagnostics?: ERDRouteDiagnostics;  // case-violation-ok-legacy-back-compat: matches ErdLayout camelCase contract
+    /** Canonical `@memberjunction/diagram-core` document snapshot for viewport, minimap, and exports. */
+    diagramDocument?: DiagramDocument;  // case-violation-ok-legacy-back-compat: matches ErdLayout camelCase contract
 }
 
 export interface ErdLayoutOptions {
@@ -98,6 +120,12 @@ export interface ErdLayoutOptions {
     showAllFields?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     /** Order of schemas from left to right.  Inferred from nodes if not provided. */
     SchemaOrder?: ReadonlyArray<string>;
+    /** Optional incremental spatial route cache reused across expand/collapse & drag updates. */
+    RouteCache?: DiagramRouteCache;
+    /** Optional map of Entity ID -> denied field names omitted for FLS-restricted viewers. */
+    DeniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+    /** Draw crow's-foot cardinality markers on adapted diagram edges. Default: true */
+    CrowsFoot?: boolean;
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -122,6 +150,8 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
     const bandPadBottom = options.BandPadBottom ?? 28;
     const canvasPad = options.CanvasPad ?? 40;
     const expandedIds = options.expandedNodeIds ?? new Set<string>();
+    const expandedNormalized = new Set<string>(Array.from(expandedIds, (id) => NormalizeUUID(id)));
+    const normalizedDenied = BuildNormalizedDeniedFieldsMap(options.DeniedFieldsByEntityId);
     const showAll = options.showAllFields ?? false;
 
     // 1. Group by schema.
@@ -169,18 +199,29 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
         colLists.forEach((col, colIdx) => {
             let y = 0;
             for (const ent of col) {
-                const expanded = expandedIds.has(ent.id) || showAll;
-                const { visibleFields, height } = fieldsForNode(ent, expanded, showAll, headerH, fieldH, moreH);
+                const normId = NormalizeUUID(ent.id);
+                const expanded = expandedIds.has(ent.id) || expandedNormalized.has(normId) || showAll;
+                const denied = normalizedDenied.get(normId);
+                const { AuthorizedFields, VisibleFields, HasMore, Height } = MeasureErdCardFields(
+                    ent,
+                    expanded,
+                    showAll,
+                    headerH,
+                    fieldH,
+                    moreH,
+                    denied,
+                );
                 laidOutNodes.push({
                     ...ent,
+                    fields: AuthorizedFields,
                     x: bandStartX + colIdx * (nodeW + gapX),
                     y: bandStartY + y,
                     width: nodeW,
-                    height,
-                    visibleFields,
-                    hasMore: !expanded && ent.fields.length > visibleFields.length,
+                    height: Height,
+                    visibleFields: VisibleFields,
+                    hasMore: HasMore,
                 });
-                y += height + gapY;
+                y += Height + gapY;
             }
             colHeights.push(y - gapY);
         });
@@ -197,10 +238,26 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
     const totalWidth = Math.max(curX - schemaGap + canvasPad, canvasPad * 2);
     const totalHeight = canvasPad + maxBandH + canvasPad;
 
-    // 6. Build edges from FK fields.
-    const edges = buildEdges(laidOutNodes, headerH, fieldH);
+    // 6. Build obstacle-avoiding orthogonal FK edges via @memberjunction/diagram-core.
+    const routed = RouteErdLayoutWithDiagramCore(laidOutNodes, bands, {
+        HeaderHeight: headerH,
+        FieldHeight: fieldH,
+        MoreToggleHeight: moreH,
+        BandHeaderHeight: Math.max(24, bandTitleH - 14),
+        RouteCache: options.RouteCache,
+        DeniedFieldsByEntityId: normalizedDenied,
+        CrowsFoot: options.CrowsFoot ?? true,
+    });
 
-    return { nodes: laidOutNodes, edges, bands, totalWidth, totalHeight };
+    return {
+        nodes: laidOutNodes,
+        edges: routed.Edges,
+        bands,
+        totalWidth,
+        totalHeight,
+        routeDiagnostics: routed.Diagnostics,
+        diagramDocument: routed.Document,
+    };
 }
 
 /** @deprecated Use {@link ComputeErdLayout}. */
@@ -223,128 +280,6 @@ function colsFor(count: number): number {
     if (count <= 120) return 8;
     if (count <= 200) return 10;
     return 12;
-}
-
-/**
- * Return the fields the node will display and the resulting card height.
- *
- * When `showAll` or the node is expanded, every field is shown.  Otherwise
- * only PK + FK fields (classic schema-relationship view).
- */
-function fieldsForNode(
-    node: ERDNode,
-    expanded: boolean,
-    showAll: boolean,
-    headerH: number,
-    fieldH: number,
-    moreH: number,
-): { visibleFields: ERDField[]; height: number } {
-    const visibleFields = expanded || showAll
-        ? node.fields
-        : node.fields.filter(f => f.isPrimaryKey || !!f.relatedNodeId);
-
-    const hasMore = !expanded && !showAll && node.fields.length > visibleFields.length;
-    const rowCount = Math.max(visibleFields.length, 1);
-    const height = headerH + rowCount * fieldH + 8 + (hasMore ? moreH : 4);
-    return { visibleFields, height };
-}
-
-function buildEdges(nodes: LaidOutNode[], headerH: number, fieldH: number): LaidOutEdge[] {
-    const byId = new Map<string, LaidOutNode>();
-    for (const n of nodes) byId.set(n.id, n);
-
-    const edges: LaidOutEdge[] = [];
-
-    for (const src of nodes) {
-        for (const f of src.fields) {
-            if (!f.relatedNodeId) continue;
-            const tgt = byId.get(f.relatedNodeId);
-            if (!tgt) continue;
-
-            const fieldIdx = src.visibleFields.findIndex(vf => vf.name === f.name);
-            const sourceY = fieldIdx >= 0
-                ? src.y + headerH + fieldIdx * fieldH + fieldH / 2
-                : src.y + src.height / 2;
-
-            edges.push(routeEdge({
-                id: `${src.id}--${f.name}--${tgt.id}`,
-                sourceId: src.id,
-                targetId: tgt.id,
-                sourceY,
-                sourceField: f,
-                src,
-                tgt,
-            }));
-        }
-    }
-
-    return edges;
-}
-
-interface RouteInput {
-    id: string;
-    sourceId: string;
-    targetId: string;
-    sourceY: number;
-    sourceField: ERDField;
-    src: LaidOutNode;
-    tgt: LaidOutNode;
-}
-
-function routeEdge(r: RouteInput): LaidOutEdge {
-    const { src, tgt, sourceY } = r;
-    const selfReference = src.id === tgt.id;
-
-    if (selfReference) {
-        // Loop above the source card.
-        const loopR = 18;
-        const sx = src.x + src.width;
-        const points: Array<[number, number]> = [
-            [sx, sourceY],
-            [sx + loopR, sourceY],
-            [sx + loopR, src.y - 10],
-            [src.x + src.width / 2, src.y - 10],
-            [src.x + src.width / 2, src.y],
-        ];
-        return {
-            id: r.id,
-            sourceId: r.sourceId,
-            targetId: r.targetId,
-            sourceY,
-            sourceField: r.sourceField,
-            points,
-            selfReference: true,
-            goingRight: true,
-        };
-    }
-
-    const sCenterX = src.x + src.width / 2;
-    const tCenterX = tgt.x + tgt.width / 2;
-    const goingRight = tCenterX >= sCenterX;
-    const sx = goingRight ? src.x + src.width : src.x;
-    const tx = goingRight ? tgt.x : tgt.x + tgt.width;
-    const ty = tgt.y + 18;
-    const midX = goingRight
-        ? sx + Math.max(24, (tx - sx) / 2)
-        : sx - Math.max(24, (sx - tx) / 2);
-
-    const points: Array<[number, number]> = [
-        [sx, sourceY],
-        [midX, sourceY],
-        [midX, ty],
-        [tx, ty],
-    ];
-
-    return {
-        id: r.id,
-        sourceId: r.sourceId,
-        targetId: r.targetId,
-        sourceY,
-        sourceField: r.sourceField,
-        points,
-        selfReference: false,
-        goingRight,
-    };
 }
 
 /** Convert a polyline to an SVG path string. */

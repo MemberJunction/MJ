@@ -9,7 +9,163 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-plug-circle-check"
+      "IconClass": "fa-solid fa-plug-circle-check",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "f4f6d535-f517-4f5d-8a21-f5e386215b3b": {
+              "Position": {
+                "X": 252,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 300,
+                "Height": 96
+              },
+              "GroupID": "health-scan",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "702b4f60-8015-403e-b9a0-ff20a1ca7b43": {
+              "Position": {
+                "X": 424,
+                "Y": 400
+              },
+              "Size": {
+                "Width": 368,
+                "Height": 140
+              },
+              "GroupID": "refresh-and-remediate",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "dd0b8562-79a0-4c08-90d2-89b608cc5ef3": {
+              "Position": {
+                "X": 468,
+                "Y": 668
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 96
+              },
+              "GroupID": "refresh-and-remediate",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "2821ab1b-f68f-4c16-9a9c-aa7390e5abc1": {
+              "Position": {
+                "X": 224,
+                "Y": 972
+              },
+              "Size": {
+                "Width": 356,
+                "Height": 96
+              },
+              "GroupID": "finalize-health",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "f0c4f90d-a089-4781-921d-6492e6eb01f9": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Refreshable Found"
+            },
+            "721258d8-1a26-4aae-b054-490705a9274d": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "end",
+              "Label": "Errored / Revoked"
+            },
+            "d127d2e7-3f8a-4955-8646-78cd363986b9": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "All Healthy"
+            },
+            "98da8c9b-4f25-4d51-8e5c-c169209decea": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Refresh Failed"
+            },
+            "7af02d73-3562-4cfc-a81d-63c90baa9e49": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "end",
+              "Label": "All Refreshed"
+            },
+            "1a6a425b-f1fa-4a33-92bf-14738f55860d": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Owners Nudged"
+            }
+          },
+          "GroupsByID": {
+            "health-scan": {
+              "ID": "health-scan",
+              "Kind": "group",
+              "Label": "1. Expiry & Health Scan",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 736,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "refresh-and-remediate": {
+              "ID": "refresh-and-remediate",
+              "Kind": "group",
+              "Label": "2. Silent Refresh & Nudge",
+              "Position": {
+                "X": 96,
+                "Y": 344
+              },
+              "Size": {
+                "Width": 736,
+                "Height": 456
+              },
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "finalize-health": {
+              "ID": "finalize-health",
+              "Kind": "group",
+              "Label": "3. Health Finalization",
+              "Position": {
+                "X": 96,
+                "Y": 916
+              },
+              "Size": {
+                "Width": 736,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "oauth-security-note": {
+              "ID": "oauth-security-note",
+              "Kind": "callout",
+              "Text": "Silent OAuth refresh executes server-side with zero token plaintext ever written to workflow payloads or logs.",
+              "Position": {
+                "X": 896,
+                "Y": 400
+              },
+              "Size": {
+                "Width": 320,
+                "Height": 124
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "702b4f60-8015-403e-b9a0-ff20a1ca7b43"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -35,10 +191,10 @@
               "BoundAccountCount": "BoundAccountCount"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 252,
+            "PositionY": 104,
+            "Width": 300,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "F4F6D535-F517-4F5D-8A21-F5E386215B3B"
@@ -123,10 +279,10 @@
               "UnresolvedAccountCount": "UnresolvedAccountCount"
             },
             "Status": "Active",
-            "PositionX": 360,
-            "PositionY": 40,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 424,
+            "PositionY": 400,
+            "Width": 368,
+            "Height": 140
           },
           "primaryKey": {
             "ID": "702B4F60-8015-403E-B9A0-FF20A1CA7B43"
@@ -194,10 +350,10 @@
               "PausedBindingCount": "PausedBindingCount"
             },
             "Status": "Active",
-            "PositionX": 670,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 468,
+            "PositionY": 668,
+            "Width": 280,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "DD0B8562-79A0-4C08-90D2-89B608CC5EF3"
@@ -247,10 +403,10 @@
               "OverallSuccess": "OverallSuccess"
             },
             "Status": "Active",
-            "PositionX": 970,
-            "PositionY": 140,
-            "Width": 250,
-            "Height": 80
+            "PositionX": 224,
+            "PositionY": 972,
+            "Width": 356,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "2821AB1B-F68F-4C16-9A9C-AA7390E5ABC1"

@@ -35,8 +35,10 @@
   },
   "dependencies": {
     "@memberjunction/ai-core-plus": "6.3.0-edge.8",
+    "@memberjunction/artifacts-core": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
     "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/ng-artifacts": "6.3.0-edge.8",
     "@memberjunction/ng-base-types": "6.3.0-edge.8",

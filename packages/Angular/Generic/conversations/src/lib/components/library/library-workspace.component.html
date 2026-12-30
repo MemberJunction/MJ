@@ -9,6 +9,7 @@
         [artifactId]="ActiveArtifactId"
         [Provider]="Provider"
         [VersionNumber]="ActiveVersionNumber"
+        [NavigationAnchor]="ActiveNavigationAnchor"
         [CurrentUser]="EffectiveUser"
         [EnvironmentId]="EffectiveEnvironmentId"
         [ViewContext]="SelectedCollectionId ? 'collection' : null"
@@ -408,6 +409,15 @@
               <button
                 type="button"
                 class="cat-chip"
+                [class.active]="CategoryFilter === 'diagrams'"
+                (click)="SetCategoryFilter('diagrams')"
+                data-testid="library-category-diagrams"
+              >
+                <i class="fa-solid fa-shapes"></i> Diagrams
+              </button>
+              <button
+                type="button"
+                class="cat-chip"
                 [class.active]="CategoryFilter === 'interactive'"
                 (click)="SetCategoryFilter('interactive')"
               >
@@ -489,6 +499,7 @@
                     [artifactId]="ActiveArtifactId"
                     [Provider]="Provider"
                     [VersionNumber]="ActiveVersionNumber"
+                    [NavigationAnchor]="ActiveNavigationAnchor"
                     [CurrentUser]="EffectiveUser"
                     [EnvironmentId]="EffectiveEnvironmentId"
                     [ViewContext]="SelectedCollectionId ? 'collection' : null"
@@ -581,60 +592,30 @@
                     <button
                       type="button"
                       class="starter-card"
-                      (click)="OpenCreateBlankDialog('query')"
-                      data-testid="hub-starter-query"
+                      (click)="OpenCreateBlankDialog('diagram')"
+                      data-testid="hub-starter-diagram"
                     >
-                      <div class="starter-glyph tone-query">
-                        <i class="fa-solid fa-database"></i>
+                      <div class="starter-glyph tone-diagram">
+                        <i class="fa-solid fa-shapes"></i>
                       </div>
                       <div class="starter-meta">
-                        <div class="starter-name">Data Query</div>
-                        <div class="starter-desc">Versioned SQL with visual Git diff</div>
+                        <div class="starter-name">Diagram</div>
+                        <div class="starter-desc">Multi-page stencils, connectors & live cards</div>
                       </div>
                     </button>
 
                     <button
                       type="button"
                       class="starter-card"
-                      (click)="OpenCreateBlankDialog('image_production')"
-                      data-testid="hub-starter-image-production"
+                      (click)="OpenCreateMediaDialog()"
+                      data-testid="hub-starter-media-production"
                     >
                       <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <i class="fa-solid fa-photo-film"></i>
                       </div>
                       <div class="starter-meta">
-                        <div class="starter-name">Image Production</div>
-                        <div class="starter-desc">Variants, brand kits &amp; region reviews</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="starter-card"
-                      (click)="OpenCreateBlankDialog('video_production')"
-                      data-testid="hub-starter-video-production"
-                    >
-                      <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-clapperboard"></i>
-                      </div>
-                      <div class="starter-meta">
-                        <div class="starter-name">Video Production</div>
-                        <div class="starter-desc">Beats, zero-LLM slots &amp; governed cuts</div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="starter-card"
-                      (click)="OpenCreateBlankDialog('audio_production')"
-                      data-testid="hub-starter-audio-production"
-                    >
-                      <div class="starter-glyph tone-media">
-                        <i class="fa-solid fa-microphone-lines"></i>
-                      </div>
-                      <div class="starter-meta">
-                        <div class="starter-name">Audio Production</div>
-                        <div class="starter-desc">Briefings, waveform &amp; WebVTT transcript</div>
+                        <div class="starter-name">Media Production</div>
+                        <div class="starter-desc">Video, audio &amp; image productions with Brand Kits</div>
                       </div>
                     </button>
 
@@ -1208,6 +1189,13 @@
                   </div>
                 </div>
               }
+              @case ('diagrams') {
+                <div class="mini-diagram-stage" aria-hidden="true">
+                  <span class="mini-diagram-node"></span>
+                  <span class="mini-diagram-edge"></span>
+                  <span class="mini-diagram-node accent"></span>
+                </div>
+              }
               @default {
                 <div class="mini-generic-glyph" aria-hidden="true">
                   <i [class]="item.Icon"></i>
@@ -1473,9 +1461,9 @@
 <!-- ========================================================================= -->
 <mj-library-create-dialog
   [Provider]="Provider"
-  [IsOpen]="IsCreateDialogOpen"
   [InitialTab]="CreateDialogTab"
   [InitialStarterKind]="CreateDialogStarter"
+  [IsOpen]="IsCreateDialogOpen"
   [DefaultCollectionId]="SelectedCollectionId"
   [Collections]="CollectionTree"
   [AvailableItems]="AllItems"
