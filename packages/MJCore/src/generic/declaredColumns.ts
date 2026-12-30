@@ -241,8 +241,8 @@ export class DeclaredColumnGraph {
 
     /**
      * True when `user` is closed to something the column reads: a field they are denied, an encrypted
-     * field the API may not decrypt, or, across a join, an entity they cannot read every record of. With no user there is nobody to check, so
-     * a column that reads anything is closed.
+     * field the API may not decrypt, or, across a join, an entity they cannot read every record of.
+     * With no user there is nobody to check, so a column that reads anything is closed.
      */
     public static IsClosed(node: DeclaredColumnNode, user: UserInfo | null | undefined): boolean {
         if (node.Broken) {
