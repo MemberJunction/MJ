@@ -5596,6 +5596,9 @@ importers:
       '@memberjunction/ng-react':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/react
+      '@memberjunction/ng-record-digests':
+        specifier: 6.3.0-edge.7
+        version: link:../../Generic/record-digests
       '@memberjunction/ng-record-process-studio':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/record-process-studio
@@ -5653,6 +5656,9 @@ importers:
       '@memberjunction/public-pages-core':
         specifier: 6.3.0-edge.7
         version: link:../../../PublicPagesCore
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/record-digests-core
       '@memberjunction/record-set-processor-base':
         specifier: 6.3.0-edge.7
         version: link:../../../RecordSetProcessor/base
@@ -11031,6 +11037,37 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
+  packages/Angular/Generic/record-digests:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/record-digests-core
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.7
+        version: link:../test-utils
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
   packages/Angular/Generic/record-merge:
     dependencies:
       '@angular/common':
@@ -15763,6 +15800,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Explorer/workspace-initializer
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/record-digests-core
       '@okta/okta-auth-js':
         specifier: ^7.14.1
         version: 7.14.1(encoding@0.1.13)
@@ -17724,6 +17764,12 @@ importers:
       '@memberjunction/inbox-react':
         specifier: 6.3.0-edge.7
         version: link:../../UI/inbox-react
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/record-digests-core
+      '@memberjunction/record-digests-react':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/record-digests-react
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/record-preview-core
@@ -18133,6 +18179,46 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
+  packages/RecordDigests/engine:
+    dependencies:
+      '@memberjunction/actions':
+        specifier: 6.3.0-edge.7
+        version: link:../../Actions/Engine
+      '@memberjunction/actions-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../Actions/Base
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJGlobal
+      '@memberjunction/record-digests-base':
+        specifier: 6.3.0-edge.7
+        version: link:../base
+      '@memberjunction/record-graph':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordGraph
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordSetProcessor/base
+    devDependencies:
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      tsc-alias:
+        specifier: ^1.8.16
+        version: 1.8.16
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
   packages/RecordGraph:
     dependencies:
       '@memberjunction/core':
@@ -18203,6 +18289,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
+      '@memberjunction/record-digests-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordDigests/base
       '@memberjunction/record-set-processor-base':
         specifier: 6.3.0-edge.7
         version: link:../base
@@ -19076,6 +19165,9 @@ importers:
       '@memberjunction/record-comparison':
         specifier: 6.3.0-edge.7
         version: link:../RecordComparison
+      '@memberjunction/record-digests-engine':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordDigests/engine
       '@memberjunction/record-set-processor':
         specifier: 6.3.0-edge.7
         version: link:../RecordSetProcessor/engine
@@ -20221,6 +20313,12 @@ importers:
       '@memberjunction/queue':
         specifier: 6.3.0-edge.7
         version: link:../../MJQueue
+      '@memberjunction/record-digests-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordDigests/base
+      '@memberjunction/record-digests-engine':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordDigests/engine
       '@memberjunction/record-set-processor':
         specifier: 6.3.0-edge.7
         version: link:../../RecordSetProcessor/engine
@@ -21123,6 +21221,59 @@ importers:
         version: 5.0.10
       typescript:
         specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/record-digests-core:
+    dependencies:
+      '@memberjunction/record-digests-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordDigests/base
+    devDependencies:
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/record-digests-react:
+    dependencies:
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../record-digests-core
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
         version: 5.9.3
       vitest:
         specifier: ^4.0.18

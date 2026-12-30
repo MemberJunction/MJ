@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+    CanonicalJSONStringify,
     ComputeCanonicalSourceHash,
+    ComputeRecipeHash,
     ComputeEvidenceFingerprint,
     ComputeLastDayOfMonth,
     ComputeLineDiff,
@@ -164,5 +166,31 @@ describe('@memberjunction/record-digests-base', () => {
         expect(diff.RemovedCount).toBe(1);
         expect(diff.Lines.some((l) => l.Kind === 'removed' && l.Text === 'Old Priority')).toBe(true);
         expect(diff.Lines.some((l) => l.Kind === 'added' && l.Text === 'New Priority')).toBe(true);
+    });
+
+    it('projects only recipe fields in ComputeRecipeHash and handles Dates and circular references safely', () => {
+        const circular: Record<string, unknown> = {
+            SourceKey: 'icf.feed',
+            OwnerApp: 'ICF',
+            Kind: 'Plugin',
+            Sequence: 1,
+        };
+        circular['self'] = circular;
+        const h1 = ComputeRecipeHash({
+            TypeKey: 'icf-exec',
+            Revision: 1,
+            Purpose: 'Executive brief',
+            TargetWords: 400,
+            Sources: [circular as never],
+        });
+        const h2 = ComputeRecipeHash({
+            TypeKey: 'icf-exec',
+            Revision: 1,
+            Purpose: 'Executive brief',
+            TargetWords: 400,
+            Sources: [{ SourceKey: 'icf.feed', OwnerApp: 'ICF', Kind: 'Plugin', Sequence: 1 }],
+        });
+        expect(h1).toBe(h2);
+        expect(CanonicalJSONStringify({ when: new Date('2026-04-01T00:00:00.000Z') })).toBe('{"when":"2026-04-01T00:00:00.000Z"}');
     });
 });

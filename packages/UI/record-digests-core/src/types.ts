@@ -1,0 +1,161 @@
+/**
+ * @fileoverview Pure L0 view-models and state contracts for the 3 approved Record Digests
+ * surfaces (Dossier Viewer, Digest Types & Multi-App Sources Studio, Record Processes Work Queue).
+ * @module @memberjunction/record-digests-core
+ */
+
+export type RecordDigestWorkspaceTab = 'dossier' | 'studio' | 'queue';
+export type ViewerAccessMode = 'full' | 'restricted' | 'revoked';
+
+export interface DossierCitationViewModel {
+    ID: string;
+    Number: number;
+    Label: string;
+    SourceKind: string;
+    OwnerApp: string;
+    TrustLabel: string;
+    IdentityProof: string;
+    SourceDate: string;
+    ObservedAt: string;
+    AccessRuleLabel: string;
+    ExcerptText: string;
+    ConflictDisposition: string;
+    SourceEntityName?: string | null;
+    SourceRecordID?: string | null;
+}
+
+export interface DossierDisambiguationViewModel {
+    CandidateID: string;
+    DisplayName: string;
+    MatchScore: number;
+    Threshold: number;
+    Reason: string;
+    Status: 'Pending' | 'ConfirmedSame' | 'ConfirmedDifferent';
+}
+
+export interface DossierVersionViewModel {
+    RecordDigestID: string;
+    ArtifactVersionID: string;
+    VersionNumber: number;
+    Label: string;
+    AsOfDate: string;
+    SourceHashShort: string;
+    Status: string;
+    CostLabel: string;
+    EpochSetLabel: string;
+    Title: string;
+    SummaryText: string;
+    Priorities: Array<{
+        Text: string;
+        PreviousText?: string | null;
+        CitationNumbers: number[];
+    }>;
+    CommercialSignals: Array<{
+        Text: string;
+        RedactedLabel?: string | null;
+        CitationNumbers: number[];
+    }>;
+    ContactEmail?: string | null;
+    CoverageNote: string;
+}
+
+export interface DossierSurfaceData {
+    EntityName: string;
+    RecordID: string;
+    DisplayName: string;
+    Initials: string;
+    Subtitle: string;
+    SelectedDigestTypeKey: string;
+    DigestTypes: Array<{ TypeKey: string; Label: string }>;
+    Versions: DossierVersionViewModel[];
+    SelectedVersionNumber: number;
+    ViewerAccessMode: ViewerAccessMode;
+    ShowDiff: boolean;
+    SelectedCitationNumber: number;
+    Citations: DossierCitationViewModel[];
+    PendingDisambiguations: DossierDisambiguationViewModel[];
+    RefreshProgressPct: number | null;
+    RefreshStageText: string | null;
+}
+
+export interface StudioSourceRowViewModel {
+    Sequence: number;
+    SourceKey: string;
+    Kind: string;
+    OwnerApp: string;
+    EngineLabel: string;
+    TrustGateLabel: string;
+    LimitsLabel: string;
+    Enabled: boolean;
+}
+
+export interface StudioSurfaceData {
+    TypeKey: string;
+    DisplayName: string;
+    Status: string;
+    Revision: number;
+    OwnerApp: string;
+    TargetEntityName: string;
+    MaxCostUSD: number;
+    MaxDurationSeconds: number;
+    MaxDepth: number;
+    MaxRecords: number;
+    TargetWords: number;
+    AudienceLabel: string;
+    Sources: StudioSourceRowViewModel[];
+    UninstalledApps: string[];
+}
+
+export interface QueueSchedulePolicyRow {
+    SegmentName: string;
+    RecordCountLabel: string;
+    CadenceLabel: string;
+    SpreadModeLabel: string;
+    SpreadBadgeTone: 'info' | 'success' | 'violet' | 'neutral';
+    CostCapLabel: string;
+}
+
+export interface QueueSurfaceData {
+    ProcessName: string;
+    ExecutionMode: string;
+    RunStatus: 'Running' | 'Paused' | 'Cancelled' | 'Completed';
+    ControlGeneration: number;
+    ScopeLabel: string;
+    ScheduleLabel: string;
+    MissedRunPolicy: string;
+    ProcessedCount: number;
+    TotalCount: number;
+    DailySlotAverage: number;
+    UnchangedSkippedCount: number;
+    EstimatedSavingsUSD: number;
+    SettledCostUSD: number;
+    ReservedCostUSD: number;
+    CostCapUSD: number;
+    ActiveWorkerCount: number;
+    RetriedCount: number;
+    ReviewHoldCount: number;
+    ActiveSlotIndex: number;
+    SlotHistogram: number[];
+    SchedulePolicies: QueueSchedulePolicyRow[];
+}
+
+export interface RecordDigestWorkspaceState {
+    ActiveTab: RecordDigestWorkspaceTab;
+    Dossier: DossierSurfaceData;
+    Studio: StudioSurfaceData;
+    Queue: QueueSurfaceData;
+}
+
+export interface RecordDigestWorkspaceCallbacks {
+    OnTabChanged?: (tab: RecordDigestWorkspaceTab) => void;
+    OnRefreshDigest?: (digestTypeKey: string) => void;
+    OnVersionChanged?: (versionNumber: number) => void;
+    OnDigestTypeChanged?: (typeKey: string) => void;
+    OnToggleDiff?: (showDiff: boolean) => void;
+    OnCitationSelected?: (citation: DossierCitationViewModel) => void;
+    OnResolveDisambiguation?: (candidateId: string, decision: 'ConfirmSame' | 'ConfirmDifferent') => void;
+    OnToggleSourceEnabled?: (sourceKey: string, enabled: boolean) => void;
+    OnSaveTypePolicy?: (studio: StudioSurfaceData) => void;
+    OnQueueControlAction?: (action: 'Resume' | 'Pause' | 'Cancel') => void;
+    OnRecordOpenRequested?: (entityName: string, recordId: string) => void;
+}

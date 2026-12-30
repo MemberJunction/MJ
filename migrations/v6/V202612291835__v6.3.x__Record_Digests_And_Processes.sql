@@ -15697,6 +15697,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digest Citations */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigestCitations]
 AS
 SELECT
@@ -15949,6 +15950,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digest Documents */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigestDocuments]
 AS
 SELECT
@@ -16149,6 +16151,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digest Epoches */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigestEpoches]
 AS
 SELECT
@@ -16293,6 +16296,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digest Requests */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigestRequests]
 AS
 SELECT
@@ -16453,6 +16457,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digest Type Sources */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigestTypeSources]
 AS
 SELECT
@@ -17343,6 +17348,7 @@ BEGIN
 END
 GO
 
+/* Base View SQL for MJ: Record Digests */
 CREATE VIEW [${flyway:defaultSchema}].[vwRecordDigests]
 AS
 SELECT
@@ -18751,4 +18757,1160 @@ BEGIN
         INNER JOIN INSERTED AS I ON _organicTable.[ID] = I.[ID];
     END
 END;
+GO
+
+-- =============================================================================
+-- Virtual FK Display EntityFields (CodeGen pass 2) + System Role Permissions
+-- =============================================================================
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '4D0841B0-3387-421C-B236-ABA07CF71474' AND Name = N'Entity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '9E877F82-5EC6-42D1-9EA0-3CD5CBB680EA',
+        '4D0841B0-3387-421C-B236-ABA07CF71474',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '4D0841B0-3387-421C-B236-ABA07CF71474'),
+        N'Entity',
+        N'Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '03EB8D5C-CCF8-4D63-9E6B-754225DDE817' AND Name = N'RecordProcess'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '151997C3-B672-4044-AD83-F0907926F63B',
+        '03EB8D5C-CCF8-4D63-9E6B-754225DDE817',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '03EB8D5C-CCF8-4D63-9E6B-754225DDE817'),
+        N'RecordProcess',
+        N'Record Process',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'RecordDigestType'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '4E4E98D2-2B2B-4D1D-AF33-187554B66BCC',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'RecordDigestType',
+        N'Record Digest Type',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'Entity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '4613798B-6B3C-44EC-BC82-0ADBDEF701A8',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'Entity',
+        N'Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'RequestedByUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '688BA704-1ACA-4E0A-8C46-EB910DD38315',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'RequestedByUser',
+        N'Requested By User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'BuiltAsUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'E68AC1C7-53D1-4053-9A77-FB55E771CF22',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'BuiltAsUser',
+        N'Built As User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'AgentRun'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '9C367726-71CE-4B9B-AE6C-DC34375E82AB',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'AgentRun',
+        N'Agent Run',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND Name = N'ArtifactVersion'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '98B850D7-C21E-4A6D-AD16-E514F98FDEBF',
+        '09D47AB2-D5DE-4DB5-83B4-A89497635A85',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85'),
+        N'ArtifactVersion',
+        N'Artifact Version',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '91ED37AF-1573-4054-9BD8-0F04538CF92E' AND Name = N'SourceEntity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '5C89233A-7FA2-41FA-9AF4-E6402005C8A4',
+        '91ED37AF-1573-4054-9BD8-0F04538CF92E',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '91ED37AF-1573-4054-9BD8-0F04538CF92E'),
+        N'SourceEntity',
+        N'Source Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB' AND Name = N'RecordDigestType'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '4E27E7BE-F72F-44BF-9777-93B70B7D9215',
+        '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB'),
+        N'RecordDigestType',
+        N'Record Digest Type',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB' AND Name = N'Entity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'C5357871-457C-45F2-98ED-352715B411D7',
+        '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB'),
+        N'Entity',
+        N'Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB' AND Name = N'Artifact'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'AD967D16-1640-47F5-9D38-05632A6245A0',
+        '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB'),
+        N'Artifact',
+        N'Artifact',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB' AND Name = N'LatestArtifactVersion'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'DD91D9A4-BC58-473C-B4F3-98BCFDE1B07F',
+        '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB'),
+        N'LatestArtifactVersion',
+        N'Latest Artifact Version',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '07E4C260-3592-4E14-9293-D0D22BF22620' AND Name = N'AdvancedByUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '839DD909-2B3A-4F3A-BB7F-D2FBD2BC1357',
+        '07E4C260-3592-4E14-9293-D0D22BF22620',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '07E4C260-3592-4E14-9293-D0D22BF22620'),
+        N'AdvancedByUser',
+        N'Advanced By User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090' AND Name = N'RequestedByUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'B01B4FEC-0BDB-4D4A-BD40-2AA02AA30774',
+        '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090'),
+        N'RequestedByUser',
+        N'Requested By User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'Entity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '783E453B-1869-42A2-B72E-1DA54C5E071E',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'Entity',
+        N'Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'Agent'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '76930905-F0BD-4449-90E4-EB35476A16D6',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'Agent',
+        N'Agent',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'Prompt'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '771E9C7B-E487-48B4-A619-08BD0631A106',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'Prompt',
+        N'Prompt',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'RunAsUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'A39822AA-6AE1-4FC3-AA6C-6CFCDD4CCBEF',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'RunAsUser',
+        N'Run As User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'ReaderRole'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '6A62ED89-4264-4F70-A877-C3F8B6C07118',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'ReaderRole',
+        N'Reader Role',
+        NULL,
+        N'nvarchar',
+        100,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303' AND Name = N'BuilderRole'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'E89F7306-2B63-472E-918F-BF2DBCF8C5BE',
+        'D734F874-B381-47FA-9F8C-8F350F67F303',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'D734F874-B381-47FA-9F8C-8F350F67F303'),
+        N'BuilderRole',
+        N'Builder Role',
+        NULL,
+        N'nvarchar',
+        100,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'BAFAD614-B8FF-41B9-BBBD-CD819D204479' AND Name = N'RecordDigestType'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'AA1F3C9B-65E1-4850-BD12-77039EA170A0',
+        'BAFAD614-B8FF-41B9-BBBD-CD819D204479',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'BAFAD614-B8FF-41B9-BBBD-CD819D204479'),
+        N'RecordDigestType',
+        N'Record Digest Type',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'BAFAD614-B8FF-41B9-BBBD-CD819D204479' AND Name = N'SourceEntity'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '6A01F39E-E349-4B2A-B61F-F923302ACC3D',
+        'BAFAD614-B8FF-41B9-BBBD-CD819D204479',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'BAFAD614-B8FF-41B9-BBBD-CD819D204479'),
+        N'SourceEntity',
+        N'Source Entity',
+        NULL,
+        N'nvarchar',
+        510,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB' AND Name = N'WorkQueueTopic'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        'CB2126FB-AD68-4D9E-8958-736632447203',
+        'BDE34DF9-7B59-4921-9B80-E94BC013A5BB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB'),
+        N'WorkQueueTopic',
+        N'Work Queue Topic',
+        NULL,
+        N'nvarchar',
+        400,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB' AND Name = N'WorkQueueSubscription'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '228DDE38-0450-464A-8374-AE37E7D4DE7E',
+        'BDE34DF9-7B59-4921-9B80-E94BC013A5BB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB'),
+        N'WorkQueueSubscription',
+        N'Work Queue Subscription',
+        NULL,
+        N'nvarchar',
+        400,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityField
+    WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB' AND Name = N'RunAsUser'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityField (
+        ID, EntityID, Sequence, Name, DisplayName, Description,
+        Type, Length, Precision, Scale, AllowsNull, DefaultValue,
+        AutoIncrement, AllowUpdateAPI, IsVirtual, RelatedEntityID,
+        RelatedEntityFieldName, IsNameField, IncludeInUserSearchAPI,
+        IncludeRelatedEntityNameFieldInBaseView, DefaultInView, IsPrimaryKey,
+        IsUnique, RelatedEntityDisplayType
+    )
+    VALUES (
+        '06108F86-8F1A-49BE-BAE7-87D9E689573E',
+        'BDE34DF9-7B59-4921-9B80-E94BC013A5BB',
+        (SELECT ISNULL(MAX(Sequence), 0) + 1 FROM [${flyway:defaultSchema}].EntityField WHERE EntityID = 'BDE34DF9-7B59-4921-9B80-E94BC013A5BB'),
+        N'RunAsUser',
+        N'Run As User',
+        NULL,
+        N'nvarchar',
+        200,
+        0,
+        0,
+        1,
+        NULL,
+        0,
+        0,
+        1,
+        NULL,
+        NULL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        N'Search'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityPermission
+    WHERE EntityID = '09D47AB2-D5DE-4DB5-83B4-A89497635A85' AND RoleID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityPermission (
+        ID, EntityID, RoleID, CanCreate, CanRead, CanUpdate, CanDelete
+    )
+    VALUES ('CDEE6F10-9383-43AB-B933-7D142CB31946', '09D47AB2-D5DE-4DB5-83B4-A89497635A85', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityPermission
+    WHERE EntityID = '91ED37AF-1573-4054-9BD8-0F04538CF92E' AND RoleID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityPermission (
+        ID, EntityID, RoleID, CanCreate, CanRead, CanUpdate, CanDelete
+    )
+    VALUES ('DC1421DF-A774-4291-BE3D-B01DEB96E664', '91ED37AF-1573-4054-9BD8-0F04538CF92E', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityPermission
+    WHERE EntityID = '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB' AND RoleID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityPermission (
+        ID, EntityID, RoleID, CanCreate, CanRead, CanUpdate, CanDelete
+    )
+    VALUES ('BA82C84B-4364-4FAA-9BDD-7C691C5A55B1', '8AD0CEA3-EED4-46C6-804B-F0371C36FEDB', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityPermission
+    WHERE EntityID = '07E4C260-3592-4E14-9293-D0D22BF22620' AND RoleID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityPermission (
+        ID, EntityID, RoleID, CanCreate, CanRead, CanUpdate, CanDelete
+    )
+    VALUES ('FC27F2CB-CC73-43C9-9056-5D1840FA2440', '07E4C260-3592-4E14-9293-D0D22BF22620', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].EntityPermission
+    WHERE EntityID = '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090' AND RoleID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].EntityPermission (
+        ID, EntityID, RoleID, CanCreate, CanRead, CanUpdate, CanDelete
+    )
+    VALUES ('39E0BBA8-1BD1-4E1E-B627-E36887CB8D2F', '4E898B67-6DB6-4F44-A4DC-B77C5D3FD090', 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', 1, 1, 1, 1);
+END
 GO

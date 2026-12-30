@@ -3402,6 +3402,17 @@
         "primaryKey": {
           "ID": "476B4778-8A3A-496E-9C68-C720AACA2B95"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T196 - Record Digests Dossier Sources and Work Queue",
+          "Sequence": 227,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "C8DE1310-5DD8-4CF2-9553-7AB9C355EDD3"
+        }
       }
     ]
   },

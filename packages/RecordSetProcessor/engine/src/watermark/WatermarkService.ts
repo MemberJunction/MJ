@@ -6,7 +6,7 @@
  */
 
 import { BaseSingleton, ComputeContentHashAsync, EscapeSQLString } from '@memberjunction/global';
-import { BaseEntity, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import type { MJRecordProcessEntity, MJRecordProcessWatermarkEntity } from '@memberjunction/core-entities';
 import type { IRecordProcessor, RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import { RecordIDs } from '@memberjunction/record-set-processor-base';
@@ -268,7 +268,14 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
         }
 
         if (record.Record && typeof record.Record === 'object') {
-            const copy = { ...(record.Record as Record<string, unknown>) };
+            const rawObj = record.Record as Record<string, unknown>;
+            const sourceObj = this.isKeyOnlyProjection(rawObj, context)
+                ? await this.hydrateRecordForBasisHash(record, context)
+                : rawObj;
+            if (!sourceObj) {
+                return undefined;
+            }
+            const copy = { ...sourceObj };
             if (options?.excludeFields) {
                 for (const ef of options.excludeFields) {
                     delete copy[ef];
@@ -293,6 +300,66 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
     /**
      * Loads existing watermark rows for a set of record IDs in one query.
      */
+
+    /**
+     * Detects when a view/list source returned only primary key column(s) (RSP-4).
+     * Hashing a key-only stub would falsely treat mutated rows as unchanged.
+     */
+    private isKeyOnlyProjection(raw: Record<string, unknown>, context: RecordProcessorContext): boolean {
+        const keys = Object.keys(raw);
+        if (keys.length === 0) {
+            return true;
+        }
+        const entityInfo = context.EntityID ? context.Provider?.EntityByID?.(context.EntityID) : undefined;
+        if (!entityInfo || !entityInfo.PrimaryKeys || entityInfo.PrimaryKeys.length === 0) {
+            return false;
+        }
+        const pkNames = new Set(entityInfo.PrimaryKeys.map((pk) => pk.Name.toLowerCase()));
+        return keys.every((k) => pkNames.has(k.toLowerCase()));
+    }
+
+    /**
+     * Hydrates a key-only record projection before computing its content hash (RSP-4).
+     * Fails safe (`undefined`) if the record cannot be hydrated so it is processed rather than skipped.
+     */
+    private async hydrateRecordForBasisHash(
+        record: RecordRef,
+        context: RecordProcessorContext,
+    ): Promise<Record<string, unknown> | undefined> {
+        if (!context.EntityID || !context.Provider?.EntityByID) {
+            return undefined;
+        }
+        const entityInfo = context.Provider.EntityByID(context.EntityID);
+        if (!entityInfo) {
+            return undefined;
+        }
+        try {
+            const key = CompositeKey.FromURLSegment(entityInfo, record.RecordID);
+            const rv = RunView.FromMetadataProvider(context.Provider);
+            const res = await rv.RunView<Record<string, unknown>>(
+                {
+                    EntityName: entityInfo.Name,
+                    ExtraFilter: key.ToWhereClause(),
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                context.ContextUser,
+            );
+            if (!res.Success || !res.Results || res.Results.length === 0) {
+                return undefined;
+            }
+            return res.Results[0];
+        } catch (error) {
+            LogError(
+                `WatermarkService: RSP-4 hydration failed for '${entityInfo.Name}' record '${record.RecordID}': ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return undefined;
+        }
+    }
+
     private async loadExistingWatermarks(
         recordProcessID: string,
         entityID: string,

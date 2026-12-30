@@ -87,20 +87,35 @@ export function ComputeSha256Hex(input: string): string {
         .join('');
 }
 
-/** Stable JSON serialization with recursively sorted object keys. */
-export function CanonicalJSONStringify(value: unknown): string {
+function canonicalStringifyInner(value: unknown, seen: WeakSet<object>): string {
     if (value === null || typeof value !== 'object') {
         return JSON.stringify(value);
     }
-    if (Array.isArray(value)) {
-        return '[' + value.map((item) => CanonicalJSONStringify(item)).join(',') + ']';
+    if (value instanceof Date) {
+        return JSON.stringify(value.toISOString());
     }
-    const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj).sort();
-    const entries = keys
-        .filter((k) => obj[k] !== undefined)
-        .map((k) => `${JSON.stringify(k)}:${CanonicalJSONStringify(obj[k])}`);
-    return '{' + entries.join(',') + '}';
+    if (seen.has(value)) {
+        return '"[Circular]"';
+    }
+    seen.add(value);
+    try {
+        if (Array.isArray(value)) {
+            return '[' + value.map((item) => canonicalStringifyInner(item, seen)).join(',') + ']';
+        }
+        const obj = value as Record<string, unknown>;
+        const keys = Object.keys(obj).sort();
+        const entries = keys
+            .filter((k) => obj[k] !== undefined && typeof obj[k] !== 'function')
+            .map((k) => `${JSON.stringify(k)}:${canonicalStringifyInner(obj[k], seen)}`);
+        return '{' + entries.join(',') + '}';
+    } finally {
+        seen.delete(value);
+    }
+}
+
+/** Stable JSON serialization with recursively sorted object keys, ISO dates, and cycle protection. */
+export function CanonicalJSONStringify(value: unknown): string {
+    return canonicalStringifyInner(value, new WeakSet<object>());
 }
 
 /** Computes a deterministic fingerprint for a single evidence excerpt + locator. */
@@ -144,9 +159,21 @@ export function ComputeRecipeHash(recipe: {
         Sequence: number;
     }>;
 }): string {
-    const sortedSources = [...recipe.Sources].sort((a, b) =>
-        `${a.OwnerApp}:${a.SourceKey}`.localeCompare(`${b.OwnerApp}:${b.SourceKey}`),
-    );
+    const sortedSources = [...recipe.Sources]
+        .map((s) => ({
+            SourceKey: s.SourceKey,
+            OwnerApp: s.OwnerApp,
+            Kind: s.Kind,
+            ProviderKey: s.ProviderKey ?? null,
+            ProviderVersion: s.ProviderVersion ?? null,
+            PathExpression: s.PathExpression ?? null,
+            FilterExpression: s.FilterExpression ?? null,
+            AllowedFieldsJSON: s.AllowedFieldsJSON ?? null,
+            Sequence: s.Sequence,
+        }))
+        .sort((a, b) =>
+            `${a.OwnerApp}:${a.SourceKey}`.localeCompare(`${b.OwnerApp}:${b.SourceKey}`),
+        );
     return ComputeSha256Hex(CanonicalJSONStringify({
         typeKey: recipe.TypeKey.trim().toLowerCase(),
         revision: recipe.Revision,

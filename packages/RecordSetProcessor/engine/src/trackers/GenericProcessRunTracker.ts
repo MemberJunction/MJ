@@ -36,6 +36,36 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
     public async BeginRun(meta: ProcessRunMeta, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RunHandle> {
         const md = provider ?? Metadata.Provider;
         const run = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', contextUser);
+        if (meta.ResumeProcessRunID) {
+            const loaded = await run.Load(meta.ResumeProcessRunID);
+            if (!loaded) {
+                throw new Error(`GenericProcessRunTracker: cannot resume Process Run '${meta.ResumeProcessRunID}' — record not found`);
+            }
+            if (run.Status === 'Cancelled' || run.ControlIntent === 'Cancel') {
+                throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' was terminally cancelled and cannot be resumed`);
+            }
+            const initialCounts: RunCounts = {
+                Processed: run.ProcessedItems ?? 0,
+                Success: run.SuccessCount ?? 0,
+                Error: run.ErrorCount ?? 0,
+                Skipped: run.SkippedCount ?? 0,
+            };
+            run.Status = 'Running';
+            run.ControlIntent = 'None';
+            run.CancellationRequested = false;
+            run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
+            const resumed = await run.Save();
+            if (!resumed) {
+                LogError(`GenericProcessRunTracker: failed to resume Process Run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            const handle: GenericRunHandle = {
+                ProcessRunID: run.ID,
+                InitialCounts: initialCounts,
+                ControlGeneration: run.ControlGeneration,
+                run,
+            };
+            return handle;
+        }
         run.NewRecord();
         run.RecordProcessID = meta.RecordProcessID ?? null;
         run.ScheduledJobRunID = meta.ScheduledJobRunID ?? null;
@@ -148,6 +178,18 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         if (!saved) {
             LogError(`GenericProcessRunTracker: failed to complete run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
+    }
+
+    /** Returns the latest persisted RSP-1 control intent on the tracked Process Run. */
+    public GetControlIntent(handle: RunHandle): 'None' | 'Pause' | 'Cancel' {
+        const run = (handle as GenericRunHandle).run;
+        if (run.ControlIntent === 'Cancel') {
+            return 'Cancel';
+        }
+        if (run.ControlIntent === 'Pause') {
+            return 'Pause';
+        }
+        return run.CancellationRequested ? 'Pause' : 'None';
     }
 
     public async LoadResumeCursor(handle: RunHandle, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<ProcessCursor | undefined> {

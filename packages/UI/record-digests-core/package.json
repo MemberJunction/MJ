@@ -1,0 +1,45 @@
+{
+  "name": "@memberjunction/record-digests-core",
+  "version": "6.3.0-edge.7",
+  "description": "Headless L0 view-models and L1 vanilla DOM workspace controller for MemberJunction Record Digests and Record Processes Work Queues.",
+  "type": "module",
+  "mjUILayer": "L0",
+  "sideEffects": [
+    "*.css"
+  ],
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
+    "./styles.css": "./styles/styles.css"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
+  },
+  "dependencies": {
+    "@memberjunction/record-digests-base": "6.3.0-edge.7"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "author": "MemberJunction"
+}

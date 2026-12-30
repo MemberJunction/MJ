@@ -816,6 +816,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'realtime-session-verification': 6,
         'record-change-snapshot': 4,
         'record-cloning': 13,
+        'record-digests': 2,
         'record-process': 13,
         'record-process-facade': 2,
         'remote-op-ai-authoring': 3,
@@ -909,7 +910,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(372);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(373);
     });
 });
 
@@ -1446,6 +1447,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'record-cloning.RC7',
         'record-cloning.RC8',
         'record-cloning.RC9',
+        'record-digests.RD1',
         'rls-isolation.RF1',
         'rls-isolation.RF2',
         'rls-isolation.RF3',

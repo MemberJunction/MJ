@@ -42,6 +42,7 @@ import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.j
 import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
 import { HtmlEditorSection } from './HtmlEditorSection.js';
 import { InboxShowcaseTab } from './InboxShowcaseTab.js';
+import { RecordDigestsShowcaseTab } from './RecordDigestsShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -539,6 +540,10 @@ export function App(props: AppProps) {
       ) : activeSurfaceTab === 'inbox' ? (
         <div className="showcase-workspace">
           <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
+      ) : activeSurfaceTab === 'record-digests' ? (
+        <div className="showcase-workspace">
+          <RecordDigestsShowcaseTab OnRecordEvent={handleRecordEvent} />
         </div>
       ) : (
         <>

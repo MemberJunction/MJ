@@ -47,6 +47,9 @@ import { BaseSingleton, EscapeSQLString, MJEvent, MJEventType, MJGlobal, Normali
 import { ContentUploadIngestor } from './ContentUploadIngestor.js';
 
 const ARTIFACTS_ENTITY = 'MJ: Artifacts';
+const RECORD_DIGEST_DOCUMENTS_ENTITY = 'MJ: Record Digest Documents';
+const RECORD_ARTIFACTS_ENTITY = 'MJ: Record Artifacts';
+const RECORD_DIGEST_ARTIFACT_ROLE = 'Record Digest';
 const ARTIFACT_VERSIONS_ENTITY = 'MJ: Artifact Versions';
 const RECORD_LINKS_ENTITY = 'MJ: Record Links';
 /** `MJ: Record Links.LinkType` for a durable record-mention link; also the graph edge type it projects as. */
@@ -105,7 +108,7 @@ interface ResolvedLinkTarget {
     DedupKey: string;
 }
 
-type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'Type'>;
+type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'Type' | 'Visibility' | 'DelegateEntityID' | 'DelegateEntity'>;
 type VersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'Content' | 'VersionNumber'>;
 
 /**
@@ -180,6 +183,15 @@ export class ArtifactGraphIndexer extends BaseSingleton<ArtifactGraphIndexer> {
             return result;
         }
         const artifact = await this.loadArtifact(artifactID, provider, user);
+        // Managed Record Digest artifacts (System Only / RecordDigestDocument delegate / Record Digest role)
+        // MUST NEVER be indexed or have mentions reconciled — actively purge any prior derivatives.
+        if (artifact && (await this.IsNoIndexManagedArtifact(artifact, provider, user))) {
+            for (const target of targets) {
+                result.Outcomes.push(await this.indexInSource(target, artifactID, null, provider, user));
+            }
+            result.Links = await this.removeAllLinks(artifactID, provider, user);
+            return result;
+        }
         const version = artifact ? await this.loadLatestVersion(artifactID, provider, user) : null;
         const text = version?.Content?.trim() ? version.Content : null;
         const typeName = artifact?.Type?.trim().toLowerCase() ?? '';
@@ -304,11 +316,50 @@ export class ArtifactGraphIndexer extends BaseSingleton<ArtifactGraphIndexer> {
         }
     }
 
+
+    /**
+     * Returns true when an artifact is a protected Record Digest managed artifact (System Only
+     * visibility, delegated to `MJ: Record Digest Documents`, or linked with `Role = 'Record Digest'`).
+     * Such artifacts are strictly excluded from content indexing and graph mention reconciliation.
+     */
+    public async IsNoIndexManagedArtifact(
+        artifact: Pick<ArtifactRow, 'ID' | 'Visibility' | 'DelegateEntityID' | 'DelegateEntity'>,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<boolean> {
+        if (artifact.Visibility === 'System Only') {
+            return true;
+        }
+        if (artifact.DelegateEntity?.trim().toLowerCase() === RECORD_DIGEST_DOCUMENTS_ENTITY.toLowerCase()) {
+            return true;
+        }
+        const digestDocEntity = provider.EntityByName?.(RECORD_DIGEST_DOCUMENTS_ENTITY);
+        if (digestDocEntity && artifact.DelegateEntityID && UUIDsEqual(artifact.DelegateEntityID, digestDocEntity.ID)) {
+            return true;
+        }
+        try {
+            const linkRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+                {
+                    EntityName: RECORD_ARTIFACTS_ENTITY,
+                    Fields: ['ID'],
+                    ExtraFilter: `[ArtifactID] = '${EscapeSQLString(artifact.ID)}' AND [Role] = '${EscapeSQLString(RECORD_DIGEST_ARTIFACT_ROLE)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                user,
+            );
+            return linkRes.Success && Array.isArray(linkRes.Results) && linkRes.Results.length > 0;
+        } catch {
+            return false;
+        }
+    }
+
     private async loadArtifact(artifactID: string, provider: IMetadataProvider, user: UserInfo): Promise<ArtifactRow | null> {
         const result = await RunView.FromMetadataProvider(provider).RunView<ArtifactRow>(
             {
                 EntityName: ARTIFACTS_ENTITY,
-                Fields: ['ID', 'Name', 'Description', 'Type'],
+                Fields: ['ID', 'Name', 'Description', 'Type', 'Visibility', 'DelegateEntityID', 'DelegateEntity'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(artifactID)}'`,
                 ResultType: 'simple',
                 BypassCache: true,

@@ -1,0 +1,1518 @@
+/**
+ * @fileoverview `RecordDigestEngine` — the core 7-step Record Digest synthesis, caching,
+ * coalescing, atomic MJ Doc publication, and fail-closed retrieval engine.
+ * @module @memberjunction/record-digests-engine
+ */
+
+import {
+    CompositeKey,
+    IMetadataProvider,
+    LogError,
+    Metadata,
+    ProjectEntityValuesForUser,
+    RunInEntityTransaction,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+    DatabaseProviderBase,
+} from '@memberjunction/core';
+import {
+    MJArtifactEntity,
+    MJArtifactTypeEntity,
+    MJArtifactVersionEntity,
+    MJRecordArtifactEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
+    type RecordDigestBuildOutput,
+    type RecordDigestCancelInput,
+    type RecordDigestCancelOutput,
+    type RecordDigestCompareInput,
+    type RecordDigestCompareOutput,
+    type RecordDigestGetCitationInput,
+    type RecordDigestGetCitationOutput,
+    type RecordDigestGetHistoryInput,
+    type RecordDigestGetHistoryOutput,
+    type RecordDigestGetInput,
+    type RecordDigestGetOrBuildInput,
+    type RecordDigestGetOutput,
+    type RecordDigestGetStatusInput,
+    type RecordDigestGetStatusOutput,
+    type RecordDigestResolveDisambiguationInput,
+    type RecordDigestResolveDisambiguationOutput,
+} from '@memberjunction/core-entities';
+import {
+    BaseSingleton,
+    EscapeSQLString,
+    IsValidUUID,
+    SafeJSONParse,
+    UUIDsEqual,
+} from '@memberjunction/global';
+import {
+    ComputeCanonicalSourceHash,
+    ComputeLineDiff,
+    ComputeProfileHash,
+    ComputeRecipeHash,
+    ComputeSha256Hex,
+    RecordDigestSourceProviderRegistry,
+    RenderCitedDigestMarkdown,
+    SanitizeUntrustedEvidenceText,
+    ValidateAndFilterClaims,
+    type RecordDigestBuildLimits,
+    type RecordDigestDisambiguationCandidate,
+    type RecordDigestEpochVector,
+    type RecordDigestEvidenceItem,
+    type RecordDigestLimitReason,
+    type RecordDigestPersonaProjection,
+    type RecordDigestProfileInput,
+    type RecordDigestRevocationDependency,
+    type RecordDigestStructuredDraft,
+} from '@memberjunction/record-digests-base';
+import { ForeignKeyDigestSourceProvider } from './providers/ForeignKeyDigestSourceProvider.js';
+import {
+    GraphDigestSourceProvider,
+    PluginDigestSourceProvider,
+    SemanticDigestSourceProvider,
+    WebDigestSourceProvider,
+} from './providers/CoreSourceProviders.js';
+import { RecordDigestSecurityService } from './RecordDigestSecurityService.js';
+
+const DIGEST_TYPES_ENTITY = 'MJ: Record Digest Types';
+const DIGEST_TYPE_SOURCES_ENTITY = 'MJ: Record Digest Type Sources';
+const DIGEST_DOCUMENTS_ENTITY = 'MJ: Record Digest Documents';
+const DIGESTS_ENTITY = 'MJ: Record Digests';
+const DIGEST_CITATIONS_ENTITY = 'MJ: Record Digest Citations';
+const DIGEST_REQUESTS_ENTITY = 'MJ: Record Digest Requests';
+const DEFAULT_SYNTHESIS_ESTIMATE_USD = 0.01; // Conservative reservation for deterministic/LLM finalization step
+const DEFAULT_MAX_HISTORY_VERSIONS = 25; // Default version history page cap when MaxVersions is omitted
+
+/** Pluggable structured claim writer (deterministic default or LLM-backed). */
+export interface IRecordDigestWriter {
+    Synthesize(params: {
+        DigestType: MJRecordDigestTypeEntity;
+        TargetEntityName: string;
+        TargetRecordID: string;
+        TargetRecordLabel: string;
+        Evidence: readonly RecordDigestEvidenceItem[];
+        Limits: RecordDigestBuildLimits;
+    }): Promise<{ Draft: RecordDigestStructuredDraft; CostUSD: number }>;
+}
+
+/**
+ * Deterministic evidence-grounded synthesizer used when no custom LLM writer is attached
+ * (ensures $0 deterministic integration tests & reliable fallback without fabricated facts).
+ */
+export class DeterministicRecordDigestWriter implements IRecordDigestWriter {
+    public async Synthesize(params: {
+        DigestType: MJRecordDigestTypeEntity;
+        TargetEntityName: string;
+        TargetRecordID: string;
+        TargetRecordLabel: string;
+        Evidence: readonly RecordDigestEvidenceItem[];
+    }): Promise<{ Draft: RecordDigestStructuredDraft; CostUSD: number }> {
+        const grouped = new Map<string, RecordDigestEvidenceItem[]>();
+        for (const item of params.Evidence) {
+            const heading = `${item.SourceKind} Evidence (${item.OwnerApp})`;
+            const bucket = grouped.get(heading) ?? [];
+            bucket.push(item);
+            grouped.set(heading, bucket);
+        }
+
+        const sections = Array.from(grouped.entries()).map(([heading, items]) => ({
+            Heading: heading,
+            Claims: items.map((ev) => ({
+                Text: `${ev.Title}: ${ev.ExcerptText}`,
+                EvidenceIDs: [ev.EvidenceID],
+                ConflictNote: null,
+            })),
+        }));
+
+        return {
+            Draft: {
+                Title: `${params.DigestType.Name} — ${params.TargetRecordLabel}`,
+                Summary: `Synthesized for purpose "${params.DigestType.Purpose}" from ${params.Evidence.length} verified evidence item(s).`,
+                Sections: sections,
+            },
+            CostUSD: 0,
+        };
+    }
+}
+
+/**
+ * Core server engine implementing the 7-step Record Digest pipeline, durable document identity,
+ * SourceHash unchanged skipping, atomic MJ Doc publication, and fail-closed access checks.
+ */
+export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
+    private writer: IRecordDigestWriter = new DeterministicRecordDigestWriter();
+    private readonly foreignKeyProvider = new ForeignKeyDigestSourceProvider();
+    private readonly graphProvider = new GraphDigestSourceProvider();
+    private readonly semanticProvider = new SemanticDigestSourceProvider();
+    private readonly webProvider = new WebDigestSourceProvider();
+    private readonly pluginProvider = new PluginDigestSourceProvider();
+    private defaultsRegistered = false;
+
+    protected constructor() {
+        super();
+    }
+
+    /** Process-wide singleton instance. */
+    public static get Instance(): RecordDigestEngine {
+        const inst = super.getInstance<RecordDigestEngine>();
+        inst.EnsureDefaultProvidersRegistered();
+        return inst;
+    }
+
+    /** Registers the 5 built-in core source family providers idempotently. */
+    public EnsureDefaultProvidersRegistered(): void {
+        if (this.defaultsRegistered) {
+            return;
+        }
+        const reg = RecordDigestSourceProviderRegistry.Instance;
+        reg.Register(this.foreignKeyProvider, { IsDefaultForKinds: true });
+        reg.Register(this.graphProvider, { IsDefaultForKinds: true });
+        reg.Register(this.semanticProvider, { IsDefaultForKinds: true });
+        reg.Register(this.webProvider, { IsDefaultForKinds: true });
+        reg.Register(this.pluginProvider, { IsDefaultForKinds: true });
+        this.defaultsRegistered = true;
+    }
+
+    /** Exposes the built-in Semantic provider for runner injection in tests or host startup. */
+    public get SemanticProvider(): SemanticDigestSourceProvider {
+        return this.semanticProvider;
+    }
+
+    /** Exposes the built-in Web provider for runner injection in tests or host startup. */
+    public get WebProvider(): WebDigestSourceProvider {
+        return this.webProvider;
+    }
+
+    /** Replaces the structured claim writer (e.g., with an LLM prompt writer or test double). */
+    public SetWriter(writer: IRecordDigestWriter): void {
+        this.writer = writer;
+    }
+
+    /**
+     * Step 1–7 entry point: returns a recent authorized version if within `MaxAgeSeconds`,
+     * coalesces duplicate `IdempotencyKey` requests, skips synthesis when `SourceHash` is
+     * unchanged, enforces cost/time/depth/record limits, validates citations, and publishes
+     * atomically into `MJ: Artifacts` / `MJ: Artifact Versions` / `MJ: Record Artifacts`.
+     */
+    public async GetOrBuild(
+        input: RecordDigestGetOrBuildInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestBuildOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const entityInfo = this.resolveEntity(input.EntityName, md);
+        if (!entityInfo) {
+            throw new Error(`Entity '${input.EntityName}' not found in metadata`);
+        }
+
+        // Verify caller can read the target root record before doing any work
+        const canReadRoot = await RecordDigestSecurityService.CanReadRootRecord(entityInfo.ID, input.RecordID, caller, md);
+        if (!canReadRoot) {
+            throw new Error(`Access denied for target record '${entityInfo.Name}:${input.RecordID}'`);
+        }
+
+        const digestType = await this.loadDigestType(entityInfo.ID, input.DigestTypeKey, md, systemUser);
+        if (!digestType || digestType.Status !== 'Active') {
+            throw new Error(`Active Record Digest Type '${input.DigestTypeKey}' not found for entity '${entityInfo.Name}'`);
+        }
+        if (!RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
+            throw new Error(`Caller is not a member of ReaderRole for digest type '${digestType.TypeKey}'`);
+        }
+
+        const buildUser = await this.resolveBuildUser(digestType.RunAsUserID, caller, md);
+        const profile = this.buildProfile(digestType, input.ProfileOverrides);
+        const profileHash = ComputeProfileHash(profile);
+        const document = await this.getOrCreateDocument(digestType, entityInfo.ID, input.RecordID, profileHash, profile, md, systemUser);
+
+        // Idempotency check if caller supplied IdempotencyKey
+        if (input.IdempotencyKey?.trim()) {
+            const existingReq = await this.findRequestByIdempotency(caller.ID, input.IdempotencyKey.trim(), md, systemUser);
+            if (existingReq?.RecordDigestID && existingReq.Status === 'Completed') {
+                const existingDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                if (await existingDigest.Load(existingReq.RecordDigestID)) {
+                    return this.toBuildOutput(existingDigest, document, true, 0);
+                }
+            }
+        }
+
+        // Age-based reuse when not forced
+        if (!input.ForceRefresh && input.MaxAgeSeconds != null && input.MaxAgeSeconds > 0 && document.LatestDigestID) {
+            const latest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            if (await latest.Load(document.LatestDigestID)) {
+                const ageOk = latest.CompletedAt && (Date.now() - new Date(latest.CompletedAt).getTime()) <= input.MaxAgeSeconds * 1000;
+                const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
+                if (ageOk && epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
+                    return this.toBuildOutput(latest, document, true, 0);
+                }
+            }
+        }
+
+        return this.executeBuildPipeline({
+            input,
+            caller,
+            buildUser,
+            systemUser,
+            provider: md,
+            entityInfo,
+            digestType,
+            document,
+            profile,
+        });
+    }
+
+    /** Retrieves an authorized digest body, citations, and pending disambiguations fail-closed. */
+    public async Get(
+        input: RecordDigestGetInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestGetOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const resolved = await this.resolveDigestForRead(input, md, systemUser);
+        if (!resolved) {
+            return { Authorized: false, DenialReason: 'NotFound', Citations: [], PendingDisambiguations: [] };
+        }
+        const { digest, digestType, document } = resolved;
+        const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+            digest,
+            digestType,
+            document,
+            caller,
+            md,
+            systemUser,
+        );
+        if (!verdict.Authorized) {
+            // Fail-closed: clear BOTH Markdown body AND citations & disambiguations!
+            return {
+                Authorized: false,
+                DenialReason: verdict.DenialReason ?? 'AccessDenied',
+                Citations: [],
+                PendingDisambiguations: [],
+            };
+        }
+
+        const markdown = await this.loadArtifactVersionContent(digest.ArtifactVersionID, md, systemUser);
+        const citations = await this.loadCitations(digest.ID, md, systemUser);
+        const pending = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(digest.PendingDisambiguationsJSON ?? '') ?? [];
+        const epochVector = SafeJSONParse<RecordDigestEpochVector>(digest.EpochVectorJSON ?? '') ?? null;
+
+        return {
+            Authorized: true,
+            RecordDigestID: digest.ID,
+            DocumentID: document.ID,
+            ArtifactID: document.ArtifactID,
+            ArtifactVersionID: digest.ArtifactVersionID,
+            DigestTypeKey: digestType.TypeKey,
+            DigestTypeName: digestType.Name,
+            VersionNumber: digest.VersionNumber,
+            Status: digest.Status,
+            LimitReason: digest.LimitReason,
+            SourceHash: digest.SourceHash,
+            ActualCostUSD: Number(digest.ActualCostUSD ?? 0),
+            MaxCostUSD: Number(digestType.MaxCostUSD ?? 0),
+            AsOfAt: digest.AsOfAt ? new Date(digest.AsOfAt).toISOString() : null,
+            MarkdownContent: markdown,
+            Citations: citations.map((c) => ({
+                ID: c.ID,
+                ClaimNumber: c.ClaimNumber,
+                Sequence: c.Sequence,
+                SourceKey: c.SourceKey,
+                SourceKind: c.SourceKind,
+                OwnerApp: c.OwnerApp,
+                SourceEntityID: c.SourceEntityID,
+                SourceRecordID: c.SourceRecordID,
+                SourceURI: c.SourceURI,
+                EvidenceLocator: c.EvidenceLocator,
+                ClaimText: c.ClaimText,
+                ExcerptText: c.ExcerptText,
+                SourceDate: c.SourceDate ? new Date(c.SourceDate).toISOString() : null,
+                ObservedAt: new Date(c.ObservedAt).toISOString(),
+                IdentityStatus: c.IdentityStatus,
+                ConfidenceScore: Number(c.ConfidenceScore ?? 1),
+                TrustTier: c.TrustTier,
+                AccessRuleLabel: c.AccessRuleLabel,
+                ConflictDisposition: c.ConflictDisposition,
+            })),
+            PendingDisambiguations: pending.map((p) => ({
+                CandidateID: p.CandidateID,
+                DisplayName: p.DisplayName,
+                SourceKey: p.SourceKey,
+                SourceURI: p.SourceURI ?? null,
+                MatchScore: p.MatchScore,
+                Threshold: p.Threshold,
+                Reason: p.Reason,
+                Status: p.Status,
+            })),
+            EpochVector: epochVector,
+        };
+    }
+
+    /** Returns authorized status telemetry for a single digest run. */
+    public async GetStatus(
+        input: RecordDigestGetStatusInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestGetStatusOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+        if (!(await digest.Load(input.RecordDigestID))) {
+            throw new Error(`Record Digest '${input.RecordDigestID}' not found`);
+        }
+        const digestType = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
+        if (!(await digestType.Load(digest.RecordDigestTypeID)) || !RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
+            throw new Error('Access denied');
+        }
+        return {
+            RecordDigestID: digest.ID,
+            Status: digest.Status,
+            LimitReason: digest.LimitReason,
+            RecordsExamined: digest.RecordsExamined,
+            SourceCount: digest.SourceCount,
+            ActualCostUSD: Number(digest.ActualCostUSD ?? 0),
+            ErrorMessage: digest.ErrorMessage,
+            ArtifactVersionID: digest.ArtifactVersionID,
+        };
+    }
+
+    /** Cancels a caller request or an active non-terminal digest build. */
+    public async Cancel(
+        input: RecordDigestCancelInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestCancelOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        if (input.RequestID) {
+            const req = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
+            if ((await req.Load(input.RequestID)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
+                if (req.Status === 'Pending' || req.Status === 'Joined') {
+                    req.Status = 'Cancelled';
+                    req.CompletedAt = new Date();
+                    await req.Save();
+                    return { Cancelled: true, Status: 'Cancelled' };
+                }
+                return { Cancelled: false, Status: req.Status };
+            }
+        }
+        if (input.RecordDigestID) {
+            const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            if ((await digest.Load(input.RecordDigestID)) && (UUIDsEqual(digest.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
+                if (digest.Status === 'Queued' || digest.Status === 'Collecting' || digest.Status === 'Writing') {
+                    digest.Status = 'Cancelled';
+                    digest.CompletedAt = new Date();
+                    await digest.Save();
+                    return { Cancelled: true, Status: 'Cancelled' };
+                }
+                return { Cancelled: false, Status: digest.Status };
+            }
+        }
+        return { Cancelled: false, Status: 'NotFound' };
+    }
+
+    /** Returns authorized version history for a record and optional digest type key. */
+    public async GetHistory(
+        input: RecordDigestGetHistoryInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestGetHistoryOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const entityInfo = this.resolveEntity(input.EntityName, md);
+        if (!entityInfo) {
+            return { Versions: [] };
+        }
+        if (!(await RecordDigestSecurityService.CanReadRootRecord(entityInfo.ID, input.RecordID, caller, md))) {
+            return { Versions: [] };
+        }
+
+        const rv = RunView.FromMetadataProvider(md);
+        const maxVersions = Math.max(1, input.MaxVersions ?? DEFAULT_MAX_HISTORY_VERSIONS);
+        const res = await rv.RunView<MJRecordDigestEntity>(
+            {
+                EntityName: DIGESTS_ENTITY,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityInfo.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}'`,
+                OrderBy: 'VersionNumber DESC, Generation DESC',
+                MaxRows: maxVersions,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results) {
+            return { Versions: [] };
+        }
+
+        const typeCache = new Map<string, MJRecordDigestTypeEntity>();
+        const versions: RecordDigestGetHistoryOutput['Versions'] = [];
+        for (const d of res.Results) {
+            let dtype = typeCache.get(d.RecordDigestTypeID);
+            if (!dtype) {
+                dtype = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
+                if (await dtype.Load(d.RecordDigestTypeID)) {
+                    typeCache.set(d.RecordDigestTypeID, dtype);
+                }
+            }
+            if (!dtype || !RecordDigestSecurityService.UserHoldsRole(caller, dtype.ReaderRoleID)) {
+                continue;
+            }
+            if (input.DigestTypeKey && dtype.TypeKey.toLowerCase() !== input.DigestTypeKey.trim().toLowerCase() && !UUIDsEqual(dtype.ID, input.DigestTypeKey)) {
+                continue;
+            }
+            const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(d.EpochVectorJSON, md, systemUser)).Authorized;
+            versions.push({
+                RecordDigestID: d.ID,
+                DocumentID: d.DocumentID,
+                ArtifactVersionID: d.ArtifactVersionID,
+                DigestTypeKey: dtype.TypeKey,
+                VersionNumber: d.VersionNumber,
+                Status: d.Status,
+                LimitReason: d.LimitReason,
+                SourceHash: d.SourceHash,
+                ActualCostUSD: Number(d.ActualCostUSD ?? 0),
+                AsOfAt: d.AsOfAt ? new Date(d.AsOfAt).toISOString() : null,
+                CompletedAt: d.CompletedAt ? new Date(d.CompletedAt).toISOString() : null,
+                IsRevoked: d.Status === 'Revoked' || !epochOk,
+            });
+        }
+        return { Versions: versions };
+    }
+
+    /** Independently authorizes both digest versions and returns a line-level diff. */
+    public async Compare(
+        input: RecordDigestCompareInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestCompareOutput> {
+        const [fromRes, toRes] = await Promise.all([
+            this.Get({ RecordDigestID: input.FromRecordDigestID }, caller, provider),
+            this.Get({ RecordDigestID: input.ToRecordDigestID }, caller, provider),
+        ]);
+        if (!fromRes.Authorized || !toRes.Authorized) {
+            return {
+                Authorized: false,
+                DenialReason: fromRes.DenialReason ?? toRes.DenialReason ?? 'AccessDenied',
+                Lines: [],
+                AddedCount: 0,
+                RemovedCount: 0,
+            };
+        }
+        const diff = ComputeLineDiff(fromRes.MarkdownContent ?? '', toRes.MarkdownContent ?? '');
+        return {
+            Authorized: true,
+            FromVersionNumber: fromRes.VersionNumber,
+            ToVersionNumber: toRes.VersionNumber,
+            Lines: diff.Lines,
+            AddedCount: diff.AddedCount,
+            RemovedCount: diff.RemovedCount,
+        };
+    }
+
+    /** Retrieves one citation strictly after verifying parent digest authorization & epoch state. */
+    public async GetCitation(
+        input: RecordDigestGetCitationInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestGetCitationOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const cit = await md.GetEntityObject<MJRecordDigestCitationEntity>(DIGEST_CITATIONS_ENTITY, systemUser);
+        if (!(await cit.Load(input.CitationID))) {
+            return { Authorized: false, DenialReason: 'NotFound', Citation: null };
+        }
+        const parentCheck = await this.Get({ RecordDigestID: cit.RecordDigestID }, caller, md);
+        if (!parentCheck.Authorized) {
+            return { Authorized: false, DenialReason: parentCheck.DenialReason ?? 'AccessDenied', Citation: null };
+        }
+        const matched = parentCheck.Citations.find((c) => UUIDsEqual(c.ID, cit.ID));
+        return {
+            Authorized: true,
+            Citation: matched ? { ...matched, RecordDigestID: cit.RecordDigestID } : null,
+        };
+    }
+
+    /** Records a user's confirmation/rejection of a held namesake candidate. */
+    public async ResolveDisambiguation(
+        input: RecordDigestResolveDisambiguationInput,
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestResolveDisambiguationOutput> {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = await this.requireSystemUser(md);
+        const resolved = await this.resolveDigestForRead({ RecordDigestID: input.RecordDigestID }, md, systemUser);
+        if (!resolved) {
+            throw new Error(`Record Digest '${input.RecordDigestID}' not found`);
+        }
+        const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+            resolved.digest,
+            resolved.digestType,
+            resolved.document,
+            caller,
+            md,
+            systemUser,
+        );
+        if (!verdict.Authorized) {
+            throw new Error(`Access denied: ${verdict.DenialReason ?? 'AccessDenied'}`);
+        }
+        const list = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(resolved.digest.PendingDisambiguationsJSON ?? '') ?? [];
+        let found = false;
+        const updated = list.map((item) => {
+            if (item.CandidateID === input.CandidateID) {
+                found = true;
+                return {
+                    ...item,
+                    Status: input.Decision === 'ConfirmSame' ? ('ConfirmedSame' as const) : ('ConfirmedDifferent' as const),
+                    ResolvedByUserID: caller.ID,
+                    ResolvedAtISO: new Date().toISOString(),
+                    ResolutionNotes: input.Notes ?? null,
+                };
+            }
+            return item;
+        });
+        if (!found) {
+            return { Resolved: false, RemainingPendingCount: list.filter((x) => x.Status === 'Pending').length };
+        }
+        resolved.digest.PendingDisambiguationsJSON = JSON.stringify(updated);
+        if (!(await resolved.digest.Save())) {
+            throw new Error(`Failed saving disambiguation decision: ${resolved.digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+        return {
+            Resolved: true,
+            RemainingPendingCount: updated.filter((x) => x.Status === 'Pending').length,
+        };
+    }
+
+    /**
+     * Server-only helper returning a pinned `RecordDigestPersonaProjection` for MJ Forms
+     * simulated respondents and Caliber practice sessions. Fails closed on revocation.
+     */
+    public async GetPersonaProjection(
+        params: { ArtifactVersionID?: string; RecordDigestID?: string },
+        caller: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<RecordDigestPersonaProjection | null> {
+        const res = await this.Get(
+            { ArtifactVersionID: params.ArtifactVersionID, RecordDigestID: params.RecordDigestID },
+            caller,
+            provider,
+        );
+        if (!res.Authorized || !res.RecordDigestID || !res.DocumentID || !res.ArtifactVersionID || !res.MarkdownContent) {
+            return null;
+        }
+        return {
+            RecordDigestID: res.RecordDigestID,
+            DocumentID: res.DocumentID,
+            ArtifactVersionID: res.ArtifactVersionID,
+            DigestTypeKey: res.DigestTypeKey ?? '',
+            VersionNumber: res.VersionNumber ?? 1,
+            AsOfAtISO: res.AsOfAt ?? new Date().toISOString(),
+            MarkdownContent: res.MarkdownContent,
+            SourceHash: res.SourceHash ?? '',
+            EpochVector: res.EpochVector ?? {},
+        };
+    }
+
+    // =========================================================================
+    // Private 7-Step Pipeline Helpers
+    // =========================================================================
+
+    private async executeBuildPipeline(params: {
+        input: RecordDigestGetOrBuildInput;
+        caller: UserInfo;
+        buildUser: UserInfo;
+        systemUser: UserInfo;
+        provider: IMetadataProvider;
+        entityInfo: ReturnType<IMetadataProvider['EntityByName']> & {};
+        digestType: MJRecordDigestTypeEntity;
+        document: MJRecordDigestDocumentEntity;
+        profile: RecordDigestProfileInput;
+    }): Promise<RecordDigestBuildOutput> {
+        const { input, caller, buildUser, systemUser, provider, entityInfo, digestType, document, profile } = params;
+        const startedAt = new Date();
+        const limits: RecordDigestBuildLimits = {
+            MaxCostUSD: Number(digestType.MaxCostUSD ?? 0.35),
+            MaxDurationSeconds: Number(digestType.MaxDurationSeconds ?? 60),
+            MaxDepth: Number(digestType.MaxDepth ?? 2),
+            MaxRecords: Number(digestType.MaxRecords ?? 50),
+            IdentityMatchThreshold: Number(digestType.IdentityMatchThreshold ?? 0.85),
+        };
+        const deadlineEpochMs = startedAt.getTime() + limits.MaxDurationSeconds * 1000;
+
+        // Load enabled allowlisted sources ordered by Sequence
+        const sources = await this.loadEnabledSources(digestType.ID, provider, systemUser);
+        const recipeHash = ComputeRecipeHash({
+            TypeKey: digestType.TypeKey,
+            Revision: digestType.Revision,
+            Purpose: digestType.Purpose,
+            Instructions: digestType.Instructions,
+            TargetWords: digestType.TargetWords,
+            Sources: sources,
+        });
+        const policyHash = ComputeSha256Hex(`${digestType.ReaderRoleID}:${digestType.RunAsUserID}:${document.ProfileHash}`);
+
+        // Load root record fields under BuildUser (with FLS projection)
+        const rootFields = await this.loadRootRecordFields(entityInfo.Name, input.RecordID, buildUser, provider);
+        const targetLabel = String(rootFields['Name'] ?? rootFields['Title'] ?? rootFields['Email'] ?? input.RecordID);
+
+        // Collect evidence strictly from allowlisted enabled sources
+        const allEvidence: RecordDigestEvidenceItem[] = [];
+        const allHeld: RecordDigestDisambiguationCandidate[] = [];
+        const revDeps: RecordDigestRevocationDependency[] = [
+            { ScopeKind: 'Entity', ScopeKey: entityInfo.ID },
+            { ScopeKind: 'Role', ScopeKey: digestType.ReaderRoleID },
+            { ScopeKind: 'App', ScopeKey: digestType.OwnerApp },
+            { ScopeKind: 'Subject', ScopeKey: `${entityInfo.ID}:${input.RecordID}` },
+            { ScopeKind: 'Consent', ScopeKey: `${entityInfo.ID}:${input.RecordID}` },
+            { ScopeKind: 'Purpose', ScopeKey: digestType.Purpose },
+        ];
+
+        let totalCostUSD = 0;
+        let recordsExamined = 0;
+        let limitReason: RecordDigestLimitReason = 'None';
+
+        for (const source of sources) {
+            if (Date.now() > deadlineEpochMs) {
+                limitReason = 'Time Limit';
+                break;
+            }
+            const remainingCost = Math.max(0, limits.MaxCostUSD - totalCostUSD);
+            const remainingRecords = Math.max(0, limits.MaxRecords - recordsExamined);
+            if (remainingRecords <= 0) {
+                limitReason = 'Record Limit';
+                break;
+            }
+            if (remainingCost <= 0 && (source.MaxCostUSD ?? 0) > 0) {
+                limitReason = 'Cost Cap';
+                break;
+            }
+            if (profile.ExcludedSourceKeys?.some((k) => k.toLowerCase() === source.SourceKey.toLowerCase())) {
+                continue;
+            }
+
+            const srcProvider = RecordDigestSourceProviderRegistry.Instance.ResolveForSource(source);
+            if (!srcProvider) {
+                continue;
+            }
+            const allowedFields = SafeJSONParse<string[]>(source.AllowedFieldsJSON ?? '') ?? [];
+            const srcResult = await srcProvider.Collect({
+                DigestType: digestType,
+                Source: source,
+                TargetEntityID: entityInfo.ID,
+                TargetEntityName: entityInfo.Name,
+                TargetRecordID: input.RecordID,
+                TargetRecordFields: rootFields,
+                BuildUser: buildUser,
+                ReaderRoleID: digestType.ReaderRoleID,
+                Provider: provider,
+                Limits: limits,
+                RemainingCostUSD: remainingCost,
+                RemainingRecords: remainingRecords,
+                DeadlineEpochMs: deadlineEpochMs,
+                Profile: profile,
+                AllowedFields: allowedFields,
+            });
+
+            allEvidence.push(...srcResult.Evidence);
+            allHeld.push(...srcResult.HeldCandidates);
+            totalCostUSD += Math.max(0, srcResult.CostUSD);
+            recordsExamined += Math.max(0, srcResult.RecordsExamined);
+            revDeps.push(
+                { ScopeKind: 'App', ScopeKey: source.OwnerApp },
+                { ScopeKind: 'Source', ScopeKey: source.SourceKey },
+            );
+            if (srcResult.RevocationDependencies) {
+                revDeps.push(...srcResult.RevocationDependencies);
+            }
+            if (totalCostUSD >= limits.MaxCostUSD) {
+                limitReason = 'Cost Cap';
+                break;
+            }
+            if (srcResult.LimitHit && srcResult.LimitHit !== 'None') {
+                limitReason = srcResult.LimitHit;
+                break;
+            }
+        }
+
+        // Include root record identity summary as baseline internal evidence if root fields exist
+        if (Object.keys(rootFields).length > 0) {
+            const rootExcerpt = SanitizeUntrustedEvidenceText(
+                Object.entries(rootFields)
+                    .filter(([, v]) => v !== null && v !== undefined && String(v).trim().length > 0)
+                    .slice(0, 10)
+                    .map(([k, v]) => `${k}: ${String(v)}`)
+                    .join('; '),
+            );
+            if (rootExcerpt) {
+                const rootLocator = `${entityInfo.Name}:${input.RecordID}`;
+                allEvidence.unshift({
+                    EvidenceID: `root:${input.RecordID}`,
+                    SourceKey: 'core.root-record',
+                    SourceKind: 'ForeignKey',
+                    OwnerApp: digestType.OwnerApp,
+                    SourceEntityID: entityInfo.ID,
+                    SourceEntityName: entityInfo.Name,
+                    SourceRecordID: input.RecordID,
+                    EvidenceLocator: rootLocator,
+                    Title: `${entityInfo.Name} Root Profile`,
+                    ExcerptText: rootExcerpt,
+                    ObservedAtISO: startedAt.toISOString(),
+                    TrustTier: 'High',
+                    IdentityStatus: 'Internal',
+                    ConfidenceScore: 1.0,
+                    AccessRuleLabel: 'Authorized Root Record',
+                    ContentFingerprint: ComputeSha256Hex(`${rootLocator}|${rootExcerpt}`),
+                });
+            }
+        }
+
+        const epochVector = await RecordDigestSecurityService.CaptureEpochVector(revDeps, provider, systemUser);
+        const sourceHash = ComputeCanonicalSourceHash({
+            RootRecordFields: rootFields,
+            Evidence: allEvidence,
+            RecipeHash: recipeHash,
+            PolicyHash: policyHash,
+        });
+
+        // Step 4: SourceHash unchanged check — skip synthesis ($0) and reuse existing ArtifactVersionID
+        if (document.LatestDigestID) {
+            const prev = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            if ((await prev.Load(document.LatestDigestID)) && prev.SourceHash === sourceHash && prev.ArtifactVersionID) {
+                const prevEpochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(prev.EpochVectorJSON, provider, systemUser)).Authorized;
+                if (prevEpochOk && (prev.Status === 'Ready' || prev.Status === 'Limited')) {
+                    const unchangedRow = await this.recordUnchangedRun({
+                        document,
+                        digestType,
+                        entityId: entityInfo.ID,
+                        recordId: input.RecordID,
+                        caller,
+                        buildUser,
+                        prev,
+                        sourceHash,
+                        recipeHash,
+                        policyHash,
+                        epochVector,
+                        recordsExamined,
+                        sourceCount: sources.length,
+                        startedAt,
+                        held: allHeld,
+                        provider,
+                        systemUser,
+                    });
+                    await this.recordRequestOutcome(input, document.ID, unchangedRow.ID, caller, 'Completed', provider, systemUser);
+                    return this.toBuildOutput(unchangedRow, document, true, 0);
+                }
+            }
+        }
+
+        // Step 5: If limited and AllowPartialResults is false, do NOT overwrite existing valid version
+        if (limitReason !== 'None' && !digestType.AllowPartialResults && document.LatestDigestID) {
+            const failedLimited = await this.recordNonPublishingRun({
+                document,
+                digestType,
+                entityId: entityInfo.ID,
+                recordId: input.RecordID,
+                caller,
+                buildUser,
+                status: 'Limited',
+                limitReason,
+                sourceHash,
+                recipeHash,
+                policyHash,
+                epochVector,
+                costUSD: totalCostUSD,
+                recordsExamined,
+                sourceCount: sources.length,
+                startedAt,
+                held: allHeld,
+                provider,
+                systemUser,
+            });
+            await this.recordRequestOutcome(input, document.ID, failedLimited.ID, caller, 'Completed', provider, systemUser);
+            return this.toBuildOutput(failedLimited, document, false, 0);
+        }
+
+        // Check cost cap before writer synthesis
+        if (totalCostUSD + DEFAULT_SYNTHESIS_ESTIMATE_USD > limits.MaxCostUSD && limits.MaxCostUSD > 0 && totalCostUSD > 0) {
+            limitReason = 'Cost Cap';
+        }
+
+        // Step 6: Synthesize structured claims + strict deterministic citation validation + Markdown render
+        const synth = await this.writer.Synthesize({
+            DigestType: digestType,
+            TargetEntityName: entityInfo.Name,
+            TargetRecordID: input.RecordID,
+            TargetRecordLabel: targetLabel,
+            Evidence: allEvidence,
+            Limits: limits,
+        });
+        totalCostUSD += Math.max(0, synth.CostUSD);
+        const validation = ValidateAndFilterClaims(synth.Draft, allEvidence);
+        const asOfAt = new Date();
+        const markdown = RenderCitedDigestMarkdown({
+            Title: synth.Draft.Title,
+            Summary: synth.Draft.Summary,
+            AsOfAtISO: asOfAt.toISOString(),
+            Validation: validation,
+            HeldCandidateCount: allHeld.length,
+            LimitReason: limitReason,
+            SourceCount: sources.length,
+            RecordsExamined: recordsExamined,
+        });
+
+        // Step 7: Final pre-publish epoch check & atomic MJ Doc + Digest + Citations publication
+        const preCommitEpoch = await RecordDigestSecurityService.VerifyEpochVectorCurrent(
+            JSON.stringify(epochVector),
+            provider,
+            systemUser,
+        );
+        if (!preCommitEpoch.Authorized) {
+            throw new Error(`Aborted publication because revocation epoch advanced during collection (${preCommitEpoch.DenialReason})`);
+        }
+
+        const txProvider = provider instanceof DatabaseProviderBase ? provider : null;
+        const published = await RunInEntityTransaction(txProvider, async () => {
+            const nextGeneration = Number(document.CurrentGeneration ?? 0) + 1;
+            const artifactInfo = await this.ensureManagedArtifactAndPublishVersion({
+                document,
+                digestType,
+                entityId: entityInfo.ID,
+                recordId: input.RecordID,
+                targetLabel,
+                markdown,
+                systemUser,
+                provider,
+            });
+
+            const digest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            digest.NewRecord();
+            digest.DocumentID = document.ID;
+            digest.RecordDigestTypeID = digestType.ID;
+            digest.EntityID = entityInfo.ID;
+            digest.RecordID = input.RecordID;
+            digest.Generation = nextGeneration;
+            digest.VersionNumber = artifactInfo.VersionNumber;
+            digest.RequestedByUserID = caller.ID;
+            digest.BuiltAsUserID = buildUser.ID;
+            digest.ArtifactVersionID = artifactInfo.ArtifactVersionID;
+            digest.SourceHash = sourceHash;
+            digest.RecipeHash = recipeHash;
+            digest.PolicyHash = policyHash;
+            digest.EpochVectorJSON = JSON.stringify(epochVector);
+            digest.InputManifestJSON = JSON.stringify({
+                EvidenceIDs: allEvidence.map((e) => e.EvidenceID),
+                RejectedClaims: validation.RejectedClaims,
+            });
+            digest.PendingDisambiguationsJSON = allHeld.length > 0 ? JSON.stringify(allHeld) : null;
+            digest.Status = limitReason === 'None' ? 'Ready' : 'Limited';
+            digest.LimitReason = limitReason;
+            digest.EstimatedCostUSD = totalCostUSD;
+            digest.ActualCostUSD = totalCostUSD;
+            digest.RecordsExamined = recordsExamined;
+            digest.SourceCount = sources.length;
+            digest.StartedAt = startedAt;
+            digest.CompletedAt = new Date();
+            digest.AsOfAt = asOfAt;
+            if (!(await digest.Save())) {
+                throw new Error(`Failed saving Record Digest: ${digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+
+            for (const cit of validation.Citations) {
+                const citRow = await provider.GetEntityObject<MJRecordDigestCitationEntity>(DIGEST_CITATIONS_ENTITY, systemUser);
+                citRow.NewRecord();
+                citRow.RecordDigestID = digest.ID;
+                citRow.ClaimNumber = cit.ClaimNumber;
+                citRow.Sequence = cit.Sequence;
+                citRow.SourceKey = cit.Evidence.SourceKey;
+                citRow.SourceKind = cit.Evidence.SourceKind;
+                citRow.OwnerApp = cit.Evidence.OwnerApp;
+                citRow.SourceEntityID = cit.Evidence.SourceEntityID ?? null;
+                citRow.SourceRecordID = cit.Evidence.SourceRecordID ?? null;
+                citRow.SourceURI = cit.Evidence.SourceURI ?? null;
+                citRow.EvidenceLocator = cit.Evidence.EvidenceLocator;
+                citRow.EvidenceFingerprint = cit.Evidence.ContentFingerprint;
+                citRow.ClaimText = cit.ClaimText;
+                citRow.ExcerptText = cit.Evidence.ExcerptText;
+                citRow.SourceDate = cit.Evidence.SourceDateISO ? new Date(cit.Evidence.SourceDateISO) : null;
+                citRow.ObservedAt = new Date(cit.Evidence.ObservedAtISO);
+                citRow.IdentityStatus = cit.Evidence.IdentityStatus;
+                citRow.ConfidenceScore = cit.Evidence.ConfidenceScore;
+                citRow.TrustTier = cit.Evidence.TrustTier;
+                citRow.AccessRuleLabel = cit.Evidence.AccessRuleLabel;
+                citRow.ConflictDisposition = cit.ConflictDisposition ?? null;
+                if (!(await citRow.Save())) {
+                    throw new Error(`Failed saving Record Digest Citation: ${citRow.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
+            }
+
+            document.CurrentGeneration = nextGeneration;
+            document.ArtifactID = artifactInfo.ArtifactID;
+            document.RecordArtifactID = artifactInfo.RecordArtifactID;
+            document.LatestDigestID = digest.ID;
+            document.LatestArtifactVersionID = artifactInfo.ArtifactVersionID;
+            if (!(await document.Save())) {
+                throw new Error(`Failed updating Record Digest Document: ${document.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            return digest;
+        });
+
+        await this.recordRequestOutcome(input, document.ID, published.ID, caller, 'Completed', provider, systemUser);
+        return this.toBuildOutput(published, document, false, validation.Citations.length);
+    }
+
+    private async ensureManagedArtifactAndPublishVersion(params: {
+        document: MJRecordDigestDocumentEntity;
+        digestType: MJRecordDigestTypeEntity;
+        entityId: string;
+        recordId: string;
+        targetLabel: string;
+        markdown: string;
+        systemUser: UserInfo;
+        provider: IMetadataProvider;
+    }): Promise<{ ArtifactID: string; ArtifactVersionID: string; RecordArtifactID: string; VersionNumber: number }> {
+        const { document, digestType, entityId, recordId, targetLabel, markdown, systemUser, provider } = params;
+        const digestDocEntity = provider.EntityByName(DIGEST_DOCUMENTS_ENTITY);
+        if (!digestDocEntity) {
+            throw new Error(`Entity '${DIGEST_DOCUMENTS_ENTITY}' not found in metadata`);
+        }
+
+        let artifactId = document.ArtifactID;
+        if (!artifactId) {
+            const mdType = await this.resolveMarkdownArtifactType(provider, systemUser);
+            const envId = await this.resolveDefaultEnvironmentId(provider, systemUser);
+            const art = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', systemUser);
+            art.NewRecord();
+            art.EnvironmentID = envId;
+            art.Name = `${digestType.Name} — ${targetLabel}`.slice(0, 255);
+            art.Description = `Managed Record Digest (${digestType.TypeKey}) — No-Index Protected`;
+            art.TypeID = mdType.ID;
+            art.UserID = systemUser.ID;
+            art.Visibility = 'System Only';
+            art.DelegateEntityID = digestDocEntity.ID;
+            art.DelegateRecordID = document.ID;
+            if (!(await art.Save())) {
+                throw new Error(`Failed creating managed Artifact: ${art.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            artifactId = art.ID;
+        }
+
+        const nextVersionNumber = (await this.getLatestArtifactVersionNumber(artifactId, provider, systemUser)) + 1;
+        const ver = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', systemUser);
+        ver.NewRecord();
+        ver.ArtifactID = artifactId;
+        ver.VersionNumber = nextVersionNumber;
+        ver.Content = markdown;
+        ver.ContentMode = 'Text';
+        ver.MimeType = 'text/markdown';
+        ver.ContentHash = ComputeSha256Hex(markdown);
+        ver.ContentSizeBytes = new TextEncoder().encode(markdown).length;
+        ver.UserID = systemUser.ID;
+        if (!(await ver.Save())) {
+            throw new Error(`Failed creating Artifact Version: ${ver.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+
+        let recordArtifactId = document.RecordArtifactID;
+        if (!recordArtifactId) {
+            const ra = await provider.GetEntityObject<MJRecordArtifactEntity>('MJ: Record Artifacts', systemUser);
+            ra.NewRecord();
+            ra.EntityID = entityId;
+            ra.RecordID = recordId;
+            ra.ArtifactID = artifactId;
+            ra.Role = 'Record Digest';
+            ra.Sequence = 1;
+            ra.LinkedByUserID = systemUser.ID;
+            if (!(await ra.Save())) {
+                throw new Error(`Failed creating Record Artifact link: ${ra.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            recordArtifactId = ra.ID;
+        }
+
+        return {
+            ArtifactID: artifactId,
+            ArtifactVersionID: ver.ID,
+            RecordArtifactID: recordArtifactId,
+            VersionNumber: nextVersionNumber,
+        };
+    }
+
+    private async requireSystemUser(provider: IMetadataProvider): Promise<UserInfo> {
+        const sys = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!sys) {
+            throw new Error('RecordDigestEngine: system user unavailable');
+        }
+        return sys;
+    }
+
+    private resolveEntity(nameOrId: string, provider: IMetadataProvider) {
+        if (IsValidUUID(nameOrId)) {
+            return provider.EntityByID(nameOrId);
+        }
+        return provider.EntityByName(nameOrId);
+    }
+
+    private async resolveBuildUser(runAsUserId: string, caller: UserInfo, provider: IMetadataProvider): Promise<UserInfo> {
+        if (UUIDsEqual(runAsUserId, caller.ID)) {
+            return caller;
+        }
+        const sys = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (sys && UUIDsEqual(runAsUserId, sys.ID)) {
+            return sys;
+        }
+        return caller;
+    }
+
+    private buildProfile(digestType: MJRecordDigestTypeEntity, overrides?: Record<string, unknown>): RecordDigestProfileInput {
+        const policyObj = SafeJSONParse<Record<string, unknown>>(digestType.PolicyJSON ?? '') ?? {};
+        const merged = { ...policyObj, ...(overrides ?? {}) };
+        return {
+            Purpose: String(merged['Purpose'] ?? digestType.Purpose),
+            ReaderRoleID: digestType.ReaderRoleID,
+            ExcludedEntityNames: Array.isArray(merged['ExcludedEntityNames']) ? (merged['ExcludedEntityNames'] as string[]) : [],
+            ExcludedRecordIDs: Array.isArray(merged['ExcludedRecordIDs']) ? (merged['ExcludedRecordIDs'] as string[]) : [],
+            ExcludedSourceKeys: Array.isArray(merged['ExcludedSourceKeys']) ? (merged['ExcludedSourceKeys'] as string[]) : [],
+            KnowledgeCutoffISO: typeof merged['KnowledgeCutoffISO'] === 'string' ? merged['KnowledgeCutoffISO'] : null,
+            SecurityPartition: typeof merged['SecurityPartition'] === 'string' ? merged['SecurityPartition'] : null,
+        };
+    }
+
+    private async loadDigestType(
+        entityId: string,
+        keyOrId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestTypeEntity | null> {
+        if (IsValidUUID(keyOrId)) {
+            const dt = await provider.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
+            return (await dt.Load(keyOrId)) ? dt : null;
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestTypeEntity>(
+            {
+                EntityName: DIGEST_TYPES_ENTITY,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}' AND LOWER(TypeKey) = '${EscapeSQLString(keyOrId.trim().toLowerCase())}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+    }
+
+    private async loadEnabledSources(
+        digestTypeId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestTypeSourceEntity[]> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestTypeSourceEntity>(
+            {
+                EntityName: DIGEST_TYPE_SOURCES_ENTITY,
+                ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(digestTypeId)}' AND Enabled = 1`,
+                OrderBy: 'Sequence ASC, SourceKey ASC',
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return res.Success && res.Results ? res.Results : [];
+    }
+
+    private async getOrCreateDocument(
+        digestType: MJRecordDigestTypeEntity,
+        entityId: string,
+        recordId: string,
+        profileHash: string,
+        profile: RecordDigestProfileInput,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestDocumentEntity> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestDocumentEntity>(
+            {
+                EntityName: DIGEST_DOCUMENTS_ENTITY,
+                ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(digestType.ID)}' AND EntityID = '${EscapeSQLString(entityId)}' AND RecordID = '${EscapeSQLString(recordId)}' AND ProfileHash = '${EscapeSQLString(profileHash)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (res.Success && res.Results && res.Results.length > 0) {
+            return res.Results[0];
+        }
+        const doc = await provider.GetEntityObject<MJRecordDigestDocumentEntity>(DIGEST_DOCUMENTS_ENTITY, systemUser);
+        doc.NewRecord();
+        doc.RecordDigestTypeID = digestType.ID;
+        doc.EntityID = entityId;
+        doc.RecordID = recordId;
+        doc.ProfileHash = profileHash;
+        doc.AudienceProfileJSON = JSON.stringify(profile);
+        doc.CurrentGeneration = 0;
+        doc.Status = 'Active';
+        if (!(await doc.Save())) {
+            throw new Error(`Failed creating Record Digest Document: ${doc.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+        return doc;
+    }
+
+    private async loadRootRecordFields(
+        entityName: string,
+        recordId: string,
+        user: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<Record<string, unknown>> {
+        const entityInfo = provider.EntityByName(entityName);
+        if (!entityInfo) return {};
+        const key = CompositeKey.FromURLSegment(entityInfo, recordId);
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<Record<string, unknown>>(
+            {
+                EntityName: entityInfo.Name,
+                ExtraFilter: key.ToWhereClause(),
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            user,
+        );
+        if (!res.Success || !res.Results || res.Results.length === 0) {
+            return {};
+        }
+        return ProjectEntityValuesForUser(provider, entityInfo, res.Results[0], user) ?? {};
+    }
+
+    private async recordUnchangedRun(params: {
+        document: MJRecordDigestDocumentEntity;
+        digestType: MJRecordDigestTypeEntity;
+        entityId: string;
+        recordId: string;
+        caller: UserInfo;
+        buildUser: UserInfo;
+        prev: MJRecordDigestEntity;
+        sourceHash: string;
+        recipeHash: string;
+        policyHash: string;
+        epochVector: RecordDigestEpochVector;
+        recordsExamined: number;
+        sourceCount: number;
+        startedAt: Date;
+        held: RecordDigestDisambiguationCandidate[];
+        provider: IMetadataProvider;
+        systemUser: UserInfo;
+    }): Promise<MJRecordDigestEntity> {
+        const nextGen = Number(params.document.CurrentGeneration ?? 0) + 1;
+        const row = await params.provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, params.systemUser);
+        row.NewRecord();
+        row.DocumentID = params.document.ID;
+        row.RecordDigestTypeID = params.digestType.ID;
+        row.EntityID = params.entityId;
+        row.RecordID = params.recordId;
+        row.Generation = nextGen;
+        row.VersionNumber = params.prev.VersionNumber;
+        row.RequestedByUserID = params.caller.ID;
+        row.BuiltAsUserID = params.buildUser.ID;
+        row.ArtifactVersionID = params.prev.ArtifactVersionID;
+        row.SourceHash = params.sourceHash;
+        row.RecipeHash = params.recipeHash;
+        row.PolicyHash = params.policyHash;
+        row.EpochVectorJSON = JSON.stringify(params.epochVector);
+        row.PendingDisambiguationsJSON = params.held.length > 0 ? JSON.stringify(params.held) : null;
+        row.Status = 'Unchanged';
+        row.LimitReason = 'None';
+        row.EstimatedCostUSD = 0;
+        row.ActualCostUSD = 0;
+        row.RecordsExamined = params.recordsExamined;
+        row.SourceCount = params.sourceCount;
+        row.StartedAt = params.startedAt;
+        row.CompletedAt = new Date();
+        row.AsOfAt = params.prev.AsOfAt ?? new Date();
+        await row.Save();
+        params.document.CurrentGeneration = nextGen;
+        await params.document.Save();
+        return row;
+    }
+
+    private async recordNonPublishingRun(params: {
+        document: MJRecordDigestDocumentEntity;
+        digestType: MJRecordDigestTypeEntity;
+        entityId: string;
+        recordId: string;
+        caller: UserInfo;
+        buildUser: UserInfo;
+        status: MJRecordDigestEntity['Status'];
+        limitReason: RecordDigestLimitReason;
+        sourceHash: string;
+        recipeHash: string;
+        policyHash: string;
+        epochVector: RecordDigestEpochVector;
+        costUSD: number;
+        recordsExamined: number;
+        sourceCount: number;
+        startedAt: Date;
+        held: RecordDigestDisambiguationCandidate[];
+        provider: IMetadataProvider;
+        systemUser: UserInfo;
+    }): Promise<MJRecordDigestEntity> {
+        const nextGen = Number(params.document.CurrentGeneration ?? 0) + 1;
+        const row = await params.provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, params.systemUser);
+        row.NewRecord();
+        row.DocumentID = params.document.ID;
+        row.RecordDigestTypeID = params.digestType.ID;
+        row.EntityID = params.entityId;
+        row.RecordID = params.recordId;
+        row.Generation = nextGen;
+        row.VersionNumber = 0;
+        row.RequestedByUserID = params.caller.ID;
+        row.BuiltAsUserID = params.buildUser.ID;
+        row.ArtifactVersionID = params.document.LatestArtifactVersionID;
+        row.SourceHash = params.sourceHash;
+        row.RecipeHash = params.recipeHash;
+        row.PolicyHash = params.policyHash;
+        row.EpochVectorJSON = JSON.stringify(params.epochVector);
+        row.PendingDisambiguationsJSON = params.held.length > 0 ? JSON.stringify(params.held) : null;
+        row.Status = params.status;
+        row.LimitReason = params.limitReason;
+        row.EstimatedCostUSD = params.costUSD;
+        row.ActualCostUSD = params.costUSD;
+        row.RecordsExamined = params.recordsExamined;
+        row.SourceCount = params.sourceCount;
+        row.StartedAt = params.startedAt;
+        row.CompletedAt = new Date();
+        await row.Save();
+        params.document.CurrentGeneration = nextGen;
+        await params.document.Save();
+        return row;
+    }
+
+    private async findRequestByIdempotency(
+        userId: string,
+        key: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestRequestEntity | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestRequestEntity>(
+            {
+                EntityName: DIGEST_REQUESTS_ENTITY,
+                ExtraFilter: `RequestedByUserID = '${EscapeSQLString(userId)}' AND IdempotencyKey = '${EscapeSQLString(key)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+    }
+
+    private async recordRequestOutcome(
+        input: RecordDigestGetOrBuildInput,
+        documentId: string,
+        digestId: string,
+        caller: UserInfo,
+        status: MJRecordDigestRequestEntity['Status'],
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<void> {
+        const key = input.IdempotencyKey?.trim();
+        if (!key) return;
+        const existing = await this.findRequestByIdempotency(caller.ID, key, provider, systemUser);
+        const req = existing ?? (await provider.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser));
+        if (!existing) {
+            req.NewRecord();
+            req.DocumentID = documentId;
+            req.RequestedByUserID = caller.ID;
+            req.IdempotencyKey = key;
+            req.MaxAgeSeconds = input.MaxAgeSeconds ?? null;
+            req.ForceRefresh = input.ForceRefresh === true;
+        }
+        req.RecordDigestID = digestId;
+        req.Status = status;
+        req.CompletedAt = new Date();
+        await req.Save();
+    }
+
+    private async resolveDigestForRead(
+        input: RecordDigestGetInput,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<{ digest: MJRecordDigestEntity; digestType: MJRecordDigestTypeEntity; document: MJRecordDigestDocumentEntity } | null> {
+        let digest: MJRecordDigestEntity | null = null;
+        if (input.RecordDigestID) {
+            const d = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            if (await d.Load(input.RecordDigestID)) {
+                digest = d;
+            }
+        } else if (input.ArtifactVersionID) {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<MJRecordDigestEntity>(
+                {
+                    EntityName: DIGESTS_ENTITY,
+                    ExtraFilter: `ArtifactVersionID = '${EscapeSQLString(input.ArtifactVersionID)}' AND Status IN ('Ready', 'Limited')`,
+                    OrderBy: 'Generation DESC',
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            digest = res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+        } else if (input.EntityName && input.RecordID && input.DigestTypeKey) {
+            const ent = this.resolveEntity(input.EntityName, provider);
+            if (!ent) return null;
+            const dt = await this.loadDigestType(ent.ID, input.DigestTypeKey, provider, systemUser);
+            if (!dt) return null;
+            const versionClause = input.VersionNumber != null ? ` AND VersionNumber = ${Math.floor(input.VersionNumber)}` : '';
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<MJRecordDigestEntity>(
+                {
+                    EntityName: DIGESTS_ENTITY,
+                    ExtraFilter: `EntityID = '${EscapeSQLString(ent.ID)}' AND RecordID = '${EscapeSQLString(input.RecordID)}' AND RecordDigestTypeID = '${EscapeSQLString(dt.ID)}' AND Status IN ('Ready', 'Limited')${versionClause}`,
+                    OrderBy: 'VersionNumber DESC, Generation DESC',
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            digest = res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+        }
+
+        if (!digest) return null;
+        const digestType = await provider.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
+        const document = await provider.GetEntityObject<MJRecordDigestDocumentEntity>(DIGEST_DOCUMENTS_ENTITY, systemUser);
+        if (!(await digestType.Load(digest.RecordDigestTypeID)) || !(await document.Load(digest.DocumentID))) {
+            return null;
+        }
+        return { digest, digestType, document };
+    }
+
+    private async loadArtifactVersionContent(
+        artifactVersionId: string | null,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<string | null> {
+        if (!artifactVersionId) return null;
+        const ver = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', systemUser);
+        return (await ver.Load(artifactVersionId)) ? ver.Content : null;
+    }
+
+    private async loadCitations(
+        recordDigestId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestCitationEntity[]> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestCitationEntity>(
+            {
+                EntityName: DIGEST_CITATIONS_ENTITY,
+                ExtraFilter: `RecordDigestID = '${EscapeSQLString(recordDigestId)}'`,
+                OrderBy: 'ClaimNumber ASC, Sequence ASC',
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return res.Success && res.Results ? res.Results : [];
+    }
+
+    private async resolveMarkdownArtifactType(provider: IMetadataProvider, systemUser: UserInfo): Promise<Pick<MJArtifactTypeEntity, 'ID'>> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<Pick<MJArtifactTypeEntity, 'ID'>>(
+            {
+                EntityName: 'MJ: Artifact Types',
+                Fields: ['ID'],
+                ExtraFilter: "Name = 'Markdown Document'",
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (res.Success && res.Results && res.Results.length > 0) {
+            return res.Results[0];
+        }
+        const fallback = await rv.RunView<Pick<MJArtifactTypeEntity, 'ID'>>(
+            {
+                EntityName: 'MJ: Artifact Types',
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (!fallback.Success || !fallback.Results || fallback.Results.length === 0) {
+            throw new Error('No Artifact Type found in metadata for Record Digest storage');
+        }
+        return fallback.Results[0];
+    }
+
+    private async resolveDefaultEnvironmentId(provider: IMetadataProvider, systemUser: UserInfo): Promise<string> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Environments',
+                Fields: ['ID'],
+                OrderBy: 'IsDefault DESC, Name ASC',
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results || res.Results.length === 0) {
+            throw new Error('No MJ: Environments row found for Record Digest Artifact');
+        }
+        return res.Results[0].ID;
+    }
+
+    private async getLatestArtifactVersionNumber(
+        artifactId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<number> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ VersionNumber: number }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                Fields: ['VersionNumber'],
+                ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        return res.Success && res.Results && res.Results.length > 0 ? Number(res.Results[0].VersionNumber ?? 0) : 0;
+    }
+
+    private toBuildOutput(
+        digest: MJRecordDigestEntity,
+        document: MJRecordDigestDocumentEntity,
+        reusedExisting: boolean,
+        citationCount: number,
+    ): RecordDigestBuildOutput {
+        const pending = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(digest.PendingDisambiguationsJSON ?? '') ?? [];
+        return {
+            RecordDigestID: digest.ID,
+            DocumentID: document.ID,
+            ArtifactVersionID: digest.ArtifactVersionID,
+            ArtifactID: document.ArtifactID,
+            VersionNumber: digest.VersionNumber,
+            Status: digest.Status,
+            LimitReason: digest.LimitReason,
+            SourceHash: digest.SourceHash,
+            ReusedExisting: reusedExisting,
+            ActualCostUSD: Number(digest.ActualCostUSD ?? 0),
+            CitationCount: citationCount,
+            PendingDisambiguationCount: pending.filter((p) => p.Status === 'Pending').length,
+            AsOfAt: digest.AsOfAt ? new Date(digest.AsOfAt).toISOString() : null,
+            ErrorMessage: digest.ErrorMessage,
+        };
+    }
+}
