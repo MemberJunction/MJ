@@ -388,6 +388,7 @@ export * from './checks/inbox-semantic-mentions-live.checks.js';
 export * from './checks/inbox-snooze-mirror.checks.js';
 export * from './checks/inbox-user-calendars.checks.js';
 export * from './checks/inbox-media-preview-tiles.checks.js';
+export * from './checks/inbox-nocache-policy.checks.js';
 export * from './checks/inbox-collab-scope-guard.checks.js';
 export * from './checks/record-digests.checks';
 export * from './checks/unified-scheduling-booking.checks.js';

@@ -1551,7 +1551,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
 
-    const persisted = await PersistNormalizedSyncItems(ctx, items, 'GmailOAuthInboxProvider.SyncAccount');
+    const persisted = await PersistNormalizedSyncItems({ ...ctx, ChannelDriver: this }, items, 'GmailOAuthInboxProvider.SyncAccount');
 
     let readStateReconcileFailed = false;
     if (readStateChangedIds.length > 0) {

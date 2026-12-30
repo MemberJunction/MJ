@@ -1,4 +1,5 @@
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
+import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
 import { RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
@@ -170,12 +171,17 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
           parsedCaps = {};
         }
       }
+      const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: c,
+        ChannelRegistry: service.ChannelRegistry,
+      });
       if (liveDriverCaps) {
         parsedCaps = {
           ...parsedCaps,
           ...liveDriverCaps,
         };
       }
+      parsedCaps['CachePolicy'] = effectiveCachePolicy;
       parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
       parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
       parsedCaps['ReactionCapabilitiesByChannel'] = liveReactionCaps.ByChannel;

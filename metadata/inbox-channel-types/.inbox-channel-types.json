@@ -248,8 +248,8 @@
         "SupportsSharedMailbox": true,
         "EditableMessages": true,
         "PushTransport": "Native",
-        "CachePolicy": "NoCache",
-        "MaxCacheDays": 0,
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": true,
@@ -258,16 +258,16 @@
       },
       "Icon": "fa-solid fa-database",
       "BrandToken": "--mj-text-secondary",
-      "DefaultRetentionDays": 0,
-      "MaxCacheDays": 0,
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
       "IsActive": false
     },
     "primaryKey": {
       "ID": "875090E4-1967-4288-8771-2B341C1E7A20"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:41:15.691Z",
-      "checksum": "9e825955e14b2d726018504c3df80fe0ef5ae3cee5e9bb1faa9d0fa1327beddc"
+      "lastModified": "2026-12-30T14:16:59.277Z",
+      "checksum": "d088cb2837b3491626288b9df12b97828fcfb21ae05c155d7128fdc5d6200f2c"
     }
   }
 ]
