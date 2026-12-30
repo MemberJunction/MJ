@@ -55,6 +55,7 @@ vi.mock('@memberjunction/global', () => {
   return {
     UUIDsEqual: (a: string, b: string) => a === b,
     GetGlobalObjectStore: () => store,
+    MJGlobal: { Instance: {} },
   };
 });
 

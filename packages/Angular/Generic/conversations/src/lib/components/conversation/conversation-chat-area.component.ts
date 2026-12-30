@@ -31,6 +31,7 @@ import {
   type AgentPreviewActionEvent,
 } from '../agent/agent-preview-popover.model';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
+import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 import { MessageInputComponent } from '../message/message-input.component';
 import { ExpectedAgentID, type ChatSendProgress } from '../message/send-progress';
 import { ArtifactViewerPanelComponent, NavigationRequest, AnalyzeArtifactService, InteractiveFormApplyService } from '@memberjunction/ng-artifacts';
@@ -1697,6 +1698,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user activates an inline App Navigation chip (`@{type:"app",...}` or `[[app:...]]`). */
+  @Output() public OpenApp = new EventEmitter<OpenAppNavigationEvent>();
   /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
   @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
 
@@ -2084,7 +2087,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   public SendPreview(text: string): string {
-    return text.includes('@{') || text.includes('#{') ? ConversationsRuntime.Instance.Mentions.toPlainText(text) : text;
+    return text.includes('@{') || text.includes('#{') || text.includes('[[')
+      ? ConversationsRuntime.Instance.Mentions.toPlainText(text)
+      : text;
   }
 
   public ShowSendingText(turn: ChatSendProgress): boolean {
@@ -9613,6 +9618,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   /** @deprecated Use {@link OnOpenEntityRecord}. */
   onOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     return this.OnOpenEntityRecord(event);
+  }
+
+  /** Forwards inline App Navigation chip clicks up to the host application. */
+  public OnOpenApp(event: OpenAppNavigationEvent): void {
+    this.OpenApp.emit(event);
   }
 
   /** Forwards agent bindings configuration requests from inline `@Agent` hover preview cards. */

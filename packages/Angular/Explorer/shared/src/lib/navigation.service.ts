@@ -1,7 +1,7 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { WorkspaceStateManager, NavItem, DynamicNavItem, TabRequest, ApplicationManager } from '@memberjunction/ng-base-application';
 import type { BaseApplication, WorkspaceTab } from '@memberjunction/ng-base-application';
-import { DashboardNavigationOptions, NavigationOptions } from './navigation.interfaces';
+import { DashboardNavigationOptions, NavigationOptions, SwitchToAppOptions } from './navigation.interfaces';
 import type { DrilldownNavigateRequest, NewRecordNavigationOptions } from './navigation.interfaces';
 import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
@@ -9,9 +9,15 @@ import type { PlatformSQL } from '@memberjunction/core';
 import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
-import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import { UUIDsEqual, NormalizeUUID, MJGlobal, MJEventType, type ClassRegistration, type DisplaySimpleNotificationRequestData } from '@memberjunction/global';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
+import {
+  BaseEntityRecordOpener,
+  GetOrderedEntityRecordOpeners,
+  HasUnloadedLazyEntityRecordOpener,
+  LoadLazyEntityRecordOpener,
+} from './entity-record-opener';
 import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
 import { RecordTabShowsRecord } from './record-delete';
 import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
@@ -214,6 +220,14 @@ export class NavigationService implements OnDestroy {
   private dashboardRecordKeyRequests = new Subject<{ TabId: string; DashboardId: string; RecordKey: string | null }>();
 
   private beforeNavigate$ = new Subject<BeforeNavigateEvent>();
+  /** Monotonic counter incremented on every top-level navigation to supersede stale async operations. */
+  private navigationSequence = 0;
+  /** Currently active top-level navigation operation (aborted whenever a newer navigation starts). */
+  private activeNavOp: NavigationOperation | null = null;
+  /** Synchronously active opener operation while `opener.Open(...)` is executing on the call stack. */
+  private runningOpenerOp: NavigationOperation | null = null;
+  /** Lookup table allowing nested redirects (e.g. `SwitchToApp`) to adopt their parent operation by signal. */
+  private operationsBySignal = new WeakMap<AbortSignal, NavigationOperation>();
   /**
    * Synchronous cancelable stream emitted before navigation proceeds.
    * Subscribers may set `event.Cancel = true` (and optionally `event.Reason`) to abort navigation.
@@ -232,15 +246,51 @@ export class NavigationService implements OnDestroy {
 
   /**
    * Centralized dispatch helper for {@link BeforeNavigate$}.
-   * Returns `false` when any subscriber sets `event.Cancel = true`.
+   * Returns `false` when any subscriber sets `event.Cancel = true`, attributing the
+   * cancellation strictly to `op` (or the synchronously executing opener operation) so
+   * concurrent navigations never cross-contaminate cancellation state.
    */
-  protected allowNavigation(event: Omit<BeforeNavigateEvent, 'Cancel'>): boolean {
+  protected allowNavigation(event: Omit<BeforeNavigateEvent, 'Cancel'>, op?: NavigationOperation | null): boolean {
     if (!this.beforeNavigate$) {
       return true;
     }
     const payload: BeforeNavigateEvent = { ...event, Cancel: false };
     this.beforeNavigate$.next(payload);
-    return !payload.Cancel;
+    if (payload.Cancel) {
+      const targetOp = op ?? this.runningOpenerOp;
+      if (targetOp) {
+        targetOp.BeforeNavigateCancelled = true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Starts a new top-level navigation operation, advancing the navigation sequence and aborting
+   * any superseded in-flight async opener or redirect so stale completions can never win.
+   */
+  private beginNavigationOperation(): NavigationOperation {
+    this.navigationSequence = (this.navigationSequence ?? 0) + 1;
+    if (this.activeNavOp) {
+      this.activeNavOp.AbortController.abort();
+    }
+    const controller = new AbortController();
+    const op: NavigationOperation = {
+      Seq: this.navigationSequence,
+      AbortController: controller,
+      BeforeNavigateCancelled: false,
+    };
+    this.activeNavOp = op;
+    if (!this.operationsBySignal) {
+      this.operationsBySignal = new WeakMap<AbortSignal, NavigationOperation>();
+    }
+    this.operationsBySignal.set(controller.signal, op);
+    return op;
+  }
+
+  private isOperationStale(op: NavigationOperation): boolean {
+    return op.AbortController.signal.aborted || this.navigationSequence !== op.Seq;
   }
 
   /** Cached Home app ID (null means not found, undefined means not checked) */
@@ -645,7 +695,16 @@ export class NavigationService implements OnDestroy {
   }
 
   /** Shared implementation used by {@link OpenNavItem} and {@link OpenNavItemByName} so `BeforeNavigate$` fires once. */
-  private openNavItemInternal(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
+  private openNavItemInternal(
+    appId: string,
+    navItem: NavItem,
+    appColor: string,
+    options?: NavigationOptions,
+    parentOp?: NavigationOperation
+  ): string {
+    if (!parentOp) {
+      this.beginNavigationOperation();
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     // Get the app to find its name
@@ -731,6 +790,287 @@ export class NavigationService implements OnDestroy {
       return '';
     }
 
+    const op = this.beginNavigationOperation();
+
+    // Bypass registered app openers when the caller explicitly requested an Entity Form
+    // (ForceEntityForm: true) or the CodeGen standard form (formMode: 'standard').
+    const bypassOpeners = Boolean(options?.ForceEntityForm || options?.formMode === 'standard');
+    if (!bypassOpeners) {
+      const openerOutcome = this.tryRegisteredEntityRecordOpeners(
+        entityName,
+        recordPkey,
+        options,
+        op,
+        () => {
+          this.openEntityRecordForm(entityName, recordPkey, recordId, tabsMode, appId, appColor, options);
+        }
+      );
+      if (openerOutcome !== 'unhandled') {
+        return '';
+      }
+    }
+
+    return this.openEntityRecordForm(entityName, recordPkey, recordId, tabsMode, appId, appColor, options);
+  }
+
+  /**
+   * Attempts registered {@link BaseEntityRecordOpener} handlers for `entityName` in descending
+   * priority order. If an unloaded lazy chunk exists for this entity, it is loaded BEFORE
+   * running even eager registrations so a higher-priority deferred opener can never be shadowed
+   * by a lower-priority eager opener.
+   *
+   * - `'handled'`: a synchronous opener returned `true` (or `BeforeNavigate$` canceled navigation).
+   * - `'pending'`: an async opener or lazy chunk load is in flight; `fallbackToEntityForm` runs
+   *                only if all openers decline without cancellation and no newer navigation arrived.
+   * - `'unhandled'`: no opener matched or all synchronous openers declined without cancellation.
+   */
+  private tryRegisteredEntityRecordOpeners(
+    entityName: string,
+    recordPkey: CompositeKey,
+    options: NavigationOptions | undefined,
+    op: NavigationOperation,
+    fallbackToEntityForm: () => void
+  ): 'handled' | 'pending' | 'unhandled' {
+    const openerOptions: NavigationOptions = { ...options, CancelSignal: op.AbortController.signal };
+
+    if (HasUnloadedLazyEntityRecordOpener(entityName)) {
+      void this.loadLazyEntityRecordOpenersAndRun(
+        entityName,
+        recordPkey,
+        openerOptions,
+        op,
+        fallbackToEntityForm
+      );
+      return 'pending';
+    }
+
+    const registrations = GetOrderedEntityRecordOpeners(entityName);
+    if (registrations.length > 0) {
+      return this.runEntityRecordOpenerChain(
+        registrations,
+        0,
+        entityName,
+        recordPkey,
+        openerOptions,
+        op,
+        fallbackToEntityForm
+      );
+    }
+
+    return 'unhandled';
+  }
+
+  /**
+   * Runs `registrations` starting at `startIndex` synchronously while openers return plain booleans,
+   * seamlessly switching to an async continuation if an opener returns a Promise.
+   */
+  private runEntityRecordOpenerChain(
+    registrations: readonly ClassRegistration[],
+    startIndex: number,
+    entityName: string,
+    recordPkey: CompositeKey,
+    openerOptions: NavigationOptions,
+    op: NavigationOperation,
+    fallbackToEntityForm: () => void
+  ): 'handled' | 'pending' | 'unhandled' {
+    for (let i = startIndex; i < registrations.length; i++) {
+      if (this.isOperationStale(op) || op.BeforeNavigateCancelled) {
+        return 'handled';
+      }
+      const opener = this.instantiateEntityRecordOpener(registrations[i], entityName);
+      if (!opener) {
+        continue;
+      }
+
+      const prevRunningOp = this.runningOpenerOp;
+      this.runningOpenerOp = op;
+      try {
+        if (typeof opener.CanOpen === 'function' && !opener.CanOpen(entityName, recordPkey, openerOptions)) {
+          continue;
+        }
+        const result = opener.Open(this, entityName, recordPkey, openerOptions);
+        if (result === true) {
+          return 'handled';
+        }
+        if (result && typeof (result as Promise<boolean>).then === 'function') {
+          void this.continueAsyncEntityRecordOpenerChain(
+            result as Promise<boolean>,
+            registrations,
+            i + 1,
+            entityName,
+            recordPkey,
+            openerOptions,
+            op,
+            fallbackToEntityForm
+          );
+          return 'pending';
+        }
+        if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+          // Destination navigation was explicitly canceled by BeforeNavigate$ or superseded: terminal stop.
+          return 'handled';
+        }
+      } catch (error) {
+        LogError(`NavigationService.OpenEntityRecord: opener failed for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+        if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+          return 'handled';
+        }
+      } finally {
+        this.runningOpenerOp = prevRunningOp;
+      }
+    }
+
+    return 'unhandled';
+  }
+
+  private async continueAsyncEntityRecordOpenerChain(
+    pendingResult: Promise<boolean>,
+    registrations: readonly ClassRegistration[],
+    nextIndex: number,
+    entityName: string,
+    recordPkey: CompositeKey,
+    openerOptions: NavigationOptions,
+    op: NavigationOperation,
+    fallbackToEntityForm: () => void
+  ): Promise<void> {
+    try {
+      const handled = await pendingResult;
+      if (handled || op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+        return;
+      }
+    } catch (error) {
+      LogError(`NavigationService.OpenEntityRecord: async opener failed for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+      if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+        return;
+      }
+    }
+
+    const terminal = await this.executeRemainingAsyncOpeners(
+      registrations,
+      nextIndex,
+      entityName,
+      recordPkey,
+      openerOptions,
+      op
+    );
+    if (terminal || op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+      return;
+    }
+
+    fallbackToEntityForm();
+  }
+
+  private async loadLazyEntityRecordOpenersAndRun(
+    entityName: string,
+    recordPkey: CompositeKey,
+    openerOptions: NavigationOptions,
+    op: NavigationOperation,
+    fallbackToEntityForm: () => void
+  ): Promise<void> {
+    try {
+      await LoadLazyEntityRecordOpener(entityName);
+    } catch (error) {
+      LogError(`NavigationService.OpenEntityRecord: lazy opener load failed for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+      return;
+    }
+
+    const registrations = GetOrderedEntityRecordOpeners(entityName);
+    const terminal = await this.executeRemainingAsyncOpeners(
+      registrations,
+      0,
+      entityName,
+      recordPkey,
+      openerOptions,
+      op
+    );
+    if (terminal || op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+      return;
+    }
+
+    fallbackToEntityForm();
+  }
+
+  /**
+   * Executes remaining openers asynchronously. Returns `true` when navigation was handled,
+   * superseded by a newer navigation, or explicitly canceled via `BeforeNavigate$`.
+   */
+  private async executeRemainingAsyncOpeners(
+    registrations: readonly ClassRegistration[],
+    startIndex: number,
+    entityName: string,
+    recordPkey: CompositeKey,
+    openerOptions: NavigationOptions,
+    op: NavigationOperation
+  ): Promise<boolean> {
+    for (let i = startIndex; i < registrations.length; i++) {
+      if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+        return true;
+      }
+      const opener = this.instantiateEntityRecordOpener(registrations[i], entityName);
+      if (!opener) {
+        continue;
+      }
+      let openPromiseOrValue: Promise<boolean> | boolean;
+      const prevRunningOp = this.runningOpenerOp;
+      this.runningOpenerOp = op;
+      try {
+        if (typeof opener.CanOpen === 'function' && !opener.CanOpen(entityName, recordPkey, openerOptions)) {
+          continue;
+        }
+        openPromiseOrValue = opener.Open(this, entityName, recordPkey, openerOptions);
+      } catch (error) {
+        LogError(`NavigationService.OpenEntityRecord: opener failed for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+        if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+          return true;
+        }
+        continue;
+      } finally {
+        this.runningOpenerOp = prevRunningOp;
+      }
+
+      try {
+        const handled = await openPromiseOrValue;
+        if (handled || op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+          return true;
+        }
+      } catch (error) {
+        LogError(`NavigationService.OpenEntityRecord: opener failed for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+        if (op.BeforeNavigateCancelled || this.isOperationStale(op)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private instantiateEntityRecordOpener(
+    registration: ClassRegistration,
+    entityName: string
+  ): BaseEntityRecordOpener | null {
+    try {
+      const OpenerCtor = registration.SubClass as new () => BaseEntityRecordOpener;
+      return new OpenerCtor();
+    } catch (error) {
+      LogError(`NavigationService.OpenEntityRecord: failed to instantiate opener for '${entityName}': ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Opens the standard Entity Form tab for `entityName` / `recordPkey` (after `BeforeNavigate$`
+   * and any {@link BaseEntityRecordOpener} checks have already run).
+   */
+  private openEntityRecordForm(
+    entityName: string,
+    _recordPkey: CompositeKey,
+    recordId: string,
+    tabsMode: boolean,
+    appId: string,
+    appColor: string,
+    options?: NavigationOptions
+  ): string {
     // Browser-style dedup: if this exact record is already open in a tab,
     // focus that tab instead of opening a second copy
     if (tabsMode) {
@@ -765,7 +1105,7 @@ export class NavigationService implements OnDestroy {
     // a record, which is the protection the old unconditional force provided.
     let forceNew = this.shouldForceNewTab(options);
 
-    const md = Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves entity and cached record names using global metadata cache
+    const md = options?.Provider ?? Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves entity and cached record names using caller provider or global metadata cache
     const entityInfo = md?.EntityByName(entityName);
     const friendlyEntityName = entityInfo?.DisplayName || entityInfo?.Name || entityName;
     const compositeKey = typeof CompositeKey?.FromURLSegment === 'function' ? CompositeKey.FromURLSegment(entityInfo, recordId) : new CompositeKey();
@@ -1093,7 +1433,8 @@ export class NavigationService implements OnDestroy {
       // and the real entry point would be unreachable. 'none' when we have no
       // chain: a missing crumb beats a circular one.
       this.OpenEntityRecord(origin.sourceRecordEntity, parentKey, {
-        recordSource: origin.sourceParentOrigin ?? 'none'
+        recordSource: origin.sourceParentOrigin ?? 'none',
+        ForceEntityForm: true,
       });
       return;
     }
@@ -1199,6 +1540,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     const hasExtraFilter = Boolean(options?.extraFilter);
     let forceNew = this.shouldForceNewTab(options) || hasExtraFilter;
     const title = hasExtraFilter && !viewName.includes('(Filtered)') ? `${viewName} (Filtered)` : viewName;
@@ -1256,6 +1598,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     let forceNew = this.shouldForceNewTab(options);
 
     const normalizedRecordKey = options?.recordKey !== undefined
@@ -1391,6 +1734,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     let forceNew = this.shouldForceNewTab(options);
 
     // Dedup across open artifact tabs (case-insensitive UUID match) so deep-link
@@ -1473,6 +1817,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     let forceNew = this.shouldForceNewTab(options);
     const request: TabRequest = {
       ApplicationId: appId,
@@ -1521,6 +1866,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     const hasParams = Boolean(options?.parameters && Object.keys(options.parameters).length > 0);
     let forceNew = this.shouldForceNewTab(options) || hasParams;
 
@@ -1634,6 +1980,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
 
     // A NEW record keeps forcing its own tab under the records style: it is
     // unsaved work from the moment it opens, so it must never land on top of
@@ -1724,6 +2071,7 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
+    this.beginNavigationOperation();
     let forceNew = this.shouldForceNewTab(options);
 
     const config: Record<string, unknown> = {
@@ -1786,8 +2134,13 @@ export class NavigationService implements OnDestroy {
       return null;
     }
 
+    const op = this.beginNavigationOperation();
+
     // Find the nav item by name
     const navItems = await app.GetNavItems();
+    if (this.isOperationStale(op)) {
+      return null;
+    }
     const navItem = FindNavItemByLabel(navItems, navItemName);
     if (!navItem) {
       return null;
@@ -1812,12 +2165,12 @@ export class NavigationService implements OnDestroy {
         Options: options,
         Configuration: mergedNavItem.Configuration
       }
-    })) {
+    }, op)) {
       return null;
     }
 
     // Use internal helper so BeforeNavigate$ is emitted exactly once
-    return this.openNavItemInternal(targetAppId, mergedNavItem, app.GetColor(), options);
+    return this.openNavItemInternal(targetAppId, mergedNavItem, app.GetColor(), options, op);
   }
 
   /**
@@ -1834,11 +2187,62 @@ export class NavigationService implements OnDestroy {
    *                    BEFORE the tab-container reattaches the cached component, otherwise the cache
    *                    restores its own (stale) saved params and the navigation intent is lost.
    */
-  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<boolean> {
+  /**
+   * Returns the live nav-page tabs belonging to `appId` (excluding record tabs under records style).
+   * Always call AFTER async boundaries so closed or moved tabs are never treated as live.
+   */
+  private getAppNavTabs(appId: string): WorkspaceTab[] {
+    const rawTabs = this.workspaceManager.GetAppTabs(appId);
+    const navTabs = IsRecordTabsStyle()
+      ? rawTabs.filter(t => !IsRecordsTabConfiguration(t.configuration))
+      : rawTabs;
+    if (typeof this.workspaceManager.GetTab !== 'function') {
+      return navTabs;
+    }
+    return navTabs.filter(t => {
+      const live = this.workspaceManager.GetTab(t.id);
+      return live != null && UUIDsEqual(live.applicationId, appId);
+    });
+  }
+
+  /**
+   * Verifies that `tabId` refers to a live tab owned by `appId` (when `GetTab` is supported).
+   */
+  private verifyDestinationTabOwnership(tabId: string | null | undefined, appId: string): boolean {
+    if (!tabId) {
+      return false;
+    }
+    if (typeof this.workspaceManager.GetTab !== 'function') {
+      return true;
+    }
+    const live = this.workspaceManager.GetTab(tabId);
+    return live != null && UUIDsEqual(live.applicationId, appId);
+  }
+
+  async SwitchToApp(
+    appId: string,
+    navItemName?: string,
+    queryParams?: Record<string, string | null>,
+    switchOptions?: SwitchToAppOptions
+  ): Promise<boolean> {
+    if (switchOptions?.CancelSignal?.aborted) {
+      return false;
+    }
+    const inheritedOp = switchOptions?.CancelSignal
+      ? this.operationsBySignal?.get(switchOptions.CancelSignal)
+      : this.runningOpenerOp;
+    const op = inheritedOp ?? this.beginNavigationOperation();
+    if (this.isOperationStale(op)) {
+      return false;
+    }
+
     // Resolved before BeforeNavigate$/SetActiveApp, so the app the nav item moved from never activates
     // and BeforeNavigate$ fires once for the real destination.
     const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
     const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
+    if (this.isOperationStale(op)) {
+      return false;
+    }
     if (moved) {
       if (!moved.TargetNavItem) {
         return false;
@@ -1846,10 +2250,30 @@ export class NavigationService implements OnDestroy {
       const mergedParams = moved.ToQueryParams
         ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
         : queryParams;
-      return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams);
+      return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams, {
+        ...switchOptions,
+        CancelSignal: op.AbortController.signal,
+      });
     }
 
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
+
+    // When an explicit nav item is required (e.g., direct chat App chips), verify that the nav
+    // item exists on the target app BEFORE activating the app or firing BeforeNavigate$.
+    let preflightNavItems: NavItem[] | undefined;
+    if (navItemName && switchOptions?.RequireNavItemMatch) {
+      if (!app) {
+        return false;
+      }
+      preflightNavItems = await app.GetNavItems();
+      if (this.isOperationStale(op)) {
+        return false;
+      }
+      if (!FindNavItemByLabel(preflightNavItems, navItemName)) {
+        return false;
+      }
+    }
+
     if (!this.allowNavigation({
       Target: {
         Kind: 'nav-item',
@@ -1858,34 +2282,32 @@ export class NavigationService implements OnDestroy {
         Label: navItemName ?? app?.Name,
         Options: queryParams ? { queryParams } : undefined
       }
-    })) {
+    }, op)) {
       return false;
     }
 
-    if (!app) {
+    if (!app || this.isOperationStale(op)) {
       return false;
     }
 
     await this.appManager.SetActiveApp(appId);
+    if (this.isOperationStale(op)) {
+      return false;
+    }
 
-    // Records style: record tabs are ASSIGNED to apps but live in their own
-    // region — switching to an app must surface its NAV pages, so records
-    // don't count here. Without this filter, the active record tab (which
-    // belongs to the target app) satisfied the "already on this app's tab"
-    // check and the whole switch silently no-oped — the dead origin-crumb
-    // click when the crumb only knew the app. Records DOCKED to the
-    // workspace are excluded too (identity check, not region membership):
-    // switch-to-app must land on a page, never a record. Classic style
-    // keeps records as ordinary tabs.
-    const appTabs = IsRecordTabsStyle()
-      ? this.workspaceManager.GetAppTabs(appId).filter(t => !IsRecordsTabConfiguration(t.configuration))
-      : this.workspaceManager.GetAppTabs(appId);
+    const replaceQueryParams = switchOptions?.ReplaceQueryParams === true;
 
     // If a specific nav item is requested
     if (navItemName) {
-      const navItems = await app.GetNavItems();
+      const navItems = preflightNavItems ?? await app.GetNavItems();
+      if (this.isOperationStale(op)) {
+        return false;
+      }
       const navItem = FindNavItemByLabel(navItems, navItemName);
       if (navItem) {
+        // Re-read live app tabs AFTER awaiting GetNavItems so a tab closed mid-flight is never activated.
+        const appTabs = this.getAppNavTabs(appId);
+
         // Check if there's already a tab for this nav item. Identity check
         // uses configuration.navItemName when the tab carries it — TITLES
         // LIE: same-driver nav switches reuse the live tab and can leave a
@@ -1902,53 +2324,201 @@ export class NavigationService implements OnDestroy {
             (tab.configuration?.['route'] === navItem.Route && !!navItem.Route);
         });
 
-        if (existingTab) {
-          // Switch to existing tab
+        let targetTabId: string;
+        if (existingTab && this.verifyDestinationTabOwnership(existingTab.id, appId)) {
+          // Switch to existing verified tab
           this.workspaceManager.SetActiveTab(existingTab.id);
+          targetTabId = existingTab.id;
         } else {
           // Open new tab for this nav item via internal path so BeforeNavigate$ emits once
-          this.openNavItemInternal(appId, navItem, app.GetColor());
+          targetTabId = this.openNavItemInternal(appId, navItem, app.GetColor(), undefined, op);
         }
-        // Apply the requested query params to whichever tab is now active — synchronously,
-        // so they're present before the (possibly cached) resource component reattaches.
+
+        if (!this.verifyDestinationTabOwnership(targetTabId, appId)) {
+          return false;
+        }
+
+        // Apply the requested query params strictly to the verified destination tab —
+        // synchronously, so they're present before a cached resource component reattaches.
         if (queryParams && Object.keys(queryParams).length > 0) {
-          const targetTabId = this.workspaceManager.GetActiveTabId();
-          if (targetTabId) {
-            this.applyQueryParamsToTab(targetTabId, queryParams);
-          }
+          this.applyQueryParamsToTab(targetTabId, queryParams, replaceQueryParams);
         }
         return true;
       }
-      // Nav item not found, fall through to default behavior
+      if (switchOptions?.RequireNavItemMatch) {
+        return false;
+      }
+      // Nav item not found and strict match not requested, fall through to default behavior
     }
 
-    // No specific nav item requested - check if app has any tabs
+    // Re-read live app tabs before selecting/creating default tab
+    const appTabs = this.getAppNavTabs(appId);
+    let targetTabId: string | null = null;
     if (appTabs.length === 0) {
       // Create default tab
       const tabRequest = await app.CreateDefaultTab();
-      if (tabRequest) {
-        this.workspaceManager.OpenTab(tabRequest, app.GetColor());
+      if (!tabRequest || this.isOperationStale(op)) {
+        return false;
       }
+      targetTabId = this.workspaceManager.OpenTab(tabRequest, app.GetColor());
     } else {
       // App has tabs - switch to the first one (or active one if exists)
       const config = this.workspaceManager.GetConfiguration();
       const activeAppTab = appTabs.find(t => t.id === config?.activeTabId);
-      if (!activeAppTab) {
-        // No active tab for this app, switch to first tab
+      if (activeAppTab) {
+        targetTabId = activeAppTab.id;
+      } else {
+        // No active tab for this app, switch to first verified tab
         this.workspaceManager.SetActiveTab(appTabs[0].id);
+        targetTabId = appTabs[0].id;
       }
     }
 
-    // Apply requested query params on the DEFAULT path too (previously only the
-    // navItemName branch did) — e.g. the omnibar's '@agent' → Chat pre-addressing.
-    // Synchronous, so params are present before a cached resource component reattaches.
-    if (queryParams && Object.keys(queryParams).length > 0) {
-      const targetTabId = this.workspaceManager.GetActiveTabId();
-      if (targetTabId) {
-        this.applyQueryParamsToTab(targetTabId, queryParams);
-      }
+    if (!this.verifyDestinationTabOwnership(targetTabId, appId)) {
+      return false;
+    }
+
+    // Apply requested query params strictly to the verified destination tab of `appId`.
+    if (queryParams && Object.keys(queryParams).length > 0 && targetTabId) {
+      this.applyQueryParamsToTab(targetTabId, queryParams, replaceQueryParams);
     }
     return true;
+  }
+
+  /**
+   * Centralized handler for inline Chat App Navigation chips (`OpenApp`).
+   * Delegates to {@link SwitchToAppByNameOrID} with strict explicit nav-item matching and clean
+   * query-param replacement, logs unexpected rejections, and surfaces a clear warning
+   * notification when the target application or nav item is unavailable (while staying silent if
+   * a `BeforeNavigate$` guard intentionally canceled this operation or a newer navigation
+   * superseded it).
+   */
+  public async OpenAppFromChat(target: {
+    AppNameOrID: string;
+    NavItemName?: string;
+    QueryParams?: Record<string, string>;
+  }): Promise<boolean> {
+    const appNameOrId = target?.AppNameOrID?.trim();
+    if (!appNameOrId) {
+      return false;
+    }
+    const navItemName = target.NavItemName?.trim() || undefined;
+    const hasQueryParams = Boolean(target.QueryParams && Object.keys(target.QueryParams).length > 0);
+    const op = this.beginNavigationOperation();
+    try {
+      const switched = await this.SwitchToAppByNameOrID(
+        appNameOrId,
+        navItemName,
+        target.QueryParams,
+        {
+          CancelSignal: op.AbortController.signal,
+          RequireNavItemMatch: Boolean(navItemName),
+          ReplaceQueryParams: hasQueryParams,
+        }
+      );
+      if (!switched && !op.BeforeNavigateCancelled && !this.isOperationStale(op)) {
+        const displayTarget = navItemName ? `${appNameOrId} (${navItemName})` : appNameOrId;
+        this.emitNavigationWarning(
+          `Unable to open "${displayTarget}". The destination may be unavailable or restricted.`
+        );
+      }
+      return switched;
+    } catch (error) {
+      LogError(`NavigationService.OpenAppFromChat('${appNameOrId}'): ${error instanceof Error ? error.message : String(error)}`);
+      if (!op.BeforeNavigateCancelled && !this.isOperationStale(op)) {
+        this.emitNavigationWarning(`Unable to open "${appNameOrId}".`);
+      }
+      return false;
+    }
+  }
+
+  private emitNavigationWarning(message: string): void {
+    const args: DisplaySimpleNotificationRequestData = {
+      message,
+      style: 'warning',
+      DisplayDuration: 3500,
+    };
+    try {
+      MJGlobal.Instance?.RaiseEvent?.({
+        component: this,
+        event: MJEventType.DisplaySimpleNotificationRequest,
+        args,
+      });
+    } catch {
+      // Non-fatal in minimal test harnesses without MJGlobal event bus
+    }
+  }
+
+  /**
+   * Switch to an application by either its UUID, display `Name`, or URL `Path` slug
+   * (case-insensitive, with `-`/`_`/whitespace normalization fallback).
+   *
+   * Resolves the application through `ApplicationManager` and delegates to {@link SwitchToApp}.
+   * Returns `false` when no matching application is available to the current user.
+   */
+  public async SwitchToAppByNameOrID(
+    appNameOrId: string,
+    navItemName?: string,
+    queryParams?: Record<string, string | null>,
+    switchOptions?: SwitchToAppOptions
+  ): Promise<boolean> {
+    const trimmed = appNameOrId?.trim();
+    if (!trimmed) {
+      return false;
+    }
+
+    const resolvedApp = this.resolveAppByNameOrId(trimmed);
+    if (resolvedApp) {
+      return switchOptions
+        ? this.SwitchToApp(resolvedApp.ID, navItemName, queryParams, switchOptions)
+        : this.SwitchToApp(resolvedApp.ID, navItemName, queryParams);
+    }
+
+    // Preserve retired-app redirect behavior when a caller passes a retired application UUID
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+      return switchOptions
+        ? this.SwitchToApp(trimmed, navItemName, queryParams, switchOptions)
+        : this.SwitchToApp(trimmed, navItemName, queryParams);
+    }
+
+    return false;
+  }
+
+  /**
+   * Resolves a loaded {@link BaseApplication} by UUID, exact/case-insensitive Name,
+   * URL Path, or normalized slug (`data-explorer` → `Data Explorer`).
+   */
+  private resolveAppByNameOrId(appNameOrId: string): BaseApplication | undefined {
+    const lower = appNameOrId.toLowerCase();
+    const normalizeSlug = (value: string | null | undefined): string =>
+      String(value ?? '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const normalizedNeedle = normalizeSlug(appNameOrId);
+
+    const allApps = this.appManager.GetAllApps?.() ?? [];
+    const byId = allApps.find(a => UUIDsEqual(a.ID, appNameOrId));
+    if (byId) {
+      return byId;
+    }
+    const byName = allApps.find(a => a.Name?.trim().toLowerCase() === lower);
+    if (byName) {
+      return byName;
+    }
+    const byPath = allApps.find(a => a.Path?.trim().toLowerCase() === lower);
+    if (byPath) {
+      return byPath;
+    }
+    const bySlug = allApps.find(
+      a => normalizeSlug(a.Name) === normalizedNeedle || normalizeSlug(a.Path) === normalizedNeedle
+    );
+    if (bySlug) {
+      return bySlug;
+    }
+
+    return (
+      this.appManager.GetAppById?.(appNameOrId) ??
+      this.appManager.GetAppByName?.(appNameOrId) ??
+      this.appManager.GetAppByPath?.(appNameOrId)
+    );
   }
 
   /**
@@ -2468,25 +3038,30 @@ export class NavigationService implements OnDestroy {
 
   /**
    * Apply query params to a specific tab by ID.
-   * Merges with any existing query params on the tab. Use null values to remove params.
+   * By default merges with existing query params on the tab (null values remove keys).
+   * When `replaceExisting` is `true`, replaces existing query params cleanly so stale view
+   * state from a prior view (e.g. `view=calendar`) does not bleed into a direct chip navigation.
    */
-  private applyQueryParamsToTab(tabId: string, queryParams: Record<string, string | null>): void {
+  private applyQueryParamsToTab(
+    tabId: string,
+    queryParams: Record<string, string | null>,
+    replaceExisting: boolean = false
+  ): void {
     const tab = this.workspaceManager.GetTab(tabId);
     if (!tab) {
       console.warn('NavigationService.applyQueryParamsToTab: Tab not found:', tabId);
       return;
     }
 
-    // Get existing queryParams from tab configuration
-    const existingQueryParams = (tab.configuration?.['queryParams'] || {}) as Record<string, string | null>;
-
-    // Merge with new query params
     const mergedQueryParams: Record<string, string> = {};
 
-    // Start with existing params (excluding nulls)
-    for (const [key, value] of Object.entries(existingQueryParams)) {
-      if (value !== null) {
-        mergedQueryParams[key] = value;
+    if (!replaceExisting) {
+      // Start with existing params (excluding nulls)
+      const existingQueryParams = (tab.configuration?.['queryParams'] || {}) as Record<string, string | null>;
+      for (const [key, value] of Object.entries(existingQueryParams)) {
+        if (value !== null) {
+          mergedQueryParams[key] = value;
+        }
       }
     }
 
@@ -2504,6 +3079,13 @@ export class NavigationService implements OnDestroy {
       queryParams: Object.keys(mergedQueryParams).length > 0 ? mergedQueryParams : undefined
     });
   }
+}
+
+/** Internal per-operation state for navigation supersession and `BeforeNavigate$` attribution. */
+interface NavigationOperation {
+  readonly Seq: number;
+  readonly AbortController: AbortController;
+  BeforeNavigateCancelled: boolean;
 }
 
 /** The app and nav item that a moved nav item opens in. */

@@ -534,7 +534,10 @@ function openEntityRecordByDeepLink(
   }
   const key = CompositeKey.FromURLSegment(entityInfo, recordId);
   if (queryParams && Object.keys(queryParams).length > 0) {
-    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key, { queryParams });
+    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key, {
+      ForceEntityForm: true,
+      queryParams,
+    });
   } else {
     deps.NavigationService.OpenEntityRecord(entityInfo.Name, key);
   }
@@ -990,7 +993,7 @@ function navigateToResource(notification: MJUserNotificationEntity, deps: Notifi
         deps.NavigationService.OpenEntityRecord(
           config.Entity,
           key,
-          Object.keys(queryParams).length > 0 ? { queryParams } : undefined
+          Object.keys(queryParams).length > 0 ? { ForceEntityForm: true, queryParams } : undefined
         );
         return true;
       }

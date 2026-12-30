@@ -22,7 +22,19 @@ import {
 } from '@memberjunction/ai';
 import { UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, type KeyValuePair } from '@memberjunction/core';
-import { ReplaceWikiCitationsWithPlainText } from './conversation-citation-scanner';
+import {
+    FindMarkdownCodeRanges,
+    IsIndexInCodeRange,
+    ScanWikiCitationTokens,
+} from './conversation-citation-scanner';
+import {
+    BuildBraceScanIndex,
+    FindMatchingClosingBrace,
+    FormatAppNavAgentContext,
+    NormalizeAppNavPayload,
+    QuoteUnquotedJsonObjectKeys,
+    ScanWikiAppNavTokens,
+} from './conversation-app-nav';
 
 /**
  * Utility class for parsing and formatting special content in conversation messages
@@ -49,35 +61,22 @@ export class ConversationUtility {
    * @returns Array of parsed tokens with positions and content
    */
   public static ParseSpecialContent(text: string): SpecialContentToken[] {
-    if (!text) return [];
+    if (!text || !text.includes('@{')) return [];
 
     const tokens: SpecialContentToken[] = [];
+    const scanIndex = BuildBraceScanIndex(text);
 
-    // Find all @{ tokens and manually parse to handle nested braces
+    // Find all @{ tokens using a string-aware, escape-aware balanced-brace scanner
     let index = 0;
     while (index < text.length) {
       const atIndex = text.indexOf('@{', index);
       if (atIndex === -1) break;
 
-      // Find the matching closing brace by counting brace depth
-      // Start at atIndex + 2 (after '@{') and look for the first '{'
-      let braceDepth = 0;
-      let endIndex = -1;
-      for (let i = atIndex + 2; i < text.length; i++) {
-        if (text[i] === '{') {
-          braceDepth++;
-        } else if (text[i] === '}') {
-          if (braceDepth === 0) {
-            endIndex = i;
-            break;
-          }
-          braceDepth--;
-        }
-      }
-
+      const endIndex = FindMatchingClosingBrace(text, atIndex + 1, scanIndex);
       if (endIndex === -1) {
-        // No matching closing brace found
-        break;
+        // Unclosed object at this @{; advance past "@{" so later valid tokens are still discovered
+        index = atIndex + 2;
+        continue;
       }
 
       const fullMatch = text.substring(atIndex, endIndex + 1); // @{...}
@@ -102,6 +101,39 @@ export class ConversationUtility {
   }
 
   /**
+   * Applies non-overlapping span replacements against the original `text` in a single pass.
+   * When two spans start at the same offset or nest (for example, a wiki token inside a form
+   * field value or inside an app chip's display label), the outer/earlier span wins so
+   * replacement output is preserved literally and never re-scanned.
+   */
+  private static applySinglePassReplacements(
+    text: string,
+    replacements: Array<{ startIndex: number; endIndex: number; replacement: string }>
+  ): string {
+    if (replacements.length === 0) {
+      return text;
+    }
+
+    replacements.sort((a, b) => a.startIndex - b.startIndex || b.endIndex - a.endIndex);
+    const nonOverlapping: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
+    let lastEnd = -1;
+    for (const item of replacements) {
+      if (item.startIndex < lastEnd) {
+        continue;
+      }
+      lastEnd = item.endIndex;
+      nonOverlapping.push(item);
+    }
+
+    let result = text;
+    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
+      const rep = nonOverlapping[i];
+      result = result.substring(0, rep.startIndex) + rep.replacement + result.substring(rep.endIndex);
+    }
+    return result;
+  }
+
+  /**
    * Convert message to plain text (for display/export)
    * - Mentions: "@Agent Name" or "@User Name"
    * - Forms: "Form Response: Field1=Value1, Field2=Value2"
@@ -115,31 +147,44 @@ export class ConversationUtility {
     if (!text) return '';
 
     const tokens = this.ParseSpecialContent(text);
-    let result = text;
+    const codeRanges = FindMarkdownCodeRanges(text);
+    const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
-    if (tokens.length > 0) {
-      // Replace tokens in reverse order to maintain indices
-      for (let i = tokens.length - 1; i >= 0; i--) {
-        const token = tokens[i];
-        let replacement = '';
-
-        switch (token.mode) {
-          case 'mention':
-            replacement = this.mentionToPlainText(token.content as MentionContent, agents, users);
-            break;
-          case 'form':
-            replacement = this.formToPlainText(token.content as FormResponseContent);
-            break;
-          default:
-            // Unknown mode, leave original text
-            replacement = token.originalText;
-        }
-
-        result = result.substring(0, token.startIndex) + replacement + result.substring(token.endIndex);
+    for (const token of tokens) {
+      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+        continue;
       }
+      let replacement = '';
+      switch (token.mode) {
+        case 'mention':
+          replacement = this.mentionToPlainText(token.content as MentionContent, agents, users);
+          break;
+        case 'form':
+          replacement = this.formToPlainText(token.content as FormResponseContent);
+          break;
+        default:
+          replacement = token.originalText;
+      }
+      replacements.push({ startIndex: token.startIndex, endIndex: token.endIndex, replacement });
     }
 
-    return ReplaceWikiCitationsWithPlainText(result);
+    for (const citation of ScanWikiCitationTokens(text, codeRanges)) {
+      replacements.push({
+        startIndex: citation.StartIndex,
+        endIndex: citation.EndIndex,
+        replacement: citation.DisplayName,
+      });
+    }
+
+    for (const appMatch of ScanWikiAppNavTokens(text, codeRanges)) {
+      replacements.push({
+        startIndex: appMatch.StartIndex,
+        endIndex: appMatch.EndIndex,
+        replacement: appMatch.Payload.Label,
+      });
+    }
+
+    return this.applySinglePassReplacements(text, replacements);
   }
 
   /**
@@ -156,14 +201,14 @@ export class ConversationUtility {
     if (!text) return '';
 
     const tokens = this.ParseSpecialContent(text);
-    if (tokens.length === 0) return text;
+    const codeRanges = FindMarkdownCodeRanges(text);
+    const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
-    // Replace tokens in reverse order to maintain indices
-    let result = text;
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const token = tokens[i];
+    for (const token of tokens) {
+      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+        continue;
+      }
       let replacement = '';
-
       switch (token.mode) {
         case 'mention':
           replacement = this.mentionToAgentContext(token.content as MentionContent, agents, users);
@@ -177,14 +222,20 @@ export class ConversationUtility {
           replacement = '';
           break;
         default:
-          // Unknown mode, leave original text
           replacement = token.originalText;
       }
-
-      result = result.substring(0, token.startIndex) + replacement + result.substring(token.endIndex);
+      replacements.push({ startIndex: token.startIndex, endIndex: token.endIndex, replacement });
     }
 
-    return result;
+    for (const appMatch of ScanWikiAppNavTokens(text, codeRanges)) {
+      replacements.push({
+        startIndex: appMatch.StartIndex,
+        endIndex: appMatch.EndIndex,
+        replacement: FormatAppNavAgentContext(appMatch.Payload),
+      });
+    }
+
+    return this.applySinglePassReplacements(text, replacements);
   }
 
 
@@ -799,33 +850,105 @@ export class ConversationUtility {
    * Parse a single @{...} token
    * Returns typed object based on _mode
    */
+  private static isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private static parseAppMention(parsed: Record<string, unknown>): MentionContent | null {
+    const normalized = NormalizeAppNavPayload(parsed);
+    if (!normalized) {
+      return null;
+    }
+    return {
+      _mode: 'mention',
+      type: 'app',
+      app: normalized.AppNameOrID,
+      ...(normalized.NavItemName ? { nav: normalized.NavItemName } : {}),
+      ...(normalized.QueryParams ? { params: normalized.QueryParams } : {}),
+      label: normalized.Label,
+      name: normalized.Label,
+    };
+  }
+
+  private static isMentionContent(parsed: Record<string, unknown>): parsed is Record<string, unknown> & MentionContent {
+    const type = parsed['type'];
+    if (type === 'record') {
+      return typeof parsed['entityName'] === 'string' && parsed['entityName'].length > 0;
+    }
+    return (
+      typeof type === 'string' &&
+      type.length > 0 &&
+      typeof parsed['id'] === 'string' &&
+      parsed['id'].length > 0 &&
+      typeof parsed['name'] === 'string' &&
+      parsed['name'].length > 0
+    );
+  }
+
+  private static isFormResponseContent(parsed: Record<string, unknown>): parsed is Record<string, unknown> & FormResponseContent {
+    return typeof parsed['action'] === 'string' && parsed['action'].length > 0 && Array.isArray(parsed['fields']);
+  }
+
+  private static isAttachmentContent(parsed: Record<string, unknown>): parsed is Record<string, unknown> & AttachmentContent {
+    return (
+      typeof parsed['id'] === 'string' &&
+      parsed['id'].length > 0 &&
+      typeof parsed['type'] === 'string' &&
+      parsed['type'].length > 0 &&
+      typeof parsed['mimeType'] === 'string' &&
+      parsed['mimeType'].length > 0
+    );
+  }
+
   private static parseToken(jsonString: string): SpecialContent | null {
     try {
       // If the jsonString already starts with '{', use it directly
       // Otherwise, wrap it in braces for parsing
       const jsonToParse = jsonString.trim().startsWith('{') ? jsonString : `{${jsonString}}`;
-      const parsed = JSON.parse(jsonToParse);
+      let parsedValue: unknown;
+      let usedRelaxedFallback = false;
+      try {
+        parsedValue = JSON.parse(jsonToParse);
+      } catch {
+        parsedValue = JSON.parse(QuoteUnquotedJsonObjectKeys(jsonToParse));
+        usedRelaxedFallback = true;
+      }
 
+      if (!this.isPlainObject(parsedValue)) {
+        return null;
+      }
+
+      // Reject explicitly supplied non-string `_mode` values so invalid runtime modes never escape validation
+      if (parsedValue['_mode'] !== undefined && typeof parsedValue['_mode'] !== 'string') {
+        return null;
+      }
       // Determine mode (default to 'mention' for backward compatibility)
-      const mode = parsed._mode || 'mention';
+      const mode = typeof parsedValue['_mode'] === 'string' ? parsedValue['_mode'] : 'mention';
+
+      // Keep strict JSON parsing for forms, attachments, and non-app mentions so relaxed
+      // unquoted-key parsing never changes ContainsFormResponse or legacy token semantics.
+      if (usedRelaxedFallback) {
+        if (mode === 'mention' && parsedValue['type'] === 'app') {
+          return this.parseAppMention(parsedValue);
+        }
+        return null;
+      }
 
       // Validate based on mode
       if (mode === 'mention') {
-        if (parsed.type === 'record') {
-          // `name` is optional: omit it for an icon-only pill.
-          if (parsed.entityName) {
-            return parsed as MentionContent;
-          }
-        } else if (parsed.type && parsed.id && parsed.name) {
-          return parsed as MentionContent;
+        if (parsedValue['type'] === 'app') {
+          return this.parseAppMention(parsedValue);
+        }
+        if (this.isMentionContent(parsedValue)) {
+          return parsedValue;
         }
       } else if (mode === 'form') {
-        if (parsed.action && Array.isArray(parsed.fields)) {
-          return parsed as FormResponseContent;
+        if (this.isFormResponseContent(parsedValue)) {
+          return parsedValue;
         }
       } else if (mode === 'attachment') {
-        if (parsed.id && parsed.type && parsed.mimeType) {
-          return parsed as AttachmentContent;
+        if (this.isAttachmentContent(parsedValue)) {
+          return parsedValue;
         }
       }
 
@@ -856,6 +979,12 @@ export class ConversationUtility {
     token: SpecialContentToken
   ): token is SpecialContentToken & { content: MentionContent } {
     return token.mode === 'mention' && 'type' in token.content && token.content.type === 'record';
+  }
+
+  private static isAppMentionToken(
+    token: SpecialContentToken
+  ): token is SpecialContentToken & { content: MentionContent } {
+    return token.mode === 'mention' && 'type' in token.content && token.content.type === 'app';
   }
 
   private static trimTrailingHorizontalWhitespace(text: string): string {
@@ -940,6 +1069,7 @@ export class ConversationUtility {
     let output = '';
     let visiblePrefix = initialVisiblePrefix;
     let index = 0;
+    const scanIndex = BuildBraceScanIndex(segment);
 
     while (index < segment.length) {
       const atIndex = segment.indexOf('@{', index);
@@ -954,25 +1084,12 @@ export class ConversationUtility {
       output += before;
       visiblePrefix += this.decodeHtmlEntities(before);
 
-      let braceDepth = 0;
-      let endIndex = -1;
-      for (let i = atIndex + 2; i < segment.length; i++) {
-        if (segment[i] === '{') {
-          braceDepth++;
-        } else if (segment[i] === '}') {
-          if (braceDepth === 0) {
-            endIndex = i;
-            break;
-          }
-          braceDepth--;
-        }
-      }
-
+      const endIndex = FindMatchingClosingBrace(segment, atIndex + 1, scanIndex);
       if (endIndex === -1) {
-        const rest = segment.slice(atIndex);
-        output += rest;
-        visiblePrefix += this.decodeHtmlEntities(rest);
-        break;
+        output += '@{';
+        visiblePrefix += '@{';
+        index = atIndex + 2;
+        continue;
       }
 
       const fullMatch = segment.slice(atIndex, endIndex + 1);
@@ -1060,6 +1177,10 @@ export class ConversationUtility {
       return ConversationUtility.ResolveRecordLinkLabel(content);
     }
 
+    if (content.type === 'app') {
+      return (content.label ?? content.name ?? content.nav ?? content.app ?? '').trim();
+    }
+
     // Try to look up actual name if ID provided
     if (content.type === 'agent' && agents && content.id) {
       const agent = agents.find(a => UUIDsEqual(a.ID, content.id));
@@ -1085,6 +1206,16 @@ export class ConversationUtility {
       const keys = this.RecordLinkKeyMap(content);
       const pk = Object.entries(keys).map(([k, v]) => `${k}=${v}`).join(', ');
       return `${ConversationUtility.ResolveRecordLinkLabel(content)} [${content.entityName || 'record'}${pk ? '; ' + pk : ''}]`;
+    }
+
+    if (content.type === 'app') {
+      const normalized = NormalizeAppNavPayload({
+        app: content.app,
+        nav: content.nav,
+        params: content.params,
+        label: content.label ?? content.name,
+      });
+      return normalized ? FormatAppNavAgentContext(normalized) : (content.label ?? content.name ?? content.app ?? 'app').trim();
     }
 
     // Try to look up actual name if ID provided
@@ -1192,9 +1323,9 @@ export type SpecialContent = MentionContent | FormResponseContent | AttachmentCo
 export interface MentionContent {
   /** Mode identifier (optional for backward compatibility) */
   _mode?: 'mention';
-  /** Type of mention. `record` is a row (opens via OpenEntityRecord), not an entity definition. */
-  type: 'agent' | 'user' | 'entity' | 'query' | 'record';
-  /** ID of the mentioned agent/user/entity/query. Optional on `record` (PK fields are siblings). */
+  /** Type of mention. `record` is a row (opens via OpenEntityRecord); `app` is a direct app navigation chip. */
+  type: 'agent' | 'user' | 'entity' | 'query' | 'record' | 'app';
+  /** ID of the mentioned agent/user/entity/query. Optional on `record` (PK fields are siblings) and `app`. */
   id?: string;
   /**
    * Display name. Required for agent/user/entity/query mentions.
@@ -1204,6 +1335,14 @@ export interface MentionContent {
   name?: string;
   /** Entity name from metadata. Required on `type: "record"`. */
   entityName?: string;
+  /** Target application name, path slug, or UUID. Required on `type: "app"`. */
+  app?: string;
+  /** Optional target navigation item name within the application on `type: "app"`. */
+  nav?: string;
+  /** Optional sanitized query parameters applied when navigating via `type: "app"`. */
+  params?: Record<string, string>;
+  /** Optional display label on `type: "app"`. */
+  label?: string;
   /**
    * Escape hatch when a PK field name collides with a reserved mention key.
    * Normal record links put PK fields as siblings instead.

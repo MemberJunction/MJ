@@ -122,29 +122,15 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
     const codeRanges = FindMarkdownCodeRanges(text);
     const candidates: CandidateOccurrence[] = [];
 
-    // 1. Scan wiki-style citations: [[EntityName|RecordID|DisplayName]] and [[EntityName|RecordID]]
-    const wikiMatches = ScanWikiCitationTokens(text, codeRanges);
-    for (const match of wikiMatches) {
-        candidates.push({
-            StartIndex: match.StartIndex,
-            EndIndex: match.EndIndex,
-            Syntax: 'wiki',
-            RawToken: match.RawToken,
-            Kind: 'record',
-            EntityName: match.EntityName,
-            RecordID: match.RecordID,
-            Keys: match.Keys,
-            DisplayName: match.DisplayName,
-            HasExplicitDisplayName: match.HasExplicitDisplayName,
-        });
-    }
-
-    // 2. Scan existing @{type:"record",...} special content tokens outside code blocks/spans
+    // 1. Scan @{...} special content tokens first so any [[...]] text embedded inside an app chip
+    //    label, form payload, or other structured token is never double-scanned as a phantom citation.
     const specialTokens = ConversationUtility.ParseSpecialContent(text);
+    const occupiedSpecialRanges: Array<{ Start: number; End: number }> = [];
     for (const token of specialTokens) {
-        if (token.mode !== 'mention') continue;
         if (IsIndexInCodeRange(token.startIndex, codeRanges)) continue;
+        occupiedSpecialRanges.push({ Start: token.startIndex, End: token.endIndex });
 
+        if (token.mode !== 'mention') continue;
         const mention = token.content as MentionContent;
         if (mention.type !== 'record' || !mention.entityName?.trim()) continue;
 
@@ -166,6 +152,29 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
             Keys: Object.keys(keys).length > 0 ? keys : undefined,
             DisplayName: displayName,
             HasExplicitDisplayName: hasExplicitDisplayName,
+        });
+    }
+
+    // 2. Scan wiki-style citations: [[EntityName|RecordID|DisplayName]] and [[EntityName|RecordID]]
+    //    skipping any range already enclosed in a structured @{...} token.
+    const wikiMatches = ScanWikiCitationTokens(text, codeRanges);
+    for (const match of wikiMatches) {
+        const overlapsSpecial = occupiedSpecialRanges.some(
+            r => match.StartIndex < r.End && match.EndIndex > r.Start
+        );
+        if (overlapsSpecial) continue;
+
+        candidates.push({
+            StartIndex: match.StartIndex,
+            EndIndex: match.EndIndex,
+            Syntax: 'wiki',
+            RawToken: match.RawToken,
+            Kind: 'record',
+            EntityName: match.EntityName,
+            RecordID: match.RecordID,
+            Keys: match.Keys,
+            DisplayName: match.DisplayName,
+            HasExplicitDisplayName: match.HasExplicitDisplayName,
         });
     }
 

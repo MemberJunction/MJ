@@ -517,6 +517,7 @@ describe('notification-action.helpers', () => {
       'Accounts',
       expect.anything(),
       {
+        ForceEntityForm: true,
         queryParams: {
           conversationId: 'conv-10',
           conversationDetailId: 'detail-20',

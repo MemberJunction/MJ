@@ -35,9 +35,29 @@ export function FindMarkdownCodeRanges(text: string): TextRange[] {
 
     while (i < len) {
         // Check for fenced code block at start of text or immediately after a newline
+        // (including inside CommonMark blockquotes such as `> ```json`).
         const atLineStart = i === 0 || text[i - 1] === '\n';
         if (atLineStart) {
             let lineCursor = i;
+            let blockquoteDepth = 0;
+            while (lineCursor < len) {
+                let probe = lineCursor;
+                let spaces = 0;
+                while (probe < len && text[probe] === ' ' && spaces < 3) {
+                    probe++;
+                    spaces++;
+                }
+                if (probe < len && text[probe] === '>') {
+                    blockquoteDepth++;
+                    probe++;
+                    if (probe < len && (text[probe] === ' ' || text[probe] === '\t')) {
+                        probe++;
+                    }
+                    lineCursor = probe;
+                } else {
+                    break;
+                }
+            }
             let leadingSpaces = 0;
             while (lineCursor < len && text[lineCursor] === ' ' && leadingSpaces < 3) {
                 lineCursor++;
@@ -64,7 +84,38 @@ export function FindMarkdownCodeRanges(text: string): TextRange[] {
                             const nextNl = text.indexOf('\n', scanPos);
                             const rowEnd = nextNl === -1 ? len : nextNl;
                             const row = text.slice(scanPos, rowEnd).replace(/\r$/, '');
-                            const closeMatch = row.match(
+
+                            let innerRow = row;
+                            if (blockquoteDepth > 0) {
+                                let rowDepth = 0;
+                                let rowCursor = 0;
+                                while (rowDepth < blockquoteDepth && rowCursor < row.length) {
+                                    let p = rowCursor;
+                                    let sp = 0;
+                                    while (p < row.length && row[p] === ' ' && sp < 3) {
+                                        p++;
+                                        sp++;
+                                    }
+                                    if (p < row.length && row[p] === '>') {
+                                        rowDepth++;
+                                        p++;
+                                        if (p < row.length && (row[p] === ' ' || row[p] === '\t')) {
+                                            p++;
+                                        }
+                                        rowCursor = p;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if (rowDepth < blockquoteDepth) {
+                                    // Leaving the blockquote closes the quoted fenced code block
+                                    blockEnd = scanPos;
+                                    break;
+                                }
+                                innerRow = row.slice(rowCursor);
+                            }
+
+                            const closeMatch = innerRow.match(
                                 fenceChar === '`' ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/
                             );
                             if (closeMatch && closeMatch[1].length >= fenceLen) {
@@ -200,7 +251,8 @@ export function ScanWikiCitationTokens(
 
         const entityName = parts[0].trim();
         const recordId = parts[1].trim();
-        if (!entityName || !recordId) {
+        // Skip [[app:...]] direct app-navigation chips so they are never treated as entity record citations.
+        if (!entityName || !recordId || /^app\s*:/i.test(entityName)) {
             continue;
         }
 

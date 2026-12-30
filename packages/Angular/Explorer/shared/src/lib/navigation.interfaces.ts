@@ -1,4 +1,4 @@
-import type { PlatformSQL } from '@memberjunction/core';
+import type { IMetadataProvider, PlatformSQL } from '@memberjunction/core';
 import { RecordSourceContext } from './record-open-style';
 
 /**
@@ -60,6 +60,35 @@ export interface NavigationOptions {
   formMode?: 'standard';
 
   /**
+   * Bypass any registered {@link BaseEntityRecordOpener} application handlers and
+   * open the record directly in the standard Entity Form. Useful for raw-data
+   * inspection surfaces such as Data Explorer.
+   */
+  ForceEntityForm?: boolean;
+
+  /**
+   * Optional metadata provider associated with the originating surface. Forwarded to
+   * {@link BaseEntityRecordOpener} handlers (such as `InboxMessageRecordOpener`) so
+   * multi-provider lookups run against the originating server connection.
+   */
+  Provider?: IMetadataProvider | null;
+
+  /**
+   * Optional cancellation signal supplied to asynchronous {@link BaseEntityRecordOpener}
+   * handlers by `NavigationService`. When `CancelSignal.aborted` becomes `true`, a newer
+   * navigation has superseded this request and the opener must suppress side effects.
+   */
+  CancelSignal?: AbortSignal;
+
+  /**
+   * Optional opaque JSON metadata attached to a Global Search or Omnibar hit (for example
+   * `{ ThreadID }` on an `MJ: Inbox Messages` search result) so registered
+   * {@link BaseEntityRecordOpener} handlers can resolve owning-app routes without an extra
+   * round-trip when metadata already carries the target key.
+   */
+  SearchResultMetadata?: string;
+
+  /**
    * Optional semantic name (`EntityAlternateBaseView.Name`) of an alternate base view
    * to use when opening a dynamic view via `OpenDynamicView`.
    */
@@ -82,6 +111,32 @@ export interface NavigationOptions {
    * already emitted and honored `BeforeNavigate$` for the same navigation.
    */
   skipBeforeNavigate?: boolean;
+}
+
+/**
+ * Optional behavior flags for {@link NavigationService.SwitchToApp} and
+ * {@link NavigationService.SwitchToAppByNameOrID}.
+ */
+export interface SwitchToAppOptions {
+  /**
+   * Optional cancellation signal inherited from a parent navigation operation (such as an
+   * async {@link BaseEntityRecordOpener} redirect) so superseded navigations never activate
+   * the destination application or mutate tabs.
+   */
+  CancelSignal?: AbortSignal;
+
+  /**
+   * When `true` and a non-empty `navItemName` is supplied, return `false` without activating
+   * the app when no matching navigation item exists, rather than falling back to the app's
+   * default tab.
+   */
+  RequireNavItemMatch?: boolean;
+
+  /**
+   * When `true` and `queryParams` is supplied, replace the target tab's existing query
+   * parameters instead of merging onto stale parameters from a previous view.
+   */
+  ReplaceQueryParams?: boolean;
 }
 
 export interface NewRecordNavigationOptions extends NavigationOptions {
