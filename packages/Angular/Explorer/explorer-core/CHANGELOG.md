@@ -1,5 +1,278 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- Enable Dashboards Expert conversation-mode dashboard authoring, interactive ECharts `Chart` artifacts, atomic `SwapPanels`, embedded dashboard chrome & performance improvements, and systemic SVG visualization fixes:
+  - **Conversation-mode dashboard CoreActions & delegation:** Added `Create Dashboard`, `Update Dashboard`, `Get Dashboard`, `List Dashboards`, and `Search Dashboard Sources` actions; improved specialist artifact persistence and propagation across `Execute Agent`, `TaskGraphAgentRunner`, and `TaskGraphContinuationDeliverer`; force-refresh `DashboardEngine` on cache miss in `DashboardResource` and `DashboardEditorComponent`.
+  - **Interactive `Chart` artifact type & ECharts viewer plugin:** Added `Chart` artifact type (`application/vnd.mj.echarts+json`), `Create Interactive Chart` action, shared ECharts option builder, lazy-loaded `EChartsArtifactViewerComponent` with live dark/light `--mj-*` theming and hover tooltips, automatic `Chart` artifact detection and `option.title.text` fallback naming in `AgentRunner`, and ECharts SSR rendering with categorical `ColorField` mapping in `Create SVG Chart`.
+  - **Systemic SVG visualization fixes:** Added `SVGUtils.FitViewBox`, WCAG `GetContrastingTextColor`, and unquoted `DEFAULT_FONT_STACK`; fixed viewBox clipping, `start` node coloring, label sizing, and nested `<svg>` ID scoping across `Create SVG Diagram`, `Create SVG Sketch Diagram`, `Create SVG Network`, `Create SVG Word Cloud`, and `Create SVG Infographic`; promoted `Render Architecture Diagram` in `Infographic Agent` and `Dashboards Expert` prompts.
+  - **Dashboard UX, performance & `SwapPanels`:** Added `SwapPanels` across `@memberjunction/dashboards-core`, `@memberjunction/ng-dashboard-viewer`, and `dashboard-studio-tools` to swap two Golden Layout panels in place without altering container topology or split percentages; added clean embedded defaults (`ShowHeader`, `ShowExecutionMetadata`, `compact` view mode, embedded toolbar hiding); scoped window/document mouse/pointer/keydown listeners to active drag/resize sessions to eliminate idle dashboard lag.
+  - **Chart safety and detection:** `EChartsArtifactViewerComponent` draws tooltips as text and drops HTML toolbox texts and links that are not web addresses; an agent payload is stored as a `Chart` only when its `series` has ECharts chart types and storing the chart does not lose other content or the agent's default type.
+  - **Dashboards and queries saved by an agent:** an open dashboard tab shows the agent's save when the run ends, Open buttons in the dashboard's AI pane open the dashboard, and `QueryViewerComponent` finds a query created after `QueryEngine` loaded.
+  - **`Update Dashboard` layouts:** `MovePanels` and `ResizePanels` work on Card Grid dashboards and report unknown panels; a change of name, description or category leaves the stored layout as it is, and a layout change on a stored layout that cannot be read is refused with `UNREADABLE_LAYOUT`.
+  - **`Search Dashboard Sources`:** searches all artifacts, views, queries and components for the typed text, and lists only the queries that the user may run.
+  - **Agent artifacts and follow-up runs:** `Execute Agent` saves artifacts only when `PersistArtifacts` is true, and a follow-up run after a task graph gets the user message that started the graph.
+
+- 66dc9a0: Add Entity-Bound Record Dashboards (`BoundEntityName` with single and composite `CompositeKey` PK binding, top-level Dashboards gallery and Home filtering with a dedicated "Record dashboards" filter, generic Entity Record Picker when opened directly, and `?recordKey=` query-param round-trip), Grid Row Expansion `kind: 'dashboard'` via a zero-circular-dependency Angular DI/ClassFactory bridge with direct PK and outbound FK discovery and cycle protection, and three shipped MJ Core entity-bound mini-dashboards (`AI Agent 360`, `Entity Architecture 360`, and `User Activity 360`).
+- 53de261: Fix SQL Server `NCHAR(15)` trailing-space `User.Type` comparisons across Workflow Studio and the monorepo by using the canonical `UserInfo.IsOwner` getter (and trimming role names in `WorkflowReader.IsAdmin()`), add read-only viewer fallback with Safe Preview and Clone-to-Edit in Workflow Studio when a user has `canView` without `canEdit`, and wrap literal Nunjucks syntax examples in `agent-manager.template.md` inside `{% raw %}...{% endraw %}` with a regression test scanning Agent Manager and Workflow prompt templates.
+- c31fdd7: Update Inbox app, resource, and workspace brand/onboarding icons to `fa-solid fa-envelope`, compact the Explorer shell top-nav search bar and action gaps below 1400px so `mj-app-nav` does not prematurely overflow at 1280×720, sync `prompt-categories` before `prompts` in regression DB setup so Inbox prompt category lookups resolve on fresh databases, and resolve pre-existing CI baseline hygiene issues (Turbo remote-cache PR gating in `browser-extension-ci.yml`, stale Angular/Server class-registration manifests, `__mj.ts` GraphQL schema import order, spec anti-pattern casts in `browser-extension-host`, and `check:standards` compliance).
+- 07f701b: Rename the user-facing Video Studio application and UI labels to Media Studio (`/app/media-studio`), add prominent primary-leftmost 1-click Render CTAs inside `<mj-media-studio>` unrendered stages and headers (triggering direct rendering inside Media Studio or jumping directly into Media Studio from Library), and ensure status badges show `Draft` instead of `Rendered` whenever no playable media rendition is attached.
+- 5ff32e5: Introduce the unified **MJ Media** artifact pillar (`JSON → Media → { Image Production, Video Production, Audio Production }`) and generic `MJ: Artifact Renditions` schema across SQL Server, PostgreSQL, core/AI engines, agent tools, and Angular Explorer UI:
+  - **Schema, Migrations & Security**: Add `MJ: Artifact Renditions` (`__mj.ArtifactRendition`) with deterministic SQL Server and PostgreSQL migrations, direct `FileID` FK to `MJ: Files` (zero base64 in SQL), unique `(SourceArtifactVersionID, RecipeKey, InputDigest)`, `MJ: File Entity Record Links` sidecars, dual-platform RLS coverage (`UI: Accessible Artifact Renditions` & `UI: Accessible Files`), `Conversation.AnchorType` support for `ImageRegion` and `TimelineRange`, and fail-closed Restricted-Data Entitlement Guards across entity servers and `MediaStreamHandler` (16 MiB chunk cap + 60s entitlement re-check).
+  - **Unified Media Core, Yjs CRDT & Brand Kit Policy**: Add `MediaProjectSpec` (Image, Video, Audio), fractional lexicographic `OrderKey` ordering, unified `ComputeMediaMasterTimeline` (`ImportedTiming` resolution), strict 512 KiB / zero-base64 / zero-HTML Yjs CRDT codec and native `ArtifactCollaborationServer` rooms, `TimelineRange`/`ImageRegion` anchored `@Agent` comments & Suggesting View normalization, 0/1/N/pinned Brand Kit policy with WCAG AA fallback, and lossless bidirectional `VideoGenerationSpec` 1.0 compatibility adapters.
+  - **Engines, Frontier Agents & Tools**: Add per-beat slotted `MJVideo.OnFrame(t)` hydration + zero-LLM typed slot editing, deterministic fast-path `CompileScene` templates, SHA-256 narration stem caching, standalone FFmpeg `AudioBriefingRenderer` (zero Chromium, 900s cap), `ImageProductionEngine` wrapping `AIImageGenerationRunner` with direct `MJ: Files` & `MJ: Artifact Renditions` storage, `MediaToolLibrary` (`@RegisterClass`), `ArtifactSynthesisEngine` `image | video | audio` synthesis targets, realtime `ArtifactWorkspaceChannelServer` Media support, and declarative `Media Producer` AI skill metadata.
+  - **Media Studio UI, Docs Suite Interop & Tests**: Add L2 `<mj-media-studio>` & `MediaStudioViewerPlugin` (Image/Video/Audio studios, multi-variant gallery/compare, Brand Kit picker, region/timeline `@Agent` comments, Suggesting View banner, governed 1-click Publish modal), converge Video Studio Explorer dashboard onto `<mj-media-studio>`, add Library preview cards & creation starters, wire playable inline Media embeds in MJ Docs & MJ Slides, extend `ArtifactNavigationAnchor`, add `IT260` Media Artifact Suite integration test bundle, and refresh all server and Angular bootstrap class-registration manifests.
+
+- 27113b0: Share logical slide geometry, readable Brand Kit colors and structured Markdown across HTML, PDF and editable PowerPoint. Presentation synthesis supports all 16 layouts and checks chart references. Slide tools can analyze density, split content and move detail into speaker notes while respecting locks.
+
+  Slides Studio scales the same canvas in drawers, presentation windows, miniatures and version comparisons. Editors can repair overflow and choose slides-only or handout PDFs.
+
+  Preserve supporting text, chart roles and slide identities across editing, collaboration and PowerPoint round trips. Guest previews and version comparisons verify each frozen block. PDF export stops when assets fail, and messaging attachments report missing PowerPoint images.
+
+  Slide comparisons now replace embedded snapshots with block summaries. Collaborative decks retain deletions and stable timestamps, and slide tools protect locked positions. PowerPoint exports apply the same viewer permissions when regenerating or patching a deck, preserve untouched native formatting, and number slides in presentation order.
+
+- 0f43caf: Consolidate Testing Workbench navigation into a single-level Explorer App Nav (`Overview`, `Explorer`, `Runs`, `Benchmarks`, `Analytics`, `Review & Judges`, `Canaries`), generalize MJ Bench into a metadata-driven `Benchmarks` workspace auto-loaded via `Testing.GetBenchmarkLeaderboard` with suite-scoped Pareto and Matrix views, move Harbor import/export into Explorer and Suite Form menus, feature-gate unconfigured Eval Architect chrome, wire `EvaluationPreferencesService` in Runs and Test Suite Runs, guard `PromptEvalDriver` persisted `TargetLogID`, purge superseded dogfood benchmark metadata, and polish Testing/Rubric forms and documentation.
+
+  Notable type updates:
+  - `TestRunSummary.score` is now `number | null` so in-progress (`Running`) runs are not coerced to `0`.
+  - Aligned exported helper property casing in `@memberjunction/testing-cli` `mj-bench.ts` (`BuildTargetScoresResult.TargetScores`, `BenchmarkTargetMatch.Target` / `Source`) to MJ PascalCase conventions.
+
+- 05c4a9f: Introduce the Unified Inbox v3 Core Primitive schema (11 new tables + additive outbox claim/send-auth migration `V202612250200` with paired SQL Server and PostgreSQL migrations), generated entities and RO-3 operation bases, multi-`To` delivery support on communication providers (`@memberjunction/communication-types`, `MSGraphProvider`, `LocalJsonCommunicationProvider`), disk-backed multi-source JSON fixtures across Email, Calendar, Slack, and Teams with in-memory overlay vs. atomic disk write-back modes and Loom continuous-append helpers (`AppendLocalJsonItems`, `.chunks/*.json`, `.append.ndjson`) in `@memberjunction/communication-engine`, `@memberjunction/inbox-server` (4 plugin registries, multi-source `LocalJsonMultiSourceInboxProvider` with per-source capabilities and bidirectional `ApplyAction` write-back, 3-tier monotonic governance engine, Compose/Reply/Forward, `AudienceHash` TOCTOU guardrail, Server Undo Outbox with atomic DB claim & MJServer startup dispatcher, content-bound single-use approvals, deterministic rules, T0 HMAC `TextQuoteAnchor` linking with keyset pagination & live RLS/FLS checks, `PrivateLink` vs. CRLF-safe redacted `SharedSnapshot` promotions, swappable fast AI triage & draft services, 24 RO-3 operations including `Inbox.PreviewAudience`, `Inbox.SetStarred`, `Inbox.SendDraft`, and `Inbox.ListSnapshotsForRecord`, and 7 governance-enforced Actions), strict textbook `L0 -> L5` `Inbox` UI stack (`@memberjunction/inbox-core` L0 headless engines & semantic `--mj-*` CSS + L1 Vanilla DOM controllers, `@memberjunction/inbox-react` L1R React 19 wrappers + live `Inbox` tab in `@memberjunction/react-display-showcase`, `@memberjunction/ng-inbox` L1A Angular wrappers mounting the exact same L1 DOM controllers, `@memberjunction/ng-inbox-workspace` L3A RO-3 connected workspace & `<mj-inbox-record-timeline>`, and `InboxDashboardResourceComponent` L4A Explorer app with default-install persistent top-right icon via `metadata/applications/.inbox-application.json`), dedicated Unified Inbox v3 Integration Test World & deterministic live-DB integration suite, declarative metadata (channel types with local fixture seeded inactive, entity resolvers, promotion sinks, categories, default org governance policy, prompts, polymorphic FK, RLS filters, permissions, `Inbox Management` AI skill), and skill-only attachment to `Chief of Staff`.
+
+### Patch Changes
+
+- e40c625: Resolve concurrency, lifecycle, and state synchronization bugs across conversation runtime streaming, liveness coalescing, bridge tracking, and mentions; `ConversationEngine` entity-event and cache-epoch handling; Angular conversation services and components (`ActiveTasksService`, `AgentStateService`, `ArtifactStateService`, `ComposerDraftStore`, `ConversationDetailWindowStore`, `DataCacheService`, `CollectionsFullViewComponent`, `ConversationChatAreaComponent`, `LibraryWorkspaceComponent`); and server collaboration, session janitor, orphan detail reconciliation, run event lookup, and integration pause/resume flows. Also:
+  - `ConversationBridge`: the workspace is reported inactive only when the last mounted workspace surface is destroyed; `NotifyWorkspaceActive` takes the surface as an optional second argument.
+  - `ConversationEngine`: a newer run of the same message replaces the cached run, with its own ID, on a remote save and on a refresh; a detail load is not cached when a message changed while it ran.
+  - `ArtifactCollaborationServer`: shutdown saves edits that arrive while it saves a room, and a server-side change to a room that was closed in the meantime fails instead of being lost.
+  - `IntegrationReactivateConnection`: a schedule that could not be resumed stays in the record and is named in the reply.
+
+- 49c01cc: Fix async state transition and concurrency races across Explorer shell, tab container, component cache, server connectivity, entity viewer and grid pagination/kanban/auto-save, document collaboration sessions, slide deck version checkpoints, workspace layout journaling, org-governed application loading, form coordinators and foreign-key fields, and whiteboard widget reload and scene delta tracking (along with DesktopApp and MobileApp Explorer hook state race fixes).
+- 799945f: Add reusable `@Agent` hover/focus preview card (`<mj-agent-preview-popover>`, `AgentPreviewPopoverService`, `AgentPreviewDataService`) in chat with live per-user connected account bindings, scope counts, 180ms open / 250ms hover-close grace timing, viewport clamping, and quick actions (`Configure Bindings` opening the Access & Bindings slide-in right over Chat without leaving the conversation, and `Agent Settings`). Also sync the composer bottom-left agent picker pill with the active replying agent when tagging or conversing with a non-default agent.
+- 37c534b: Fix Computer Use Tier-3-to-Tier-1 replay recording and playback parity, normalize numeric provider error codes, add Computer Use runtime model/effort overrides, fix `NoConsoleErrorsOracle` warning handling, and resolve MJ Explorer production bugs surfaced by full regression testing (Work Queue resource registration and root DI provider, `BaseFormComponent` minified lazy loading, CSV `Tags` parsing on `MJ: Tests`, chart legend drill-down on inferred categories, L2A Data Explorer grid Export button visibility, L2A Add-to-List bare primary key IDs, Data Explorer new-record owning-tab routing, and GraphQL syntax support in `<mj-code-editor>`).
+- e1a822c: Fix Universal Search (`Cmd+K`) multi-word Inbox recall, empty-document vector pollution, nameless-entity title/snippet enrichment, and Unified Inbox thread navigation:
+  - **`@memberjunction/search-engine`**: Update `EntitySearchProvider` to query unquoted multi-word searches using the most selective token with all-token in-memory verification (plus a single saturation fallback) through RLS/FLS-enforced `RunView`, extract crisp titles and sender/body snippets for nameless entities such as `MJ: Inbox Messages` and `MJ: Inbox Threads`, and attach opaque `ThreadID` routing metadata for Inbox messages. Update `SearchEnricher` to normalize both `Title` and `RecordName` when `GetEntityRecordNames` returns empty and batch-hydrate fallback titles/snippets via RLS-enforced `RunView`.
+  - **`@memberjunction/ai-vectors-memory` & `@memberjunction/ai-vector-sync`**: Prevent empty/whitespace-only rendered `EntityRecordDocument` templates from being embedded or loaded into `SimpleVectorServiceProvider` similarity pools (while preserving `DocumentText IS NULL` legacy rows and honoring FLS on `DocumentText`).
+  - **`@memberjunction/ng-search` & `@memberjunction/ng-explorer-core`**: Render clean titles and non-placeholder snippets in the search suggest dropdown and omnibar, and route `MJ: Inbox Threads` / `MJ: Inbox Messages` search selections directly to the thread inside Unified Inbox.
+
+- c80bb55: Fix Guided Tours opt-out and dismissal persistence bugs: await `UserInfoEngine` on cold boot and fail closed before proactive triggers fire, persist dismissed tour offers in `TourPreferences.DismissedTourKeys` with a reset option in the Tours popover, save tour preferences immediately via `UserInfoEngine.SetSetting` with an in-flight read cache, and clear active Beacon offers when `ShowBeacons` is toggled off.
+- 563ea6b: A link into an app the user has not added yet, or has disabled, now opens what it points to once they add or enable the app from the prompt. Before, Explorer kept only the app and landed on its default tab, dropping the nav item, record and query parameters.
+- 09aa2ec: Record forms load again after a page refresh or from a direct link in a minified build. The on-demand forms bundle is found by its base class's name, which minifying shortens, so `BaseFormComponent`, `BaseFormSectionComponent`, `BaseFormPanel` and `BaseFormToolbarAction` now record their real names with `StampClassName`.
+- 75fc4f7: Wire cross-app `navigationRequest` bubbling from Library artifact viewer panels through `LibraryResource` to `NavigationService` (fixing "Open in Video Studio" and standalone artifact navigation), add editable Creative Brief / Production defaults to the Library creation dialog and inline `<mj-media-studio>` workspace with a direct "Produce / Iterate in Video Studio" handoff, and harden Video Studio `production` / `produce` query-param round-tripping for cached tabs and Library-created productions.
+- 4a01865: Publish pinned Library artifacts and Media Studio cuts to MJ Pages. Authors can choose authenticated links, public snapshots, or both, with independent refresh schedules and display settings. Verify publisher permissions and signed snapshots before delivery, revalidate cached Pages, and bind media playback to current publication or guest access. Docs and Slides support per-embed chrome, and presentations play authorized media while keeping data blocks frozen.
+- 9400d64: Record form display and error fixes: a cleared textbox on a UUID, date, number or boolean field stores null instead of an empty string; a refused delete (and save) shows the server's reason from `LatestResult.CompleteMessage`; a new record's edit banner and tab title read "New <singular display name>" (new `GenerateSingularName` in `@memberjunction/global`), and a saved record with no name shows its bare key; the IS-A breadcrumb shows entity display names; an IS-A child entity with no form of its own opens with its nearest parent's class form.
+- 926bf36: Refactor `<mj-query-viewer>` and `<mj-entity-viewer>` as L3A source-bound wrappers over `<mj-data-viewer>` with `SavedQueryDataSource` and `EntityViewDataSource`, persisting canonical `IDisplayConfiguration` to `DisplayState` and `ViewTypeID` (leaving `MJ: Queries.Configuration` untouched), and wire multi-provider-safe `Provider` and `ViewTypeID` threading across Query Browser, `SingleQueryComponent`, `QueryResource`, Chat `DataArtifactViewer`, and Dashboard parts.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- 311ef47: Add full View <-> Query interoperability (Phases 1 & 2, zero-migration):
+  - **L0 (`@memberjunction/display-core`)**: Added `GridDetailRelatedQueryPanelConfig`, `GridDetailRowFilterBinding`, `GridDetailEntityAnchorConfig`, and `drilldownTarget` across all 8 non-Grid modalities; implemented sort-invariant FNV-1a row identity keys (`qk:<hash>`) for non-unique/aggregated query datasets in `MJGridController`; generalized master-detail cycle guards to 3-segment `TargetKind::TargetId::BindingFingerprint`; added `TryBuildRowFilterBindingsClause` (SQL Server, PostgreSQL, ANSI, `IS NULL`, half-open `date-bucket` intervals) and regenerated catalog/AI declarations.
+  - **L2 (`@memberjunction/viewing-core`)**: Added `AnalyzeDatasetGrain`, `DiscoverDrilldownTargets` (ranked Views, permission-filtered Queries with Approved default + `UserInfoEngine` opt-in `MJ.Drilldown.IncludeNonApprovedQueries`, and Form Contributions), `ResolveAccessibleQueryDetailConfig`, `CompileQueryBindings` (`row-field`, `parent-param`, `static`, transforms, `IsServerSet` refusal, FLS enforcement), and `CompileViewFilterBindings` (dual-dialect `PlatformSQL`).
+  - **L2A/L3A & Explorer (`ng-data-viewer`, `ng-query-viewer`, `ng-entity-viewer`, `ng-explorer-core`, `ng-dashboards`)**: Extended `GridRowDetailComposerComponent` and `MJDataViewerComponent` for `related-query` panels, `ParentQueryParameters` pass-through, `filterBindings`, `entityAnchor` on form contributions/record overviews, target-bound Chart/Pivot/Map drilldown tabs with unconfigured aggregated-query CTA, and `DrilldownNavigateRequested` full-tab navigation; introduced the shared schema-driven `<mj-master-detail-prop-sheet>` in `@memberjunction/ng-data-viewer` consumed by both `<mj-entity-viewer>` and `<mj-query-viewer>`.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [d7b364c]
+- Updated dependencies [7e0a44c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [c4d326f]
+- Updated dependencies [799945f]
+- Updated dependencies [37c534b]
+- Updated dependencies [061d8d4]
+- Updated dependencies [62090a8]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [9ba09c1]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [ff16ff8]
+- Updated dependencies [a62e908]
+- Updated dependencies [e1a822c]
+- Updated dependencies [2d92085]
+- Updated dependencies [23f4e2e]
+- Updated dependencies [387a9f7]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [c80bb55]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [e4be30e]
+- Updated dependencies [61532b0]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [133cb5f]
+- Updated dependencies [06ac398]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [ee257db]
+- Updated dependencies [0e177fd]
+- Updated dependencies [acba28a]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [5ac2250]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [09aa2ec]
+- Updated dependencies [f226e57]
+- Updated dependencies [75fc4f7]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [b3db50e]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [51f2df9]
+- Updated dependencies [5460078]
+- Updated dependencies [0ceb39d]
+- Updated dependencies [0aa0fa3]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [7c557f6]
+- Updated dependencies [2f74bd6]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [d1000a6]
+- Updated dependencies [9592353]
+- Updated dependencies [6687772]
+- Updated dependencies [c0e888f]
+- Updated dependencies [34ef0f0]
+- Updated dependencies [8e603d2]
+- Updated dependencies [02ec209]
+- Updated dependencies [03c171c]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [52f4165]
+- Updated dependencies [41dd067]
+- Updated dependencies [907d321]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [86708c2]
+- Updated dependencies [d3afc3d]
+- Updated dependencies [6677273]
+- Updated dependencies [7d98275]
+- Updated dependencies [6af2e3c]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [22a2db3]
+- Updated dependencies [12b5ca7]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.8
+  - @memberjunction/ng-artifacts@6.3.0-edge.8
+  - @memberjunction/ng-dashboards@6.3.0-edge.8
+  - @memberjunction/ng-base-forms@6.3.0-edge.8
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/ng-conversations@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/ng-auth-services@6.3.0-edge.8
+  - @memberjunction/conversations-runtime@6.3.0-edge.8
+  - @memberjunction/ng-base-application@6.3.0-edge.8
+  - @memberjunction/ng-shared@6.3.0-edge.8
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.8
+  - @memberjunction/ng-query-viewer@6.3.0-edge.8
+  - @memberjunction/ng-word-cloud@6.3.0-edge.8
+  - @memberjunction/export-engine@6.3.0-edge.8
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.8
+  - @memberjunction/ng-search@6.3.0-edge.8
+  - @memberjunction/communication-types@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/tours-runtime@6.3.0-edge.8
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.8
+  - @memberjunction/ng-react@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-file-storage@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/interactive-component-types@6.3.0-edge.8
+  - @memberjunction/ng-list-management@6.3.0-edge.8
+  - @memberjunction/ng-composer@6.3.0-edge.8
+  - @memberjunction/ng-container-directives@6.3.0-edge.8
+  - @memberjunction/ng-conversation-offers@6.3.0-edge.8
+  - @memberjunction/ng-diagnostics@6.3.0-edge.8
+  - @memberjunction/ng-entity-form-dialog@6.3.0-edge.8
+  - @memberjunction/ng-entity-permissions@6.3.0-edge.8
+  - @memberjunction/ng-export-service@6.3.0-edge.8
+  - @memberjunction/ng-feedback@6.3.0-edge.8
+  - @memberjunction/ng-generic-dialog@6.3.0-edge.8
+  - @memberjunction/ng-list-detail-grid@6.3.0-edge.8
+  - @memberjunction/ng-markdown@6.3.0-edge.8
+  - @memberjunction/ng-mj-livekit-room@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/ng-realtime-media@6.3.0-edge.8
+  - @memberjunction/ng-record-changes@6.3.0-edge.8
+  - @memberjunction/ng-record-selector@6.3.0-edge.8
+  - @memberjunction/ng-record-tags@6.3.0-edge.8
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.8
+  - @memberjunction/ng-tours@6.3.0-edge.8
+  - @memberjunction/ng-user-avatar@6.3.0-edge.8
+  - @memberjunction/ng-pagination@6.3.0-edge.8
+  - @memberjunction/entity-communications-client@6.3.0-edge.8
+  - @memberjunction/excel-addin@6.3.0-edge.8
+  - @memberjunction/templates-base-types@6.3.0-edge.8
+  - @memberjunction/lists-base@6.3.0-edge.8
+  - @memberjunction/theme-engine@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes

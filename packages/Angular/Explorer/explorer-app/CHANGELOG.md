@@ -1,5 +1,147 @@
 # @memberjunction/ng-explorer-app
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 0aa0fa3: Replace `dhtmlx-gantt` (`GPL-2.0`) completely with a 100% MJ-owned pure L0/L1A `<mj-gantt-chart>` component powered by `@memberjunction/display-core`. Adds virtualized split-pane WBS treegrid, deterministic CPM critical path highlighting, summary brackets, diamond milestones, baselines with variance badges, `FS`/`SS`/`FF`/`SF` Bezier dependency arrows, Today marker, working calendar shading, resource load / over-allocation strip, cancelable `MJCancellableEventArgs` lifecycle events, full keyboard editing equivalents, ARIA treegrid + screen-reader schedule table alternative, SVG/PNG/CSV/JSON export, and semantic `--mj-*` design tokens. Migrates `@memberjunction/ng-tasks` to `<mj-gantt-chart>` and drops `dhtmlx-gantt` from `MJExplorer` and `ng-explorer-app`.
+- a9aeb09: Share record preview rendering, positioning, hover intent and Quick Edit between Angular and React. Add a disconnected interactive preview to the React display showcase.
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [d7b364c]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [49c01cc]
+- Updated dependencies [799945f]
+- Updated dependencies [37c534b]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [e1a822c]
+- Updated dependencies [f185101]
+- Updated dependencies [c80bb55]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [563ea6b]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [09aa2ec]
+- Updated dependencies [f226e57]
+- Updated dependencies [75fc4f7]
+- Updated dependencies [07f701b]
+- Updated dependencies [e7e0848]
+- Updated dependencies [ab6c3ca]
+- Updated dependencies [b3db50e]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [9be51bb]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [788fd55]
+- Updated dependencies [cc3d62a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [64b76a9]
+- Updated dependencies [247b8ba]
+- Updated dependencies [77e8490]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [a7c4ce5]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [8e603d2]
+- Updated dependencies [02ec209]
+- Updated dependencies [9b5b044]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [be9072d]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [926bf36]
+- Updated dependencies [86708c2]
+- Updated dependencies [d3afc3d]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [22a2db3]
+- Updated dependencies [12b5ca7]
+  - @memberjunction/ai-core-plus@6.3.0-edge.8
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ng-bootstrap@6.3.0-edge.8
+  - @memberjunction/ng-base-types@6.3.0-edge.8
+  - @memberjunction/ng-conversations@6.3.0-edge.8
+  - @memberjunction/ng-auth-services@6.3.0-edge.8
+  - @memberjunction/ng-explorer-core@6.3.0-edge.8
+  - @memberjunction/ng-base-application@6.3.0-edge.8
+  - @memberjunction/ng-shared@6.3.0-edge.8
+  - @memberjunction/ui-primitives-core@6.3.0-edge.8
+  - @memberjunction/tours-runtime@6.3.0-edge.8
+  - @memberjunction/record-preview-core@6.3.0-edge.8
+  - @memberjunction/ng-ui-components@6.3.0-edge.8
+  - @memberjunction/ng-shared-generic@6.3.0-edge.8
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.8
+  - @memberjunction/ng-agent-client@6.3.0-edge.8
+  - @memberjunction/ng-explorer-service-worker@6.3.0-edge.8
+  - @memberjunction/ng-feedback@6.3.0-edge.8
+  - @memberjunction/ng-notifications@6.3.0-edge.8
+  - @memberjunction/ng-public-host@6.3.0-edge.8
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.8
+  - @memberjunction/ai-agent-client@6.3.0-edge.8
+  - @memberjunction/theme-engine@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Minor Changes
