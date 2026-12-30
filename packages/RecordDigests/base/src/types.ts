@@ -126,6 +126,10 @@ export interface RecordDigestClaimValidationResult {
     ValidSections: RecordDigestSection[];
     RejectedClaims: Array<{ Text: string; Reason: string }>;
     Citations: RecordDigestValidatedCitation[];
+    /** Evidence-grounded summary text derived/validated solely from surviving citations (H13). */
+    ValidatedSummary?: string;
+    /** Ungrounded summary sentences stripped during summary entailment verification (H13). */
+    RejectedSummarySentences?: Array<{ Text: string; Reason: string }>;
 }
 
 /** A revocation epoch dependency declared by a source provider. */

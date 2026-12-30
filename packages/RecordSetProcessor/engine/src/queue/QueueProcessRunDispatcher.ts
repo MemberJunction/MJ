@@ -2,26 +2,28 @@
  * @fileoverview Durable work-queue dispatcher for `RecordProcess.ExecutionMode = 'Queue'`.
  *
  * Implements:
- * - Atomic occurrence-first schedule claiming via `MJ: Process Schedule States` (H1)
+ * - Atomic occurrence-first schedule claiming & committed materialization gating (H1)
  * - Bounded 64-char SHA-256 `LogicalItemKey` + strict materialization failure rollback (H7)
- * - Lease fencing (`LeaseToken` + `FencedGeneration` + expired-lease reclamation) &
- *   outstanding-item completion check (H2)
- * - Hard run-level cost cap enforcement (`ReservedCostUSD + SettledCostUSD <= CostCapUSD`)
- *   with pre-lease reservation & post-execution settlement (H3)
- * - RSP-1 terminal `Cancel` precedence over `Completed` and `Paused` (H4)
- * - RSP-2 resumed queued runs (`Status = Running`, incremented `ControlGeneration`) (H5)
+ * - Atomic SQL / provider-locked lease acquisition & full run+item generation fencing (H2)
+ * - Hard run-level cost cap admission, non-zero default reservation on finite caps,
+ *   allowance propagation (`MaxCostUSD`), and faithful actual spend accounting (H3)
+ * - Shared row-locked / provider-locked finalization where terminal `Cancel` always wins (H4)
+ * - Persisted `DryRun` header enforcement & execution-context validation (H16)
  *
  * @module @memberjunction/record-set-processor
  */
 
 import crypto from 'node:crypto';
 import {
+    DatabaseProviderBase,
     type IMetadataProvider,
     LogError,
     Metadata,
+    RunInEntityTransaction,
     RunView,
     type UserInfo,
 } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     MJProcessRunEntity,
     MJProcessRunItemEntity,
@@ -34,17 +36,22 @@ import {
     type RecordProcessScheduleMode,
 } from '@memberjunction/record-digests-base';
 import type { IRecordProcessor, RecordProcessorContext, RecordRef, RecordResult } from '@memberjunction/record-set-processor-base';
+import {
+    GetProviderScopedLock,
+    RunWithProcessRunLock,
+    TryAtomicSqlLeaseClaim,
+    TryAtomicSqlLeaseSettle,
+} from './ProcessRunLock';
 
-/** Default lease duration in seconds before an unrenewed worker lease expires and may be reclaimed. */
 function EscapeSQLString(value: string): string {
     return value.replace(/'/g, "''");
 }
 
 const DEFAULT_LEASE_SECONDS = 300; // 5-minute worker lease window balances long LLM calls against crash recovery
-/** Default per-drain batch size when caller omits MaxItems. */
 const DEFAULT_DRAIN_BATCH_SIZE = 25; // Bounded batch per worker poll prevents single-worker starvation
-/** Safety cap on logical key length matching ProcessRunItem.LogicalItemKey NVARCHAR(200). */
 const MAX_LOGICAL_ITEM_KEY_LENGTH = 200; // Matches ProcessRunItem.LogicalItemKey column width
+/** Conservative non-zero reservation floor when a run has a finite CostCapUSD and caller omits EstimatedCostPerItemUSD (H3). */
+const DEFAULT_FINITE_CAP_RESERVATION_USD = 0.01;
 
 export interface EnqueueQueueProcessRunOptions {
     Process: MJRecordProcessEntity;
@@ -77,7 +84,8 @@ export interface DrainQueueProcessRunOptions {
     LeaseSeconds?: number;
     /**
      * Upper-bound cost estimate reserved per item before execution when the run
-     * has a finite `CostCapUSD`. Prevents unbudgeted paid spend (H3).
+     * has a finite `CostCapUSD`. When omitted on a finite-cap non-dry-run, a conservative
+     * non-zero floor (`$0.01`) is reserved so zero-cap runs cannot execute paid work (H3).
      */
     EstimatedCostPerItemUSD?: number;
 }
@@ -92,32 +100,6 @@ export interface DrainQueueProcessRunResult {
     StoppedByCostCap: boolean;
     StoppedByControlIntent: 'None' | 'Pause' | 'Cancel';
     RunStatus: string;
-}
-
-/** In-process mutex keyed by scope string to prevent same-process concurrent races during check-and-claim. */
-class KeyedAsyncLock {
-    private readonly tails = new Map<string, Promise<void>>();
-
-    public async Run<T>(key: string, fn: () => Promise<T>): Promise<T> {
-        const normalized = key.trim().toLowerCase();
-        const prev = this.tails.get(normalized) ?? Promise.resolve();
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const nextTail = prev.then(() => gate);
-        this.tails.set(normalized, nextTail);
-
-        await prev;
-        try {
-            return await fn();
-        } finally {
-            release();
-            if (this.tails.get(normalized) === nextTail) {
-                this.tails.delete(normalized);
-            }
-        }
-    }
 }
 
 /** Computes a bounded deterministic 64-char SHA-256 logical key (fits well within NVARCHAR(200), H7). */
@@ -166,12 +148,9 @@ function parseResultPayload(result: RecordResult): ParsedProcessorPayload {
 
 /**
  * Coordinates durable queue-backed execution of `MJ: Record Processes` across multiple workers
- * with atomic occurrence claiming, lease fencing, hard cost-cap admission, and RSP-1/RSP-2 control.
+ * with atomic occurrence claiming, row-locked lease fencing, hard cost-cap admission, and RSP-1/RSP-2 control.
  */
 export class QueueProcessRunDispatcher {
-    private static readonly scheduleLock = new KeyedAsyncLock();
-    private static readonly runLock = new KeyedAsyncLock();
-
     /** Pure admission check for run-level hard cost cap (`Settled + Reserved + NextReserve <= Cap`). */
     public static EvaluateCostCapAdmission(
         settledUSD: number,
@@ -197,8 +176,8 @@ export class QueueProcessRunDispatcher {
 
     /**
      * Atomically claims the schedule occurrence FIRST (H1), filters records by deterministic spread
-     * slot, creates the `MJ: Process Runs` header, and materializes durable `MJ: Process Run Items`
-     * with bounded SHA-256 `LogicalItemKey`s (H7). Rolls back cleanly on failure.
+     * slot, creates the `MJ: Process Runs` header (`TotalItemCount = null` until committed), and
+     * materializes durable `MJ: Process Run Items` with bounded SHA-256 `LogicalItemKey`s (H7).
      */
     public async EnqueueRun(options: EnqueueQueueProcessRunOptions): Promise<EnqueueQueueProcessRunResult> {
         const md = options.Provider ?? Metadata.Provider;
@@ -218,8 +197,9 @@ export class QueueProcessRunDispatcher {
         }
         const spreadSeed = process.SpreadSlotSeed?.trim() || process.ID;
         const occurrenceLockKey = `sched:${process.ID}:${periodInfo.OccurrenceKey}`;
+        const providerLock = GetProviderScopedLock(md);
 
-        return QueueProcessRunDispatcher.scheduleLock.Run(occurrenceLockKey, async () => {
+        return providerLock.Run(occurrenceLockKey, async () => {
             const rv = RunView.FromMetadataProvider(md);
 
             const existingOccRes = await rv.RunView<MJProcessScheduleStateEntity>(
@@ -260,136 +240,147 @@ export class QueueProcessRunDispatcher {
                 }
             }
 
-            const run = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
-            run.NewRecord();
-            run.RecordProcessID = process.ID;
-            run.ScheduledJobRunID = options.ScheduledJobRunID ?? null;
-            run.EntityID = process.EntityID;
-            run.TriggeredBy = options.ScheduledJobRunID ? 'Schedule' : 'Manual';
-            run.SourceType = 'Queue';
-            run.SourceID = process.ScopeListID ?? process.ScopeViewID ?? null;
-            run.SourceFilter = process.ScopeFilter ?? null;
-            run.ExecutionMode = 'Queue';
-            run.ControlIntent = 'None';
-            run.ControlGeneration = 1;
-            run.Status = 'Pending';
-            run.StartTime = nowUtc;
-            run.TotalItemCount = eligibleRefs.length;
-            run.ProcessedItems = 0;
-            run.SuccessCount = 0;
-            run.ErrorCount = 0;
-            run.SkippedCount = 0;
-            run.UnchangedSkippedCount = 0;
-            run.ReviewHoldCount = 0;
-            run.CancellationRequested = false;
-            run.DryRun = options.DryRun ?? false;
-            run.StartedByUserID = options.ContextUser.ID;
-            run.CostCapUSD = process.RunCostCapUSD ?? null;
-            run.ReservedCostUSD = 0;
-            run.SettledCostUSD = 0;
-            if (!(await run.Save())) {
-                throw new Error(`QueueProcessRunDispatcher: failed creating ProcessRun: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            }
-
-            // H1 & H16: Claim unique schedule occurrence BEFORE materializing work items — skipped for DryRun previews!
-            let state: MJProcessScheduleStateEntity | null = null;
-            if (!options.DryRun) {
-                state = await md.GetEntityObject<MJProcessScheduleStateEntity>('MJ: Process Schedule States', options.ContextUser);
-                state.NewRecord();
-                state.RecordProcessID = process.ID;
-                state.OccurrenceKey = periodInfo.OccurrenceKey;
-                state.PeriodKey = periodInfo.PeriodKey;
-                state.SlotIndex = periodInfo.SlotIndex;
-                state.SlotCount = periodInfo.SlotCount;
-                state.ProcessRunID = run.ID;
-                state.ScheduledForAt = nowUtc;
-                state.Status = 'Running';
-                if (!(await state.Save())) {
-                await run.Delete().catch(() => undefined);
-                const winnerRes = await rv.RunView<MJProcessScheduleStateEntity>(
-                    {
-                        EntityName: 'MJ: Process Schedule States',
-                        ExtraFilter: `RecordProcessID = '${EscapeSQLString(process.ID)}' AND OccurrenceKey = '${EscapeSQLString(periodInfo.OccurrenceKey)}'`,
-                        MaxRows: 1,
-                        ResultType: 'entity_object',
-                        BypassCache: true,
-                    },
-                    options.ContextUser,
-                );
-                if (winnerRes.Success && winnerRes.Results.length > 0 && winnerRes.Results[0].ProcessRunID) {
-                    return {
-                        ProcessRunID: winnerRes.Results[0].ProcessRunID,
-                        OccurrenceKey: periodInfo.OccurrenceKey,
-                        EnqueuedCount: 0,
-                        SkippedBySlotCount: skippedBySlot,
-                        AlreadyEnqueued: true,
-                    };
-                }
-                    throw new Error(`QueueProcessRunDispatcher: failed claiming schedule occurrence '${periodInfo.OccurrenceKey}': ${state.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
-            }
-
-            // H7: Materialize items with bounded 64-char SHA-256 LogicalItemKey; roll back on error
-            const createdItems: MJProcessRunItemEntity[] = [];
-            try {
-                for (let idx = 0; idx < eligibleRefs.length; idx++) {
-                    const ref = eligibleRefs[idx];
-                    const item = await md.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
-                    item.NewRecord();
-                    item.ProcessRunID = run.ID;
-                    item.EntityID = ref.EntityID || process.EntityID;
-                    item.RecordID = ref.RecordID;
-                    item.Sequence = idx + 1;
-                    item.LogicalItemKey = ComputeBoundedLogicalItemKey(run.ID, item.EntityID, ref.RecordID);
-                    item.Status = 'Queued';
-                    item.AttemptCount = 0;
-                    item.FencedGeneration = 1;
-                    item.ReservedCostUSD = 0;
-                    item.SettledCostUSD = 0;
-                    if (!(await item.Save())) {
-                        throw new Error(`Failed materializing ProcessRunItem for RecordID '${ref.RecordID}': ${item.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                    }
-                    createdItems.push(item);
-                }
-
-                run.Status = eligibleRefs.length === 0 ? 'Completed' : 'Running';
-                if (eligibleRefs.length === 0) {
-                    run.EndTime = new Date();
-                }
+            const txProvider = md instanceof DatabaseProviderBase ? md : null;
+            return RunInEntityTransaction(txProvider, async () => {
+                const run = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+                run.NewRecord();
+                run.RecordProcessID = process.ID;
+                run.ScheduledJobRunID = options.ScheduledJobRunID ?? null;
+                run.EntityID = process.EntityID;
+                run.TriggeredBy = options.ScheduledJobRunID ? 'Schedule' : 'Manual';
+                run.SourceType = 'Queue';
+                run.SourceID = process.ScopeListID ?? process.ScopeViewID ?? null;
+                run.SourceFilter = process.ScopeFilter ?? null;
+                run.ExecutionMode = 'Queue';
+                run.ControlIntent = 'None';
+                run.ControlGeneration = 1;
+                run.Status = 'Pending';
+                run.StartTime = nowUtc;
+                // H1: TotalItemCount stays null until ALL items are committed so no worker or resume can activate an unfinished run!
+                run.TotalItemCount = null;
+                run.ProcessedItems = 0;
+                run.SuccessCount = 0;
+                run.ErrorCount = 0;
+                run.SkippedCount = 0;
+                run.UnchangedSkippedCount = 0;
+                run.ReviewHoldCount = 0;
+                run.CancellationRequested = false;
+                run.DryRun = options.DryRun ?? false;
+                run.StartedByUserID = options.ContextUser.ID;
+                run.CostCapUSD = process.RunCostCapUSD ?? null;
+                run.ReservedCostUSD = 0;
+                run.SettledCostUSD = 0;
                 if (!(await run.Save())) {
-                    throw new Error(`Failed activating ProcessRun '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    throw new Error(`QueueProcessRunDispatcher: failed creating ProcessRun: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                 }
-            } catch (error) {
-                for (const item of createdItems) {
-                    await item.Delete().catch(() => undefined);
-                }
-                if (state) await state.Delete().catch(() => undefined);
-                await run.Delete().catch(() => undefined);
-                throw error;
-            }
 
-            return {
-                ProcessRunID: run.ID,
-                OccurrenceKey: periodInfo.OccurrenceKey,
-                EnqueuedCount: createdItems.length,
-                SkippedBySlotCount: skippedBySlot,
-                AlreadyEnqueued: false,
-            };
+                // H1 & H16: Claim unique schedule occurrence BEFORE materializing work items — skipped for DryRun previews!
+                let state: MJProcessScheduleStateEntity | null = null;
+                if (!options.DryRun) {
+                    state = await md.GetEntityObject<MJProcessScheduleStateEntity>('MJ: Process Schedule States', options.ContextUser);
+                    state.NewRecord();
+                    state.RecordProcessID = process.ID;
+                    state.OccurrenceKey = periodInfo.OccurrenceKey;
+                    state.PeriodKey = periodInfo.PeriodKey;
+                    state.SlotIndex = periodInfo.SlotIndex;
+                    state.SlotCount = periodInfo.SlotCount;
+                    state.ProcessRunID = run.ID;
+                    state.ScheduledForAt = nowUtc;
+                    state.Status = 'Running';
+                    if (!(await state.Save())) {
+                        await run.Delete().catch(() => undefined);
+                        const winnerRes = await rv.RunView<MJProcessScheduleStateEntity>(
+                            {
+                                EntityName: 'MJ: Process Schedule States',
+                                ExtraFilter: `RecordProcessID = '${EscapeSQLString(process.ID)}' AND OccurrenceKey = '${EscapeSQLString(periodInfo.OccurrenceKey)}'`,
+                                MaxRows: 1,
+                                ResultType: 'entity_object',
+                                BypassCache: true,
+                            },
+                            options.ContextUser,
+                        );
+                        if (winnerRes.Success && winnerRes.Results.length > 0 && winnerRes.Results[0].ProcessRunID) {
+                            return {
+                                ProcessRunID: winnerRes.Results[0].ProcessRunID,
+                                OccurrenceKey: periodInfo.OccurrenceKey,
+                                EnqueuedCount: 0,
+                                SkippedBySlotCount: skippedBySlot,
+                                AlreadyEnqueued: true,
+                            };
+                        }
+                        throw new Error(`QueueProcessRunDispatcher: failed claiming schedule occurrence '${periodInfo.OccurrenceKey}': ${state.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                }
+
+                // H7: Materialize items with bounded 64-char SHA-256 LogicalItemKey; roll back on error
+                const createdItems: MJProcessRunItemEntity[] = [];
+                try {
+                    for (let idx = 0; idx < eligibleRefs.length; idx++) {
+                        const ref = eligibleRefs[idx];
+                        const item = await md.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
+                        item.NewRecord();
+                        item.ProcessRunID = run.ID;
+                        item.EntityID = ref.EntityID || process.EntityID;
+                        item.RecordID = ref.RecordID;
+                        item.Sequence = idx + 1;
+                        item.LogicalItemKey = ComputeBoundedLogicalItemKey(run.ID, item.EntityID, ref.RecordID);
+                        item.Status = 'Queued';
+                        item.AttemptCount = 0;
+                        item.FencedGeneration = 1;
+                        item.ReservedCostUSD = 0;
+                        item.SettledCostUSD = 0;
+                        if (!(await item.Save())) {
+                            throw new Error(`Failed materializing ProcessRunItem for RecordID '${ref.RecordID}': ${item.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        }
+                        createdItems.push(item);
+                    }
+
+                    // Atomic activation: re-verify run wasn't cancelled while materializing, then publish TotalItemCount + Running/Completed
+                    const activation = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+                    const loadedRun = (await activation.Load(run.ID)) ? activation : run;
+                    if (loadedRun.ControlIntent === 'Cancel' || loadedRun.Status === 'Cancelled') {
+                        throw new Error(`ProcessRun '${run.ID}' was cancelled during item materialization`);
+                    }
+                    loadedRun.TotalItemCount = createdItems.length;
+                    loadedRun.Status = eligibleRefs.length === 0 ? 'Completed' : 'Running';
+                    if (eligibleRefs.length === 0) {
+                        loadedRun.EndTime = new Date();
+                    }
+                    if (!(await loadedRun.Save())) {
+                        throw new Error(`Failed activating ProcessRun '${run.ID}': ${loadedRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                } catch (error) {
+                    for (const item of createdItems) {
+                        await item.Delete().catch(() => undefined);
+                    }
+                    if (state) await state.Delete().catch(() => undefined);
+                    await run.Delete().catch(() => undefined);
+                    throw error;
+                }
+
+                return {
+                    ProcessRunID: run.ID,
+                    OccurrenceKey: periodInfo.OccurrenceKey,
+                    EnqueuedCount: createdItems.length,
+                    SkippedBySlotCount: skippedBySlot,
+                    AlreadyEnqueued: false,
+                };
+            });
         });
     }
 
     /**
      * Drains queued (and expired-lease) `MJ: Process Run Items` with:
-     * - Atomic lease acquisition + token/generation fencing (H2)
-     * - Hard run-level cost cap reservation & settlement (H3)
-     * - Terminal `Cancel` precedence over `Completed` & `Paused` (H4)
-     * - Resumable `Paused` -> `Running` queued execution (H5)
+     * - Committed-materialization guard (H1)
+     * - Row-locked / conditional SQL lease acquisition + item/run generation fencing (H2)
+     * - Non-zero default finite-cap reservation, `MaxCostUSD` propagation, & faithful actual spend settlement (H3)
+     * - Row-locked terminal `Cancel` precedence over `Completed` & `Paused` (H4)
+     * - Persisted `DryRun` header enforcement & context compatibility checks (H16)
      */
     public async DrainRunItems(options: DrainQueueProcessRunOptions): Promise<DrainQueueProcessRunResult> {
         const md = options.Provider ?? Metadata.Provider;
         const maxItems = Math.max(1, options.MaxItems ?? DEFAULT_DRAIN_BATCH_SIZE);
         const leaseSeconds = Math.max(10, options.LeaseSeconds ?? DEFAULT_LEASE_SECONDS);
-        const estimatedReserve = Math.max(0, options.EstimatedCostPerItemUSD ?? 0);
 
         let processed = 0;
         let succeeded = 0;
@@ -401,10 +392,20 @@ export class QueueProcessRunDispatcher {
         let finalStatus = 'Running';
 
         for (let i = 0; i < maxItems; i++) {
-            const leased = await QueueProcessRunDispatcher.runLock.Run(`run:${options.ProcessRunID}`, async () => {
-                const run = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+            const leased = await RunWithProcessRunLock(options.ProcessRunID, md, options.ContextUser, async (txUnit) => {
+                const unit = txUnit ?? md;
+                const run = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
                 if (!(await run.Load(options.ProcessRunID))) {
                     throw new Error(`Process Run '${options.ProcessRunID}' not found`);
+                }
+
+                // H16: Validate worker execution context compatibility against persisted run header
+                const runDryRun = Boolean(run.DryRun);
+                if (options.ProcessorContext.DryRun === true && !runDryRun) {
+                    throw new Error(`Incompatible worker context: DryRun=true worker cannot drain live Process Run '${run.ID}'`);
+                }
+                if (options.ProcessorContext.EntityID && run.EntityID && !UUIDsEqual(options.ProcessorContext.EntityID, run.EntityID)) {
+                    throw new Error(`Incompatible worker context: EntityID does not match Process Run '${run.ID}'`);
                 }
 
                 if (run.Status === 'Cancelled' || run.ControlIntent === 'Cancel') {
@@ -414,6 +415,10 @@ export class QueueProcessRunDispatcher {
                         await run.Save();
                     }
                     return { kind: 'stop' as const, intent: 'Cancel' as const, status: 'Cancelled', costCap: false };
+                }
+                // H1: Check Pending / unmaterialized readiness BEFORE Pause so an unfinished run can NEVER transition to Paused or dispatch!
+                if (run.Status === 'Pending' || run.TotalItemCount == null) {
+                    return { kind: 'stop' as const, intent: 'None' as const, status: 'Pending', costCap: false };
                 }
                 if (run.Status === 'Paused' || run.ControlIntent === 'Pause') {
                     if (run.Status !== 'Paused') {
@@ -425,22 +430,28 @@ export class QueueProcessRunDispatcher {
                 if (run.Status === 'Completed' || run.Status === 'Failed') {
                     return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: false };
                 }
-                if (run.Status === 'Pending') {
-                    // H1: Never drain a Pending run while EnqueueRun is still materializing items or rolling back!
-                    return { kind: 'stop' as const, intent: 'None' as const, status: 'Pending', costCap: false };
-                }
+
+                // H3: Enforce non-zero default reservation floor when a live run has a finite CostCapUSD and caller omits EstimatedCostPerItemUSD
+                const hasFiniteCap = run.CostCapUSD != null;
+                const effectiveReserve = runDryRun
+                    ? 0
+                    : options.EstimatedCostPerItemUSD != null
+                        ? Math.max(0, options.EstimatedCostPerItemUSD)
+                        : hasFiniteCap
+                            ? DEFAULT_FINITE_CAP_RESERVATION_USD
+                            : 0;
 
                 const admission = QueueProcessRunDispatcher.EvaluateCostCapAdmission(
                     Number(run.SettledCostUSD ?? 0),
                     Number(run.ReservedCostUSD ?? 0),
-                    estimatedReserve,
+                    effectiveReserve,
                     run.CostCapUSD,
                 );
                 if (!admission.Allowed) {
                     return { kind: 'stop' as const, intent: 'None' as const, status: run.Status, costCap: true };
                 }
 
-                const rv = RunView.FromMetadataProvider(md);
+                const rv = RunView.FromMetadataProvider(unit);
                 const now = new Date();
                 const candidatesRes = await rv.RunView<MJProcessRunItemEntity>(
                     {
@@ -466,54 +477,91 @@ export class QueueProcessRunDispatcher {
                 });
 
                 if (!claimable) {
-                    // H2: Only complete if ZERO Queued AND ZERO active Leased items remain!
+                    // H2 & H4: Only complete if ZERO Queued AND ZERO active Leased items remain, inside the SAME ProcessRun row lock!
                     const stillOutstanding = candidatesRes.Results.length > 0;
                     if (!stillOutstanding) {
-                        const freshCheck = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
-                        await freshCheck.Load(run.ID);
-                        const latestIntent = freshCheck.ControlIntent;
-                        if (latestIntent === 'Cancel' || freshCheck.Status === 'Cancelled') {
-                            run.Status = 'Cancelled';
-                        } else if (latestIntent === 'Pause') {
-                            run.Status = 'Paused';
+                        const freshCheck = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+                        const reloaded = await freshCheck.Load(run.ID);
+                        const latest = reloaded ? freshCheck : run;
+                        if (latest.ControlIntent === 'Cancel' || latest.Status === 'Cancelled') {
+                            latest.Status = 'Cancelled';
+                        } else if (latest.ControlIntent === 'Pause') {
+                            latest.Status = 'Paused';
                         } else {
-                            run.Status = 'Completed';
+                            latest.Status = 'Completed';
                         }
-                        run.EndTime = new Date();
-                        await run.Save();
+                        if (latest.Status === 'Completed' || latest.Status === 'Cancelled') {
+                            latest.EndTime = new Date();
+                        }
+                        await latest.Save();
+                        return { kind: 'empty' as const, status: latest.Status };
                     }
                     return { kind: 'empty' as const, status: run.Status };
                 }
 
                 const leaseToken = crypto.randomUUID();
                 const fencedGen = Number(run.ControlGeneration ?? 1);
+                const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
                 const prevReservedOnItem = Number(claimable.ReservedCostUSD ?? 0);
-                claimable.Status = 'Leased';
-                claimable.WorkerID = options.WorkerID;
-                claimable.LeaseToken = leaseToken;
-                claimable.LeaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
-                claimable.FencedGeneration = fencedGen;
-                claimable.AttemptCount = Number(claimable.AttemptCount ?? 0) + 1;
-                claimable.StartedAt = claimable.StartedAt ?? now;
-                claimable.ReservedCostUSD = estimatedReserve;
-                if (!(await claimable.Save())) {
-                    return { kind: 'retry' as const, status: run.Status };
-                }
-                // H2: Confirm our LeaseToken actually persisted (defends against concurrent cross-process lease overwrites)
-                const verifyItem = await md.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
-                if (!(await verifyItem.Load(claimable.ID)) || verifyItem.LeaseToken !== leaseToken || verifyItem.FencedGeneration !== fencedGen) {
-                    return { kind: 'retry' as const, status: run.Status };
+
+                // H2: Atomic conditional SQL claim on real DBs; locked fresh re-check on non-DB providers
+                if (unit instanceof DatabaseProviderBase) {
+                    const claimed = await TryAtomicSqlLeaseClaim({
+                        provider: unit,
+                        user: options.ContextUser,
+                        itemId: claimable.ID,
+                        workerId: options.WorkerID,
+                        leaseToken,
+                        leaseExpiresAt,
+                        fencedGeneration: fencedGen,
+                        reservedCostUSD: effectiveReserve,
+                        now,
+                    });
+                    if (!claimed) {
+                        return { kind: 'retry' as const, status: run.Status };
+                    }
+                } else {
+                    const freshCandidate = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
+                    if (!(await freshCandidate.Load(claimable.ID))) {
+                        return { kind: 'retry' as const, status: run.Status };
+                    }
+                    const stillClaimable = freshCandidate.Status === 'Queued'
+                        || (freshCandidate.Status === 'Leased' && freshCandidate.LeaseExpiresAt != null && new Date(freshCandidate.LeaseExpiresAt).getTime() <= now.getTime());
+                    if (!stillClaimable) {
+                        return { kind: 'retry' as const, status: run.Status };
+                    }
+                    freshCandidate.Status = 'Leased';
+                    freshCandidate.WorkerID = options.WorkerID;
+                    freshCandidate.LeaseToken = leaseToken;
+                    freshCandidate.LeaseExpiresAt = leaseExpiresAt;
+                    freshCandidate.FencedGeneration = fencedGen;
+                    freshCandidate.AttemptCount = Number(freshCandidate.AttemptCount ?? 0) + 1;
+                    freshCandidate.StartedAt = freshCandidate.StartedAt ?? now;
+                    freshCandidate.ReservedCostUSD = effectiveReserve;
+                    if (!(await freshCandidate.Save())) {
+                        return { kind: 'retry' as const, status: run.Status };
+                    }
                 }
 
-                run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem) + estimatedReserve;
+                const priorCommittedExcludingReclaimed = Number(run.SettledCostUSD ?? 0) + Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem);
+                const allowanceUSD = hasFiniteCap
+                    ? Math.max(0, Number(run.CostCapUSD) - priorCommittedExcludingReclaimed)
+                    : undefined;
+
+                run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem) + effectiveReserve;
                 await run.Save();
 
                 return {
                     kind: 'leased' as const,
-                    item: claimable,
+                    itemId: claimable.ID,
+                    entityId: claimable.EntityID,
+                    recordId: claimable.RecordID,
+                    sequence: claimable.Sequence,
                     leaseToken,
                     fencedGen,
-                    reservedUSD: estimatedReserve,
+                    reservedUSD: effectiveReserve,
+                    allowanceUSD,
+                    dryRun: runDryRun,
                 };
             });
 
@@ -531,13 +579,16 @@ export class QueueProcessRunDispatcher {
                 continue;
             }
 
+            // H3 & H16: Propagate persisted DryRun mode (overriding worker-supplied value!) and MaxCostUSD allowance into execution
             let itemResult: RecordResult;
             try {
                 itemResult = await options.Processor.ProcessRecord(
-                    { EntityID: leased.item.EntityID, RecordID: leased.item.RecordID },
+                    { EntityID: leased.entityId, RecordID: leased.recordId },
                     {
                         ...options.ProcessorContext,
                         ProcessRunID: options.ProcessRunID,
+                        DryRun: leased.dryRun,
+                        MaxCostUSD: leased.dryRun ? 0 : leased.allowanceUSD,
                     },
                 );
             } catch (error) {
@@ -548,27 +599,38 @@ export class QueueProcessRunDispatcher {
             }
 
             const payload = parseResultPayload(itemResult);
-            const rawCost = payload.ActualCostUSD !== undefined ? Math.max(0, payload.ActualCostUSD) : leased.reservedUSD;
+            const rawCost = leased.dryRun
+                ? 0
+                : (payload.ActualCostUSD !== undefined ? Math.max(0, payload.ActualCostUSD) : leased.reservedUSD);
             const isUnchanged = itemResult.Status === 'Skipped' && payload.Unchanged === true;
             const isReviewHold = payload.Status === 'Identity Review';
 
-            const settlement = await QueueProcessRunDispatcher.runLock.Run(`run:${options.ProcessRunID}`, async () => {
-                const freshRun = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
+            const settlement = await RunWithProcessRunLock(options.ProcessRunID, md, options.ContextUser, async (txUnit) => {
+                const unit = txUnit ?? md;
+                const freshRun = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
                 if (!(await freshRun.Load(options.ProcessRunID))) {
                     return { settled: false, status: 'Failed', intent: 'None' as const, costCapHit: false, itemStatus: 'Failed' as MJProcessRunItemEntity['Status'] };
                 }
-                const freshItem = await md.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
-                if (!(await freshItem.Load(leased.item.ID))) {
+                const freshItem = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', options.ContextUser);
+                if (!(await freshItem.Load(leased.itemId))) {
                     return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: 'Failed' as MJProcessRunItemEntity['Status'] };
                 }
 
-                // H2: Token + generation fencing — if lease was reclaimed by another worker, refuse stale settlement
-                if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken || freshItem.FencedGeneration !== leased.fencedGen) {
-                    LogError(`QueueProcessRunDispatcher: stale worker '${options.WorkerID}' lease token mismatch on item '${freshItem.ID}'; skipping settlement`);
+                // H2: Require matching item status, lease token, item generation, AND current run control generation!
+                const generationMismatch = Number(freshItem.FencedGeneration) !== leased.fencedGen
+                    || Number(freshRun.ControlGeneration ?? 1) !== leased.fencedGen;
+                if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken || generationMismatch) {
+                    LogError(`QueueProcessRunDispatcher: stale worker '${options.WorkerID}' fenced out on item '${freshItem.ID}' (itemGen=${freshItem.FencedGeneration}, runGen=${freshRun.ControlGeneration}, leasedGen=${leased.fencedGen})`);
+                    if (freshRun.ControlIntent === 'Cancel' && freshRun.Status !== 'Cancelled') {
+                        freshRun.Status = 'Cancelled';
+                        freshRun.EndTime = new Date();
+                        await freshRun.Save();
+                        return { settled: false, status: 'Cancelled', intent: 'Cancel' as const, costCapHit: false, itemStatus: freshItem.Status };
+                    }
                     return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                 }
 
-                // H3: Enforce hard run cost cap on actual settlement too
+                // H3: Always account for actual incurred expenditure (NEVER discard real spend when overCap!)
                 const cap = freshRun.CostCapUSD != null ? Math.max(0, Number(freshRun.CostCapUSD)) : null;
                 const currentSettled = Number(freshRun.SettledCostUSD ?? 0);
                 const overCap = cap !== null && (currentSettled + rawCost > cap + 1e-9);
@@ -586,21 +648,44 @@ export class QueueProcessRunDispatcher {
                     nextItemStatus = 'Failed';
                 }
 
-                freshItem.Status = nextItemStatus;
-                freshItem.SettledCostUSD = overCap ? 0 : rawCost;
-                freshItem.ReservedCostUSD = 0;
-                freshItem.SourceHash = payload.SourceHash ?? null;
-                freshItem.CompletedAt = new Date();
-                freshItem.ErrorMessage = overCap
-                    ? `Blocked by hard run cost cap ($${cap?.toFixed(2)})`
+                const completedAt = new Date();
+                const errorMessage = overCap
+                    ? `Blocked by hard run cost cap ($${cap?.toFixed(2)}); incurred $${rawCost.toFixed(4)}`
                     : (itemResult.ErrorMessage ?? null);
-                await freshItem.Save();
+
+                if (unit instanceof DatabaseProviderBase) {
+                    const settledSql = await TryAtomicSqlLeaseSettle({
+                        provider: unit,
+                        user: options.ContextUser,
+                        itemId: freshItem.ID,
+                        leaseToken: leased.leaseToken,
+                        fencedGeneration: leased.fencedGen,
+                        nextStatus: nextItemStatus,
+                        settledCostUSD: rawCost,
+                        sourceHash: payload.SourceHash ?? null,
+                        completedAt,
+                        errorMessage,
+                    });
+                    if (!settledSql) {
+                        return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
+                    }
+                } else {
+                    freshItem.Status = nextItemStatus;
+                    freshItem.SettledCostUSD = rawCost;
+                    freshItem.ReservedCostUSD = 0;
+                    freshItem.SourceHash = payload.SourceHash ?? null;
+                    freshItem.CompletedAt = completedAt;
+                    freshItem.ErrorMessage = errorMessage;
+                    if (!(await freshItem.Save())) {
+                        return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
+                    }
+                }
 
                 freshRun.ReservedCostUSD = Math.max(0, Number(freshRun.ReservedCostUSD ?? 0) - leased.reservedUSD);
-                freshRun.SettledCostUSD = currentSettled + (overCap ? 0 : rawCost);
+                freshRun.SettledCostUSD = currentSettled + rawCost;
                 freshRun.ProcessedItems = Number(freshRun.ProcessedItems ?? 0) + 1;
-                freshRun.LastProcessedOffset = freshItem.Sequence;
-                freshRun.LastProcessedKey = freshItem.RecordID;
+                freshRun.LastProcessedOffset = leased.sequence;
+                freshRun.LastProcessedKey = leased.recordId;
 
                 if (nextItemStatus === 'Completed') {
                     freshRun.SuccessCount = Number(freshRun.SuccessCount ?? 0) + 1;
@@ -613,7 +698,7 @@ export class QueueProcessRunDispatcher {
                     freshRun.ErrorCount = Number(freshRun.ErrorCount ?? 0) + 1;
                 }
 
-                // H4: Check terminal Cancel BEFORE checking completion!
+                // H4: Inside the same row lock as Pause/Cancel, check terminal Cancel BEFORE completion!
                 if (freshRun.ControlIntent === 'Cancel' || freshRun.Status === 'Cancelled') {
                     freshRun.Status = 'Cancelled';
                     freshRun.EndTime = new Date();
@@ -626,7 +711,7 @@ export class QueueProcessRunDispatcher {
                     return { settled: true, status: 'Paused', intent: 'Pause' as const, costCapHit: overCap, itemStatus: nextItemStatus };
                 }
 
-                const rv = RunView.FromMetadataProvider(md);
+                const rv = RunView.FromMetadataProvider(unit);
                 const remRes = await rv.RunView<{ ID: string }>(
                     {
                         EntityName: 'MJ: Process Run Items',
@@ -638,22 +723,6 @@ export class QueueProcessRunDispatcher {
                     options.ContextUser,
                 );
                 const hasMore = !remRes.Success || remRes.Results.length > 0;
-                // H4: Reload latest run control intent AFTER outstanding-item check so late Cancel ALWAYS wins!
-                const finalRunCheck = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', options.ContextUser);
-                const reloaded = await finalRunCheck.Load(freshRun.ID);
-                if (reloaded && (finalRunCheck.ControlIntent === 'Cancel' || finalRunCheck.Status === 'Cancelled')) {
-                    freshRun.ControlIntent = 'Cancel';
-                    freshRun.Status = 'Cancelled';
-                    freshRun.EndTime = new Date();
-                    await freshRun.Save();
-                    return { settled: true, status: 'Cancelled', intent: 'Cancel' as const, costCapHit: overCap, itemStatus: nextItemStatus };
-                }
-                if (reloaded && finalRunCheck.ControlIntent === 'Pause') {
-                    freshRun.ControlIntent = 'Pause';
-                    freshRun.Status = 'Paused';
-                    await freshRun.Save();
-                    return { settled: true, status: 'Paused', intent: 'Pause' as const, costCapHit: overCap, itemStatus: nextItemStatus };
-                }
                 if (!hasMore && !overCap) {
                     freshRun.Status = 'Completed';
                     freshRun.EndTime = new Date();

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Untrusted evidence sanitization, deterministic claim-to-citation entailment
- * validation, cited Markdown rendering, and line-level version diffing.
+ * validation (claims AND summary grounding), cited Markdown rendering, and line-level version diffing.
  * @module @memberjunction/record-digests-base
  */
 
@@ -48,29 +48,37 @@ export function SanitizeUntrustedEvidenceText(
     return stripped.slice(0, Math.max(0, maxChars - 1)).trimEnd() + '…';
 }
 
-/**
- * Validates every structured claim against the approved evidence manifest.
- * - Rejects claims with zero valid evidence IDs.
- * - Rejects claims referencing unknown, held, or rejected evidence items.
- * - Preserves only verified claims and produces deterministic 1-based claim/citation sequences.
- */
-
 const STOP_WORDS = new Set([
     'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'has', 'had', 'was', 'were',
     'are', 'been', 'being', 'will', 'would', 'could', 'should', 'into', 'onto', 'over', 'under',
     'about', 'after', 'before', 'between', 'during', 'through', 'their', 'there', 'these', 'those',
     'also', 'very', 'more', 'most', 'some', 'such', 'than', 'then', 'when', 'where', 'which', 'while',
+    'not', 'never', 'yet', 'still', 'just', 'only',
 ]);
 
 const CONTRADICTION_PAIRS: ReadonlyArray<[string, string]> = [
     ['approved', 'rejected'],
+    ['approved', 'denied'],
     ['confirmed', 'denied'],
     ['active', 'cancelled'],
     ['active', 'revoked'],
+    ['active', 'inactive'],
     ['increased', 'decreased'],
     ['renewed', 'terminated'],
     ['passed', 'failed'],
+    ['eligible', 'ineligible'],
+    ['valid', 'invalid'],
+    ['compliant', 'noncompliant'],
 ];
+
+const NEGATED_PREDICATES: readonly string[] = [
+    'approved', 'confirmed', 'verified', 'active', 'eligible', 'valid', 'renewed', 'completed',
+    'signed', 'passed', 'granted', 'awarded', 'funded', 'scheduled', 'published', 'paid',
+    'closed', 'enrolled', 'certified', 'accepted', 'authorized', 'enabled', 'supported', 'compliant',
+];
+
+const NEGATION_CUE_PATTERN = `(?:not|never|no|none|neither|nor|cannot|can't|won't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|didn't|doesn't|don't|failed\\s+to|unable\\s+to|without)`;
+const CLAUSE_NEGATION_RE = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\b`, 'i');
 
 function tokenizeGroundingWords(text: string): string[] {
     return text
@@ -86,16 +94,29 @@ function extractNumericLiterals(text: string): string[] {
     return matches.map((m) => m.replace(/,/g, '').toLowerCase());
 }
 
+function splitSentences(text: string): string[] {
+    return text
+        .split(/(?<=[.!?])\s+|\r?\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+}
+
 /**
- * Deterministic entailment check verifying a claim or summary is grounded in its cited evidence excerpts (H13):
- * 1. Every numeric/year/currency literal in the claim must appear in the cited evidence.
- * 2. Direct polarity contradictions (e.g. 'rejected' vs 'approved') are rejected when absent from evidence.
- * 3. Meaningful lexical token overlap is required between claim assertions and cited excerpts.
+ * Deterministic entailment check verifying a claim or summary sentence is grounded in its cited evidence (H13):
+ * 1. Every numeric/year/currency literal must appear in the cited evidence.
+ * 2. Negated predicates with intervening adverbs/auxiliaries (e.g. "not yet approved", "has not been approved")
+ *    cannot be flipped into affirmative assertions (or vice versa).
+ * 3. Clause-level negation parity rejects affirmative claims matched against negated evidence sentences.
+ * 4. Direct polarity contradictions (e.g. 'rejected' vs 'approved') are rejected when absent from evidence.
+ * 5. Meaningful lexical token overlap is required between claim assertions and cited excerpts.
  */
 export function IsStatementGroundedInEvidence(
     statementText: string,
     citedItems: readonly RecordDigestEvidenceItem[],
 ): { Grounded: boolean; Reason?: string } {
+    if (citedItems.length === 0) {
+        return { Grounded: false, Reason: 'No cited evidence items supplied' };
+    }
     const combinedEvidence = citedItems
         .map((it) => `${it.Title} ${it.ExcerptText}`)
         .join(' ');
@@ -109,20 +130,60 @@ export function IsStatementGroundedInEvidence(
     }
 
     const claimLower = statementText.toLowerCase();
-    // Negation parity check (H13): reject positive claim when evidence explicitly negates the same verb/predicate
-    const negationTerms = ['approved', 'confirmed', 'verified', 'active', 'eligible', 'valid', 'renewed', 'completed', 'signed', 'passed'];
-    for (const term of negationTerms) {
-        const negRe = new RegExp(`\\b(?:not|never|no|cannot|failed to)\\s+(?:be\\s+|been\\s+)?${term}\\b`);
+    // Negation parity check with up to 4 intervening adverbs/auxiliaries (e.g. "not yet approved", "was not formally approved")
+    for (const term of NEGATED_PREDICATES) {
+        const negRe = new RegExp(`\\b${NEGATION_CUE_PATTERN}\\s+(?:[a-z']+\\s+){0,4}${term}\\b`);
         const posRe = new RegExp(`\\b${term}\\b`);
         const evNegated = negRe.test(evidenceLower);
         const claimNegated = negRe.test(claimLower);
         if (evNegated && posRe.test(claimLower) && !claimNegated) {
-            return { Grounded: false, Reason: `Assertion affirms '${term}' while cited evidence explicitly negates it` };
+            return { Grounded: false, Reason: `Assertion affirms '${term}' while cited evidence negates it` };
         }
         if (claimNegated && posRe.test(evidenceLower) && !evNegated) {
             return { Grounded: false, Reason: `Assertion negates '${term}' while cited evidence affirms it` };
         }
     }
+
+    // Clause-level negation parity against individual evidence sentences sharing content words
+    const claimTokens = tokenizeGroundingWords(statementText);
+    const claimTokenSet = new Set(claimTokens);
+    const claimHasClauseNegation = CLAUSE_NEGATION_RE.test(claimLower);
+    const evidenceSentences = splitSentences(combinedEvidence);
+    let bestSentenceOverlap = 0;
+    let bestSentenceNegated = false;
+    let hasAffirmativeMatchingSentence = false;
+    let hasNegatedMatchingSentence = false;
+
+    for (const sent of evidenceSentences) {
+        const sentTokens = tokenizeGroundingWords(sent);
+        let overlapCount = 0;
+        for (const tok of sentTokens) {
+            if (claimTokenSet.has(tok)) {
+                overlapCount += 1;
+            }
+        }
+        if (overlapCount >= 2 || (claimTokens.length > 0 && overlapCount === claimTokens.length)) {
+            const sentNegated = CLAUSE_NEGATION_RE.test(sent.toLowerCase());
+            if (sentNegated) {
+                hasNegatedMatchingSentence = true;
+            } else {
+                hasAffirmativeMatchingSentence = true;
+            }
+            if (overlapCount > bestSentenceOverlap) {
+                bestSentenceOverlap = overlapCount;
+                bestSentenceNegated = sentNegated;
+            }
+        }
+    }
+    if (bestSentenceOverlap >= 2) {
+        if (!claimHasClauseNegation && bestSentenceNegated && !hasAffirmativeMatchingSentence) {
+            return { Grounded: false, Reason: 'Assertion states an affirmative claim contradicted by a negated evidence clause' };
+        }
+        if (claimHasClauseNegation && !bestSentenceNegated && !hasNegatedMatchingSentence) {
+            return { Grounded: false, Reason: 'Assertion negates a statement supported affirmatively in cited evidence' };
+        }
+    }
+
     for (const [pos, neg] of CONTRADICTION_PAIRS) {
         const claimHasPos = new RegExp(`\\b${pos}\\b`).test(claimLower);
         const claimHasNeg = new RegExp(`\\b${neg}\\b`).test(claimLower);
@@ -133,7 +194,6 @@ export function IsStatementGroundedInEvidence(
         }
     }
 
-    const claimTokens = tokenizeGroundingWords(statementText);
     if (claimTokens.length > 0) {
         const evTokenSet = new Set(tokenizeGroundingWords(combinedEvidence));
         let overlap = 0;
@@ -151,6 +211,73 @@ export function IsStatementGroundedInEvidence(
     return { Grounded: true };
 }
 
+/**
+ * Validates summary prose against the surviving cited evidence of validated claims (H13).
+ * Never allows ungrounded or zero-citation factual summary statements to be published.
+ */
+export function ValidateSummaryAgainstCitations(
+    rawSummary: string,
+    citations: readonly RecordDigestValidatedCitation[],
+    validSections: readonly RecordDigestSection[],
+): { ValidatedSummary: string; RejectedSentences: Array<{ Text: string; Reason: string }> } {
+    const trimmed = (rawSummary ?? '').trim();
+    const rejected: Array<{ Text: string; Reason: string }> = [];
+    const survivingEvidence: RecordDigestEvidenceItem[] = [];
+    const seenEv = new Set<string>();
+    for (const cit of citations) {
+        if (!seenEv.has(cit.Evidence.EvidenceID)) {
+            seenEv.add(cit.Evidence.EvidenceID);
+            survivingEvidence.push(cit.Evidence);
+        }
+    }
+
+    if (survivingEvidence.length === 0 || validSections.length === 0) {
+        if (trimmed) {
+            rejected.push({
+                Text: trimmed,
+                Reason: 'Summary omitted because zero validated claims/citations survived evidence grounding',
+            });
+        }
+        return { ValidatedSummary: '', RejectedSentences: rejected };
+    }
+
+    if (!trimmed) {
+        return { ValidatedSummary: '', RejectedSentences: [] };
+    }
+
+    const keptSentences: string[] = [];
+    for (const sentence of splitSentences(trimmed)) {
+        const check = IsStatementGroundedInEvidence(sentence, survivingEvidence);
+        if (check.Grounded) {
+            keptSentences.push(sentence);
+        } else {
+            rejected.push({
+                Text: sentence,
+                Reason: `Summary sentence failed grounding: ${check.Reason ?? 'unsupported assertion'}`,
+            });
+        }
+    }
+
+    if (keptSentences.length > 0) {
+        return { ValidatedSummary: keptSentences.join(' '), RejectedSentences: rejected };
+    }
+
+    // Fallback: synthesize concise summary strictly from validated claims (guaranteed grounded)
+    const fallbackClaims = validSections
+        .flatMap((sec) => sec.Claims.map((c) => c.Text))
+        .slice(0, 2);
+    return {
+        ValidatedSummary: fallbackClaims.join(' '),
+        RejectedSentences: rejected,
+    };
+}
+
+/**
+ * Validates every structured claim AND summary prose against the approved evidence manifest.
+ * - Rejects claims with zero valid evidence IDs or referencing unknown/held/rejected evidence items.
+ * - Enforces deterministic entailment + negation/polarity grounding on both claims AND summary (H13).
+ * - Preserves only verified claims and produces deterministic 1-based claim/citation sequences.
+ */
 export function ValidateAndFilterClaims(
     draft: RecordDigestStructuredDraft,
     approvedEvidence: readonly RecordDigestEvidenceItem[],
@@ -224,16 +351,20 @@ export function ValidateAndFilterClaims(
         }
     }
 
+    const summaryValidation = ValidateSummaryAgainstCitations(draft.Summary, citations, validSections);
+
     return {
         ValidSections: validSections,
         RejectedClaims: rejectedClaims,
         Citations: citations,
+        ValidatedSummary: summaryValidation.ValidatedSummary,
+        RejectedSummarySentences: summaryValidation.RejectedSentences,
     };
 }
 
 /**
  * Renders a validated Record Digest draft into clean, dated Markdown with inline `[1]`..`[N]`
- * citation markers referencing distinct evidence items.
+ * citation markers referencing distinct evidence items. Never renders ungrounded summary prose (H13).
  */
 export function RenderCitedDigestMarkdown(params: {
     Title: string;
@@ -264,8 +395,14 @@ export function RenderCitedDigestMarkdown(params: {
         lines.push(`> **Partial Digest Notice:** Evidence collection stopped early due to **${params.LimitReason}**.`, '');
     }
 
-    if (params.Summary.trim()) {
-        lines.push(params.Summary.trim(), '');
+    const safeSummary = params.Validation.ValidatedSummary !== undefined
+        ? params.Validation.ValidatedSummary
+        : ValidateSummaryAgainstCitations(params.Summary, params.Validation.Citations, params.Validation.ValidSections).ValidatedSummary;
+
+    if (safeSummary.trim()) {
+        lines.push(safeSummary.trim(), '');
+    } else if (params.Validation.ValidSections.length === 0) {
+        lines.push('> *No verifiable claims passed citation grounding against approved sources.*', '');
     }
 
     for (const section of params.Validation.ValidSections) {
@@ -303,16 +440,19 @@ export function ComputeLineDiff(fromText: string, toText: string): RecordDigestD
     const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
     for (let i = m - 1; i >= 0; i--) {
         for (let j = n - 1; j >= 0; j--) {
-            dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+            if (a[i] === b[j]) {
+                dp[i][j] = dp[i + 1][j + 1] + 1;
+            } else {
+                dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+            }
         }
     }
 
     const lines: RecordDigestDiffLine[] = [];
     let i = 0;
     let j = 0;
-    let addedCount = 0;
-    let removedCount = 0;
-
+    let added = 0;
+    let removed = 0;
     while (i < m && j < n) {
         if (a[i] === b[j]) {
             lines.push({ Kind: 'unchanged', Text: a[i] });
@@ -320,22 +460,22 @@ export function ComputeLineDiff(fromText: string, toText: string): RecordDigestD
             j++;
         } else if (dp[i + 1][j] >= dp[i][j + 1]) {
             lines.push({ Kind: 'removed', Text: a[i] });
-            removedCount++;
+            removed++;
             i++;
         } else {
             lines.push({ Kind: 'added', Text: b[j] });
-            addedCount++;
+            added++;
             j++;
         }
     }
     while (i < m) {
         lines.push({ Kind: 'removed', Text: a[i++] });
-        removedCount++;
+        removed++;
     }
     while (j < n) {
         lines.push({ Kind: 'added', Text: b[j++] });
-        addedCount++;
+        added++;
     }
 
-    return { Lines: lines, AddedCount: addedCount, RemovedCount: removedCount };
+    return { Lines: lines, AddedCount: added, RemovedCount: removed };
 }

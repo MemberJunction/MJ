@@ -89,6 +89,8 @@ export interface RecordProcessorContext {
     MaxAttempts?: number;
     /** Queue delivery ID for this record when claimed from a queue source. */
     DeliveryID?: string;
+    /** Optional remaining run-level cost allowance in USD propagated to paid processors (H3). */
+    MaxCostUSD?: number;
     /** Per-record live progress hook forwarded to the source (e.g. buffered into queue heartbeats). */
     ReportProgress?: (progress: RecordProgressReport) => void;
 }
@@ -201,6 +203,8 @@ export interface ProcessRunMeta {
     Configuration?: unknown;
     /** True when this run is a dry-run (compute-only) preview — persisted on the run header so history can distinguish it from a real apply. */
     DryRun?: boolean;
+    /** Execution mode expected for the run (validated strictly on resume, H6). */
+    ExecutionMode?: 'Inline' | 'Queue';
     /** Existing paused ProcessRunID to attach to rather than creating a new header (RSP-2). */
     ResumeProcessRunID?: string;
 }

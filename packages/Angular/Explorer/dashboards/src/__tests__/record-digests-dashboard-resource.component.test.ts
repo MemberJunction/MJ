@@ -1,6 +1,7 @@
 import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
 import type { ResourceData } from '@memberjunction/core-entities';
+import { BuildSyntheticICFWorkspaceState } from '@memberjunction/record-digests-core';
 import { RecordDigestsDashboardResourceComponent } from '../RecordDigests/record-digests-dashboard-resource.component';
 
 describe('RecordDigestsDashboardResourceComponent', () => {
@@ -33,5 +34,84 @@ describe('RecordDigestsDashboardResourceComponent', () => {
 
         comp.OnRecordOpenRequested({ EntityName: 'Common: People', RecordID: 'rec-claire-1' });
         expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('H15: does not advance digest type Revision when a source Save() fails and retains prior confirmed state', async () => {
+        const comp = Object.create(RecordDigestsDashboardResourceComponent.prototype) as RecordDigestsDashboardResourceComponent & {
+            cdr: { markForCheck: () => void };
+            activeLiveDigestTypeId: string | null;
+        };
+        comp.cdr = { markForCheck: vi.fn() };
+        comp.activeLiveDigestTypeId = '11111111-1111-4111-8111-111111111111';
+        const initialState = BuildSyntheticICFWorkspaceState();
+        comp.WorkspaceState = initialState;
+
+        let dtypeSaved = false;
+        const dtype = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            TypeKey: 'sales.prospect',
+            Revision: 4,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => {
+                dtypeSaved = true;
+                return true;
+            }),
+        };
+        const failingSource = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            OwnerApp: 'bizapps-sales',
+            SourceKey: 'shared.profile',
+            Sequence: 1,
+            Enabled: false,
+            Save: vi.fn(async () => false),
+        };
+        const untouchedSource = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            OwnerApp: 'bizapps-marketing',
+            SourceKey: 'shared.profile',
+            Sequence: 2,
+            Enabled: false,
+            Save: vi.fn(async () => true),
+        };
+
+        const mockProvider = {
+            GetEntityObject: vi.fn(async () => dtype),
+            RunView: vi.fn(async () => ({ Success: true, Results: [failingSource, untouchedSource] })),
+        };
+        Object.defineProperty(comp, 'ProviderToUse', { get: () => mockProvider });
+
+        const editedStudio = {
+            ...initialState.Studio,
+            Sources: [
+                {
+                    SourceID: '22222222-2222-4222-8222-222222222222',
+                    Sequence: 1,
+                    SourceKey: 'shared.profile',
+                    Kind: 'Plugin',
+                    OwnerApp: 'bizapps-sales',
+                    EngineLabel: 'Plugin',
+                    TrustGateLabel: 'High',
+                    LimitsLabel: 'max 10',
+                    Enabled: true,
+                },
+                {
+                    SourceID: '33333333-3333-4333-8333-333333333333',
+                    Sequence: 2,
+                    SourceKey: 'shared.profile',
+                    Kind: 'Plugin',
+                    OwnerApp: 'bizapps-marketing',
+                    EngineLabel: 'Plugin',
+                    TrustGateLabel: 'High',
+                    LimitsLabel: 'max 10',
+                    Enabled: false,
+                },
+            ],
+        };
+
+        await expect(comp.OnTypePolicySaved(editedStudio)).rejects.toThrow(/Failed saving source/i);
+        expect(untouchedSource.Save).not.toHaveBeenCalled();
+        expect(dtypeSaved).toBe(false);
+        expect(dtype.Revision).toBe(4);
+        expect(comp.WorkspaceState).toBe(initialState);
     });
 });

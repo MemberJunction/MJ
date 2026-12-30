@@ -18,7 +18,7 @@ import {
     RecordProcessResumeRunOperation,
     type ResourceData,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildSyntheticICFWorkspaceState,
     type RecordDigestWorkspaceState,
@@ -182,30 +182,90 @@ export class RecordDigestsDashboardResourceComponent
         }
     }
 
-    public async OnTypePolicySaved(_studio: StudioSurfaceData): Promise<void> {
+    public async OnTypePolicySaved(studio: StudioSurfaceData): Promise<void> {
         const provider = this.ProviderToUse;
         if (!provider || !this.activeLiveDigestTypeId) return;
+        const previousConfirmedState = this.WorkspaceState;
         const dtype = await provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types');
-        if (await dtype.Load(this.activeLiveDigestTypeId)) {
-            const rv = new RunView(provider as unknown as IRunViewProvider);
-            const srcRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
-                EntityName: 'MJ: Record Digest Type Sources',
-                ExtraFilter: `RecordDigestTypeID = '${dtype.ID}'`,
-                ResultType: 'entity_object',
-            });
-            if (srcRes.Success) {
-                for (const srcEntity of srcRes.Results) {
-                    const uiRow = _studio.Sources.find((s) => s.SourceKey === srcEntity.SourceKey && s.OwnerApp === srcEntity.OwnerApp);
-                    if (uiRow && srcEntity.Enabled !== uiRow.Enabled) {
-                        srcEntity.Enabled = uiRow.Enabled;
-                        await srcEntity.Save();
-                    }
-                }
+        if (!(await dtype.Load(this.activeLiveDigestTypeId))) {
+            throw new Error(`Record Digest Type '${this.activeLiveDigestTypeId}' could not be loaded`);
+        }
+
+        const rv = new RunView(provider as unknown as IRunViewProvider);
+        const srcRes = await rv.RunView<MJRecordDigestTypeSourceEntity>({
+            EntityName: 'MJ: Record Digest Type Sources',
+            ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(dtype.ID)}'`,
+            ResultType: 'entity_object',
+        });
+        if (!srcRes.Success) {
+            this.WorkspaceState = previousConfirmedState;
+            this.cdr.markForCheck();
+            throw new Error(srcRes.ErrorMessage || 'Failed loading digest type sources');
+        }
+
+        const uiRowsById = new UUIDMap<StudioSurfaceData['Sources'][number]>();
+        const uiRowsByTuple = new Map<string, StudioSurfaceData['Sources'][number]>();
+        for (const r of studio.Sources) {
+            if (r.SourceID) {
+                uiRowsById.Set(r.SourceID, r);
+            }
+            uiRowsByTuple.set(`${r.OwnerApp} ${r.SourceKey} ${r.Sequence}`, r);
+        }
+        const dirtySources: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean; nextEnabled: boolean }> = [];
+        for (const srcEntity of srcRes.Results ?? []) {
+            // H15: Match strictly by immutable SourceID (O(1) UUIDMap) when present, else full (OwnerApp, SourceKey, Sequence) tuple
+            const uiRow = uiRowsById.Get(srcEntity.ID)
+                ?? uiRowsByTuple.get(`${srcEntity.OwnerApp} ${srcEntity.SourceKey} ${srcEntity.Sequence}`);
+            if (uiRow && srcEntity.Enabled !== uiRow.Enabled) {
+                dirtySources.push({ entity: srcEntity, prevEnabled: srcEntity.Enabled, nextEnabled: uiRow.Enabled });
+            }
+        }
+
+        // H15: Save source mutations + revision bump transactionally; never advance Revision on failed source writes!
+        const hasTxGroup = typeof (provider as { CreateTransactionGroup?: unknown }).CreateTransactionGroup === 'function';
+        if (hasTxGroup) {
+            const tg = await provider.CreateTransactionGroup();
+            for (const change of dirtySources) {
+                change.entity.Enabled = change.nextEnabled;
+                change.entity.TransactionGroup = tg;
+                await change.entity.Save();
             }
             dtype.Revision = Number(dtype.Revision ?? 1) + 1;
-            if (await dtype.Save()) {
-                await this.hydrateLiveMetadata();
+            dtype.TransactionGroup = tg;
+            await dtype.Save();
+            const committed = await tg.Submit();
+            if (!committed) {
+                this.WorkspaceState = previousConfirmedState;
+                this.cdr.markForCheck();
+                throw new Error('Failed saving digest type policy transactionally');
             }
+            await this.hydrateLiveMetadata();
+            return;
+        }
+
+        // Sequential fallback with compensating rollback when provider has no TransactionGroup
+        const savedChanges: Array<{ entity: MJRecordDigestTypeSourceEntity; prevEnabled: boolean }> = [];
+        try {
+            for (const change of dirtySources) {
+                change.entity.Enabled = change.nextEnabled;
+                if (!(await change.entity.Save())) {
+                    throw new Error(`Failed saving source '${change.entity.OwnerApp}/${change.entity.SourceKey}'`);
+                }
+                savedChanges.push({ entity: change.entity, prevEnabled: change.prevEnabled });
+            }
+            dtype.Revision = Number(dtype.Revision ?? 1) + 1;
+            if (!(await dtype.Save())) {
+                throw new Error(`Failed advancing revision on digest type '${dtype.TypeKey}'`);
+            }
+            await this.hydrateLiveMetadata();
+        } catch (error) {
+            for (const prev of savedChanges.reverse()) {
+                prev.entity.Enabled = prev.prevEnabled;
+                await prev.entity.Save().catch(() => undefined);
+            }
+            this.WorkspaceState = previousConfirmedState;
+            this.cdr.markForCheck();
+            throw error;
         }
     }
 
@@ -282,6 +342,7 @@ export class RecordDigestsDashboardResourceComponent
                         Sources: liveSources
                             .filter((s) => UUIDsEqual(s.RecordDigestTypeID, firstType.ID))
                             .map((s) => ({
+                                SourceID: s.ID,
                                 Sequence: s.Sequence,
                                 SourceKey: s.SourceKey,
                                 Kind: s.Kind,

@@ -31,6 +31,7 @@ import {
     type ProcessRunControlOutput,
 } from '@memberjunction/core-entities';
 import { RecordProcessExecutor } from '../RecordProcessExecutor';
+import { RunWithProcessRunLock } from '../queue/ProcessRunLock';
 
 const RUN_RECORD_PROCESSES_AUTH_NAME = 'Run Record Processes';
 
@@ -150,9 +151,10 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
 // (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
 
 const ACTIVE_CANCELLABLE_STATUSES = ['Pending', 'Running'] as const;
-const PAUSABLE_STATUSES = ['Pending', 'Running'] as const;
+// H1: Never pause or resume a Pending (unmaterialized) run — only Running/Paused runs participate in pause/resume!
+const PAUSABLE_STATUSES = ['Running'] as const;
 const CANCELLABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
-const RESUMABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
+const RESUMABLE_STATUSES = ['Running', 'Paused'] as const;
 
 type ProcessRunControlAction = 'Pause' | 'Cancel' | 'Resume';
 
@@ -171,11 +173,7 @@ async function applyControlAction(
     if (!processRunID) {
         throw new Error('processRunID is required');
     }
-    return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
-        RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unit) ? unit : null, async () => {
-            await lockProcessRun(processRunID, unit, user);
-            return saveControlAction(processRunID, action, unit, user);
-        }));
+    return RunWithProcessRunLock(processRunID, provider, user, (unit) => saveControlAction(processRunID, action, unit ?? provider, user));
 }
 
 /** Locks the run's row until the transaction ends. A provider that is not a database provider takes no lock. */
@@ -247,6 +245,10 @@ async function saveControlAction(
         run.ControlIntent = 'None';
         run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
         run.CancellationRequested = false;
+        // H1: Refuse activating a queued run whose item materialization has not yet committed
+        if (run.ExecutionMode === 'Queue' && run.TotalItemCount == null) {
+            return { status: run.Status };
+        }
         if (run.Status === 'Paused' && run.ExecutionMode === 'Queue') {
             run.Status = 'Running';
         }

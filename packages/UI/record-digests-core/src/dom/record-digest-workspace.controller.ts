@@ -646,9 +646,13 @@ export class RecordDigestWorkspaceController {
             chk.checked = src.Enabled;
             chk.setAttribute('aria-label', `Enable ${src.SourceKey}`);
             chk.addEventListener('change', () => {
-                const updatedSources = s.Sources.map((x) =>
-                    x.SourceKey === src.SourceKey ? { ...x, Enabled: chk.checked } : x,
-                );
+                // H15: Identify toggled row strictly by immutable SourceID or full (OwnerApp, SourceKey, Sequence) tuple!
+                const updatedSources = s.Sources.map((x) => {
+                    const isSameRow = src.SourceID && x.SourceID
+                        ? x.SourceID === src.SourceID
+                        : x.OwnerApp === src.OwnerApp && x.SourceKey === src.SourceKey && x.Sequence === src.Sequence;
+                    return isSameRow ? { ...x, Enabled: chk.checked } : x;
+                });
                 this.state = { ...this.state, Studio: { ...s, Sources: updatedSources } };
                 this.callbacks.OnToggleSourceEnabled?.(src.SourceKey, chk.checked);
                 this.Render();

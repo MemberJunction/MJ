@@ -79,6 +79,8 @@ export interface DossierSurfaceData {
 }
 
 export interface StudioSourceRowViewModel {
+    /** Immutable MJ: Record Digest Type Sources ID when hydrated from live metadata (H15). */
+    SourceID?: string;
     Sequence: number;
     SourceKey: string;
     Kind: string;

@@ -114,6 +114,7 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
                 },
                 context.ContextUser,
                 context.Provider,
+                context.MaxCostUSD != null ? { MaxCostUSD: context.MaxCostUSD } : undefined,
             );
             if (output.Status === 'Unchanged') {
                 return { Status: 'Skipped', ResultPayload: output };
