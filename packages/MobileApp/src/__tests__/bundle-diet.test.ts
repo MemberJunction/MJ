@@ -32,6 +32,7 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     LODASH_SHIM_STUB: string;
     DATABASE_PROVIDER_BASE_STUB: string;
     VIEWING_UTILITIES_STUB: string;
+    ARTIFACTS_CORE_STUB: string;
     AI_VECTORS_MEMORY_STUB: string;
     LIMITS_DIAGNOSTICS_STUB: string;
     RUNAWAY_GOVERNANCE_STUB: string;
