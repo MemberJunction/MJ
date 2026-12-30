@@ -110,6 +110,7 @@ export * from './lib/components/previews/video-production-artifact-preview.compo
 export * from './lib/components/previews/media-production-artifact-preview.component';
 export * from './lib/components/plugins/media-studio/media-studio.types';
 export * from './lib/components/plugins/media-studio/media-studio-publish.service';
+export * from './lib/components/plugins/media-studio/media-tts-settings.component';
 export * from './lib/components/plugins/media-studio/media-brand-kit-picker-modal.component';
 export * from './lib/components/plugins/media-studio/media-publish-modal.component';
 export * from './lib/components/plugins/media-studio/media-studio.component';

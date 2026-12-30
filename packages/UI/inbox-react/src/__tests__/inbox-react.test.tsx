@@ -17,6 +17,7 @@ import {
   MJInboxThreadList,
   MJInboxWorkspace,
   type MJInboxAttachmentPreviewModalHandle,
+  type MJInboxWorkspaceHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -525,5 +526,59 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     });
     expect(container.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
     expect(container.querySelector('[data-testid="inbox-queued-undo-m-queued-no-toast"]')).not.toBeNull();
+  });
+
+  it('supports Wave 4 multi-select bulk bar, right-click bulk menu, and collapsed Aa formatting toolbar with L1R imperative handle', async () => {
+    const data = makeData();
+    const secondThread = {
+      ...data.Threads[0]!,
+      ID: 't-2',
+      Subject: 'ICF Teams Cellar Sync',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation' as const,
+      SourceChannelKind: 'Teams' as const,
+      LastActivityAt: '2026-12-27T11:00:00.000Z',
+    };
+    data.Threads = [data.Threads[0]!, secondThread];
+
+    const actionSpy = vi.fn(async () => true);
+    const wsRef = createRef<MJInboxWorkspaceHandle>();
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        ref={wsRef}
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{ OnThreadAction: actionSpy }}
+      />,
+    );
+
+    // Formatting toolbar hidden by default in inline reply; Aa toggle reveals it
+    const replyToolbar = container.querySelector<HTMLElement>('.mj-he-toolbar[role="toolbar"]')!;
+    const replyToggle = getByTestId('inbox-composer-format-toggle');
+    expect(replyToolbar.hidden).toBe(true);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(replyToggle);
+    expect(replyToolbar.hidden).toBe(false);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Multi-select both mixed threads via checkboxes
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-1'));
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-2'));
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual(['t-1', 't-2']);
+    expect(getByTestId('inbox-bulk-count').textContent).toBe('2 selected');
+
+    // Right-click inside selection opens bulk context menu with badge
+    fireEvent.contextMenu(getByTestId('inbox-thread-row-t-1'), { clientX: 100, clientY: 140 });
+    expect(getByTestId('inbox-ctx-bulk-header').textContent).toContain('2 threads selected');
+    fireEvent.click(getByTestId('inbox-ctx-bulk-star'));
+    await vi.waitFor(() => {
+      expect(actionSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Clear selection via imperative L1R handle
+    wsRef.current?.ClearMultiSelection();
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
   });
 });

@@ -22,6 +22,10 @@ export interface InboxContextMenuActionItem {
   Label: string;
   IconClass?: string;
   ShortcutHint?: string;
+  /** Compact trailing badge (e.g. `"3/5"` partial support or `"Unsupported"`). */
+  BadgeText?: string;
+  /** Optional native tooltip explaining disabled state or partial provider support. */
+  Tooltip?: string;
   Disabled?: boolean;
   Tone?: 'default' | 'danger';
   TestId?: string;
@@ -34,9 +38,21 @@ export interface InboxContextMenuSubmenuItem {
   ID: string;
   Label: string;
   IconClass?: string;
+  BadgeText?: string;
+  Tooltip?: string;
   Disabled?: boolean;
   TestId?: string;
   Items: ReadonlyArray<InboxContextMenuItem>;
+}
+
+/** Non-interactive section header badge (e.g. `"5 threads selected"` with provider summary). */
+export interface InboxContextMenuHeaderItem {
+  Kind: 'header';
+  ID: string;
+  Label: string;
+  Subtitle?: string;
+  IconClass?: string;
+  TestId?: string;
 }
 
 /** Visual separator between menu sections. */
@@ -49,6 +65,7 @@ export interface InboxContextMenuSeparatorItem {
 export type InboxContextMenuItem =
   | InboxContextMenuActionItem
   | InboxContextMenuSubmenuItem
+  | InboxContextMenuHeaderItem
   | InboxContextMenuSeparatorItem;
 
 /** Parameters passed to {@link MJInboxContextMenuController.Open}. */
@@ -59,6 +76,7 @@ export interface InboxContextMenuOpenRequest {
   TestId?: string;
   Items: ReadonlyArray<InboxContextMenuItem>;
   ReturnFocusEl?: HTMLElement | null;
+  OnClose?: () => void;
 }
 
 /** Reusable L1 viewport-clamped keyboard-accessible context menu controller. */
@@ -72,6 +90,7 @@ export class MJInboxContextMenuController {
   private submenuEl: HTMLElement | null = null;
   private openSubmenuId: string | null = null;
   private returnFocusEl: HTMLElement | null = null;
+  private onCloseCallback: (() => void) | null = null;
   private isOpen = false;
   private isDestroyed = false;
 
@@ -90,6 +109,7 @@ export class MJInboxContextMenuController {
 
     const doc = this.container.ownerDocument;
     this.returnFocusEl = request.ReturnFocusEl ?? null;
+    this.onCloseCallback = request.OnClose ?? null;
     this.isOpen = true;
     this.openSubmenuId = null;
 
@@ -115,6 +135,8 @@ export class MJInboxContextMenuController {
   }
 
   public Close(restoreFocus = false): void {
+    const wasOpen = this.isOpen;
+    const onClose = this.onCloseCallback;
     const focusTarget = restoreFocus ? this.returnFocusEl : null;
     this.menuListeners.Clear();
     this.docListeners.Clear();
@@ -126,6 +148,10 @@ export class MJInboxContextMenuController {
     this.isOpen = false;
     this.openSubmenuId = null;
     this.returnFocusEl = null;
+    this.onCloseCallback = null;
+    if (wasOpen && onClose) {
+      onClose();
+    }
     if (focusTarget && focusTarget.isConnected) {
       focusTarget.focus();
     }
@@ -154,6 +180,27 @@ export class MJInboxContextMenuController {
         continue;
       }
 
+      if (item.Kind === 'header') {
+        const header = CreateEl(doc, 'div', 'mj-inbox-context-menu-header');
+        header.setAttribute('role', 'presentation');
+        if (item.TestId) {
+          header.dataset['testid'] = item.TestId;
+        }
+        const topRow = CreateEl(doc, 'div', 'mj-inbox-context-menu-header-row');
+        if (item.IconClass) {
+          const ic = CreateEl(doc, 'i', `${item.IconClass} mj-inbox-context-menu-header-icon`);
+          ic.setAttribute('aria-hidden', 'true');
+          topRow.appendChild(ic);
+        }
+        topRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-header-badge', item.Label));
+        header.appendChild(topRow);
+        if (item.Subtitle) {
+          header.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-header-sub', item.Subtitle));
+        }
+        menu.appendChild(header);
+        continue;
+      }
+
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'mj-inbox-context-menu-item';
@@ -163,6 +210,9 @@ export class MJInboxContextMenuController {
       btn.dataset['menuItemId'] = item.ID;
       if (item.TestId) {
         btn.dataset['testid'] = item.TestId;
+      }
+      if (item.Tooltip) {
+        btn.title = item.Tooltip;
       }
       if (item.Kind === 'action' && item.Tone === 'danger') {
         btn.dataset['tone'] = 'danger';
@@ -179,6 +229,10 @@ export class MJInboxContextMenuController {
       }
 
       btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-label', item.Label));
+
+      if (item.BadgeText) {
+        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-badge', item.BadgeText));
+      }
 
       if (item.Kind === 'action' && item.ShortcutHint) {
         btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-shortcut', item.ShortcutHint));

@@ -25,6 +25,7 @@ import {
   type MediaProjectSpec,
   type MediaRenditionRef,
   type MediaTimelineRangeAnchor,
+  type MediaTTSSettings,
   type MediaVideoFormat,
   type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
@@ -156,6 +157,8 @@ export interface StarterMediaBriefOptions {
   ImageAspectRatio?: ImageAspectRatio;
   /** Optional Image Production output format. */
   ImageOutputFormat?: ImageOutputFormat;
+  /** Optional initial TTS model, voice & audio settings for Video or Audio productions. */
+  NarrationSettings?: MediaTTSSettings;
 }
 
 /** Event emitted when the user triggers Image generation/editing or Video/Audio rendering from `<mj-media-studio>`. */
@@ -484,6 +487,35 @@ export function CreateStarterMediaProjectSpec(
     if (brief?.AudioOutputFormat) {
       spec.Audio.OutputFormat = brief.AudioOutputFormat;
     }
+    if (brief?.NarrationSettings) {
+      spec.Audio.NarrationSettings = structuredClone(brief.NarrationSettings);
+      if (brief.NarrationSettings.VoiceID?.trim()) {
+        spec.Audio.SpeakersById['host-primary'] = {
+          SpeakerID: 'host-primary',
+          Name: brief.NarrationSettings.VoiceName?.trim() || 'Primary Host',
+          Role: 'Host',
+          Provider: brief.NarrationSettings.TTSVendorName?.trim() || '',
+          VoiceID: brief.NarrationSettings.VoiceID.trim(),
+          ...(brief.NarrationSettings.VoiceName?.trim() ? { VoiceName: brief.NarrationSettings.VoiceName.trim() } : {}),
+          ...(brief.NarrationSettings.TTSModelID?.trim() ? { TTSModelID: brief.NarrationSettings.TTSModelID.trim() } : {}),
+          ...(brief.NarrationSettings.TTSModelName?.trim() ? { TTSModelName: brief.NarrationSettings.TTSModelName.trim() } : {}),
+          ...(brief.NarrationSettings.TTSVendorID?.trim() ? { TTSVendorID: brief.NarrationSettings.TTSVendorID.trim() } : {}),
+          ...(brief.NarrationSettings.TTSVendorName?.trim() ? { TTSVendorName: brief.NarrationSettings.TTSVendorName.trim() } : {}),
+          ...(typeof brief.NarrationSettings.Speed === 'number' ? { SpeakingRate: brief.NarrationSettings.Speed } : {}),
+          ...(typeof brief.NarrationSettings.Stability === 'number' ? { Stability: brief.NarrationSettings.Stability } : {}),
+          ...(typeof brief.NarrationSettings.SimilarityBoost === 'number'
+            ? { SimilarityBoost: brief.NarrationSettings.SimilarityBoost }
+            : {}),
+          ...(typeof brief.NarrationSettings.Style === 'number' ? { Style: brief.NarrationSettings.Style } : {}),
+          ...(typeof brief.NarrationSettings.UseSpeakerBoost === 'boolean'
+            ? { UseSpeakerBoost: brief.NarrationSettings.UseSpeakerBoost }
+            : {}),
+          ...(brief.NarrationSettings.Instructions?.trim()
+            ? { Instructions: brief.NarrationSettings.Instructions.trim() }
+            : {}),
+        };
+      }
+    }
     return spec;
   }
 
@@ -512,6 +544,35 @@ export function CreateStarterMediaProjectSpec(
       ...(brief.ArchetypeID?.trim() ? { ArchetypeID: brief.ArchetypeID.trim() } : {}),
       Name: brief.ArchetypeName.trim(),
     };
+  }
+  if (brief?.NarrationSettings) {
+    videoSpec.Video.NarrationSettings = structuredClone(brief.NarrationSettings);
+    if (brief.NarrationSettings.VoiceID?.trim()) {
+      videoSpec.Video.SpeakersById['narrator-primary'] = {
+        SpeakerID: 'narrator-primary',
+        Name: brief.NarrationSettings.VoiceName?.trim() || 'Primary Narrator',
+        Role: 'Narrator',
+        Provider: brief.NarrationSettings.TTSVendorName?.trim() || '',
+        VoiceID: brief.NarrationSettings.VoiceID.trim(),
+        ...(brief.NarrationSettings.VoiceName?.trim() ? { VoiceName: brief.NarrationSettings.VoiceName.trim() } : {}),
+        ...(brief.NarrationSettings.TTSModelID?.trim() ? { TTSModelID: brief.NarrationSettings.TTSModelID.trim() } : {}),
+        ...(brief.NarrationSettings.TTSModelName?.trim() ? { TTSModelName: brief.NarrationSettings.TTSModelName.trim() } : {}),
+        ...(brief.NarrationSettings.TTSVendorID?.trim() ? { TTSVendorID: brief.NarrationSettings.TTSVendorID.trim() } : {}),
+        ...(brief.NarrationSettings.TTSVendorName?.trim() ? { TTSVendorName: brief.NarrationSettings.TTSVendorName.trim() } : {}),
+        ...(typeof brief.NarrationSettings.Speed === 'number' ? { SpeakingRate: brief.NarrationSettings.Speed } : {}),
+        ...(typeof brief.NarrationSettings.Stability === 'number' ? { Stability: brief.NarrationSettings.Stability } : {}),
+        ...(typeof brief.NarrationSettings.SimilarityBoost === 'number'
+          ? { SimilarityBoost: brief.NarrationSettings.SimilarityBoost }
+          : {}),
+        ...(typeof brief.NarrationSettings.Style === 'number' ? { Style: brief.NarrationSettings.Style } : {}),
+        ...(typeof brief.NarrationSettings.UseSpeakerBoost === 'boolean'
+          ? { UseSpeakerBoost: brief.NarrationSettings.UseSpeakerBoost }
+          : {}),
+        ...(brief.NarrationSettings.Instructions?.trim()
+          ? { Instructions: brief.NarrationSettings.Instructions.trim() }
+          : {}),
+      };
+    }
   }
   return videoSpec;
 }

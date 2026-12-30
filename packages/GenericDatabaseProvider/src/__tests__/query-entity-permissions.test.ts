@@ -14,6 +14,7 @@ import {
     EntityUserPermissionInfo,
     RunQueryParams,
     RunQueryResult,
+    RLSSessionContext,
 } from '@memberjunction/core';
 import { MJQueryEntityExtended, MJQueryEntityEntity, MJQueryPermissionEntity, QueryEngine } from '@memberjunction/core-entities';
 
@@ -92,6 +93,10 @@ class TestPermissionProvider extends GenericDatabaseProviderTestBase {
     // ---- Expose protected methods for direct testing ----
     public testValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo): void {
         this.ValidateQueryForExecution(query, contextUser);
+    }
+
+    public testValidateRenderedQueryForExecution(query: MJQueryEntityExtended, renderedSQL: string, contextUser?: UserInfo): { NeedsColumnFiltering: boolean } {
+        return this.ValidateRenderedQueryForExecution(query, renderedSQL, contextUser);
     }
 
     public testInternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
@@ -383,7 +388,7 @@ describe('Query Entity Permission Validation', () => {
                 .not.toThrow(/Denied entities|Restricted/);
         });
 
-        it('should skip permission checks when no contextUser is provided and no CurrentUser', () => {
+        it('should refuse when no contextUser is provided and no ambient session user exists', () => {
             const entity = makeEntityInfo('e-1', 'Restricted', false);
             provider.setMockEntities([entity]);
 
@@ -391,7 +396,25 @@ describe('Query Entity Permission Validation', () => {
                 QueryEntities: [makeQueryEntityRecord('e-1')],
             });
 
-            expect(() => provider.testValidateQueryForExecution(query)).not.toThrow();
+            expect(() => provider.testValidateQueryForExecution(query))
+                .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+        });
+
+        it('should refuse the rendered-SQL check when no user resolves', () => {
+            const query = makeQueryInfo({ SQL: 'SELECT 1' });
+
+            expect(() => provider.testValidateRenderedQueryForExecution(query, 'SELECT 1'))
+                .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+            expect(query.UserCanRunRenderedSQL).not.toHaveBeenCalled();
+        });
+
+        it('should check the ambient session user when no contextUser is provided', () => {
+            const entity = makeEntityInfo('e-1', 'Restricted', false);
+            provider.setMockEntities([entity]);
+            const query = makeQueryInfo({ QueryEntities: [makeQueryEntityRecord('e-1')] });
+
+            expect(() => RLSSessionContext.Instance.RunWithUser(mockUser, () => provider.testValidateQueryForExecution(query)))
+                .toThrow(/does not exist or you do not have permission to run it/);
         });
 
         it('should throw run permission error when user lacks run permissions', () => {
@@ -452,6 +475,25 @@ describe('Query Entity Permission Validation', () => {
             expect(result.Success).toBe(false);
             expect(result.ErrorMessage).not.toMatch(/Denied entities/);
             expect(result.ErrorMessage).not.toMatch(/Secret Plans|Classified Data/);
+        });
+
+        it('should refuse a run with no user before executing any SQL', async () => {
+            provider.setMockEntities([makeEntityInfo('e-1', 'Users', true)]);
+            const query = makeQueryInfo({
+                ID: 'q-1',
+                Name: 'User Report',
+                SQL: 'SELECT * FROM Users',
+                QueryEntities: [makeQueryEntityRecord('e-1')],
+            });
+            provider.setMockQueries([query]);
+            provider.executeSQLResults = [[{ ID: '1', Name: 'Alice' }]];
+
+            const result = await provider.testInternalRunQuery({ QueryID: 'q-1' });
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('no contextUser provided to RunQuery()');
+            expect(result.Results).toHaveLength(0);
+            expect(provider.executeSQLCalls).toHaveLength(0);
         });
 
         it('should execute successfully when user has read permission on all entities', async () => {

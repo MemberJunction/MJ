@@ -117,12 +117,13 @@ export class DeleteRecordAction extends BaseRecordMutationAction {
                     return conditionError;
                 }
             }
-            const deletedRecordData = policyOutcome.Allowed.Active
+            const permittedData = policyOutcome.Allowed.Active
                 ? AgentDataPolicyGuard.MaskRecord(
                       rawDeletedRecordData,
                       policyOutcome.Allowed.EvalResult.deniedFieldPatterns
                   )
                 : rawDeletedRecordData;
+            const deletedRecordData = this.projectForCaller(permittedData, entityInfo!, params);
 
             // Delete the record
             const deleteResult = await entity.Delete();

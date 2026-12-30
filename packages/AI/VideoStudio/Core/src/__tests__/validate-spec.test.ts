@@ -833,6 +833,11 @@ describe('One fixture per VideoSpecErrorCode (each proving that code and ONLY th
             spec.Audio.Narration!.Script[1].PauseBeforeSeconds = 4;
             return { spec, expectedPath: 'Audio.Narration.Script[1].PauseBeforeSeconds' };
         })(),
+        InvalidNarrationSetting: (() => {
+            const spec = makeStoryboardedSpec();
+            spec.Audio.Narration!.Speed = 3.5;
+            return { spec, expectedPath: 'Audio.Narration.Speed' };
+        })(),
         InvalidMusicSpec: (() => {
             const spec = makeStoryboardedSpec();
             spec.Audio.Music = { Synthesized: { Mood: 'Calm', Bpm: 200 } };

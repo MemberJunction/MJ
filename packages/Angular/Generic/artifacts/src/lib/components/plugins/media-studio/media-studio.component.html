@@ -34,6 +34,12 @@
             <span>{{ voiceTone }}</span>
           </span>
         }
+        @if (HeaderVoiceSummary; as ttsSummary) {
+          <span class="ms-voice-pill" data-testid="media-studio-tts-model-badge">
+            <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
+            <span>{{ ttsSummary }}</span>
+          </span>
+        }
       </div>
 
       <div class="ms-header__actions">
@@ -908,6 +914,60 @@
             }
           </section>
 
+          <!-- Voiceover & TTS Model Settings (Catalog-Driven) -->
+          <section class="ms-card" data-testid="video-tts-settings-card" aria-label="Voice and narration settings">
+            <div class="ms-card__header">
+              <h3 class="ms-card__title">
+                <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
+                <span>Voice &amp; Narration Settings</span>
+              </h3>
+              <div class="ms-tts-header-controls">
+                <label class="ms-inline-toggle" data-testid="video-narration-enabled-toggle">
+                  <input
+                    type="checkbox"
+                    [checked]="vidSpec.Video.NarrationEnabled !== false"
+                    [disabled]="Readonly"
+                    (change)="OnVideoNarrationToggleChange($event)"
+                  />
+                  <span>Voiceover</span>
+                </label>
+                <div class="ms-caption-pills" role="group" aria-label="Caption mode">
+                  @for (mode of VideoCaptionModes; track mode) {
+                    <button
+                      type="button"
+                      mjButton
+                      size="sm"
+                      variant="outline"
+                      [Toggleable]="true"
+                      [Selected]="vidSpec.Video.CaptionsMode === mode"
+                      [disabled]="Readonly"
+                      [attr.data-testid]="'video-caption-mode-' + mode"
+                      (click)="UpdateVideoCaptionsMode(mode)"
+                    >
+                      {{ mode }}
+                    </button>
+                  }
+                </div>
+              </div>
+            </div>
+
+            @if (vidSpec.Video.NarrationEnabled !== false) {
+              <mj-media-tts-settings
+                [Provider]="ProviderToUse"
+                [Value]="vidSpec.Video.NarrationSettings ?? null"
+                [BrandKitDefaults]="BrandKitTTSDefaults"
+                [ShowMultiSpeaker]="false"
+                [HideTitle]="true"
+                [Readonly]="Readonly"
+                (ValueChange)="OnVideoTTSSettingsChange($event)"
+              ></mj-media-tts-settings>
+            } @else {
+              <p class="ms-muted-text" data-testid="video-narration-disabled-note">
+                Voiceover narration is turned off for this production. Enable Voiceover above to pick a TTS model and voice.
+              </p>
+            }
+          </section>
+
           <!-- Interactive Beat Strip -->
           @if (BeatStripItems.length > 0) {
             <section class="ms-card" aria-label="Beat timeline strip">
@@ -1202,6 +1262,27 @@
                 </button>
               </div>
             }
+          </section>
+
+          <!-- Voice, TTS Model & Multi-Speaker Settings (Catalog-Driven) -->
+          <section class="ms-card" data-testid="audio-tts-settings-card" aria-label="Voice and TTS model settings">
+            <div class="ms-card__header">
+              <h3 class="ms-card__title">
+                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                <span>Voice &amp; TTS Model Settings</span>
+              </h3>
+            </div>
+            <mj-media-tts-settings
+              [Provider]="ProviderToUse"
+              [Value]="audSpec.Audio.NarrationSettings ?? null"
+              [Speakers]="AudioSpeakers"
+              [BrandKitDefaults]="BrandKitTTSDefaults"
+              [ShowMultiSpeaker]="true"
+              [HideTitle]="true"
+              [Readonly]="Readonly"
+              (ValueChange)="OnAudioTTSSettingsChange($event)"
+              (SpeakersChange)="OnAudioSpeakersChange($event)"
+            ></mj-media-tts-settings>
           </section>
 
           <!-- Speakers & Narration Script Editor -->
