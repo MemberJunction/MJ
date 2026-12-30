@@ -704,4 +704,102 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       globalThis.IntersectionObserver = origIO;
     }
   });
+
+  it('fences previous user loader when Angular updates CurrentUserID before Callbacks on user switch', async () => {
+    const now = new Date();
+    const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0).toISOString();
+    const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 0, 0, 0).toISOString();
+    const userASource = {
+      SourceID: 'acct-a::primary',
+      AccountID: 'acct-a',
+      CalendarID: 'primary',
+      DisplayName: 'Work',
+      AccountEmail: 'a@example.com',
+      ProviderDriver: 'OutlookGraph',
+      ProviderName: 'Microsoft Graph',
+      ColorSlot: 'brand' as const,
+      IsPrimary: true,
+      CanEdit: true,
+      Visible: true,
+      BlocksAvailability: true,
+      HealthStatus: 'Healthy' as const,
+      Capabilities: {
+        SupportsCalendarRead: true,
+        SupportsCalendarWrite: true,
+        SupportsFreeBusy: true,
+        SupportsFindMeetingTimes: true,
+        SupportsRSVP: true,
+        SupportsRecurrence: true,
+        SupportsOnlineMeetingCreation: true,
+        OnlineMeetingProvider: 'teams' as const,
+        SupportsMultipleCalendars: true,
+        SupportsRoomResources: false,
+        SupportsIncrementalSync: false,
+      },
+    };
+    const userAEvent = {
+      ID: 'acct-a::primary::secret-a',
+      SourceID: 'acct-a::primary',
+      AccountID: 'acct-a',
+      CalendarID: 'primary',
+      ExternalEventID: 'secret-a',
+      Subject: 'User A Confidential',
+      StartIso: eventStart,
+      EndIso: eventEnd,
+      IsAllDay: false,
+      IsOrganizer: true,
+      Attendees: [],
+      IsCancelled: false,
+      ShowAs: 'busy' as const,
+      ResponseStatus: 'Accepted' as const,
+      ColorSlot: 'brand' as const,
+      ProviderLabel: 'Outlook',
+    };
+    const loaderA = vi.fn(async () => ({
+      Success: true,
+      Events: [userAEvent],
+      Sources: [userASource],
+      IncompleteSources: [],
+    }));
+    const loaderB = vi.fn(async () => ({
+      Success: true,
+      Events: [],
+      Sources: [userASource],
+      IncompleteSources: [],
+    }));
+
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, {
+      imports: [MJInboxWorkspaceComponent],
+      inputs: {
+        Data: { ...buildTestData(), InitialView: 'calendar' },
+        CurrentUserID: 'user-a',
+        Callbacks: { OnLoadCalendarEvents: loaderA },
+      },
+    });
+    try {
+      const comp = fixture.componentInstance;
+      const root = fixture.nativeElement as HTMLElement;
+      await vi.waitFor(() => {
+        expect(root.textContent).toContain('User A Confidential');
+      });
+
+      // Simulate Angular updating CurrentUserID BEFORE Callbacks in the same change detection pass!
+      comp.CurrentUserID = 'user-b';
+      comp.Callbacks = { OnLoadCalendarEvents: loaderB };
+      fixture.detectChanges();
+
+      await vi.waitFor(() => {
+        expect(loaderB).toHaveBeenCalled();
+        expect(root.textContent).not.toContain('User A Confidential');
+      });
+
+      // Switching Day -> Week must NOT resurrect User A's event from cache!
+      root.querySelector<HTMLButtonElement>('[data-testid="cal-view-day-btn"]')?.click();
+      root.querySelector<HTMLButtonElement>('[data-testid="cal-view-week-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(root.textContent).not.toContain('User A Confidential');
+    } finally {
+      fixture.destroy();
+    }
+  });
 });
