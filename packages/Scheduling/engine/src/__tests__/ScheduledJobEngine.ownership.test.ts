@@ -1,3 +1,4 @@
+import { Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
@@ -7,6 +8,7 @@ import { SchedulingEngine } from '../ScheduledJobEngine';
 const caller = Object.assign(new UserInfo(), { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true });
 const owner = Object.assign(new UserInfo(), { ID: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', IsActive: true });
 const job = { Status: 'Active', ID: 'job', JobTypeID: 'type-1', Name: 'Scheduled task', OwnerUserID: owner.ID as string | null, ConcurrencyMode: 'Concurrent' };
+const jobsChanged$ = new Subject<void>();
 const provider = {
     GetEntityObject: async () => ({ ID: 'run', Save: vi.fn().mockResolvedValue(true) }),
 };
@@ -15,12 +17,20 @@ vi.mock('@memberjunction/core', () => ({
     UserInfo: class {},
     WellKnownUserSource: { Instance: { IsSystemUser: (user: UserInfo) => user === owner } },
     LogError: vi.fn(),
+    LogStatusEx: vi.fn(),
 }));
 vi.mock('@memberjunction/core-entities', () => ({}));
 vi.mock('@memberjunction/scheduling-engine-base', () => ({
     SchedulingEngineBase: {
         get Instance() {
-            return { ScheduledJobs: [job], ScheduledJobTypes: [{ ID: 'type-1', DriverClass: 'TestDriver' }], ProviderToUse: provider, Config: vi.fn() };
+            return {
+                ScheduledJobs: [job],
+                ScheduledJobTypes: [{ ID: 'type-1', DriverClass: 'TestDriver' }],
+                ProviderToUse: provider,
+                Config: vi.fn(),
+                JobsChanged$: jobsChanged$,
+                ActivePollingInterval: 60_000,
+            };
         },
     },
 }));
@@ -100,4 +110,60 @@ describe('scheduled job execution identity', () => {
             expect(execute).not.toHaveBeenCalled();
             expect(release).toHaveBeenCalledOnce();
         });
+
+    it('does not recurse when JobsChanged$ fires during backfillJobOwners inside StartPolling', async () => {
+        job.OwnerUserID = null;
+        await engine.StopPolling({ waitForInflight: true });
+        const entity = { ...job, Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true) };
+        const get = vi.spyOn(provider, 'GetEntityObject').mockResolvedValue(entity);
+        const configCalls: boolean[] = [];
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        // Restore real ensureJobChangeSubscription from prototype so JobsChanged$ triggers onBaseJobsChanged
+        delete (engine as unknown as Record<string, unknown>)['ensureJobChangeSubscription'];
+        Object.assign(engine, {
+            Config: async (refresh: boolean) => {
+                configCalls.push(refresh);
+                if (refresh) {
+                    job.OwnerUserID = entity.OwnerUserID;
+                    // Simulates SchedulingEngineBase emitting JobsChanged$ during Config(true)
+                    jobsChanged$.next();
+                }
+            },
+            initializeNextRunTimes: vi.fn().mockResolvedValue(undefined),
+            cleanupStaleLocks: vi.fn().mockResolvedValue(undefined),
+            probeLockSprocPermissions: vi.fn().mockResolvedValue(undefined),
+            warnAboutHighFrequencyJobs: vi.fn(),
+            logError: vi.fn(),
+        });
+        try {
+            await engine.StartPolling(owner);
+            expect(engine.IsPolling).toBe(true);
+            expect(configCalls).toEqual([false, true]);
+            expect(entity.Save).toHaveBeenCalledOnce();
+            expect(logSpy.mock.calls.some(call => String(call[0]).includes('Job activated, starting polling'))).toBe(false);
+        } finally {
+            await engine.StopPolling({ waitForInflight: true });
+            logSpy.mockRestore();
+            get.mockRestore();
+        }
+    });
+
+    it('cancels an in-flight StartPolling cleanly when StopPolling is called during startup', async () => {
+        await engine.StopPolling({ waitForInflight: true });
+        let releaseConfig!: () => void;
+        const configGate = new Promise<void>(resolve => { releaseConfig = resolve; });
+        Object.assign(engine, {
+            Config: vi.fn(async () => { await configGate; }),
+            initializeNextRunTimes: vi.fn().mockResolvedValue(undefined),
+            cleanupStaleLocks: vi.fn().mockResolvedValue(undefined),
+            probeLockSprocPermissions: vi.fn().mockResolvedValue(undefined),
+            warnAboutHighFrequencyJobs: vi.fn(),
+            logError: vi.fn(),
+        });
+        const startPromise = engine.StartPolling(owner);
+        await engine.StopPolling({ waitForInflight: true });
+        releaseConfig();
+        await startPromise;
+        expect(engine.IsPolling).toBe(false);
+    });
 });

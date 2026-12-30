@@ -66,6 +66,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
     private pollingTimer?: NodeJS.Timeout;
     private isPolling: boolean = false;
+    private isStartingPolling: boolean = false;
+    private startPollingPromise: Promise<void> | null = null;
+    private startPollingGeneration: number = 0;
     private hasInitialized: boolean = false;
 
     /**
@@ -316,12 +319,19 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      *
      * @param contextUser - User context for execution
      */
-    private async backfillJobOwners(contextUser: UserInfo): Promise<void> {
+    /** Marks no startup as running, so the next StartPolling begins a new one. */
+    private clearStartingState(): void {
+        this.isStartingPolling = false;
+        this.startPollingPromise = null;
+    }
+
+    private async backfillJobOwners(contextUser: UserInfo, generation: number): Promise<void> {
         const candidates = this.ScheduledJobs.filter(job => job.Status === 'Active' && job.OwnerUserID === null);
         if (!candidates.length || !contextUser.IsActive || !WellKnownUserSource.Instance.IsSystemUser(contextUser)) return;
 
         let saved = 0;
         for (const cached of candidates) {
+            if (generation !== this.startPollingGeneration) return;
             try {
                 // Reload as the system user. Never mutate the cached row before persistence succeeds.
                 const job = await this.Base.ProviderToUse.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
@@ -337,10 +347,41 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
         }
         console.log('Scheduled jobs backfilled with system ownership: ' + saved);
-        await this.Config(true, contextUser);
+        if (generation === this.startPollingGeneration) {
+            await this.Config(true, contextUser);
+        }
     }
 
-    public async StartPolling(contextUser: UserInfo): Promise<void> {
+    public StartPolling(contextUser: UserInfo): Promise<void> {
+        if (this.isPolling) {
+            this.log('Polling already started');
+            return Promise.resolve();
+        }
+        if (this.startPollingPromise) {
+            this.log('Polling startup already in progress');
+            return this.startPollingPromise;
+        }
+        if (this.isStartingPolling) {
+            return Promise.resolve();
+        }
+
+        const generation = ++this.startPollingGeneration;
+        this.isStartingPolling = true;
+        const startPromise = (async () => {
+            try {
+                await this.startPollingInScope(contextUser, generation);
+            } finally {
+                // A startup that StopPolling cancelled must not clear the state of a newer one.
+                if (generation === this.startPollingGeneration) {
+                    this.clearStartingState();
+                }
+            }
+        })();
+        this.startPollingPromise = startPromise;
+        return startPromise;
+    }
+
+    private async startPollingInScope(contextUser: UserInfo, generation: number): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
             return;
@@ -348,19 +389,31 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
         // Upfront work — done ONCE before any poll fires.
         // Order: Config first (so this.ScheduledJobs is populated), then
-        // initializeNextRunTimes / cleanupStaleLocks / permission probe.
+        // backfillJobOwners / initializeNextRunTimes / cleanupStaleLocks / permission probe.
         await this.Config(false, contextUser);
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while loading: do not subscribe or write anything after shutdown.
+        }
 
         // Retain the context user and subscribe to job-change notifications BEFORE the
         // zero-jobs early-return below, so that if polling is suspended at boot (no active
         // jobs), a later activation still fires JobsChanged$ and wakes the timer.
         this._pollingContextUser = contextUser;
         this.ensureJobChangeSubscription();
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while subscribing: write nothing after shutdown.
+        }
 
-        await this.backfillJobOwners(contextUser);
+        await this.backfillJobOwners(contextUser, generation);
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
         await this.initializeNextRunTimes(contextUser);
         await this.cleanupStaleLocks(contextUser);
         await this.probeLockSprocPermissions();
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
 
         if (this.ScheduledJobs.length === 0) {
             console.log(`📅 Scheduled Jobs: No active jobs found, polling not started (will auto-start when a job is activated)`);
@@ -368,6 +421,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
 
         this.warnAboutHighFrequencyJobs();
+
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
 
         this.isPolling = true;
         this.acceptingDispatches = true;
@@ -428,6 +485,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param opts.maxWaitMs - Bound the wait (only meaningful with waitForInflight)
      */
     public async StopPolling(opts?: { waitForInflight?: boolean; maxWaitMs?: number }): Promise<void> {
+        // Cancel a startup in progress; a later StartPolling begins a fresh one.
+        this.startPollingGeneration++;
+        this.clearStartingState();
+
         // Full service shutdown (ScheduledJobsService.Stop passes waitForInflight) releases the
         // job-change listener. The internal "all jobs removed" stop passes NO opts and
         // deliberately keeps the subscription alive so a later activation re-wakes polling.
@@ -497,10 +558,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
         this.warnAboutHighFrequencyJobs();
 
-        // If polling is stopped and we now have jobs, restart it
-        if (!this.isPolling && this.ScheduledJobs.length > 0) {
+        // If polling is stopped and not starting, and we now have jobs, restart it
+        if (!this.isPolling && !this.isStartingPolling && this.ScheduledJobs.length > 0) {
             console.log(`📅 Scheduled Jobs: Jobs detected, starting polling`);
-            this.StartPolling(contextUser);
+            await this.StartPolling(contextUser);
         }
     }
 
@@ -549,7 +610,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 await this.seedNextRunAtForActivatedJobs();
             }
 
-            if (!this.isPolling && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
+            if (!this.isPolling && !this.isStartingPolling && !!this._jobsChangedSubscription && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
                 console.log(`📅 Scheduled Jobs: Job activated, starting polling`);
                 await this.StartPolling(this._pollingContextUser);
             }
