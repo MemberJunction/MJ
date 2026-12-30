@@ -41,5 +41,9 @@
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   },
-  "author": "MemberJunction"
+  "author": "MemberJunction",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
 }

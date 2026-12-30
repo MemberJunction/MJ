@@ -42,6 +42,7 @@ import {
     TryAtomicSqlLeaseClaim,
     TryAtomicSqlLeaseRenew,
     TryAtomicSqlLeaseSettle,
+    TryAtomicSqlMarkItemStarted,
 } from './ProcessRunLock';
 
 function EscapeSQLString(value: string): string {
@@ -121,6 +122,7 @@ interface ParsedProcessorPayload {
     Unchanged?: boolean;
     Status?: string;
     SourceHash?: string;
+    RecordDigestID?: string;
 }
 
 function parseResultPayload(result: RecordResult): ParsedProcessorPayload {
@@ -144,7 +146,63 @@ function parseResultPayload(result: RecordResult): ParsedProcessorPayload {
         Unchanged: obj['Unchanged'] === true || obj['ReusedExisting'] === true,
         Status: typeof obj['Status'] === 'string' ? obj['Status'] : undefined,
         SourceHash: typeof obj['SourceHash'] === 'string' ? obj['SourceHash'] : undefined,
+        RecordDigestID: typeof obj['RecordDigestID'] === 'string' && obj['RecordDigestID'].trim()
+            ? obj['RecordDigestID'].trim()
+            : undefined,
     };
+}
+
+/** H3: Reads durable per-digest/attempt settlement identities already accounted on a ProcessRunItem. */
+function readSettledAttemptIds(resultPayloadJson: string | null | undefined): Set<string> {
+    const ids = new Set<string>();
+    if (!resultPayloadJson) {
+        return ids;
+    }
+    try {
+        const parsed = JSON.parse(resultPayloadJson) as Record<string, unknown>;
+        const list = parsed['SettledAttemptIds'];
+        if (Array.isArray(list)) {
+            for (const entry of list) {
+                if (typeof entry === 'string' && entry.trim()) {
+                    ids.add(entry.trim().toLowerCase());
+                }
+            }
+        }
+    } catch {
+        // Ignore legacy non-JSON payloads
+    }
+    return ids;
+}
+
+/** H3: Appends one or more settled attempt/digest identities durably into ResultPayloadJSON. */
+function writeSettledAttemptIds(
+    existingJson: string | null | undefined,
+    attemptIds: Iterable<string>,
+    latestResult?: unknown,
+): string {
+    let base: Record<string, unknown> = {};
+    if (existingJson) {
+        try {
+            const parsed = JSON.parse(existingJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                base = { ...(parsed as Record<string, unknown>) };
+            }
+        } catch {
+            base = {};
+        }
+    }
+    const merged = readSettledAttemptIds(existingJson);
+    for (const id of attemptIds) {
+        const norm = id.trim().toLowerCase();
+        if (norm) {
+            merged.add(norm);
+        }
+    }
+    base['SettledAttemptIds'] = Array.from(merged);
+    if (latestResult !== undefined) {
+        base['Result'] = latestResult;
+    }
+    return JSON.stringify(base);
 }
 
 /**
@@ -507,10 +565,12 @@ export class QueueProcessRunDispatcher {
                 }
 
                 const prevReservedOnItem = Number(claimable.ReservedCostUSD ?? 0);
-                // H3: If reclaiming an expired Leased item whose prior attempt's spend is NOT yet reconciled, keep prevReservedOnItem accounted
-                // in ReservedCostUSD (do NOT release it as free budget for subsequent records until the prior attempt is resolved)!
-                const isExpiredReclaim = claimable.Status === 'Leased' && prevReservedOnItem > 0;
-                const reservedForAdmission = isExpiredReclaim
+                // H24 & H3: Distinguish a demonstrably unstarted expired reservation (StartedAt == null — worker crashed
+                // before markItemStarted/ProcessRecord ever began, $0 spent) from an expired attempt that already started
+                // execution (StartedAt != null — may have incurred expenditure). Unstarted reservations transfer atomically
+                // under the run lock while fencing the dead owner via a fresh LeaseToken; started ones stay reserved until reconciled!
+                const isExpiredStartedReclaim = claimable.Status === 'Leased' && prevReservedOnItem > 0 && claimable.StartedAt != null;
+                const reservedForAdmission = isExpiredStartedReclaim
                     ? Number(run.ReservedCostUSD ?? 0)
                     : Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevReservedOnItem);
                 const reservedExcludingReclaimed = reservedForAdmission;
@@ -546,6 +606,7 @@ export class QueueProcessRunDispatcher {
                     LeaseExpiresAt: claimable.LeaseExpiresAt,
                     FencedGeneration: claimable.FencedGeneration,
                     AttemptCount: claimable.AttemptCount,
+                    StartedAt: claimable.StartedAt,
                     ReservedCostUSD: claimable.ReservedCostUSD,
                 };
 
@@ -581,7 +642,8 @@ export class QueueProcessRunDispatcher {
                     freshCandidate.LeaseExpiresAt = leaseExpiresAt;
                     freshCandidate.FencedGeneration = fencedGen;
                     freshCandidate.AttemptCount = Number(freshCandidate.AttemptCount ?? 0) + 1;
-                    freshCandidate.StartedAt = freshCandidate.StartedAt ?? now;
+                    // H24: Keep StartedAt = null until markItemStarted confirms ownership right before ProcessRecord()!
+                    freshCandidate.StartedAt = null;
                     freshCandidate.ReservedCostUSD = effectiveReserve;
                     if (!(await freshCandidate.Save())) {
                         return { kind: 'retry' as const, status: run.Status };
@@ -601,6 +663,7 @@ export class QueueProcessRunDispatcher {
                         rollbackItem.LeaseExpiresAt = prevItemState.LeaseExpiresAt;
                         rollbackItem.FencedGeneration = prevItemState.FencedGeneration;
                         rollbackItem.AttemptCount = prevItemState.AttemptCount;
+                        rollbackItem.StartedAt = prevItemState.StartedAt;
                         rollbackItem.ReservedCostUSD = prevItemState.ReservedCostUSD;
                         await rollbackItem.Save().catch(() => undefined);
                     }
@@ -679,6 +742,29 @@ export class QueueProcessRunDispatcher {
                 }).catch(() => undefined);
             }, renewIntervalMs);
 
+            // H24: Atomically fence & stamp StartedAt right before invoking ProcessRecord().
+            // If this worker stalled before starting and another worker reclaimed the unstarted reservation
+            // (or the run was paused/cancelled), abort cleanly BEFORE executing the processor!
+            const startTransition = await this.markItemStarted({
+                processRunId: options.ProcessRunID,
+                itemId: leased.itemId,
+                leaseToken: leased.leaseToken,
+                fencedGen: leased.fencedGen,
+                provider: md,
+                contextUser: options.ContextUser,
+            });
+            if (!startTransition.started) {
+                clearInterval(heartbeatTimer);
+                if (callerSignal) {
+                    callerSignal.removeEventListener('abort', onCallerAbort);
+                }
+                finalStatus = startTransition.status;
+                if (startTransition.intent !== 'None') {
+                    stoppedByControlIntent = startTransition.intent;
+                }
+                break;
+            }
+
             QueueProcessRunDispatcher.activeInProcessItems.add(leased.itemId);
             let itemResult: RecordResult;
             try {
@@ -724,46 +810,64 @@ export class QueueProcessRunDispatcher {
                     return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: 'Failed' as MJProcessRunItemEntity['Status'] };
                 }
 
+                // H3: Track durable attempt/digest settlement identity so every distinct paid attempt is charged EXACTLY ONCE!
+                const attemptIdentity = payload.RecordDigestID
+                    ? `digest:${payload.RecordDigestID.toLowerCase()}`
+                    : `lease:${leased.leaseToken.toLowerCase()}`;
+                const settledIds = readSettledAttemptIds(freshItem.ResultPayloadJSON);
+                const alreadyChargedAttempt = settledIds.has(attemptIdentity);
+                const incrementalAttemptCost = alreadyChargedAttempt ? 0 : rawCost;
+
                 // H2: Require matching item status, lease token, item generation, AND current run control generation!
                 const generationMismatch = Number(freshItem.FencedGeneration) !== leased.fencedGen
                     || Number(freshRun.ControlGeneration ?? 1) !== leased.fencedGen;
                 if (freshItem.Status !== 'Leased' || freshItem.LeaseToken !== leased.leaseToken || generationMismatch) {
                     LogError(`QueueProcessRunDispatcher: stale worker '${options.WorkerID}' fenced out on item '${freshItem.ID}' (itemGen=${freshItem.FencedGeneration}, runGen=${freshRun.ControlGeneration}, leasedGen=${leased.fencedGen})`);
-                    // H24 & H3: Atomically reconcile stranded reservation & incurred spend; roll back item if header save fails!
+                    // H24 & H3: Atomically reconcile stranded reservation & exact unreconciled attempt spend; roll back item if header save fails!
                     let headerDirty = false;
-                    let savedItemPrev: { Status: MJProcessRunItemEntity['Status']; LeaseToken: string | null; LeaseExpiresAt: Date | null; ReservedCostUSD: number; SettledCostUSD: number } | null = null;
-                    // H3: If THIS worker still owns the exact LeaseToken, 100% of rawCost is this distinct attempt's new spend!
+                    let savedItemPrev: {
+                        Status: MJProcessRunItemEntity['Status'];
+                        LeaseToken: string | null;
+                        LeaseExpiresAt: Date | null;
+                        StartedAt: Date | null;
+                        ReservedCostUSD: number;
+                        SettledCostUSD: number;
+                        ResultPayloadJSON: string | null;
+                    } | null = null;
                     const stillOwnsAttempt = freshItem.Status === 'Leased' && freshItem.LeaseToken === leased.leaseToken;
                     const alreadyReconciledCost = Number(freshItem.SettledCostUSD ?? 0);
-                    const incrementalCost = stillOwnsAttempt
-                        ? rawCost
-                        : Math.max(0, rawCost - alreadyReconciledCost);
 
-                    if (stillOwnsAttempt) {
-                        const prevRes = Number(freshItem.ReservedCostUSD ?? leased.reservedUSD);
+                    if (stillOwnsAttempt || (!alreadyChargedAttempt && incrementalAttemptCost > 0)) {
+                        const prevRes = stillOwnsAttempt ? Number(freshItem.ReservedCostUSD ?? leased.reservedUSD) : 0;
                         savedItemPrev = {
                             Status: freshItem.Status,
                             LeaseToken: freshItem.LeaseToken,
                             LeaseExpiresAt: freshItem.LeaseExpiresAt,
-                            ReservedCostUSD: prevRes,
+                            StartedAt: freshItem.StartedAt,
+                            ReservedCostUSD: Number(freshItem.ReservedCostUSD ?? 0),
                             SettledCostUSD: alreadyReconciledCost,
+                            ResultPayloadJSON: freshItem.ResultPayloadJSON ?? null,
                         };
-                        freshItem.Status = 'Queued';
-                        freshItem.LeaseToken = null;
-                        freshItem.LeaseExpiresAt = null;
-                        freshItem.ReservedCostUSD = 0;
-                        if (incrementalCost > 0) {
-                            freshItem.SettledCostUSD = alreadyReconciledCost + incrementalCost;
+                        if (stillOwnsAttempt) {
+                            freshItem.Status = 'Queued';
+                            freshItem.LeaseToken = null;
+                            freshItem.LeaseExpiresAt = null;
+                            freshItem.StartedAt = null;
+                            freshItem.ReservedCostUSD = 0;
+                            freshRun.ReservedCostUSD = Math.max(0, Number(freshRun.ReservedCostUSD ?? 0) - prevRes);
+                            headerDirty = true;
+                        }
+                        if (!alreadyChargedAttempt) {
+                            freshItem.ResultPayloadJSON = writeSettledAttemptIds(freshItem.ResultPayloadJSON, [attemptIdentity]);
+                        }
+                        if (incrementalAttemptCost > 0) {
+                            freshItem.SettledCostUSD = alreadyReconciledCost + incrementalAttemptCost;
+                            freshRun.SettledCostUSD = Number(freshRun.SettledCostUSD ?? 0) + incrementalAttemptCost;
+                            headerDirty = true;
                         }
                         if (!(await freshItem.Save())) {
                             return { settled: false, fenced: true, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                         }
-                        freshRun.ReservedCostUSD = Math.max(0, Number(freshRun.ReservedCostUSD ?? 0) - prevRes);
-                        headerDirty = true;
-                    }
-                    if (incrementalCost > 0) {
-                        freshRun.SettledCostUSD = Number(freshRun.SettledCostUSD ?? 0) + incrementalCost;
-                        headerDirty = true;
                     }
                     const staleCap = freshRun.CostCapUSD != null ? Math.max(0, Number(freshRun.CostCapUSD)) : null;
                     const staleOverCap = staleCap !== null && Number(freshRun.SettledCostUSD ?? 0) > staleCap + 1e-9;
@@ -778,12 +882,14 @@ export class QueueProcessRunDispatcher {
                     if (headerDirty) {
                         const headerSaved = await freshRun.Save();
                         if (!headerSaved && savedItemPrev) {
-                            // H24: Roll back item mutation so item & header reservations NEVER diverge!
+                            // H24: Roll back item mutation so item & header reservations/ledger NEVER diverge!
                             freshItem.Status = savedItemPrev.Status;
                             freshItem.LeaseToken = savedItemPrev.LeaseToken;
                             freshItem.LeaseExpiresAt = savedItemPrev.LeaseExpiresAt;
+                            freshItem.StartedAt = savedItemPrev.StartedAt;
                             freshItem.ReservedCostUSD = savedItemPrev.ReservedCostUSD;
                             freshItem.SettledCostUSD = savedItemPrev.SettledCostUSD;
+                            freshItem.ResultPayloadJSON = savedItemPrev.ResultPayloadJSON;
                             await freshItem.Save().catch(() => undefined);
                             throw new Error(`Failed persisting fenced reconciliation on Process Run '${freshRun.ID}'`);
                         }
@@ -794,10 +900,16 @@ export class QueueProcessRunDispatcher {
                     return { settled: false, fenced: true, status: freshRun.Status, intent: 'None' as const, costCapHit: staleOverCap, itemStatus: freshItem.Status };
                 }
 
-                // H3: Always account for actual incurred expenditure (NEVER discard real spend when overCap!)
+                // H3: Always account for actual incurred expenditure cumulatively across retries (NEVER overwrite prior settled attempts!)
                 const cap = freshRun.CostCapUSD != null ? Math.max(0, Number(freshRun.CostCapUSD)) : null;
                 const currentSettled = Number(freshRun.SettledCostUSD ?? 0);
-                const overCap = cap !== null && (currentSettled + rawCost > cap + 1e-9);
+                const overCap = cap !== null && (currentSettled + incrementalAttemptCost > cap + 1e-9);
+                const cumulativeItemSettled = Number(freshItem.SettledCostUSD ?? 0) + incrementalAttemptCost;
+                const nextResultPayloadJSON = writeSettledAttemptIds(
+                    freshItem.ResultPayloadJSON,
+                    [attemptIdentity],
+                    (itemResult as { ResultPayload?: unknown }).ResultPayload,
+                );
 
                 let nextItemStatus: MJProcessRunItemEntity['Status'];
                 if (overCap || payload.Status === 'Cancelled') {
@@ -814,7 +926,7 @@ export class QueueProcessRunDispatcher {
 
                 const completedAt = new Date();
                 const errorMessage = overCap
-                    ? `Blocked by hard run cost cap ($${cap?.toFixed(2)}); incurred $${rawCost.toFixed(4)}`
+                    ? `Blocked by hard run cost cap ($${cap?.toFixed(2)}); incurred $${incrementalAttemptCost.toFixed(4)}`
                     : (itemResult.ErrorMessage ?? null);
 
                 if (unit instanceof DatabaseProviderBase) {
@@ -825,28 +937,30 @@ export class QueueProcessRunDispatcher {
                         leaseToken: leased.leaseToken,
                         fencedGeneration: leased.fencedGen,
                         nextStatus: nextItemStatus,
-                        settledCostUSD: rawCost,
+                        settledCostUSD: cumulativeItemSettled,
                         sourceHash: payload.SourceHash ?? null,
                         completedAt,
                         errorMessage,
+                        resultPayloadJSON: nextResultPayloadJSON,
                     });
                     if (!settledSql) {
                         return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                     }
                 } else {
                     freshItem.Status = nextItemStatus;
-                    freshItem.SettledCostUSD = rawCost;
+                    freshItem.SettledCostUSD = cumulativeItemSettled;
                     freshItem.ReservedCostUSD = 0;
                     freshItem.SourceHash = payload.SourceHash ?? null;
                     freshItem.CompletedAt = completedAt;
                     freshItem.ErrorMessage = errorMessage;
+                    freshItem.ResultPayloadJSON = nextResultPayloadJSON;
                     if (!(await freshItem.Save())) {
                         return { settled: false, status: freshRun.Status, intent: 'None' as const, costCapHit: false, itemStatus: freshItem.Status };
                     }
                 }
 
                 freshRun.ReservedCostUSD = Math.max(0, Number(freshRun.ReservedCostUSD ?? 0) - leased.reservedUSD);
-                freshRun.SettledCostUSD = currentSettled + rawCost;
+                freshRun.SettledCostUSD = currentSettled + incrementalAttemptCost;
                 freshRun.ProcessedItems = Number(freshRun.ProcessedItems ?? 0) + 1;
                 freshRun.LastProcessedOffset = leased.sequence;
                 freshRun.LastProcessedKey = leased.recordId;
@@ -982,39 +1096,55 @@ export class QueueProcessRunDispatcher {
             }
             const dig = digRes.Results[0];
 
-            // H24: If the prior expired lease's durable digest is terminally Failed/Cancelled, reconcile its actual spend & release its stranded reservation before fresh admission!
+            const settledIds = readSettledAttemptIds(item.ResultPayloadJSON);
+            const digestIdentity = `digest:${dig.ID.toLowerCase()}`;
+            const durableCost = Math.max(0, Number(dig.ActualCostUSD ?? 0));
+            // H3: Deduplicate strictly by digest identity so distinct failed/published generations NEVER mask each other's spend!
+            const deltaCost = settledIds.has(digestIdentity) ? 0 : durableCost;
+            const nextPayloadJson = writeSettledAttemptIds(item.ResultPayloadJSON, [digestIdentity]);
+
+            // H24 & H3: If the prior expired lease's durable digest is terminally Failed/Cancelled, reconcile its exact unreconciled spend & release its stranded reservation!
             if ((dig.Status === 'Failed' || dig.Status === 'Cancelled') && item.Status === 'Leased') {
                 const prevRes = Number(item.ReservedCostUSD ?? 0);
                 const alreadySettledOnItem = Number(item.SettledCostUSD ?? 0);
-                const durableCost = Math.max(0, Number(dig.ActualCostUSD ?? 0));
-                const deltaCost = Math.max(0, durableCost - alreadySettledOnItem);
                 const prevSnap = {
                     Status: item.Status,
                     LeaseToken: item.LeaseToken,
                     LeaseExpiresAt: item.LeaseExpiresAt,
+                    StartedAt: item.StartedAt,
                     ReservedCostUSD: item.ReservedCostUSD,
                     SettledCostUSD: item.SettledCostUSD,
+                    ResultPayloadJSON: item.ResultPayloadJSON ?? null,
                 };
                 item.Status = 'Queued';
                 item.LeaseToken = null;
                 item.LeaseExpiresAt = null;
+                item.StartedAt = null;
                 item.ReservedCostUSD = 0;
                 item.SettledCostUSD = alreadySettledOnItem + deltaCost;
+                item.ResultPayloadJSON = nextPayloadJson;
                 if (!(await item.Save())) {
                     return null;
                 }
                 run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevRes);
                 run.SettledCostUSD = Number(run.SettledCostUSD ?? 0) + deltaCost;
+                const failCap = run.CostCapUSD != null ? Math.max(0, Number(run.CostCapUSD)) : null;
+                const failOverCap = failCap !== null && Number(run.SettledCostUSD ?? 0) > failCap + 1e-9;
+                if (failOverCap && run.Status === 'Running') {
+                    run.Status = 'Paused';
+                }
                 if (!(await run.Save())) {
                     item.Status = prevSnap.Status;
                     item.LeaseToken = prevSnap.LeaseToken;
                     item.LeaseExpiresAt = prevSnap.LeaseExpiresAt;
+                    item.StartedAt = prevSnap.StartedAt;
                     item.ReservedCostUSD = prevSnap.ReservedCostUSD;
                     item.SettledCostUSD = prevSnap.SettledCostUSD;
+                    item.ResultPayloadJSON = prevSnap.ResultPayloadJSON;
                     await item.Save().catch(() => undefined);
                     throw new Error(`Failed persisting durable item reconciliation on Process Run '${run.ID}'`);
                 }
-                return { status: run.Status, itemStatus: 'Queued', costCapHit: false, releasedForRetry: true };
+                return { status: run.Status, itemStatus: 'Queued', costCapHit: failOverCap, releasedForRetry: !failOverCap };
             }
 
             if (dig.Status !== 'Ready' && dig.Status !== 'Limited' && dig.Status !== 'Unchanged') {
@@ -1023,8 +1153,6 @@ export class QueueProcessRunDispatcher {
 
             const prevRes = Number(item.ReservedCostUSD ?? 0);
             const alreadySettledOnItem = Number(item.SettledCostUSD ?? 0);
-            const durableCost = Math.max(0, Number(dig.ActualCostUSD ?? 0));
-            const deltaCost = Math.max(0, durableCost - alreadySettledOnItem);
             const nextItemStatus: MJProcessRunItemEntity['Status'] = dig.Status === 'Unchanged' ? 'Skipped Unchanged' : 'Completed';
 
             const prevSnap = {
@@ -1033,12 +1161,14 @@ export class QueueProcessRunDispatcher {
                 SettledCostUSD: item.SettledCostUSD,
                 SourceHash: item.SourceHash,
                 CompletedAt: item.CompletedAt,
+                ResultPayloadJSON: item.ResultPayloadJSON ?? null,
             };
             item.Status = nextItemStatus;
             item.ReservedCostUSD = 0;
             item.SettledCostUSD = alreadySettledOnItem + deltaCost;
             item.SourceHash = dig.SourceHash ?? item.SourceHash ?? null;
             item.CompletedAt = new Date();
+            item.ResultPayloadJSON = nextPayloadJson;
             if (!(await item.Save())) {
                 return null;
             }
@@ -1085,6 +1215,7 @@ export class QueueProcessRunDispatcher {
                 item.SettledCostUSD = prevSnap.SettledCostUSD;
                 item.SourceHash = prevSnap.SourceHash;
                 item.CompletedAt = prevSnap.CompletedAt;
+                item.ResultPayloadJSON = prevSnap.ResultPayloadJSON;
                 await item.Save().catch(() => undefined);
                 throw new Error(`Failed persisting durable item reconciliation on Process Run '${run.ID}'`);
             }
@@ -1096,6 +1227,86 @@ export class QueueProcessRunDispatcher {
             // Non-digest test providers without MJ: Record Digest Requests table fall through cleanly to normal admission
             return null;
         }
+    }
+
+    /**
+     * H24: Atomically transitions a leased item from Unstarted (`StartedAt IS NULL`) to Started
+     * under the process-run lock right before invoking `Processor.ProcessRecord()`.
+     * If the lease was reclaimed or the run was paused/cancelled/fenced, returns `started: false`
+     * (and releases our unstarted reservation if we still owned it), preventing unstarted stranding AND fenced execution!
+     */
+    private async markItemStarted(params: {
+        processRunId: string;
+        itemId: string;
+        leaseToken: string;
+        fencedGen: number;
+        provider: IMetadataProvider;
+        contextUser: UserInfo;
+    }): Promise<{ started: boolean; status: string; intent: 'None' | 'Pause' | 'Cancel' }> {
+        return RunWithProcessRunLock(params.processRunId, params.provider, params.contextUser, async (txUnit) => {
+            const unit = txUnit ?? params.provider;
+            const run = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', params.contextUser);
+            if (!(await run.Load(params.processRunId))) {
+                return { started: false, status: 'Failed', intent: 'None' as const };
+            }
+            const controlStopped = run.ControlIntent === 'Cancel'
+                || run.Status === 'Cancelled'
+                || run.ControlIntent === 'Pause'
+                || run.Status === 'Paused'
+                || run.Status === 'Completed'
+                || run.Status === 'Failed'
+                || Number(run.ControlGeneration ?? 1) !== params.fencedGen;
+
+            if (controlStopped) {
+                // If we still own this demonstrably unstarted lease, atomically release its reservation back to Queued!
+                const item = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', params.contextUser);
+                if ((await item.Load(params.itemId)) && item.Status === 'Leased' && item.LeaseToken === params.leaseToken && item.StartedAt == null) {
+                    const prevRes = Number(item.ReservedCostUSD ?? 0);
+                    item.Status = 'Queued';
+                    item.LeaseToken = null;
+                    item.LeaseExpiresAt = null;
+                    item.ReservedCostUSD = 0;
+                    if (await item.Save()) {
+                        run.ReservedCostUSD = Math.max(0, Number(run.ReservedCostUSD ?? 0) - prevRes);
+                        await run.Save().catch(() => undefined);
+                    }
+                }
+                const intent: 'None' | 'Pause' | 'Cancel' =
+                    run.ControlIntent === 'Cancel' || run.Status === 'Cancelled'
+                        ? 'Cancel'
+                        : (run.ControlIntent === 'Pause' || run.Status === 'Paused' ? 'Pause' : 'None');
+                return { started: false, status: run.Status, intent };
+            }
+
+            const startedAt = new Date();
+            if (unit instanceof DatabaseProviderBase) {
+                const ok = await TryAtomicSqlMarkItemStarted({
+                    provider: unit,
+                    user: params.contextUser,
+                    itemId: params.itemId,
+                    leaseToken: params.leaseToken,
+                    fencedGeneration: params.fencedGen,
+                    startedAt,
+                });
+                return { started: ok, status: run.Status, intent: 'None' as const };
+            }
+
+            const item = await unit.GetEntityObject<MJProcessRunItemEntity>('MJ: Process Run Items', params.contextUser);
+            if (!(await item.Load(params.itemId))) {
+                return { started: false, status: run.Status, intent: 'None' as const };
+            }
+            if (
+                item.Status !== 'Leased'
+                || item.LeaseToken !== params.leaseToken
+                || Number(item.FencedGeneration) !== params.fencedGen
+                || item.StartedAt != null
+            ) {
+                return { started: false, status: run.Status, intent: 'None' as const };
+            }
+            item.StartedAt = startedAt;
+            const saved = await item.Save();
+            return { started: saved, status: run.Status, intent: 'None' as const };
+        });
     }
 
     /** Conditionally extends an active worker lease while ownership & generation remain valid (H2). */

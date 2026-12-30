@@ -300,4 +300,139 @@ describe('Astra R4 Seal Queue Invariants (H2, H3, H24, H25)', () => {
         expect(provider.tables['MJ: Process Runs'].get(ok.ProcessRunID)?.Status).toBe('Completed');
         expect(typeof cancelOp.InternalExecute).toBe('function');
     });
+    it('H3-R7: durable recovery charges each distinct failed digest generation exactly once after settlement rollback', async () => {
+        const provider = createSharedQueueProvider();
+        provider.tables['MJ: Record Digest Requests'] = new Map();
+        provider.tables['MJ: Record Digests'] = new Map();
+        const d = new QueueProcessRunDispatcher();
+        const proc = { ID: processId, EntityID: entityId, ScheduleMode: 'Cron', RunCostCapUSD: 0.40 } as never;
+
+        const enq = await d.EnqueueRun({
+            Process: proc,
+            RecordRefs: [{ EntityID: entityId, RecordID: 'r-h3-r7' }],
+            ContextUser: user,
+            Provider: provider as never,
+            NowUtc: new Date('2026-04-20T10:00:00Z'),
+        });
+        const getRun = () => provider.tables['MJ: Process Runs'].get(enq.ProcessRunID)!;
+        const getItem = () => Array.from(provider.tables['MJ: Process Run Items'].values())[0];
+
+        // Attempt #1: fenced failure settles $0.18 for digest d-1
+        let attempts = 0;
+        const attempt1 = await d.DrainRunItems({
+            ProcessRunID: enq.ProcessRunID,
+            WorkerID: 'w-1',
+            EstimatedCostPerItemUSD: 0.20,
+            Processor: {
+                async ProcessRecord() {
+                    attempts += 1;
+                    const liveRun = getRun();
+                    liveRun.ControlGeneration = Number(liveRun.ControlGeneration ?? 1) + 1;
+                    return { Status: 'Failed', ErrorMessage: 'synth fail 1', ResultPayload: { ActualCostUSD: 0.18, RecordDigestID: 'dig-1', Status: 'Failed' } };
+                },
+            },
+            ProcessorContext: { ContextUser: user, Provider: provider as never },
+            ContextUser: user,
+            Provider: provider as never,
+        });
+        expect(attempt1.RunStatus).toBe('Running');
+        expect(Number(getRun().SettledCostUSD)).toBeCloseTo(0.18, 6);
+        expect(Number(getRun().ReservedCostUSD)).toBeCloseTo(0, 6);
+
+        // Attempt #2: worker leases ($0.20), persists failed digest d-2 ($0.18), then settlement transaction rolls back!
+        const item = getItem();
+        const logicalKey = String(item.LogicalItemKey);
+        item.Status = 'Leased';
+        item.LeaseToken = 'tok-2';
+        item.LeaseExpiresAt = new Date(Date.now() - 1000);
+        item.StartedAt = new Date(Date.now() - 5000);
+        item.ReservedCostUSD = 0.20;
+        getRun().ReservedCostUSD = 0.20;
+        provider.tables['MJ: Record Digests'].set('dig-2', {
+            ID: 'dig-2',
+            Status: 'Failed',
+            ActualCostUSD: 0.18,
+            SourceHash: null,
+        });
+        provider.tables['MJ: Record Digest Requests'].set('req-2', {
+            ID: 'req-2',
+            IdempotencyKey: logicalKey,
+            RecordDigestID: 'dig-2',
+            Status: 'Failed',
+            __mj_UpdatedAt: new Date().toISOString(),
+        });
+
+        // Drain #3: durable recovery MUST reconcile dig-2 ($0.18 -> $0.36 settled) and block attempt #3 ($0.36 + $0.20 > $0.40 cap)!
+        const recover = await d.DrainRunItems({
+            ProcessRunID: enq.ProcessRunID,
+            WorkerID: 'w-3',
+            EstimatedCostPerItemUSD: 0.20,
+            Processor: {
+                async ProcessRecord() {
+                    attempts += 1;
+                    return { Status: 'Succeeded', ResultPayload: { ActualCostUSD: 0.18, RecordDigestID: 'dig-3' } };
+                },
+            },
+            ProcessorContext: { ContextUser: user, Provider: provider as never },
+            ContextUser: user,
+            Provider: provider as never,
+        });
+        expect(recover.StoppedByCostCap).toBe(true);
+        expect(attempts).toBe(1);
+        expect(Number(getRun().SettledCostUSD)).toBeCloseTo(0.36, 6);
+        expect(Number(getRun().ReservedCostUSD)).toBeCloseTo(0, 6);
+    });
+
+    it('H24-R7: demonstrably unstarted expired lease (StartedAt=null) transfers reservation atomically under $0.01 cap', async () => {
+        const provider = createSharedQueueProvider();
+        const d = new QueueProcessRunDispatcher();
+        const proc = { ID: processId, EntityID: entityId, ScheduleMode: 'Cron', RunCostCapUSD: 0.01 } as never;
+
+        const enq = await d.EnqueueRun({
+            Process: proc,
+            RecordRefs: [{ EntityID: entityId, RecordID: 'r-h24-unstarted' }],
+            ContextUser: user,
+            Provider: provider as never,
+            NowUtc: new Date('2026-04-21T10:00:00Z'),
+        });
+
+        // Simulate worker crash AFTER lease + $0.01 reservation commit and BEFORE markItemStarted / ProcessRecord()
+        const runRow = provider.tables['MJ: Process Runs'].get(enq.ProcessRunID)!;
+        const item = Array.from(provider.tables['MJ: Process Run Items'].values())[0];
+        runRow.Status = 'Running';
+        runRow.ReservedCostUSD = 0.01;
+        item.Status = 'Leased';
+        item.WorkerID = 'w-dead';
+        item.LeaseToken = 'tok-dead';
+        item.LeaseExpiresAt = new Date(Date.now() - 1000);
+        item.StartedAt = null;
+        item.AttemptCount = 1;
+        item.ReservedCostUSD = 0.01;
+
+        let calls = 0;
+        const recovery = await d.DrainRunItems({
+            ProcessRunID: enq.ProcessRunID,
+            WorkerID: 'w-alive',
+            EstimatedCostPerItemUSD: 0.01,
+            Processor: {
+                async ProcessRecord() {
+                    calls += 1;
+                    return { Status: 'Succeeded', ResultPayload: { ActualCostUSD: 0.01 } };
+                },
+            },
+            ProcessorContext: { ContextUser: user, Provider: provider as never },
+            ContextUser: user,
+            Provider: provider as never,
+        });
+
+        expect(recovery.StoppedByCostCap).toBe(false);
+        expect(recovery.SucceededCount).toBe(1);
+        expect(recovery.RunStatus).toBe('Completed');
+        expect(calls).toBe(1);
+        const finalRun = provider.tables['MJ: Process Runs'].get(enq.ProcessRunID)!;
+        const finalItem = Array.from(provider.tables['MJ: Process Run Items'].values())[0];
+        expect(Number(finalRun.ReservedCostUSD)).toBeCloseTo(0, 6);
+        expect(Number(finalRun.SettledCostUSD)).toBeCloseTo(0.01, 6);
+        expect(finalItem.StartedAt).not.toBeNull();
+    });
 });

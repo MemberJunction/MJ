@@ -309,13 +309,24 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         const profileHash = ComputeProfileHash(profile);
         const document = await this.getOrCreateDocument(digestType, entityInfo.ID, input.RecordID, profileHash, profile, md, systemUser);
 
-        // Idempotency check if caller supplied IdempotencyKey
+        // Idempotency check if caller supplied IdempotencyKey (including H8 recovery of committed digests whose request bookkeeping is still Pending)
         if (input.IdempotencyKey?.trim()) {
             const existingReq = await this.findRequestByIdempotency(caller.ID, input.IdempotencyKey.trim(), md, systemUser);
             if (existingReq?.RecordDigestID && existingReq.Status === 'Completed') {
                 const existingDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if (await existingDigest.Load(existingReq.RecordDigestID)) {
-                    return { ...this.toBuildOutput(existingDigest, document, true, 0), ActualCostUSD: 0 };
+                    const cits = await this.loadCitations(existingDigest.ID, md, systemUser);
+                    return { ...this.toBuildOutput(existingDigest, document, true, cits.length), ActualCostUSD: 0 };
+                }
+            } else if (existingReq?.RecordDigestID && (existingReq.Status === 'Pending' || existingReq.Status === 'Joined')) {
+                const ownerDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                if ((await ownerDigest.Load(existingReq.RecordDigestID)) && (ownerDigest.Status === 'Ready' || ownerDigest.Status === 'Limited' || ownerDigest.Status === 'Unchanged')) {
+                    const canonicalId = ownerDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : ownerDigest.ID;
+                    const canonicalDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                    const targetDigest = (await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
+                    await this.recordRequestOutcome(input, document.ID, targetDigest.ID, caller, 'Completed', md, systemUser).catch(() => undefined);
+                    const cits = await this.loadCitations(targetDigest.ID, md, systemUser);
+                    return { ...this.toBuildOutput(targetDigest, document, true, cits.length), ActualCostUSD: 0 };
                 }
             }
         }
@@ -513,9 +524,24 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                             if (req.RecordDigestID) {
                                 const linked = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                                 if ((await linked.Load(req.RecordDigestID)) && (linked.Status === 'Queued' || linked.Status === 'Collecting' || linked.Status === 'Writing')) {
-                                    linked.Status = 'Cancelled';
-                                    linked.CompletedAt = new Date();
-                                    await linked.Save().catch(() => undefined);
+                                    const canCancelLinked = md instanceof DatabaseProviderBase
+                                        ? await this.tryConditionalSqlDigestStatusClaim(linked.ID, 'Cancelled', md, systemUser)
+                                        : true;
+                                    if (canCancelLinked) {
+                                        if (md instanceof DatabaseProviderBase) {
+                                            await this.tryConditionalSqlDigestMetadataUpdate({
+                                                activeDigestId: linked.ID,
+                                                expectedStatus: 'Cancelled',
+                                                completedAt: new Date(),
+                                                provider: md,
+                                                systemUser,
+                                            });
+                                        } else {
+                                            linked.Status = 'Cancelled';
+                                            linked.CompletedAt = new Date();
+                                            await linked.Save().catch(() => undefined);
+                                        }
+                                    }
                                 }
                             }
                             return { Cancelled: true, Status: 'Cancelled' };
@@ -540,12 +566,21 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                                     await re.Load(digest.ID);
                                     return { Cancelled: false, Status: re.Status };
                                 }
+                                await this.tryConditionalSqlDigestMetadataUpdate({
+                                    activeDigestId: digest.ID,
+                                    expectedStatus: 'Cancelled',
+                                    completedAt: new Date(),
+                                    provider: md,
+                                    systemUser,
+                                });
+                            } else {
+                                digest.Status = 'Cancelled';
+                                digest.CompletedAt = new Date();
+                                if (!(await digest.Save())) {
+                                    throw new Error(`Failed to persist digest cancellation: ${digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                                }
                             }
-                            digest.Status = 'Cancelled';
-                            digest.CompletedAt = new Date();
-                            if (!(await digest.Save())) {
-                                throw new Error(`Failed to persist digest cancellation: ${digest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                            }
+                            await this.cancelLinkedRequestsForDigest(digest.ID, md, systemUser).catch(() => undefined);
                             return { Cancelled: true, Status: 'Cancelled' };
                         }
                         return { Cancelled: false, Status: digest.Status };
@@ -1463,7 +1498,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
             }
 
-            // H23: Publication has committed! Isolate post-commit request bookkeeping so a transient request-save error NEVER corrupts the published digest!
+            // H23 & H8: Publication has committed! Isolate post-commit request bookkeeping so a transient request-save error NEVER corrupts the published digest!
             publicationCommitted = true;
             try {
                 await this.recordRequestOutcome(input, document.ID, published.ID, caller, 'Completed', provider, systemUser);
@@ -1480,22 +1515,77 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (publicationCommitted) {
                 throw error;
             }
-            // H8 & H21: Persist terminal Failed status on BOTH active digest AND request row, and throw RecordDigestBuildError carrying exact owner spend!
+            // H20, H8 & H21: Use conditional terminal ownership when marking Failed so a committed Cancel() is NEVER overwritten!
             const message = error instanceof Error ? error.message : String(error);
             try {
-                const reload = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                const target = (await reload.Load(activeDigest.ID)) ? reload : activeDigest;
-                if (target.Status !== 'Cancelled') {
-                    target.Status = 'Failed';
-                    target.ErrorMessage = message;
-                    target.ActualCostUSD = totalCostUSD;
-                    target.RecordsExamined = recordsExamined;
-                    target.CompletedAt = new Date();
-                    await target.Save();
+                const cleanupLock = getDigestLock(provider);
+                const failureOutcome = await cleanupLock.Run(`doc:${document.ID}`, async () => {
+                    const now = new Date();
+                    if (provider instanceof DatabaseProviderBase) {
+                        const claimedFailed = await this.tryConditionalSqlDigestStatusClaim(activeDigest.ID, 'Failed', provider, systemUser);
+                        if (claimedFailed) {
+                            await this.tryConditionalSqlDigestMetadataUpdate({
+                                activeDigestId: activeDigest.ID,
+                                expectedStatus: 'Failed',
+                                errorMessage: message,
+                                actualCostUSD: totalCostUSD,
+                                recordsExamined,
+                                completedAt: now,
+                                provider,
+                                systemUser,
+                            });
+                            document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
+                            await document.Save().catch(() => undefined);
+                            return 'Failed' as const;
+                        }
+                        // Cancellation (or another terminal transition) already won — record incurred cost ONLY if Cancelled, NEVER overwrite Status!
+                        await this.tryConditionalSqlDigestMetadataUpdate({
+                            activeDigestId: activeDigest.ID,
+                            expectedStatus: 'Cancelled',
+                            actualCostUSD: totalCostUSD,
+                            recordsExamined,
+                            completedAt: now,
+                            provider,
+                            systemUser,
+                        });
+                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
+                        await document.Save().catch(() => undefined);
+                        return 'PreservedTerminal' as const;
+                    }
+
+                    const reload = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                    const target = (await reload.Load(activeDigest.ID)) ? reload : activeDigest;
+                    const alreadyCancelled = target.Status === 'Cancelled'
+                        || await this.isBuildCancelled(activeDigest.ID, input, caller, provider, systemUser);
+                    if (alreadyCancelled) {
+                        target.Status = 'Cancelled';
+                        target.ActualCostUSD = totalCostUSD;
+                        target.RecordsExamined = recordsExamined;
+                        target.CompletedAt = target.CompletedAt ?? now;
+                        await target.Save().catch(() => undefined);
+                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
+                        await document.Save().catch(() => undefined);
+                        return 'PreservedTerminal' as const;
+                    }
+                    if (target.Status === 'Queued' || target.Status === 'Collecting' || target.Status === 'Writing') {
+                        target.Status = 'Failed';
+                        target.ErrorMessage = message;
+                        target.ActualCostUSD = totalCostUSD;
+                        target.RecordsExamined = recordsExamined;
+                        target.CompletedAt = now;
+                        await target.Save();
+                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
+                        await document.Save().catch(() => undefined);
+                        return 'Failed' as const;
+                    }
+                    return 'PreservedTerminal' as const;
+                });
+
+                if (failureOutcome === 'Failed') {
+                    await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Failed', provider, systemUser).catch(() => undefined);
+                } else {
+                    await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Cancelled', provider, systemUser).catch(() => undefined);
                 }
-                document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
-                await document.Save().catch(() => undefined);
-                await this.recordRequestOutcome(input, document.ID, target.ID, caller, 'Failed', provider, systemUser).catch(() => undefined);
             } catch (cleanupErr) {
                 LogError(`RecordDigestEngine: cleanup failed after build error: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`);
             }
@@ -1703,13 +1793,34 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         provider: IMetadataProvider,
         systemUser: UserInfo,
     ): Promise<MJRecordDigestEntity> {
+        const now = new Date();
+        if (provider instanceof DatabaseProviderBase) {
+            await this.tryConditionalSqlDigestStatusClaim(activeDigest.ID, 'Cancelled', provider, systemUser);
+            await this.tryConditionalSqlDigestMetadataUpdate({
+                activeDigestId: activeDigest.ID,
+                expectedStatus: 'Cancelled',
+                actualCostUSD: totalCostUSD,
+                recordsExamined,
+                completedAt: now,
+                provider,
+                systemUser,
+            });
+            await this.cancelLinkedRequestsForDigest(activeDigest.ID, provider, systemUser).catch(() => undefined);
+            document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
+            await document.Save().catch(() => undefined);
+            const reload = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            return (await reload.Load(activeDigest.ID)) ? reload : activeDigest;
+        }
         const reload = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
         const target = (await reload.Load(activeDigest.ID)) ? reload : activeDigest;
-        target.Status = 'Cancelled';
-        target.ActualCostUSD = totalCostUSD;
-        target.RecordsExamined = recordsExamined;
-        target.CompletedAt = target.CompletedAt ?? new Date();
-        await target.Save();
+        if (target.Status === 'Queued' || target.Status === 'Collecting' || target.Status === 'Writing' || target.Status === 'Cancelled') {
+            target.Status = 'Cancelled';
+            target.ActualCostUSD = totalCostUSD;
+            target.RecordsExamined = recordsExamined;
+            target.CompletedAt = target.CompletedAt ?? now;
+            await target.Save();
+        }
+        await this.cancelLinkedRequestsForDigest(activeDigest.ID, provider, systemUser).catch(() => undefined);
         document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), reservedGeneration);
         await document.Save();
         return target;
@@ -1731,6 +1842,88 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('Status')} = ${p(0)} OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(1)} AND ${q('Status')} IN ('Queued', 'Collecting', 'Writing'); SELECT ID FROM @out`;
         const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [nextStatus, activeDigestId], { description: 'Conditional RecordDigest terminal transition' }, systemUser);
         return Array.isArray(rows) && rows.length === 1;
+    }
+
+    /** H20: Updates terminal digest telemetry ONLY when the persisted Status still equals expectedStatus. */
+    private async tryConditionalSqlDigestMetadataUpdate(params: {
+        activeDigestId: string;
+        expectedStatus: string;
+        errorMessage?: string;
+        actualCostUSD?: number;
+        recordsExamined?: number;
+        completedAt?: Date;
+        provider: DatabaseProviderBase;
+        systemUser: UserInfo;
+    }): Promise<void> {
+        const entity = params.provider.EntityByName(DIGESTS_ENTITY);
+        if (!entity) return;
+        const table = params.provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+        const q = (c: string) => params.provider.QuoteIdentifier(c);
+        const p = (i: number) => params.provider.BuildParameterPlaceholder(i);
+
+        const sets: string[] = [];
+        const args: unknown[] = [];
+        if (params.errorMessage !== undefined) {
+            sets.push(`${q('ErrorMessage')} = ${p(args.length)}`);
+            args.push(params.errorMessage);
+        }
+        if (params.actualCostUSD !== undefined) {
+            sets.push(`${q('ActualCostUSD')} = ${p(args.length)}`);
+            args.push(params.actualCostUSD);
+        }
+        if (params.recordsExamined !== undefined) {
+            sets.push(`${q('RecordsExamined')} = ${p(args.length)}`);
+            args.push(params.recordsExamined);
+        }
+        if (params.completedAt !== undefined) {
+            sets.push(`${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ${p(args.length)})`);
+            args.push(params.completedAt);
+        }
+        if (sets.length === 0) return;
+
+        const idIdx = args.length;
+        args.push(params.activeDigestId);
+        const statusIdx = args.length;
+        args.push(params.expectedStatus);
+        const sql = `UPDATE ${table} SET ${sets.join(', ')} WHERE ${q('ID')} = ${p(idIdx)} AND ${q('Status')} = ${p(statusIdx)}`;
+        await params.provider.ExecuteSQL(sql, args, { description: 'Conditional RecordDigest terminal metadata update' }, params.systemUser);
+    }
+
+    /** H20: Marks any active Pending/Joined requests linked to a cancelled digest as Cancelled. */
+    private async cancelLinkedRequestsForDigest(
+        digestId: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<void> {
+        const now = new Date();
+        if (provider instanceof DatabaseProviderBase) {
+            const entity = provider.EntityByName(DIGEST_REQUESTS_ENTITY);
+            if (entity) {
+                const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+                const q = (c: string) => provider.QuoteIdentifier(c);
+                const p = (i: number) => provider.BuildParameterPlaceholder(i);
+                const sql = `UPDATE ${table} SET ${q('Status')} = 'Cancelled', ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ${p(0)}) WHERE ${q('RecordDigestID')} = ${p(1)} AND ${q('Status')} IN ('Pending', 'Joined')`;
+                await provider.ExecuteSQL(sql, [now, digestId], { description: 'Cancel linked RecordDigestRequests' }, systemUser);
+                return;
+            }
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestRequestEntity>(
+            {
+                EntityName: DIGEST_REQUESTS_ENTITY,
+                ExtraFilter: `RecordDigestID = '${EscapeSQLString(digestId)}' AND Status IN ('Pending', 'Joined')`,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (res.Success && res.Results) {
+            for (const req of res.Results) {
+                req.Status = 'Cancelled';
+                req.CompletedAt = req.CompletedAt ?? now;
+                await req.Save().catch(() => undefined);
+            }
+        }
     }
 
     private async finalizeReservedNonPublishingRun(params: {
@@ -2198,10 +2391,15 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 req.MaxAgeSeconds = input.MaxAgeSeconds ?? null;
                 req.ForceRefresh = input.ForceRefresh === true;
             }
-            // H20: Never overwrite a terminal Cancelled request (checked inside global document lock + conditional SQL on DB)!
-            if (existing && req.Status === 'Cancelled') {
+            // H20 & H8: Never overwrite terminal Cancelled/Completed requests, and NEVER allow a local Joined call
+            // to downgrade an existing Pending owner request or erase its durable RecordDigestID!
+            if (existing && (req.Status === 'Cancelled' || req.Status === 'Completed')) {
                 return;
             }
+            if (existing && status === 'Joined' && (existing.RecordDigestID != null || existing.Status === 'Pending')) {
+                return;
+            }
+            const effectiveDigestId = digestId ?? existing?.RecordDigestID ?? null;
             const completedAt = status !== 'Pending' && status !== 'Joined' ? new Date() : null;
             if (existing && provider instanceof DatabaseProviderBase) {
                 const entity = provider.EntityByName(DIGEST_REQUESTS_ENTITY);
@@ -2209,14 +2407,17 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
                     const q = (c: string) => provider.QuoteIdentifier(c);
                     const p = (i: number) => provider.BuildParameterPlaceholder(i);
+                    const joinGuard = status === 'Joined'
+                        ? ` AND ${q('RecordDigestID')} IS NULL AND ${q('Status')} <> 'Pending'`
+                        : '';
                     const sql = provider.PlatformKey === 'postgresql'
-                        ? `UPDATE ${table} SET ${q('RecordDigestID')} = ${p(0)}, ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} <> 'Cancelled' RETURNING ${q('ID')}`
-                        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('RecordDigestID')} = ${p(0)}, ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} <> 'Cancelled'; SELECT ID FROM @out`;
-                    await provider.ExecuteSQL<{ ID: string }>(sql, [digestId, status, completedAt, existing.ID], { description: 'Conditional RecordDigestRequest outcome' }, systemUser);
+                        ? `UPDATE ${table} SET ${q('RecordDigestID')} = COALESCE(${p(0)}, ${q('RecordDigestID')}), ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} NOT IN ('Cancelled', 'Completed')${joinGuard} RETURNING ${q('ID')}`
+                        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('RecordDigestID')} = COALESCE(${p(0)}, ${q('RecordDigestID')}), ${q('Status')} = ${p(1)}, ${q('CompletedAt')} = COALESCE(${p(2)}, ${q('CompletedAt')}) OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(3)} AND ${q('Status')} NOT IN ('Cancelled', 'Completed')${joinGuard}; SELECT ID FROM @out`;
+                    await provider.ExecuteSQL<{ ID: string }>(sql, [effectiveDigestId, status, completedAt, existing.ID], { description: 'Conditional RecordDigestRequest outcome' }, systemUser);
                     return;
                 }
             }
-            req.RecordDigestID = digestId;
+            req.RecordDigestID = effectiveDigestId;
             req.Status = status;
             if (completedAt) {
                 req.CompletedAt = completedAt;

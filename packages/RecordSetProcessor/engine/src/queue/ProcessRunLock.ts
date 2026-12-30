@@ -135,6 +135,8 @@ export async function TryAtomicSqlLeaseClaim(params: {
     const p = (idx: number) => provider.BuildParameterPlaceholder(idx);
 
     const isPg = provider.PlatformKey === 'postgresql';
+    // H24: Reset StartedAt = NULL on lease claim so an unstarted reservation is durably distinguishable
+    // from an attempt that actually entered Processor.ProcessRecord()!
     const sql = isPg
         ? `UPDATE ${table}
            SET ${q('Status')} = 'Leased',
@@ -143,10 +145,10 @@ export async function TryAtomicSqlLeaseClaim(params: {
                ${q('LeaseExpiresAt')} = ${p(2)},
                ${q('FencedGeneration')} = ${p(3)},
                ${q('AttemptCount')} = COALESCE(${q('AttemptCount')}, 0) + 1,
-               ${q('StartedAt')} = COALESCE(${q('StartedAt')}, ${p(4)}),
-               ${q('ReservedCostUSD')} = ${p(5)}
-           WHERE ${q('ID')} = ${p(6)}
-             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(7)}))
+               ${q('StartedAt')} = NULL,
+               ${q('ReservedCostUSD')} = ${p(4)}
+           WHERE ${q('ID')} = ${p(5)}
+             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(6)}))
            RETURNING ${q('ID')}`
         : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
            SET ${q('Status')} = 'Leased',
@@ -155,11 +157,11 @@ export async function TryAtomicSqlLeaseClaim(params: {
                ${q('LeaseExpiresAt')} = ${p(2)},
                ${q('FencedGeneration')} = ${p(3)},
                ${q('AttemptCount')} = COALESCE(${q('AttemptCount')}, 0) + 1,
-               ${q('StartedAt')} = COALESCE(${q('StartedAt')}, ${p(4)}),
-               ${q('ReservedCostUSD')} = ${p(5)}
+               ${q('StartedAt')} = NULL,
+               ${q('ReservedCostUSD')} = ${p(4)}
            OUTPUT INSERTED.${q('ID')} INTO @out
-           WHERE ${q('ID')} = ${p(6)}
-             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(7)})); SELECT ID FROM @out`;
+           WHERE ${q('ID')} = ${p(5)}
+             AND (${q('Status')} = 'Queued' OR (${q('Status')} = 'Leased' AND ${q('LeaseExpiresAt')} <= ${p(6)})); SELECT ID FROM @out`;
 
     const rows = await provider.ExecuteSQL<{ ID: string }>(
         sql,
@@ -168,7 +170,6 @@ export async function TryAtomicSqlLeaseClaim(params: {
             params.leaseToken,
             params.leaseExpiresAt,
             params.fencedGeneration,
-            params.now,
             params.reservedCostUSD,
             params.itemId,
             params.now,
@@ -183,6 +184,51 @@ export async function TryAtomicSqlLeaseClaim(params: {
  * Executes an atomic conditional SQL settlement on `MJ: Process Run Items` requiring matching
  * `Status = 'Leased'`, `LeaseToken`, and `FencedGeneration`.
  */
+export async function TryAtomicSqlMarkItemStarted(params: {
+    provider: DatabaseProviderBase;
+    user: UserInfo;
+    itemId: string;
+    leaseToken: string;
+    fencedGeneration: number;
+    startedAt: Date;
+}): Promise<boolean> {
+    const { provider, user } = params;
+    const entity = provider.EntityByName('MJ: Process Run Items');
+    if (!entity) {
+        return false;
+    }
+    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+    const q = (col: string) => provider.QuoteIdentifier(col);
+    const p = (idx: number) => provider.BuildParameterPlaceholder(idx);
+
+    const isPg = provider.PlatformKey === 'postgresql';
+    const sql = isPg
+        ? `UPDATE ${table}
+           SET ${q('StartedAt')} = ${p(0)}
+           WHERE ${q('ID')} = ${p(1)}
+             AND ${q('Status')} = 'Leased'
+             AND ${q('LeaseToken')} = ${p(2)}
+             AND ${q('FencedGeneration')} = ${p(3)}
+             AND ${q('StartedAt')} IS NULL
+           RETURNING ${q('ID')}`
+        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
+           SET ${q('StartedAt')} = ${p(0)}
+           OUTPUT INSERTED.${q('ID')} INTO @out
+           WHERE ${q('ID')} = ${p(1)}
+             AND ${q('Status')} = 'Leased'
+             AND ${q('LeaseToken')} = ${p(2)}
+             AND ${q('FencedGeneration')} = ${p(3)}
+             AND ${q('StartedAt')} IS NULL; SELECT ID FROM @out`;
+
+    const rows = await provider.ExecuteSQL<{ ID: string }>(
+        sql,
+        [params.startedAt, params.itemId, params.leaseToken, params.fencedGeneration],
+        { description: 'Atomic ProcessRunItem mark started' },
+        user,
+    );
+    return Array.isArray(rows) && rows.length === 1;
+}
+
 export async function TryAtomicSqlLeaseSettle(params: {
     provider: DatabaseProviderBase;
     user: UserInfo;
@@ -194,6 +240,7 @@ export async function TryAtomicSqlLeaseSettle(params: {
     sourceHash: string | null;
     completedAt: Date;
     errorMessage: string | null;
+    resultPayloadJSON?: string | null;
 }): Promise<boolean> {
     const { provider, user } = params;
     const entity = provider.EntityByName('MJ: Process Run Items');
@@ -212,11 +259,12 @@ export async function TryAtomicSqlLeaseSettle(params: {
                ${q('ReservedCostUSD')} = 0,
                ${q('SourceHash')} = ${p(2)},
                ${q('CompletedAt')} = ${p(3)},
-               ${q('ErrorMessage')} = ${p(4)}
-           WHERE ${q('ID')} = ${p(5)}
+               ${q('ErrorMessage')} = ${p(4)},
+               ${q('ResultPayloadJSON')} = COALESCE(${p(5)}, ${q('ResultPayloadJSON')})
+           WHERE ${q('ID')} = ${p(6)}
              AND ${q('Status')} = 'Leased'
-             AND ${q('LeaseToken')} = ${p(6)}
-             AND ${q('FencedGeneration')} = ${p(7)}
+             AND ${q('LeaseToken')} = ${p(7)}
+             AND ${q('FencedGeneration')} = ${p(8)}
            RETURNING ${q('ID')}`
         : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table}
            SET ${q('Status')} = ${p(0)},
@@ -224,12 +272,13 @@ export async function TryAtomicSqlLeaseSettle(params: {
                ${q('ReservedCostUSD')} = 0,
                ${q('SourceHash')} = ${p(2)},
                ${q('CompletedAt')} = ${p(3)},
-               ${q('ErrorMessage')} = ${p(4)}
+               ${q('ErrorMessage')} = ${p(4)},
+               ${q('ResultPayloadJSON')} = COALESCE(${p(5)}, ${q('ResultPayloadJSON')})
            OUTPUT INSERTED.${q('ID')} INTO @out
-           WHERE ${q('ID')} = ${p(5)}
+           WHERE ${q('ID')} = ${p(6)}
              AND ${q('Status')} = 'Leased'
-             AND ${q('LeaseToken')} = ${p(6)}
-             AND ${q('FencedGeneration')} = ${p(7)}; SELECT ID FROM @out`;
+             AND ${q('LeaseToken')} = ${p(7)}
+             AND ${q('FencedGeneration')} = ${p(8)}; SELECT ID FROM @out`;
 
     const rows = await provider.ExecuteSQL<{ ID: string }>(
         sql,
@@ -239,6 +288,7 @@ export async function TryAtomicSqlLeaseSettle(params: {
             params.sourceHash,
             params.completedAt,
             params.errorMessage,
+            params.resultPayloadJSON ?? null,
             params.itemId,
             params.leaseToken,
             params.fencedGeneration,

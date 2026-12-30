@@ -179,4 +179,102 @@ describe('Astra R4 Seal RecordDigest Invariants (H9, H13, H21, H22, H23, H25)', 
         expect(IsStatementGroundedInEvidence('Bob paid Alice $500.', [passiveEv]).Grounded).toBe(true);
         expect(IsStatementGroundedInEvidence('Alice was paid $500 by Bob.', [passiveEv]).Grounded).toBe(true);
     });
+    it('H8-R7: recordRequestOutcome never erases existing RecordDigestID or downgrades Pending owner on local Joined', async () => {
+        const engine = new RecordDigestEngine();
+        const storedReq: Record<string, unknown> = {
+            ID: 'req-1',
+            DocumentID: 'doc-1',
+            RequestedByUserID: 'user-1',
+            IdempotencyKey: 'same',
+            RecordDigestID: 'dig-owner-1',
+            Status: 'Pending',
+            CompletedAt: null,
+        };
+        const mockProvider = {
+            async RunView() {
+                return {
+                    Success: true,
+                    Results: [
+                        Object.assign(storedReq, {
+                            async Save() {
+                                return true;
+                            },
+                        }),
+                    ],
+                };
+            },
+            async GetEntityObject() {
+                return Object.assign(storedReq, {
+                    NewRecord() { /* noop */ },
+                    async Save() { return true; },
+                });
+            },
+        };
+        const recordFn = (engine as unknown as {
+            recordRequestOutcome: (
+                input: { EntityName: string; RecordID: string; DigestTypeKey: string; IdempotencyKey?: string },
+                documentId: string,
+                digestId: string | null,
+                caller: { ID: string },
+                status: string,
+                provider: unknown,
+                systemUser: { ID: string },
+            ) => Promise<void>;
+        }).recordRequestOutcome.bind(engine);
+
+        await recordFn(
+            { EntityName: 'Contacts', RecordID: 'r1', DigestTypeKey: 'dossier', IdempotencyKey: 'same' },
+            'doc-1',
+            null,
+            { ID: 'user-1' },
+            'Joined',
+            mockProvider,
+            { ID: 'sys-1' },
+        );
+
+        expect(storedReq.Status).toBe('Pending');
+        expect(storedReq.RecordDigestID).toBe('dig-owner-1');
+    });
+
+    it('H20-R7: finalizeCancelledBuild never overwrites terminal Ready digest and preserves Cancelled status', async () => {
+        const engine = new RecordDigestEngine();
+        const storedDigest: Record<string, unknown> = {
+            ID: 'dig-1',
+            Status: 'Cancelled',
+            ActualCostUSD: 0,
+            RecordsExamined: 0,
+            CompletedAt: new Date('2026-04-20T00:00:00Z'),
+        };
+        const storedDoc: Record<string, unknown> = {
+            ID: 'doc-1',
+            CurrentGeneration: 1,
+            async Save() { return true; },
+        };
+        const mockProvider = {
+            async GetEntityObject() {
+                return Object.assign(storedDigest, {
+                    async Load() { return true; },
+                    async Save() { return true; },
+                });
+            },
+            async RunView() {
+                return { Success: true, Results: [] };
+            },
+        };
+        const finalizeFn = (engine as unknown as {
+            finalizeCancelledBuild: (
+                active: unknown,
+                doc: unknown,
+                gen: number,
+                cost: number,
+                records: number,
+                provider: unknown,
+                sys: unknown,
+            ) => Promise<Record<string, unknown>>;
+        }).finalizeCancelledBuild.bind(engine);
+
+        const out = await finalizeFn(storedDigest, storedDoc, 2, 0.18, 4, mockProvider, { ID: 'sys-1' });
+        expect(out.Status).toBe('Cancelled');
+        expect(Number(out.ActualCostUSD)).toBeCloseTo(0.18, 6);
+    });
 });
