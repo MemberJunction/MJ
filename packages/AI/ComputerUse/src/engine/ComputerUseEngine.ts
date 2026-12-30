@@ -33,7 +33,7 @@ import { HybridJudge } from '../judge/HybridJudge.js';
 import { ToolProvider } from '../tools/ToolProvider.js';
 import { ResponseParser } from './ResponseParser.js';
 import { RunContext } from './RunContext.js';
-import { ComputePerceptualHash, HashesSimilar } from '../utils/perceptual-hash.js';
+import { ComputePerceptualHash, HashesSimilar, ScreenshotsPixelIdentical } from '../utils/perceptual-hash.js';
 import type {
     AdapterOwnershipMode,
     CompletionEvidence,
@@ -5003,12 +5003,15 @@ export class ComputerUseEngine {
         context.CurrentUrl = step.UrlAfter;
         if (context.Params.ObservationMode !== 'structured_only') {
             try {
+                const preScreenshot = step.Screenshot;
                 const postScreenshot = await this.captureScreenshot(context);
                 this.pixelFramesCaptured += 1;
+                step.PostActionScreenshotIdentical = ScreenshotsPixelIdentical(preScreenshot, postScreenshot);
                 step.Screenshot = postScreenshot;
                 step.ScreenshotHash = ComputePerceptualHash(postScreenshot);
                 // captureScreenshot already pushed postScreenshot into context.AddScreenshot
             } catch {
+                step.PostActionScreenshotIdentical = false;
                 // Best-effort if page closed mid-step; retain prior frame.
             }
         }
