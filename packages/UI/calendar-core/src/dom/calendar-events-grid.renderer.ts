@@ -394,7 +394,7 @@ function buildTimedDayColumn(
   const laidOut = LayoutTimedEventsForDay(VisibleEvents, dayKey, startH, endH);
   for (const item of laidOut) {
     const evt = item.Event;
-    const card = CreateBtn(Doc, 'mj-cal-event', '', `cal-event-${evt.ExternalEventID}`);
+    const card = CreateBtn(Doc, 'mj-cal-event-card', '', `cal-event-${evt.ExternalEventID}`);
     card.dataset['eventKey'] = evt.ID;
     card.dataset['slot'] = evt.ColorSlot;
     card.dataset['selected'] = String(CalendarIdsEqual(selectedEvent?.ID, evt.ID));

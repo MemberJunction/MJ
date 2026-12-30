@@ -2008,12 +2008,22 @@
   padding-left: 4px;
 }
 
-/* Slot double-click hit target */
+/* Slot click hit target */
 .mj-cal-slot-hit {
   position: absolute;
   left: 0;
   right: 0;
-  z-index: 0;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.mj-cal-slot-hit:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 5%, transparent);
 }
 
 .mj-cal-rsvp-check {
