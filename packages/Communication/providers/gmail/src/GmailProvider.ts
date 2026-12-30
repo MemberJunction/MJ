@@ -1301,10 +1301,24 @@ export class GmailProvider extends BaseCommunicationProvider {
 
   private detectGoogleMeetingProvider(joinUrl: string | null): CalendarOnlineMeetingProvider | null {
     if (!joinUrl) return null;
-    const lower = joinUrl.toLowerCase();
-    if (lower.includes('meet.google.com')) return 'google_meet';
-    if (lower.includes('teams.microsoft.com') || lower.includes('teams.live.com')) return 'teams';
-    if (lower.includes('zoom.us')) return 'zoom';
+    let host = '';
+    try {
+      const parsed = new URL(joinUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return 'other';
+    }
+    if (host === 'meet.google.com') return 'google_meet';
+    if (
+      host === 'teams.microsoft.com' ||
+      host.endsWith('.teams.microsoft.com') ||
+      host === 'teams.live.com' ||
+      host.endsWith('.teams.live.com')
+    ) {
+      return 'teams';
+    }
+    if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
     return 'other';
   }
 

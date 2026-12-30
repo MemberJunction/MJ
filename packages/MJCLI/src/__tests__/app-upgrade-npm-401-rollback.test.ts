@@ -30,11 +30,14 @@ const reconcileSecurityMock = vi.fn(async () => true);
 const clearSharedCacheMock = vi.fn(async () => null);
 
 vi.mock('@memberjunction/open-app-engine', () => ({
+    NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     EnableApp: () => enableAppMock(),
     UpgradeApp: () => upgradeAppMock(),
+    UpgradeAppPackages: () => upgradeAppMock(),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => mockContext),
+    BuildPackageStepContext: vi.fn(() => mockContext),
     CloseConnectionPool: vi.fn(async () => undefined),
 }));
 vi.mock('../lib/derived-security.js', () => ({

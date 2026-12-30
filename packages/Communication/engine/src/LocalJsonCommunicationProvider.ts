@@ -706,11 +706,25 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
     private detectLocalMeetingProvider(url: string | null): CalendarOnlineMeetingProvider | null {
         if (!url) return null;
-        const lower = url.toLowerCase();
-        if (lower.includes('teams.microsoft.com')) return 'teams';
-        if (lower.includes('meet.google.com')) return 'google_meet';
-        if (lower.includes('zoom.us')) return 'zoom';
-        if (lower.includes('meet.local.mock') || lower.includes('/meet/')) return 'mj_meet';
+        let parsed: URL;
+        try {
+            parsed = new URL(url);
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+        } catch {
+            return 'other';
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (
+            host === 'teams.microsoft.com' ||
+            host.endsWith('.teams.microsoft.com') ||
+            host === 'teams.live.com' ||
+            host.endsWith('.teams.live.com')
+        ) {
+            return 'teams';
+        }
+        if (host === 'meet.google.com') return 'google_meet';
+        if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
+        if (host === 'meet.local.mock' || parsed.pathname.toLowerCase().startsWith('/meet/')) return 'mj_meet';
         return 'other';
     }
 
