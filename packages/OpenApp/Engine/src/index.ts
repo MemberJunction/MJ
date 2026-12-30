@@ -168,6 +168,7 @@ export {
     InstallApp,
     InstallAppPackages,
     UpgradeApp,
+    UpgradeAppPackages,
     RemoveApp,
     DisableApp,
     EnableApp,

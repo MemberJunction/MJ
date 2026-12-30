@@ -33,6 +33,7 @@ vi.mock('@memberjunction/open-app-engine', () => ({
     InstallApp: vi.fn(async () => nextInstallResult),
     InstallAppPackages: vi.fn(async () => nextInstallResult),
     UpgradeApp: vi.fn(async () => nextUpgradeResult),
+    UpgradeAppPackages: vi.fn(async () => nextUpgradeResult),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),

@@ -28,6 +28,11 @@ vi.mock('@memberjunction/open-app-engine', () => ({
       ? { Success: true, AppName: 'acme', Version: '1.1.0', MutatedEntityNames: ['MJ: Entity Permissions'] }
       : { Success: false, ErrorMessage: 'Cannot read Acme/Private.' },
   ),
+  UpgradeAppPackages: vi.fn(async () =>
+    engine.success
+      ? { Success: true, AppName: 'acme', Version: '1.1.0' }
+      : { Success: false, ErrorMessage: 'Cannot read Acme/Private.' },
+  ),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
   BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
