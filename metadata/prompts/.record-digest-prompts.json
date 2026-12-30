@@ -1,0 +1,92 @@
+[
+  {
+    "fields": {
+      "Name": "Record Digest Writer",
+      "Description": "Synthesizes structured, evidence-cited claims from an approved Record Digest evidence manifest into a dated dossier.",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "ResponseFormat": "JSON",
+      "Temperature": 0.1,
+      "TemplateText": "@file:templates/record-digests/record-digest-writer.template.md",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.1 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DE70F936-CDB1-43D0-BB24-0D9DA23141D9"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9C89C75B-F7C9-4BE6-8177-3D32FD502F7C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6EDB8C4C-B3E4-48F3-A7BC-7CD5206BFBBC"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Record Digest Persona",
+      "Description": "Shared core persona instructions grounded in a pinned Record Digest version, reused by MJ Forms simulated interviews and Caliber practice conversations.",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "ResponseFormat": "Any",
+      "Temperature": 0.4,
+      "TemplateText": "@file:templates/record-digests/record-digest-persona.template.md",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7A770272-4800-4828-83EB-9A5725E33B9D"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.1 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0622463-BB01-4D1A-9F24-097B91EC4BBA"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "04129013-AE27-4364-80CC-1E0919E13993"
+    }
+  }
+]

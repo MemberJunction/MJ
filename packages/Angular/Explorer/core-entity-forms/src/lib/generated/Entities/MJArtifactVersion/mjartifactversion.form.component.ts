@@ -29,7 +29,9 @@ export class MJArtifactVersionFormComponent extends BaseFormComponent {
             { sectionKey: 'mJSignatureRequestDocuments', sectionName: 'Signature Request Documents', isExpanded: false },
             { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
             { sectionKey: 'mJArtifactRenditionsSourceArtifactVersionID', sectionName: 'Artifact Renditions (Source Artifact Version ID)', isExpanded: false },
-            { sectionKey: 'mJArtifactRenditionsOutputArtifactVersionID', sectionName: 'Artifact Renditions (Output Artifact Version ID)', isExpanded: false }
+            { sectionKey: 'mJArtifactRenditionsOutputArtifactVersionID', sectionName: 'Artifact Renditions (Output Artifact Version ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
+            { sectionKey: 'mJRecordDigestDocuments', sectionName: 'Record Digest Documents', isExpanded: false }
         ]);
     }
 }
