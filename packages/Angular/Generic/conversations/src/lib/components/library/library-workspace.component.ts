@@ -1160,7 +1160,21 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // ===========================================================================
 
   public OpenCreateBlankDialog(kind: LibraryStarterKind = 'document'): void {
+    if (kind === 'video_production' || kind === 'audio_production' || kind === 'image_production') {
+      this.OpenCreateMediaDialog(kind);
+      return;
+    }
     this.CreateDialogTab = 'blank';
+    this.CreateDialogStarter = kind;
+    this.DefaultSynthesisArtifactIds = [];
+    this.IsCreateDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OpenCreateMediaDialog(
+    kind: 'video_production' | 'audio_production' | 'image_production' = 'video_production',
+  ): void {
+    this.CreateDialogTab = 'media';
     this.CreateDialogStarter = kind;
     this.DefaultSynthesisArtifactIds = [];
     this.IsCreateDialogOpen = true;

@@ -45,6 +45,18 @@
       @if (PendingConnector) {
         <path class="wb-pending-conn" [attr.d]="PendingConnectorPath" stroke-width="2" fill="none" stroke-linecap="round"/>
       }
+      <!-- shared magnetic alignment snap guides during card drag -->
+      @for (guide of ActiveSnapGuides; track $index) {
+        @if (guide.Axis === 'vertical') {
+          <line class="wb-snap-guide"
+                [attr.x1]="guide.Coordinate" [attr.y1]="guide.Start"
+                [attr.x2]="guide.Coordinate" [attr.y2]="guide.End"/>
+        } @else {
+          <line class="wb-snap-guide"
+                [attr.x1]="guide.Start" [attr.y1]="guide.Coordinate"
+                [attr.x2]="guide.End" [attr.y2]="guide.Coordinate"/>
+        }
+      }
     </svg>
 
     <!-- highlight regions (agent "pointing without touching"; click dismisses) -->
@@ -283,6 +295,63 @@
                 <div class="html-card__lazy">
                   <i class="fa-solid fa-code"></i>
                   <span>{{ HtmlTitle(item) }}</span>
+                </div>
+              }
+            </div>
+            @if (ShowHandles(item) && !IsDragging(item)) {
+              @for (h of Handles; track h) {
+                <span [class]="'sel-h ' + h" (pointerdown)="OnHandlePointerDown($event, item, h)"></span>
+              }
+            }
+          </div>
+        }
+
+        @case ('artifact') {
+          <div [class]="'bi artifact-card ' + TagClass(item)"
+               [class.artifact-card--sage]="item.Author === 'agent'"
+               [class.artifact-card--workflow]="item.ArtifactType === 'Workflow'"
+               [class.selected]="IsSelected(item)"
+               [class.dragging]="IsDragging(item)"
+               [class.pop-in]="PopInIDs.has(item.ID)"
+               [style.left.px]="ItemX(item)" [style.top.px]="ItemY(item)"
+               [style.width.px]="ItemW(item)" [style.height.px]="ItemH(item)"
+               [attr.data-item-id]="item.ID"
+               [attr.data-artifact-type]="item.ArtifactType"
+               [attr.data-artifact-mode]="item.Mode"
+               role="group"
+               tabindex="0"
+               [attr.aria-label]="ArtifactAriaLabel(item)"
+               (pointerdown)="OnItemPointerDown($event, item)"
+               (keydown)="OnArtifactCardKeydown($event, item)"
+               (contextmenu)="OnItemContextMenu($event, item)">
+            <div class="artifact-card__head">
+              <i [class]="item.ArtifactType === 'Workflow' ? 'fa-solid fa-diagram-project artifact-card__glyph' : 'fa-solid fa-shapes artifact-card__glyph'"
+                 aria-hidden="true"></i>
+              <span class="artifact-card__title">{{ ArtifactTitle(item) }}</span>
+              <span class="artifact-card__badge">{{ item.ArtifactType }}</span>
+              <span class="artifact-card__mode">{{ item.Mode }}</span>
+              @if (ShowAuthorship) {
+                @if (item.Author === 'agent') {
+                  <span class="author-chip author-chip--sage author-chip--inline"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+                } @else {
+                  <span class="author-chip author-chip--you author-chip--inline"><i class="fa-solid fa-user"></i> You</span>
+                }
+              }
+              @if (CanUser(item, 'delete')) {
+                <button type="button" class="artifact-card__btn" title="Remove card" aria-label="Remove card"
+                        (pointerdown)="$event.stopPropagation()"
+                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+              }
+            </div>
+            <div class="artifact-card__body" (pointerdown)="$event.stopPropagation()">
+              @if (ShouldMountWidget(item) && NativeWidgetTemplate) {
+                <ng-container [ngTemplateOutlet]="NativeWidgetTemplate"
+                              [ngTemplateOutletContext]="NativeWidgetSlotContextFor(item)" />
+              } @else {
+                <div class="artifact-card__placeholder">
+                  <i [class]="item.ArtifactType === 'Workflow' ? 'fa-solid fa-diagram-project' : 'fa-solid fa-shapes'" aria-hidden="true"></i>
+                  <span class="artifact-card__placeholder-title">{{ ArtifactTitle(item) }}</span>
+                  <span class="artifact-card__placeholder-note">{{ RestrictedCardLabel }}</span>
                 </div>
               }
             </div>
