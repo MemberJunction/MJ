@@ -65,12 +65,17 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
 
 /**
  * Reads the combined email-verification status from `email_verified` and Entra ID `xms_edov`.
- * Returns `false` if either claim normalizes to `false`, `true` if either normalizes to `true`,
- * and `undefined` when both are omitted.
+ * Returns `false` if either claim is present but does not normalize to `true` or `false` (for example
+ * `null` or a blank string), or normalizes to `false`; `true` if either normalizes to `true`;
+ * and `undefined` only when both claims are absent from the payload.
  */
 export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
   const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
   const entraVerified = NormalizeEmailVerifiedClaim(payload['xms_edov']);
+  if (('email_verified' in payload && emailVerified === undefined) ||
+      ('xms_edov' in payload && entraVerified === undefined)) {
+    return false;
+  }
   if (emailVerified === false || entraVerified === false) {
     return false;
   }
@@ -106,6 +111,63 @@ export function IssuerRequiresVerifiedEmail(issuer: string | undefined): boolean
     return false;
   }
   return AuthProviderFactory.Instance.getAllByIssuer(issuer).some((p) => providersRequiringVerifiedEmail.has(p));
+}
+
+/** The `userHandling` settings that apply a verified-email rule to every external sign-in. */
+export interface VerifiedEmailUserHandling {
+  readonly requireVerifiedEmail?: boolean;
+  readonly verifiedEmailOptionalProviders?: readonly string[];
+}
+
+/** Input to {@link EvaluateServerExternalEmailVerification}. */
+export interface ServerExternalEmailVerificationInput {
+  /** Signature-checked token payload. */
+  readonly Payload: JwtPayload | Record<string, unknown>;
+  /** The server's `userHandling` settings. Missing settings mean the rule is on. */
+  readonly UserHandling: VerifiedEmailUserHandling | undefined;
+  /** Registered auth provider name, if known. */
+  readonly ProviderName?: string;
+  /** Token issuer (`iss`), if known. */
+  readonly Issuer?: string;
+}
+
+export type ServerExternalEmailVerificationResult =
+  | { readonly Allowed: true }
+  | { readonly Allowed: false; readonly Reason: string };
+
+/** True when `verifiedEmailOptionalProviders` lists the provider name or issuer (trimmed, case-insensitive). */
+export function IsOptionalVerifiedProvider(
+  userHandling: VerifiedEmailUserHandling | undefined,
+  providerName: string | undefined,
+  issuer: string | undefined
+): boolean {
+  const listed = (userHandling?.verifiedEmailOptionalProviders ?? [])
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim().toLowerCase());
+  const candidates = [providerName, issuer]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
+  return candidates.some((candidate) => listed.includes(candidate));
+}
+
+/**
+ * Applies the server-wide `userHandling.requireVerifiedEmail` rule to an external token, the same
+ * rule MJServer sign-in applies. A token marked as not verified is always refused. When the rule
+ * is on, the token must assert a verified email address unless its provider is listed in
+ * `verifiedEmailOptionalProviders`.
+ */
+export function EvaluateServerExternalEmailVerification(input: ServerExternalEmailVerificationInput): ServerExternalEmailVerificationResult {
+  const status = ReadTokenEmailVerifiedStatus(input.Payload);
+  if (status === false) {
+    return { Allowed: false, Reason: 'the identity provider marks the email address as not verified' };
+  }
+  if (input.UserHandling?.requireVerifiedEmail === false || status === true) {
+    return { Allowed: true };
+  }
+  if (IsOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
+    return { Allowed: true };
+  }
+  return { Allowed: false, Reason: 'the server requires a verified email address and the token does not assert one' };
 }
 
 /**

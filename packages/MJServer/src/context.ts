@@ -6,7 +6,7 @@ import { Subject, firstValueFrom } from 'rxjs';
 import { AuthenticationError, AuthorizationError } from 'type-graphql';
 import sql from 'mssql';
 import { getSigningKeys, getSystemUser, getValidationOptions, verifyUserRecord, extractUserInfoFromPayload } from './auth/index.js';
-import { EvaluateTokenEmailPolicy, IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import { EvaluateTokenEmailPolicy, IsOptionalVerifiedProvider, IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { TokenExpiredError, AuthProviderFactory, MagicLinkProvider } from '@memberjunction/auth-providers';
 import { authCache } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
@@ -505,11 +505,7 @@ export const getUserPayload = async (
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
     const providerRequired = IssuerRequiresVerifiedEmail(issuer);
     const globalRequired = configInfo.userHandling?.requireVerifiedEmail !== false;
-    const optionalProviders = (configInfo.userHandling?.verifiedEmailOptionalProviders ?? []).map(p => p.trim().toLowerCase());
-    const allowMissingClaim = !providerRequired && optionalProviders.some(entry =>
-      (matchedProvider?.name && entry === matchedProvider.name.trim().toLowerCase()) ||
-      (issuer && entry === issuer.trim().toLowerCase())
-    );
+    const allowMissingClaim = !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, matchedProvider?.name, issuer);
     const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
       Required: globalRequired || providerRequired,
       AllowMissingClaim: allowMissingClaim,
