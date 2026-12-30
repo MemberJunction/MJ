@@ -3461,12 +3461,12 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T201 - Unified Inbox Attachments View Multi-Select and Compose Toolbar",
+          "TestID": "@lookup:MJ: Tests.Name=T201 - Unified Inbox Calendar mode and My Day split rail",
           "Sequence": 232,
           "Status": "Active"
         },
         "primaryKey": {
-          "ID": "E32D2E16-6AC9-4919-B7EC-F4D21863D3E1"
+          "ID": "4BB632DD-DC1B-4A9E-9930-1373DBE220C3"
         }
       },
       {
@@ -3478,6 +3478,17 @@
         },
         "primaryKey": {
           "ID": "B7E43A7D-45B3-4847-A5D1-6F6F4D58AD10"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T203 - Unified Inbox Attachments View Multi-Select and Compose Toolbar",
+          "Sequence": 234,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "E32D2E16-6AC9-4919-B7EC-F4D21863D3E1"
         }
       }
     ]

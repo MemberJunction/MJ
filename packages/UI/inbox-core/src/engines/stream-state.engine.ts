@@ -132,6 +132,7 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   archive: 'Archive',
   sent: 'Sent',
   attachments: 'Attachments',
+  calendar: 'Calendar',
 };
 
 /** Ordered list of views displayed in the left navigation rail. */
@@ -485,6 +486,7 @@ export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey 
     case 'archive':
     case 'sent':
     case 'attachments':
+    case 'calendar':
       return raw;
     default:
       return 'inbox';
