@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { IsClientSafeRefusal, MarkClientSafeRefusal } from '@memberjunction/core';
+import { IsClientSafeRefusal, MarkClientSafeRefusal, type UserInfo } from '@memberjunction/core';
 import { ReadLimits, ReadLimitError } from '../ReadLimits.js';
 import { RenderPipeline } from '../renderPipeline.js';
+import { QueryEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { QueryCompositionEngine } from '../queryCompositionEngine.js';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
 
 class TestableProvider extends GenericDatabaseProvider {
@@ -90,5 +92,70 @@ describe('Read failure construction', () => {
         const failure = ReadLimits.QueryFailure({}, caught as Error);
         expect(failure.ErrorMessage).toBe('The query failed. Details are in the server log.');
         expect(failure.ErrorMessage).not.toContain('InternalSecretTable');
+    });
+});
+
+describe('QueryCompositionEngine client-safe refusals', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const engine = new QueryCompositionEngine();
+    const user = { ID: 'user-1', Name: 'Caller', IsActive: true } as UserInfo;
+
+    function makeQuery(overrides: {
+        ID: string;
+        Name: string;
+        SQL: string;
+        Reusable?: boolean;
+        UserCanRun?: () => { canRun: boolean; deniedEntities: string[] };
+    }): MJQueryEntityExtended {
+        return {
+            ID: overrides.ID,
+            Name: overrides.Name,
+            SQL: overrides.SQL,
+            CategoryPath: '/Analytics/',
+            Reusable: overrides.Reusable ?? true,
+            Status: 'Approved',
+            IsApproved: true,
+            UsesTemplate: false,
+            Parameters: [],
+            UserCanRun: overrides.UserCanRun ?? (() => ({ canRun: true, deniedEntities: [] })),
+            GetPlatformSQL: () => overrides.SQL,
+        } as unknown as MJQueryEntityExtended;
+    }
+
+    it('marks missing dependency, non-reusable, circular dependency, and permission-denied throws client-safe', () => {
+        const notReusable = makeQuery({ ID: 'q-nr', Name: 'PrivateSub', SQL: 'SELECT 1 AS X', Reusable: false });
+        const cycleA = makeQuery({ ID: 'q-a', Name: 'CycleA', SQL: 'SELECT * FROM {{query:"Analytics/CycleB"}}' });
+        const cycleB = makeQuery({ ID: 'q-b', Name: 'CycleB', SQL: 'SELECT * FROM {{query:"Analytics/CycleA"}}' });
+        const denied = makeQuery({
+            ID: 'q-denied',
+            Name: 'DeniedSub',
+            SQL: 'SELECT 1 AS X',
+            UserCanRun: () => ({ canRun: false, deniedEntities: ['SecretEntity'] }),
+        });
+        vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({
+            Queries: [notReusable, cycleA, cycleB, denied],
+        } as unknown as QueryEngine);
+
+        const cases: Array<[string, string, RegExp]> = [
+            ['missing dependency', 'SELECT * FROM {{query:"Analytics/DoesNotExist"}}', /Referenced query not found/],
+            ['not marked as Reusable', 'SELECT * FROM {{query:"Analytics/PrivateSub"}}', /not marked as Reusable/],
+            ['circular dependency', 'SELECT * FROM {{query:"Analytics/CycleA"}}', /Circular query dependency detected/],
+            ['permission denied', 'SELECT * FROM {{query:"Analytics/DeniedSub"}}', /User does not have permission to run referenced query/],
+        ];
+
+        for (const [_label, sql, pattern] of cases) {
+            let caught: unknown;
+            try {
+                engine.ResolveComposition(sql, 'sqlserver', user);
+            } catch (err) {
+                caught = err;
+            }
+            expect(caught).toBeInstanceOf(Error);
+            expect(IsClientSafeRefusal(caught)).toBe(true);
+            const failure = ReadLimits.QueryFailure({}, caught as Error);
+            expect(failure.Success).toBe(false);
+            expect(failure.ErrorMessage).toMatch(pattern);
+        }
     });
 });
