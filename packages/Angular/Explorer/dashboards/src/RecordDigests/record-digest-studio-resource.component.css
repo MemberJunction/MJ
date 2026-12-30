@@ -1,0 +1,93 @@
+.rds-toolbar-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.rds-select-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+}
+
+.rds-select {
+    min-width: 240px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    font-size: 13px;
+}
+
+.rds-banner {
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+.rds-banner--error {
+    border: 1px solid var(--mj-status-error-border);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+}
+
+.rds-banner--info {
+    border: 1px solid var(--mj-status-info-border);
+    background: var(--mj-status-info-bg);
+    color: var(--mj-status-info-text);
+}
+
+.rds-create-panel {
+    margin-bottom: 16px;
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface-card);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.rds-create-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+}
+
+.rds-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+.rds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.rds-field label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+}
+
+.rds-field input,
+.rds-field select {
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    font-size: 13px;
+}
+
+.rds-form-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}

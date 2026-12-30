@@ -2,12 +2,12 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T202 - Record Digests Dossier Sources and Work Queue",
-    "Description": "Open the Record Digests application at /app/record-digests. Wait for the Record Dossier Viewer to load (pages can take 10-30s to load — wait, do not navigate away). Click the Diff v1 to v2 toggle button as the only action of that step and verify inline diff highlights and citations appear. On the next step, click the Digest Types and Multi-App Sources tab button as the only action of that step and verify the explicit source allowlist table renders. On the next step, click the Record Processes Work Queue tab button as the only action of that step and verify the run progress, cost ledger vs cap, and slot distribution chart render cleanly.",
-    "InputDefinition": "{\n  \"goal\": \"Open the Record Digests application at /app/record-digests. Wait for the Record Dossier Viewer to load (pages can take 10-30s to load — wait, do not navigate away). Click the Diff v1 to v2 toggle button as the only action of that step and verify inline diff highlights and citations appear. On the next step, click the Digest Types and Multi-App Sources tab button as the only action of that step and verify the explicit source allowlist table renders. On the next step, click the Record Processes Work Queue tab button as the only action of that step and verify the run progress, cost ledger vs cap, and slot distribution chart render cleanly.\",\n  \"startUrl\": \"http://localhost:4200/app/record-digests\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t202@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/record-digests\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Record Dossier Viewer displays Claire Dubois dossier with leftmost Refresh Digest button, diff toggle, and citations panel\",\n    \"Digest Types and Multi-App Sources tab displays explicit allowlist sources with enabled switches\",\n    \"Record Processes Work Queue tab displays processed count, SourceHash skipped savings, cost cap bar, and slot histogram\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verify the retired standalone Record Digests app is absent from the app switcher, then exercise all three native Record Digests and Record Processes homes in MJExplorer: (1) Open an entity record form, verify Digests appears inside the toolbar More (...) menu (unpinned by default), click Digests to open the right-side Record Digest slide-in drawer, and verify the dossier/generate experience renders cleanly; (2) Navigate to Knowledge Hub -> Digests (right after Feature Pipelines) and verify the Digest Types and Multi-App Sources Studio renders with explicit source allowlist switches and View Batch Runs cross-link; (3) Navigate to Admin -> System & Dev -> Record Processes and verify the generic Work Queue dashboard renders the WorkType filter selector across all 8 work types, process selector, cost ledger, and spread schedule slot distribution histogram.",
+    "InputDefinition": "{\n  \"goal\": \"Verify the retired standalone Record Digests app is no longer listed in the MJExplorer app switcher. Next, open Knowledge Hub -> Digests (immediately after Feature Pipelines) and confirm the Digest Types and Multi-App Sources Studio renders with explicit source allowlist switches and the View Batch Runs link. Next, navigate to Admin -> System & Dev -> Record Processes (via View Batch Runs or Admin left nav) and confirm the generic Work Queue dashboard renders the Work Type filter selector, Process selector, run metrics, cost cap ledger, and spread schedule histogram. Finally, open a saved entity record form, open the toolbar More (...) menu, verify Digests is available (unpinned by default), click Digests to open the right-side slide-in drawer, and verify the dossier viewer or on-demand Generate Digest flow renders cleanly without errors.\",\n  \"startUrl\": \"http://localhost:4200/app/knowledge-hub/Digests\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t202@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"Standalone Record Digests app does not appear in the MJExplorer app switcher\",\n    \"Knowledge Hub displays a Digests tab immediately after Feature Pipelines showing the Digest Types and Multi-App Sources Studio with explicit allowlist sources and View Batch Runs button\",\n    \"Admin -> System & Dev -> Record Processes displays the generic Work Queue dashboard with a Work Type selector covering all 8 work types, cost cap ledger, and spread schedule slot histogram\",\n    \"Opening an entity record form shows Digests unpinned inside the More (...) menu and clicking it opens the right-side Record Digest slide-in drawer without errors\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
-      "maxSteps": 20,
+      "maxSteps": 25,
       "maxExecutionTime": 300000,
       "screenshotHistoryDepth": 3,
       "viewportWidth": 1280,
@@ -27,14 +27,14 @@
           "type": "url-match",
           "weight": 0.3,
           "config": {
-            "pattern": "^http://localhost:4200/app/record-digests"
+            "pattern": "^http://localhost:4200/"
           }
         },
         {
           "type": "step-count",
           "weight": 0.2,
           "config": {
-            "maxSteps": 20
+            "maxSteps": 25
           }
         }
       ],
@@ -45,7 +45,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P1,regression,record-digests,work-queue",
+    "Tags": "P1,regression,record-digests,work-queue,knowledge-hub,admin",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

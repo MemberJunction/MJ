@@ -707,17 +707,24 @@ export class RecordDigestWorkspaceController {
         const meta = el('div', 'mj-rd-entity-meta');
         const h2 = el('h2');
         h2.appendChild(document.createTextNode(q.ProcessName));
+        if (q.WorkType) {
+            h2.appendChild(el('span', 'mj-rd-badge mj-rd-badge-violet', `WorkType: ${q.WorkType}`));
+        }
         h2.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', `ExecutionMode: ${q.ExecutionMode}`));
         const stateClass = q.RunStatus === 'Running'
             ? 'mj-rd-badge mj-rd-badge-success'
             : q.RunStatus === 'Paused'
                 ? 'mj-rd-badge mj-rd-badge-warning'
-                : 'mj-rd-badge mj-rd-badge-error';
+                : q.RunStatus === 'Completed'
+                    ? 'mj-rd-badge mj-rd-badge-info'
+                    : 'mj-rd-badge mj-rd-badge-error';
         const stateText = q.RunStatus === 'Running'
             ? `Running · Gen ${q.ControlGeneration}`
             : q.RunStatus === 'Paused'
                 ? `Paused · Resumable (Cursor #${q.ProcessedCount.toLocaleString()})`
-                : 'Cancelled · Terminal (Charges Settled)';
+                : q.RunStatus === 'Completed'
+                    ? `Completed · Gen ${q.ControlGeneration}`
+                    : 'Cancelled · Terminal (Charges Settled)';
         h2.appendChild(el('span', stateClass, stateText));
         meta.appendChild(h2);
         meta.appendChild(el('div', 'mj-rd-entity-sub', `Scope: ${q.ScopeLabel} · Schedule: ${q.ScheduleLabel} · Missed-Run Policy: ${q.MissedRunPolicy}`));
@@ -805,7 +812,8 @@ export class RecordDigestWorkspaceController {
 
         const histCard = el('section', 'mj-rd-card');
         const hh = el('div', 'mj-rd-card-header');
-        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Monthly Slot Distribution (${q.TotalCount.toLocaleString()} CEOs)`));
+        const unitLabel = q.RecordUnitLabel ?? 'records';
+        hh.appendChild(el('h3', 'mj-rd-card-title', `Evenly Spread Slot Distribution (${q.TotalCount.toLocaleString()} ${unitLabel})`));
         hh.appendChild(el('span', 'mj-rd-badge mj-rd-badge-info', 'Deterministic Hash · List-Edit Stable'));
         histCard.appendChild(hh);
 

@@ -5289,6 +5289,9 @@ importers:
       '@memberjunction/ng-record-clone':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/record-clone
+      '@memberjunction/ng-record-digests':
+        specifier: 6.3.0-edge.7
+        version: link:../../Generic/record-digests
       '@memberjunction/ng-record-process-studio':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/record-process-studio
@@ -5334,6 +5337,9 @@ importers:
       '@memberjunction/record-cloning-base':
         specifier: 6.3.0-edge.7
         version: link:../../../RecordCloning/base
+      '@memberjunction/record-digests-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/record-digests-core
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.7
         version: link:../../../Rubrics/Base

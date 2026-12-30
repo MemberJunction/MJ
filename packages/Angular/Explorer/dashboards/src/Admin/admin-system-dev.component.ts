@@ -97,6 +97,15 @@ export class AdminSystemDevComponent extends BaseAdminContainerComponent impleme
             source: { kind: 'resource', driverClass: 'AdminLimitsResource' }
         },
         {
+            id: 'record-processes',
+            aliases: ['work-queue-processes', 'process-queue'],
+            group: 'Governance & Schema',
+            label: 'Record Processes',
+            icon: 'fa-solid fa-bars-progress',
+            description: 'Durable work-queue runs, evenly-spread schedule histograms, cost caps, and pause/resume/cancel controls',
+            source: { kind: 'resource', driverClass: 'RecordProcessesQueueResource' }
+        },
+        {
             id: 'agent-egress-governance',
             aliases: ['egress', 'egress-governance', 'agent-egress'],
             group: 'Governance & Schema',

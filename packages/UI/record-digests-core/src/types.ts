@@ -121,6 +121,10 @@ export interface QueueSchedulePolicyRow {
 
 export interface QueueSurfaceData {
     ProcessName: string;
+    /** Optional RecordProcess.WorkType label displayed in the generic Work Queue header. */
+    WorkType?: string;
+    /** Optional plural unit label for histogram records (defaults to 'records'). */
+    RecordUnitLabel?: string;
     ExecutionMode: string;
     RunStatus: 'Running' | 'Paused' | 'Cancelled' | 'Completed';
     ControlGeneration: number;

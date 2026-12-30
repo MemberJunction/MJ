@@ -281,6 +281,8 @@ export function BuildSyntheticICFWorkspaceState(): RecordDigestWorkspaceState {
         },
         Queue: {
             ProcessName: 'Monthly ICF Association CEO Dossier Refresh',
+            WorkType: 'Record Digest',
+            RecordUnitLabel: 'CEOs',
             ExecutionMode: 'Queue',
             RunStatus: 'Running',
             ControlGeneration: 2,
