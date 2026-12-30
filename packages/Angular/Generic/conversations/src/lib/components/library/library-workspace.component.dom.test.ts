@@ -1880,4 +1880,56 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
 
     fixture.destroy();
   });
+
+  it('renders the decluttered 7-tile Start Creating strip without Data Query and with a single Media Production tile that opens the media tab', async () => {
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.CurrentUser = TEST_USER;
+    comp.AllItems = [];
+    comp.IsLoading = false;
+    comp.ActiveSection = 'hub';
+    comp.SearchQuery = '';
+    comp.CategoryFilter = 'all';
+    comp.OwnershipFilter = 'all';
+    fixture.detectChanges();
+
+    const rootEl = fixture.nativeElement as HTMLElement;
+    const starterCards = Array.from(rootEl.querySelectorAll<HTMLButtonElement>('.starter-strip .starter-card'));
+    const testIds = starterCards.map((card) => card.getAttribute('data-testid'));
+
+    expect(testIds).toEqual([
+      'hub-starter-document',
+      'hub-starter-spreadsheet',
+      'hub-starter-presentation',
+      'hub-starter-diagram',
+      'hub-starter-media-production',
+      'hub-starter-upload',
+      'hub-starter-synthesize',
+    ]);
+    expect(rootEl.querySelector('[data-testid="hub-starter-query"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-image-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-video-production"]')).toBeNull();
+    expect(rootEl.querySelector('[data-testid="hub-starter-audio-production"]')).toBeNull();
+
+    const mediaCard = rootEl.querySelector<HTMLButtonElement>('[data-testid="hub-starter-media-production"]');
+    expect(mediaCard).not.toBeNull();
+    expect(mediaCard!.textContent).toContain('Media Production');
+    expect(mediaCard!.textContent).toContain('Video, audio & image productions with Brand Kits');
+
+    mediaCard!.click();
+    fixture.detectChanges();
+
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('video_production');
+
+    // Programmatic OpenCreateBlankDialog with a media starter kind also routes to the Media tab
+    comp.IsCreateDialogOpen = false;
+    comp.OpenCreateBlankDialog('audio_production');
+    expect(comp.IsCreateDialogOpen).toBe(true);
+    expect(comp.CreateDialogTab).toBe('media');
+    expect(comp.CreateDialogStarter).toBe('audio_production');
+
+    fixture.destroy();
+  });
 });
