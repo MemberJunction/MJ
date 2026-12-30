@@ -1700,5 +1700,159 @@ describe('Flat-File Import MJ Actions', () => {
                 expect(res.ErrorMessage, `Expected rejection for non-string ${field}`).toMatch(new RegExp(`${field}.*string`, 'i'));
             }
         });
+
+        it('covers Pass 11 fixes: sampled .xlsx CSV preview payload, trimmed MappingSpec fields & non-blank ExternalKeyColumns, streaming/non-streaming abort classification, and non-streaming HEAD error surfacing', async () => {
+            // 1. Sampled .xlsx sheet serialized as Format:'csv' + ContentText MUST succeed (fixes Step 2 AI preview for >12KB .xlsx)
+            const sampledXlsxPreview = ParseFilesJsonParam(
+                JSON.stringify([
+                    {
+                        FileName: 'large_workbook.xlsx',
+                        SheetName: 'Orders',
+                        Format: 'csv',
+                        ContentText: 'OrderCode,Amount\nO1,99.50\n',
+                    },
+                ])
+            );
+            expect(sampledXlsxPreview.ErrorMessage).toBeUndefined();
+            expect(sampledXlsxPreview.Files?.[0]?.Format).toBe('csv');
+            expect(sampledXlsxPreview.Files?.[0]?.ContentText).toContain('OrderCode');
+
+            // Unspecified Format on .xlsx with ContentText is still rejected
+            expect(
+                ParseFilesJsonParam(
+                    JSON.stringify([{ FileName: 'large_workbook.xlsx', ContentText: 'OrderCode,Amount\nO1,99.50\n' }])
+                ).ErrorMessage
+            ).toMatch(/XLSX workbook.*ContentBase64/i);
+
+            // 2. Rejects blank ExternalKeyColumns and trims DestinationField / ReferenceMappings / SequenceFieldName
+            expect(
+                ParseMappingSpecJsonParam(
+                    JSON.stringify({
+                        Version: '1.0',
+                        EntitySlices: [{ TargetEntityName: 'Customers', ExternalKeyColumns: ['   '] }],
+                    })
+                ).ErrorMessage
+            ).toMatch(/ExternalKeyColumns.*non-empty/i);
+
+            const trimmedSpec = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [
+                        {
+                            TargetEntityName: ' Orders ',
+                            ExternalKeyColumns: ['OrderNum'],
+                            FieldMappings: [{ SourceColumn: 'Total', DestinationField: ' TotalAmount ' }],
+                            ReferenceMappings: [
+                                {
+                                    DestinationField: ' CustomerID ',
+                                    ParentEntityName: ' Customers ',
+                                    SourceParentKeyColumn: ' CustEmail ',
+                                    IsRequired: true,
+                                },
+                            ],
+                            RowExpansion: {
+                                QuantityColumn: 'Qty',
+                                SequenceFieldName: '   ',
+                            },
+                        },
+                    ],
+                })
+            );
+            expect(trimmedSpec.ErrorMessage).toBeUndefined();
+            const s0 = trimmedSpec.MappingSpec!.EntitySlices[0];
+            expect(s0.FieldMappings[0].DestinationField).toBe('TotalAmount');
+            expect(s0.ReferenceMappings?.[0]).toEqual({
+                DestinationField: 'CustomerID',
+                ParentEntityName: 'Customers',
+                SourceParentKeyColumn: 'CustEmail',
+                IsRequired: true,
+            });
+            expect(s0.RowExpansion?.SequenceFieldName).toBeUndefined();
+
+            // 3. Streaming download abort whose destroyed stream rejects classifies as CANCELLED
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: VALID_STORAGE_ACCOUNT_ID, Name: 'S3', ProviderID: VALID_STORAGE_PROVIDER_ID },
+                provider: { ID: VALID_STORAGE_PROVIDER_ID, IsActive: true },
+            } as unknown as ReturnType<typeof FileStorageEngine.Instance.ResolveStorageAccount>);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockResolvedValue(undefined);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertTrackedObjectsReadable').mockResolvedValue(undefined);
+
+            const abortCtrl1 = new AbortController();
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async () => ({ size: 100, isDirectory: false })),
+                GetObjectStream: vi.fn(async () => ({
+                    Stream: {
+                        destroy: vi.fn(),
+                        async *[Symbol.asyncIterator]() {
+                            abortCtrl1.abort();
+                            throw new Error('Premature close');
+                        },
+                    },
+                })),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            let streamErr: unknown;
+            try {
+                await ResolveStoredFlatFileInputs(
+                    [{ FileName: 'big.csv', StoragePath: 'imports/big.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser(),
+                    undefined,
+                    { AbortSignal: abortCtrl1.signal }
+                );
+            } catch (err) {
+                streamErr = err;
+            }
+            const streamClassified = ClassifyFlatFileActionError(streamErr, 'Test');
+            expect(streamClassified.ResultCode).toBe('UNEXPECTED_ERROR');
+            expect(streamClassified.Message).toBe('The flat file import operation was cancelled.');
+
+            // 4. Non-streaming GetObject abort classifies as cancelled; HEAD metadata error surfaces instead of being masked
+            const abortCtrl2 = new AbortController();
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: false,
+                GetObjectMetadata: vi.fn(async () => ({ size: 50, isDirectory: false })),
+                GetObject: vi.fn(async () => {
+                    abortCtrl2.abort();
+                    return Buffer.from('a,b\n1,2\n');
+                }),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            let nonStreamAbortErr: unknown;
+            try {
+                await ResolveStoredFlatFileInputs(
+                    [{ FileName: 'small.csv', StoragePath: 'imports/small.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser(),
+                    undefined,
+                    { AbortSignal: abortCtrl2.signal }
+                );
+            } catch (err) {
+                nonStreamAbortErr = err;
+            }
+            const nonStreamClassified = ClassifyFlatFileActionError(nonStreamAbortErr, 'Test');
+            expect(nonStreamClassified.ResultCode).toBe('UNEXPECTED_ERROR');
+            expect(nonStreamClassified.Message).toBe('The flat file import operation was cancelled.');
+
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: false,
+                GetObjectMetadata: vi.fn(async () => {
+                    throw new Error('StorageRootNotConfiguredError: missing root dir');
+                }),
+                GetObject: vi.fn(async () => Buffer.from('')),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            let headErr: unknown;
+            try {
+                await ResolveStoredFlatFileInputs(
+                    [{ FileName: 'small.csv', StoragePath: 'imports/small.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                );
+            } catch (err) {
+                headErr = err;
+            }
+            expect(headErr instanceof Error ? headErr.message : '').toContain('StorageRootNotConfiguredError');
+            expect(ClassifyFlatFileActionError(headErr, 'Test').ResultCode).toBe('UNEXPECTED_ERROR');
+        });
     });
 });

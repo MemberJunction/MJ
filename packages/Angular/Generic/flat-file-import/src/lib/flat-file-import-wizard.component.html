@@ -16,11 +16,11 @@
 
     <div actions class="r">
       @if (ShowIntegrationPicker) {
-        <span id="ffi-integration-label" class="m">Connection</span>
+        <span [id]="InstanceIdPrefix + 'integration-label'" class="m">Connection</span>
         <mj-dropdown
           class="sm"
-          InputId="ffi-integration-select"
-          AriaLabelledBy="ffi-integration-label"
+          [InputId]="InstanceIdPrefix + 'integration-select'"
+          [AriaLabelledBy]="InstanceIdPrefix + 'integration-label'"
           [Data]="AvailableIntegrations"
           TextField="Name"
           ValueField="ID"
@@ -46,7 +46,7 @@
           [class.stepper-item--active]="CurrentStep === stepDef.Step"
           [class.stepper-item--done]="CurrentStep > stepDef.Step && IsStepReachable(stepDef.Step)"
           [attr.aria-selected]="CurrentStep === stepDef.Step"
-          [attr.aria-controls]="'ffi-step-panel-' + stepDef.Step"
+          [attr.aria-controls]="CurrentStep === stepDef.Step ? InstanceIdPrefix + 'step-panel-' + stepDef.Step : null"
           [attr.data-step]="stepDef.Step"
           [disabled]="IsImporting || !IsStepReachable(stepDef.Step)"
           (click)="GoToStep(stepDef.Step)">
@@ -97,7 +97,7 @@
              STEP 1: Upload & Inspect Files
              ================================================================ -->
         @if (CurrentStep === 1) {
-          <section id="ffi-step-panel-1" role="tabpanel" class="c" data-section="step-upload">
+          <section [id]="InstanceIdPrefix + 'step-panel-1'" role="tabpanel" class="c" data-section="step-upload">
             <div
               class="dropzone"
               [class.dropzone--active]="IsDragOver"
@@ -115,6 +115,7 @@
                 #fileInput
                 type="file"
                 class="sr-only"
+                tabindex="-1"
                 multiple
                 accept=".csv,.tsv,.tab,.txt,.xlsx"
                 aria-label="Choose flat files to import"
@@ -224,12 +225,12 @@
              STEP 2: Review & Map Columns
              ================================================================ -->
         @if (CurrentStep === 2) {
-          <section id="ffi-step-panel-2" role="tabpanel" class="c" data-section="step-mapping">
+          <section [id]="InstanceIdPrefix + 'step-panel-2'" role="tabpanel" class="c" data-section="step-mapping">
             <div class="box re">
               <div class="c4 gr">
-                <label class="lbl" for="ffi-layout-name">Import Layout Name</label>
+                <label class="lbl" [attr.for]="InstanceIdPrefix + 'layout-name'">Import Layout Name</label>
                 <input
-                  id="ffi-layout-name"
+                  [id]="InstanceIdPrefix + 'layout-name'"
                   type="text"
                   class="ctl"
                   placeholder="e.g. Monthly Orders Import"
@@ -240,13 +241,13 @@
               <div class="sw">
                 <mj-switch
                   AriaLabel="Save mapping for this layout"
-                  InputId="ffi-save-layout-switch"
+                  [InputId]="InstanceIdPrefix + 'save-layout-switch'"
                   [ngModel]="SaveLayoutForReuse"
                   (ngModelChange)="OnSaveLayoutPreferenceChange($event)"
                   OnLabel="On"
                   OffLabel="Off">
                 </mj-switch>
-                <label class="swl" for="ffi-save-layout-switch">Save mapping for this layout</label>
+                <label class="swl" [attr.for]="InstanceIdPrefix + 'save-layout-switch'">Save mapping for this layout</label>
               </div>
 
               <button
@@ -311,10 +312,10 @@
                 <div class="rb">
                   <div class="re">
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Source Sheet</span>
+                      <span class="lbl" [id]="InstanceIdPrefix + 'sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Source Sheet</span>
                       <mj-dropdown
-                        [InputId]="'ffi-sheet-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
-                        [AriaLabelledBy]="'ffi-sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [InputId]="InstanceIdPrefix + 'sheet-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="InstanceIdPrefix + 'sheet-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                         [Data]="GetSheetOptions()"
                         TextField="Label"
                         ValueField="Value"
@@ -325,10 +326,10 @@
                     </div>
 
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Target Entity</span>
+                      <span class="lbl" [id]="InstanceIdPrefix + 'entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Target Entity</span>
                       <mj-dropdown
-                        [InputId]="'ffi-entity-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
-                        [AriaLabelledBy]="'ffi-entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [InputId]="InstanceIdPrefix + 'entity-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="InstanceIdPrefix + 'entity-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                         [Data]="AvailableEntities"
                         TextField="Name"
                         ValueField="Name"
@@ -511,10 +512,10 @@
                   @if (slice.ExpansionEnabled) {
                     <div class="g2">
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Quantity Column</span>
+                        <span class="lbl" [id]="InstanceIdPrefix + 'qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Quantity Column</span>
                         <mj-dropdown
-                          [InputId]="'ffi-qty-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
-                          [AriaLabelledBy]="'ffi-qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [InputId]="InstanceIdPrefix + 'qty-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="InstanceIdPrefix + 'qty-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                           [Data]="slice.ColumnMappings"
                           TextField="SourceColumn"
                           ValueField="SourceColumn"
@@ -527,10 +528,10 @@
                       </div>
 
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Sequence Field (optional)</span>
+                        <span class="lbl" [id]="InstanceIdPrefix + 'seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)">Sequence Field (optional)</span>
                         <mj-dropdown
-                          [InputId]="'ffi-seq-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
-                          [AriaLabelledBy]="'ffi-seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [InputId]="InstanceIdPrefix + 'seq-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="InstanceIdPrefix + 'seq-label-' + sliceIdx + '-' + GetSliceDomId(slice.SliceID)"
                           [Data]="GetEntityFields(slice.TargetEntityName)"
                           TextField="Name"
                           ValueField="Name"
@@ -585,7 +586,7 @@
              STEP 3: Pre-Flight Validation (Dry Run)
              ================================================================ -->
         @if (CurrentStep === 3) {
-          <section id="ffi-step-panel-3" role="tabpanel" class="c" data-section="step-preflight">
+          <section [id]="InstanceIdPrefix + 'step-panel-3'" role="tabpanel" class="c" data-section="step-preflight">
             @if (DryRunReport) {
               <div class="g3">
                 <div class="kpi-card">
@@ -614,14 +615,14 @@
                 <div class="sw">
                   <mj-switch
                     AriaLabel="Block import on validation errors"
-                    InputId="ffi-reject-errors-switch"
+                    [InputId]="InstanceIdPrefix + 'reject-errors-switch'"
                     [Disabled]="IsImporting"
                     [ngModel]="RejectOnValidationError"
                     (ngModelChange)="OnRejectOnErrorChange($event)"
                     OnLabel="On"
                     OffLabel="Off">
                   </mj-switch>
-                  <label class="swl" for="ffi-reject-errors-switch">
+                  <label class="swl" [attr.for]="InstanceIdPrefix + 'reject-errors-switch'">
                     All-or-nothing pre-flight gate (block writes if any validation error is found)
                   </label>
                 </div>
@@ -806,7 +807,7 @@
              STEP 4: Import Outcome & Past Imports History
              ================================================================ -->
         @if (CurrentStep === 4) {
-          <section id="ffi-step-panel-4" role="tabpanel" class="c" data-section="step-results">
+          <section [id]="InstanceIdPrefix + 'step-panel-4'" role="tabpanel" class="c" data-section="step-results">
             @if (LastImportResult) {
               <div class="c" data-section="import-outcome">
                 <mj-alert

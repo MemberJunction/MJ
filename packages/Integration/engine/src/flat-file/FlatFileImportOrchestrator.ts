@@ -362,6 +362,8 @@ export interface FlatFileRunLogger {
      * for the next periodic DB boundary check.
      */
     HasLocalAbortSignal?(runID: string): { OwnershipLost: boolean; CancelRequested: boolean };
+    /** Optional cleanup hook invoked when a run aborts via ownership loss or fails to finalize, ensuring background heartbeats stop. */
+    ReleaseLocalResources?(runID: string): void;
     /** Records one per-record detail row. */
     LogRecordDetail(
         detail: {
@@ -1397,35 +1399,44 @@ export class FlatFileImportOrchestrator {
                 DurationMs: Date.now() - startedMs,
             };
         } catch (err) {
-            if (runLogger && runId && !runFinished && !(err instanceof FlatFileRunOwnershipLostError)) {
-                const isCancelled = Boolean(request.AbortSignal?.aborted) || err instanceof FlatFileImportCancelledError;
-                const message = err instanceof Error ? err.message : String(err);
-                try {
-                    await runLogger.FinishRun(
-                        {
-                            RunID: runId,
-                            Status: isCancelled ? 'Cancelled' : 'Failed',
-                            TotalRecords: liveTotals.Processed,
-                            Comments: `${isCancelled ? 'Cancelled' : 'Aborted'} after Processed=${liveTotals.Processed}, Created=${liveTotals.Created}, Updated=${liveTotals.Updated}, Skipped=${liveTotals.Skipped}, Errored=${liveTotals.Errored}`,
-                            ErrorLog: JSON.stringify([
-                                ...errors.slice(0, MAX_RUN_ERROR_LOG_ENTRIES - 1),
-                                {
-                                    EntityName: '',
-                                    ExternalID: '',
-                                    SourceRowNumber: 0,
-                                    ErrorCode: 'WRITE_ERROR',
-                                    ErrorMessage: message,
-                                },
-                            ]),
-                        },
-                        request.ContextUser
-                    );
-                } catch (finishErr) {
-                    LogError(
-                        `[FlatFileImportOrchestrator] Failed to finalize aborted run '${runId}': ${
-                            finishErr instanceof Error ? finishErr.message : String(finishErr)
-                        }`
-                    );
+            if (runLogger && runId && !runFinished) {
+                if (err instanceof FlatFileRunOwnershipLostError) {
+                    runLogger.ReleaseLocalResources?.(runId);
+                } else {
+                    const isCancelled = Boolean(request.AbortSignal?.aborted) || err instanceof FlatFileImportCancelledError;
+                    const message = err instanceof Error ? err.message : String(err);
+                    try {
+                        await runLogger.FinishRun(
+                            {
+                                RunID: runId,
+                                Status: isCancelled ? 'Cancelled' : 'Failed',
+                                TotalRecords: liveTotals.Processed,
+                                Comments: `${isCancelled ? 'Cancelled' : 'Aborted'} after Processed=${liveTotals.Processed}, Created=${liveTotals.Created}, Updated=${liveTotals.Updated}, Skipped=${liveTotals.Skipped}, Errored=${liveTotals.Errored}`,
+                                ErrorLog: JSON.stringify([
+                                    ...errors.slice(0, MAX_RUN_ERROR_LOG_ENTRIES - 1),
+                                    {
+                                        EntityName: '',
+                                        ExternalID: '',
+                                        SourceRowNumber: 0,
+                                        ErrorCode: 'WRITE_ERROR',
+                                        ErrorMessage: message,
+                                    },
+                                ]),
+                            },
+                            request.ContextUser
+                        );
+                        runFinished = true;
+                    } catch (finishErr) {
+                        LogError(
+                            `[FlatFileImportOrchestrator] Failed to finalize aborted run '${runId}': ${
+                                finishErr instanceof Error ? finishErr.message : String(finishErr)
+                            }`
+                        );
+                    } finally {
+                        if (!runFinished) {
+                            runLogger.ReleaseLocalResources?.(runId);
+                        }
+                    }
                 }
             }
             throw err;
@@ -1466,13 +1477,13 @@ export class FlatFileImportOrchestrator {
         // while preserving exact planned/mapped pairs (even for keyless rows when RejectOnValidationError is false).
         const groupedBySlice = groupPlannedRecordsBySlice(plannedRecords);
         const entityMap = getOrCreateEntityRecordMap(recordMapsByEntity, entityName);
-        const entityLower = entityName.toLowerCase();
+        const entityLower = entityName.trim().toLowerCase();
 
         // Check whether ANY slice targeting this entity has a self-referencing FK.
         // If so, map all slices first and topologically order across ALL slices together so multi-slice hierarchies succeed.
         const hasAnySelfRef = Array.from(groupedBySlice.keys()).some(sliceId => {
             const s = slicesById.get(sliceId);
-            return (s?.ReferenceMappings ?? []).some(r => r.ParentEntityName.toLowerCase() === entityLower);
+            return (s?.ReferenceMappings ?? []).some(r => r.ParentEntityName.trim().toLowerCase() === entityLower);
         });
 
         if (hasAnySelfRef) {
@@ -1581,7 +1592,7 @@ export class FlatFileImportOrchestrator {
             ParentNameByField: Map<string, string>;
             RefLookups: ReferenceLookups;
         }
-        const entityLower = entityName.toLowerCase();
+        const entityLower = entityName.trim().toLowerCase();
         const allItems: SelfRefWorkItem[] = [];
         const allSelfRefFields = new Set<string>();
 
@@ -1598,7 +1609,7 @@ export class FlatFileImportOrchestrator {
             const parentNameByField = buildParentNameByFieldMap(slice);
             const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
             const selfRefFields = (slice?.ReferenceMappings ?? [])
-                .filter(r => r.ParentEntityName.toLowerCase() === entityLower)
+                .filter(r => r.ParentEntityName.trim().toLowerCase() === entityLower)
                 .map(r => r.DestinationField);
             for (const f of selfRefFields) {
                 allSelfRefFields.add(f);
@@ -1723,6 +1734,7 @@ export class FlatFileImportOrchestrator {
         for (const miss of resolution.Unresolved) {
             throwIfAborted(request.AbortSignal);
             await maybeRenewLease();
+            await checkOwnershipBoundary(false);
             const planned = plannedByMapped.get(miss.Record);
             await this.recordUnresolvedReference(
                 request,
@@ -1882,6 +1894,9 @@ export class FlatFileImportOrchestrator {
                     ContextUser: request.ContextUser,
                 });
             } catch (err) {
+                if (err instanceof FlatFileRunOwnershipLostError || err instanceof FlatFileImportCancelledError) {
+                    throw err;
+                }
                 const msg = err instanceof Error ? err.message : String(err);
                 for (const item of chunk) {
                     result.RecordsProcessed++;
@@ -1895,6 +1910,19 @@ export class FlatFileImportOrchestrator {
                         ErrorCode: 'WRITE_ERROR',
                         ErrorMessage: msg,
                     });
+                    if (runId) {
+                        await this.safeLogRecordDetail(
+                            {
+                                RunID: runId,
+                                EntityID: entityId || undefined,
+                                EntityName: entityName,
+                                RecordID: item.Existing?.EntityRecordID ?? item.WriteInput.ExternalID,
+                                Action: item.Existing ? 'UPDATE' : 'INSERT',
+                                IsSuccess: false,
+                            },
+                            request.ContextUser
+                        );
+                    }
                 }
                 continue;
             }
@@ -2043,7 +2071,8 @@ export class FlatFileImportOrchestrator {
                 );
                 for (const [extLower, pair] of queuedEntriesByExtLower.entries()) {
                     const failMsg = failedByExtLower.get(extLower);
-                    if (failMsg) {
+                    const hasFail = failMsg !== undefined;
+                    if (hasFail) {
                         result.RecordsErrored++;
                         liveTotals.Errored++;
                         errors.push({
@@ -2051,7 +2080,7 @@ export class FlatFileImportOrchestrator {
                             ExternalID: pair.Entry.WriteInput.ExternalID,
                             SourceRowNumber: pair.Entry.Planned?.SourceRowNumber ?? 0,
                             ErrorCode: 'WRITE_ERROR',
-                            ErrorMessage: `Record persisted (ID '${pair.WriteResult.MJRecordID}') but failed to save Company Integration Record Map: ${failMsg}`,
+                            ErrorMessage: `Record persisted (ID '${pair.WriteResult.MJRecordID}') but failed to save Company Integration Record Map: ${failMsg || 'unknown error'}`,
                         });
                     } else {
                         this.recordSuccessfulWriteOutcome(
@@ -2066,7 +2095,7 @@ export class FlatFileImportOrchestrator {
                             liveTotals
                         );
                     }
-                    if (runId && (pair.WriteResult.Action !== 'Skip' || Boolean(failMsg))) {
+                    if (runId && (pair.WriteResult.Action !== 'Skip' || hasFail)) {
                         await this.safeLogRecordDetail(
                             {
                                 RunID: runId,
@@ -2079,7 +2108,7 @@ export class FlatFileImportOrchestrator {
                                         : pair.WriteResult.Action === 'Update'
                                             ? 'UPDATE'
                                             : 'INSERT',
-                                IsSuccess: !failMsg,
+                                IsSuccess: !hasFail,
                             },
                             request.ContextUser
                         );
@@ -2229,20 +2258,42 @@ export class FlatFileImportOrchestrator {
             return null;
         }
 
+        const writeInput: FlatFileRecordWriteInput = {
+            EntityName: entityName,
+            EntityID: entityId || undefined,
+            CompanyIntegrationID: request.CompanyIntegrationID,
+            ExternalID: canonicalExternalId,
+            ExistingMJRecordID: existing?.EntityRecordID,
+            ExistingRecordMapID: existing?.RecordMapID,
+            MappedFields: mapped.MappedFields,
+            ContentHash: contentHash,
+            ContextUser: request.ContextUser,
+        };
         let writeResult: FlatFileRecordWriteResult;
         try {
-            writeResult = await this.recordWriter({
-                EntityName: entityName,
-                EntityID: entityId || undefined,
-                CompanyIntegrationID: request.CompanyIntegrationID,
-                ExternalID: canonicalExternalId,
-                ExistingMJRecordID: existing?.EntityRecordID,
-                ExistingRecordMapID: existing?.RecordMapID,
-                MappedFields: mapped.MappedFields,
-                ContentHash: contentHash,
-                ContextUser: request.ContextUser,
-            });
+            if (this.batchRecordWriter && !this.hasCustomRecordWriter) {
+                const batchRes = await this.batchRecordWriter({
+                    EntityName: entityName,
+                    EntityID: entityId || undefined,
+                    CompanyIntegrationID: request.CompanyIntegrationID,
+                    Records: [writeInput],
+                    ContextUser: request.ContextUser,
+                });
+                const matched = hasExternalKey
+                    ? batchRes.Results.find(r => r.ExternalID.trim().toLowerCase() === extKeyLower)
+                    : batchRes.Results[0];
+                writeResult = matched ?? {
+                    Success: false,
+                    Action: existing ? 'Update' : 'Create',
+                    ErrorMessage: `Batch writer returned no result for ${entityName} record '${externalId}'.`,
+                };
+            } else {
+                writeResult = await this.recordWriter(writeInput);
+            }
         } catch (error) {
+            if (error instanceof FlatFileRunOwnershipLostError || error instanceof FlatFileImportCancelledError) {
+                throw error;
+            }
             const message = error instanceof Error ? error.message : String(error);
             result.RecordsErrored++;
             liveTotals.Errored++;
@@ -2412,8 +2463,8 @@ export class FlatFileImportOrchestrator {
                 for (const ent of provider.Entities) {
                     liveByLower.set(ent.Name.toLowerCase(), ent);
                 }
-                return explicitEntities.filter(desc => {
-                    const liveEntity = liveByLower.get(desc.Name.toLowerCase());
+                const filtered = explicitEntities.filter(desc => {
+                    const liveEntity = liveByLower.get(desc.Name.trim().toLowerCase());
                     if (!liveEntity) {
                         return true;
                     }
@@ -2428,6 +2479,17 @@ export class FlatFileImportOrchestrator {
                     }
                     return true;
                 });
+                if (mode === 'execute') {
+                    for (const parentLower of referencedParentNamesLower) {
+                        const liveParent = liveByLower.get(parentLower);
+                        if (!liveParent) continue;
+                        const check = checkEntityAndAncestorPermissions(liveParent, contextUser, false, failClosed);
+                        if (!check.Allowed) {
+                            throw new Error(check.Reason);
+                        }
+                    }
+                }
+                return filtered;
             }
             return [...explicitEntities];
         }
@@ -2568,7 +2630,7 @@ export class FlatFileImportOrchestrator {
         const merged = new Map<string, Set<string>>();
         if (request.ExistingParentKeysByEntity) {
             for (const [entityName, keys] of request.ExistingParentKeysByEntity.entries()) {
-                const lower = entityName.toLowerCase();
+                const lower = entityName.trim().toLowerCase();
                 const set = merged.get(lower) ?? new Set<string>();
                 for (const key of keys) {
                     set.add(key);
@@ -2584,11 +2646,18 @@ export class FlatFileImportOrchestrator {
         const targetExternalIdsByEntity = collectBatchExternalIdsByEntity(spec, sheets);
         const parentNames = collectReferencedParentEntityNames(spec);
         for (const parentName of parentNames) {
-            const lower = parentName.toLowerCase();
+            const trimmedParent = parentName.trim();
+            const lower = trimmedParent.toLowerCase();
+            if (!lower) continue;
             const desc = entityByNameLower.get(lower);
+            // When entity descriptors were resolved (permission-filtered), skip parent entities absent from
+            // the permitted catalog so preview cannot probe record maps for denied entities.
+            if (entities.length > 0 && !desc) {
+                continue;
+            }
             const existing = await this.recordMapStore.LoadByEntity(
                 request.CompanyIntegrationID,
-                desc?.Name ?? parentName,
+                desc?.Name ?? trimmedParent,
                 desc?.ID,
                 request.ContextUser,
                 {
@@ -2613,25 +2682,34 @@ export class FlatFileImportOrchestrator {
         contextUser: UserInfo,
         dryRunOnly: boolean
     ): Promise<Map<string, Map<string, FlatFileExistingRecordMapEntry>>> {
-        const namesToLoad = new Set<string>();
+        const namesByLower = new Map<string, string>();
         const targetSliceEntitiesLower = new Set<string>();
         for (const slice of spec.EntitySlices) {
-            namesToLoad.add(slice.TargetEntityName);
-            targetSliceEntitiesLower.add(slice.TargetEntityName.toLowerCase());
+            const trimmedTarget = slice.TargetEntityName.trim();
+            const targetLower = trimmedTarget.toLowerCase();
+            if (targetLower.length > 0) {
+                if (!namesByLower.has(targetLower)) {
+                    namesByLower.set(targetLower, trimmedTarget);
+                }
+                targetSliceEntitiesLower.add(targetLower);
+            }
             for (const ref of slice.ReferenceMappings ?? []) {
-                namesToLoad.add(ref.ParentEntityName);
+                const trimmedParent = ref.ParentEntityName.trim();
+                const parentLower = trimmedParent.toLowerCase();
+                if (parentLower.length > 0 && !namesByLower.has(parentLower)) {
+                    namesByLower.set(parentLower, trimmedParent);
+                }
             }
         }
 
         const targetExternalIdsByEntity = collectBatchExternalIdsByEntity(spec, sheets);
         const result = new Map<string, Map<string, FlatFileExistingRecordMapEntry>>();
-        for (const name of namesToLoad) {
-            const lower = name.toLowerCase();
+        for (const [lower, trimmedName] of namesByLower.entries()) {
             const desc = entityByNameLower.get(lower);
             const isWriteTarget = targetSliceEntitiesLower.has(lower);
             const loaded = await this.recordMapStore.LoadByEntity(
                 companyIntegrationID,
-                desc?.Name ?? name,
+                desc?.Name ?? trimmedName,
                 desc?.ID,
                 contextUser,
                 {
@@ -2814,7 +2892,7 @@ export class FlatFileImportOrchestrator {
             };
         }
 
-        const recordId = serializeEntityRecordId(entity);
+        const recordId = serializeEntityRecordId(entity, isUpdate ? input.ExistingMJRecordID : undefined);
         return {
             Success: true,
             MJRecordID: recordId,
@@ -2881,7 +2959,7 @@ export class FlatFileImportOrchestrator {
                     (await candidate.Load(trimmedRecordMapId)) &&
                     UUIDsEqual(candidate.CompanyIntegrationID, companyIntegrationID) &&
                     UUIDsEqual(candidate.EntityID, entityID) &&
-                    candidate.ExternalSystemRecordID.trim().toLowerCase() === input.ExternalID.trim().toLowerCase()
+                    (candidate.ExternalSystemRecordID ?? '').trim().toLowerCase() === input.ExternalID.trim().toLowerCase()
                 ) {
                     mapEntity = candidate;
                     loadedExistingMap = true;
@@ -3527,10 +3605,19 @@ export function CreateMJFlatFileRunLogger(
             }
             return undefined;
         },
-        HasLocalAbortSignal: runID => ({
-            OwnershipLost: lostRuns.has(runID),
-            CancelRequested: cancelledRuns.has(runID),
-        }),
+        HasLocalAbortSignal: runID => {
+            if (lostRuns.has(runID)) {
+                cleanupRunOwnership(runID);
+                return { OwnershipLost: true, CancelRequested: false };
+            }
+            return {
+                OwnershipLost: false,
+                CancelRequested: cancelledRuns.has(runID),
+            };
+        },
+        ReleaseLocalResources: runID => {
+            cleanupRunOwnership(runID);
+        },
         CheckOwnership: async (runID, _contextUser) => {
             if (lostRuns.has(runID)) {
                 cleanupRunOwnership(runID);
@@ -4324,7 +4411,7 @@ function collectReferenceFieldNames(slice: FlatFileEntitySliceSpec | undefined):
 function buildParentNameByFieldMap(slice: FlatFileEntitySliceSpec | undefined): Map<string, string> {
     const map = new Map<string, string>();
     for (const ref of slice?.ReferenceMappings ?? []) {
-        map.set(ref.DestinationField, ref.ParentEntityName);
+        map.set(ref.DestinationField, ref.ParentEntityName.trim());
     }
     return map;
 }
@@ -4335,7 +4422,7 @@ function buildReferenceLookupsForSlice(
 ): ReferenceLookups {
     const lookups: ReferenceLookups = new Map();
     for (const ref of slice?.ReferenceMappings ?? []) {
-        const parentMap = recordMapsByEntity.get(ref.ParentEntityName.toLowerCase());
+        const parentMap = recordMapsByEntity.get(ref.ParentEntityName.trim().toLowerCase());
         const fieldLookup = new Map<string, string>();
         if (parentMap) {
             for (const [extLower, entry] of parentMap.entries()) {
@@ -4449,7 +4536,7 @@ function collectBatchExternalIdsByEntity(
 
     const slicesByEntity = new Map<string, FlatFileEntitySliceSpec[]>();
     for (const slice of spec.EntitySlices) {
-        const lower = slice.TargetEntityName.toLowerCase();
+        const lower = slice.TargetEntityName.trim().toLowerCase();
         const list = slicesByEntity.get(lower) ?? [];
         list.push(slice);
         slicesByEntity.set(lower, list);
@@ -4551,11 +4638,25 @@ function buildCompositeKeyFromRecordId(entity: BaseEntity, existingRecordId: str
 
 function serializeEntityRecordId(entity: BaseEntity, fallback?: string): string {
     const pairs = entity.PrimaryKey?.KeyValuePairs;
-    if (
-        Array.isArray(pairs) &&
-        pairs.length > 0 &&
-        pairs.every(kv => kv.Value !== null && kv.Value !== undefined && String(kv.Value).length > 0)
-    ) {
+    if (Array.isArray(pairs) && pairs.length > 0) {
+        const allPresent = pairs.every(
+            kv => kv.Value !== null && kv.Value !== undefined && String(kv.Value).length > 0
+        );
+        if (!allPresent) {
+            return fallback ?? '';
+        }
+        // When a composite PK component contains '|', use CompositeKey's compact URL segment format (`Field|Val||...`)
+        // so buildCompositeKeyFromRecordId round-trips without splitting inside a component value.
+        if (
+            pairs.length > 1 &&
+            pairs.some(kv => String(kv.Value).includes('|')) &&
+            typeof entity.PrimaryKey?.ToCompactURLSegment === 'function'
+        ) {
+            const segment = entity.PrimaryKey.ToCompactURLSegment();
+            if (segment && segment.length > 0) {
+                return segment;
+            }
+        }
         return pairs.map(kv => String(kv.Value)).join('|');
     }
     if (typeof entity.PrimaryKey?.ToCompactURLSegment === 'function') {

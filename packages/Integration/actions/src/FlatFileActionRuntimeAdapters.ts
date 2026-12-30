@@ -478,8 +478,8 @@ export function CreateMJFileStorageContentLoader(
         const lowerPath = storagePath.toLowerCase();
         const declaredXlsx =
             source.Format === 'xlsx' ||
-            source.FileName.trim().toLowerCase().endsWith('.xlsx') ||
-            lowerPath.endsWith('.xlsx');
+            (source.Format === undefined &&
+                (source.FileName.trim().toLowerCase().endsWith('.xlsx') || lowerPath.endsWith('.xlsx')));
 
         let metaSize: number | undefined;
         let metaContentType: string | undefined;
@@ -501,7 +501,11 @@ export function CreateMJFileStorageContentLoader(
                 if (err instanceof FlatFileInvalidInputError) {
                     throw err;
                 }
-                // Proceed to bounded streaming download so drivers lacking HEAD metadata surface their canonical error.
+                // Only proceed to streaming download when the driver supports streaming; non-streaming drivers
+                // depend on HEAD metadata for pre-download size checks and should surface their real error.
+                if (!(driver.SupportsStreaming && typeof driver.GetObjectStream === 'function')) {
+                    throw err;
+                }
             }
         }
 
@@ -665,8 +669,15 @@ function estimateInlineFileBytes(file: FlatFileInputFile): number {
         total += Buffer.byteLength(file.ContentText, 'utf8');
     }
     if (file.ContentBase64 !== undefined) {
-        const cleanedLen = file.ContentBase64.replace(/\s+/g, '').length;
-        total += Math.ceil((cleanedLen * 3) / 4);
+        let nonWsCount = 0;
+        const b64 = file.ContentBase64;
+        for (let i = 0; i < b64.length; i++) {
+            const code = b64.charCodeAt(i);
+            if (code !== 32 && code !== 9 && code !== 10 && code !== 13) {
+                nonWsCount++;
+            }
+        }
+        total += Math.ceil((nonWsCount * 3) / 4);
     }
     return total;
 }
@@ -808,6 +819,11 @@ async function readBoundedStreamResult(
         );
     }
 
+    if (abortSignal?.aborted) {
+        safeDestroyStream(stream);
+        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+    }
+
     const onAbort = (): void => {
         safeDestroyStream(stream);
     };
@@ -816,23 +832,33 @@ async function readBoundedStreamResult(
     try {
         const chunks: Uint8Array[] = [];
         let total = 0;
-        for await (const rawChunk of stream) {
+        try {
+            for await (const rawChunk of stream) {
+                if (abortSignal?.aborted) {
+                    safeDestroyStream(stream);
+                    throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+                }
+                const chunk =
+                    rawChunk instanceof Uint8Array
+                        ? rawChunk
+                        : Buffer.from(String(rawChunk));
+                total += chunk.byteLength;
+                if (total > maxFileBytes) {
+                    safeDestroyStream(stream);
+                    throw new BoundedDownloadAbortError(
+                        `Flat file '${fileName}' exceeds the maximum allowed size (${maxFileBytes} bytes).`
+                    );
+                }
+                chunks.push(chunk);
+            }
+        } catch (streamErr) {
+            if (streamErr instanceof BoundedDownloadAbortError) {
+                throw streamErr;
+            }
             if (abortSignal?.aborted) {
-                safeDestroyStream(stream);
                 throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
             }
-            const chunk =
-                rawChunk instanceof Uint8Array
-                    ? rawChunk
-                    : Buffer.from(String(rawChunk));
-            total += chunk.byteLength;
-            if (total > maxFileBytes) {
-                safeDestroyStream(stream);
-                throw new BoundedDownloadAbortError(
-                    `Flat file '${fileName}' exceeds the maximum allowed size (${maxFileBytes} bytes).`
-                );
-            }
-            chunks.push(chunk);
+            throw streamErr;
         }
         if (abortSignal?.aborted) {
             throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
@@ -919,6 +945,9 @@ async function downloadBoundedStorageBytes(
         );
     }
     const buffer = await driver.GetObject({ fullPath: storagePath });
+    if (abortSignal?.aborted) {
+        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+    }
     if (buffer.byteLength > maxFileBytes) {
         throw new FlatFileInvalidInputError(
             `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`

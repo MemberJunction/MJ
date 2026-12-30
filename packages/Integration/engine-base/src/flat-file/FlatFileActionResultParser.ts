@@ -264,6 +264,8 @@ export function ParseFlatFileSavedLayout(raw: unknown): FlatFileSavedLayout | nu
     const normalizedHeaders = Array.isArray(raw['NormalizedHeaders'])
         ? raw['NormalizedHeaders'].filter((h): h is string => typeof h === 'string')
         : [];
+    const createdByUserID = readStringValue(raw['CreatedByUserID']) || undefined;
+    const updatedByUserID = readStringValue(raw['UpdatedByUserID']) || undefined;
     return {
         LayoutID: layoutID,
         Name: name,
@@ -273,6 +275,8 @@ export function ParseFlatFileSavedLayout(raw: unknown): FlatFileSavedLayout | nu
         MappingSpec: mappingSpec,
         UpdatedAt: readStringValue(raw['UpdatedAt']) || new Date().toISOString(),
         UsageCount: readNumberValue(raw['UsageCount'], 1),
+        ...(createdByUserID ? { CreatedByUserID: createdByUserID } : {}),
+        ...(updatedByUserID ? { UpdatedByUserID: updatedByUserID } : {}),
     };
 }
 

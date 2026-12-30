@@ -20,6 +20,7 @@ import {
     MAX_SAVED_FLAT_FILE_LAYOUTS,
     ParseFlatFileSourcesFromConfig,
     ReadSavedFlatFileLayouts,
+    SyncFlatFileLayoutToEntityMaps,
     UpsertSavedFlatFileLayout,
     type FlatFileExistingRecordMapEntry,
     type FlatFileLayoutStore,
@@ -3126,5 +3127,530 @@ describe('FlatFileImportOrchestrator', () => {
         // Stopped immediately on row 2 (only 1 row written) and checked layer start ownership before writing
         expect(writes).toBe(1);
         expect(checkOwnershipCalls).toBe(1);
+    });
+
+    it('covers Pass 11 engine fixes: ReleaseLocalResources on ownership loss, whitespace entities, composite PK serialization, parent permissions, BatchRecordWriter parity, empty-SliceID sync, and DiscoverObjects cache bypass', async () => {
+        // 1. ReleaseLocalResources is invoked when ownership is lost via HasLocalAbortSignal
+        const releasedRunIds: string[] = [];
+        const h1 = createInMemoryHarness();
+        let abortNow = false;
+        const releaseOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                abortNow = true;
+                return { Success: true, Action: 'Create', MJRecordID: `mj-${input.ExternalID}` };
+            },
+            RecordMapStore: h1.RecordMapStore,
+            LayoutStore: h1.LayoutStore,
+            RunLogger: {
+                StartRun: async () => 'RUN-RELEASE-P11',
+                HasLocalAbortSignal: () => ({ OwnershipLost: abortNow, CancelRequested: false }),
+                ReleaseLocalResources: runID => {
+                    releasedRunIds.push(runID);
+                },
+                LogRecordDetail: async () => undefined,
+                FinishRun: async () => undefined,
+            },
+        });
+        await expect(
+            releaseOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-RELEASE-P11',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\nB,b@x.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-rel',
+                    Name: 'Release Test',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's1',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(FlatFileRunOwnershipLostError);
+        expect(releasedRunIds).toEqual(['RUN-RELEASE-P11']);
+
+        // 2. Whitespace-padded TargetEntityName & ParentEntityName still load record maps and resolve parent FKs
+        const h2 = createInMemoryHarness();
+        await h2.RecordMapStore.Upsert(
+            {
+                CompanyIntegrationID: 'CI-WS-P11',
+                EntityID: 'A1111111-1111-4111-8111-111111111111',
+                EntityName: 'Customers',
+                ExternalSystemRecordID: 'alice@example.com',
+                EntityRecordID: 'MJ-CUST-99',
+                Origin: 'Created',
+            },
+            makeTestUser()
+        );
+        const writtenOrders: FlatFileRecordWriteInput[] = [];
+        const wsOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                writtenOrders.push(input);
+                return { Success: true, Action: 'Create', MJRecordID: 'MJ-ORD-99' };
+            },
+            RecordMapStore: h2.RecordMapStore,
+            LayoutStore: h2.LayoutStore,
+        });
+        const wsRes = await wsOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-WS-P11',
+            Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate,TotalAmount\nO-1,alice@example.com,2026-01-15,50\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-ws',
+                Name: 'Whitespace Entities',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-o',
+                    SourceFileName: 'orders.csv',
+                    SourceSheetName: 'orders',
+                    TargetEntityName: ' Orders ',
+                    ExternalKeyColumns: ['OrderNum'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [{
+                        DestinationField: 'CustomerID',
+                        ParentEntityName: ' Customers ',
+                        SourceParentKeyColumn: 'CustEmail',
+                        IsRequired: true,
+                    }],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(wsRes.Success).toBe(true);
+        expect(writtenOrders[0]?.MappedFields['CustomerID']).toBe('MJ-CUST-99');
+
+        // 3. BatchRecordWriter routes self-referencing entities, rethrows ownership loss, and logs failed detail on throw
+        const batchSelfCalls: string[] = [];
+        const h3 = createInMemoryHarness();
+        const catEntity: FlatFileEntityDescriptor = {
+            ID: 'E4444444-4444-4444-8444-444444444444',
+            Name: 'Categories',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Name', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                {
+                    Name: 'ParentID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: true,
+                    HasDefault: false,
+                    IsPrimaryKey: false,
+                    RelatedEntityID: 'E4444444-4444-4444-8444-444444444444',
+                    RelatedEntityName: 'Categories',
+                },
+            ],
+        };
+        const selfBatchOrch = new FlatFileImportOrchestrator({
+            BatchRecordWriter: async input => {
+                for (const rec of input.Records) {
+                    batchSelfCalls.push(`${rec.ExternalID}->${String(rec.MappedFields['ParentID'] ?? 'null')}`);
+                }
+                return {
+                    Results: input.Records.map(r => ({
+                        ExternalID: r.ExternalID,
+                        Success: true,
+                        Action: 'Create' as const,
+                        MJRecordID: `MJ-${r.ExternalID}`,
+                    })),
+                };
+            },
+            RecordMapStore: h3.RecordMapStore,
+            LayoutStore: h3.LayoutStore,
+        });
+        const selfBatchRes = await selfBatchOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-SELF-BATCH',
+            Files: [{ FileName: 'cats.csv', ContentText: 'Code,ParentCode,Name\nCHILD,ROOT,Child\nROOT,,Root\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-sb',
+                Name: 'Self Batch',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-cat',
+                    SourceFileName: 'cats.csv',
+                    SourceSheetName: 'cats',
+                    TargetEntityName: 'Categories',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }],
+                    ReferenceMappings: [{
+                        DestinationField: 'ParentID',
+                        ParentEntityName: 'Categories',
+                        SourceParentKeyColumn: 'ParentCode',
+                        IsRequired: false,
+                    }],
+                }],
+            },
+            Entities: [catEntity],
+            ContextUser: makeTestUser(),
+        });
+        expect(selfBatchRes.Success).toBe(true);
+        expect(batchSelfCalls).toEqual(['ROOT->null', 'CHILD->MJ-ROOT']);
+
+        // BatchRecordWriter throwing error logs failed record detail; throwing FlatFileRunOwnershipLostError rethrows
+        const loggedDetails: Array<{ RecordID: string; IsSuccess: boolean }> = [];
+        const batchErrOrch = new FlatFileImportOrchestrator({
+            BatchRecordWriter: async () => {
+                throw new Error('transient batch failure');
+            },
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+            RunLogger: {
+                StartRun: async () => 'RUN-BATCH-ERR',
+                LogRecordDetail: async d => {
+                    loggedDetails.push({ RecordID: d.RecordID, IsSuccess: d.IsSuccess });
+                },
+                FinishRun: async () => undefined,
+            },
+        });
+        const batchErrRes = await batchErrOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-BATCH-ERR',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-be',
+                Name: 'Batch Err',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(batchErrRes.RecordsErrored).toBe(1);
+        expect(loggedDetails).toEqual([{ RecordID: 'a@x.com', IsSuccess: false }]);
+
+        const batchLostOrch = new FlatFileImportOrchestrator({
+            BatchRecordWriter: async () => {
+                throw new FlatFileRunOwnershipLostError('RUN-BATCH-LOST', 'lease lost inside batch');
+            },
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+        });
+        await expect(
+            batchLostOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-BATCH-LOST',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nA,a@x.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-bl',
+                    Name: 'Batch Lost',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's1',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(FlatFileRunOwnershipLostError);
+
+        // 4. Parent entity Read permission enforced even when caller passes explicit Entities omitting parent,
+        //    and preview skips LoadByEntity for denied parent entities
+        const deniedParentEntity = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Customers',
+            Fields: [{ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true }],
+            GetUserPermisions: () => ({ CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        } as unknown as EntityInfo;
+        const allowedChildEntity = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Orders',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true },
+                { Name: 'CustomerID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false },
+                { Name: 'OrderDate', Type: 'date', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false },
+                { Name: 'TotalAmount', Type: 'decimal', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false },
+            ],
+            GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false }),
+        } as unknown as EntityInfo;
+        const permProvider = {
+            Entities: [deniedParentEntity, allowedChildEntity],
+        } as unknown as IMetadataProvider;
+        const loadByEntitySpy = vi.fn(async () => new Map<string, FlatFileExistingRecordMapEntry>());
+        const permOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: permProvider,
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-1' }),
+            RecordMapStore: { LoadByEntity: loadByEntitySpy, Upsert: async () => undefined },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const orderSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-perm',
+            Name: 'Perm Test',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-o',
+                SourceFileName: 'orders.csv',
+                SourceSheetName: 'orders',
+                TargetEntityName: 'Orders',
+                ExternalKeyColumns: ['OrderNum'],
+                FieldMappings: [
+                    { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                    { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                ],
+                ReferenceMappings: [{
+                    DestinationField: 'CustomerID',
+                    ParentEntityName: 'Customers',
+                    SourceParentKeyColumn: 'CustEmail',
+                    IsRequired: true,
+                }],
+            }],
+        };
+        await expect(
+            permOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-PERM-P11',
+                Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate,TotalAmount\nO1,a@x.com,2026-01-01,10\n' }],
+                MappingSpec: orderSpec,
+                Entities: [createCommerceEntities()[1]], // Explicitly omit Customers!
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/Access denied/i);
+
+        await permOrch.PreviewImport({
+            CompanyIntegrationID: 'CI-PERM-P11',
+            Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate,TotalAmount\nO1,a@x.com,2026-01-01,10\n' }],
+            MappingSpec: orderSpec,
+            ContextUser: makeTestUser(),
+        });
+        expect(loadByEntitySpy).not.toHaveBeenCalled();
+
+        // 5. Composite PK with partial null falls back to ExistingMJRecordID (not "A|1||B|null"),
+        //    and composite PK containing '|' uses ToCompactURLSegment()
+        let pkMode: 'partial-null' | 'pipe-in-value' = 'partial-null';
+        const compProvider = {
+            Entities: [{
+                ID: '33333333-3333-4333-8333-333333333333',
+                Name: 'CompositeItems',
+                Fields: [
+                    { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                    { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                    { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false },
+                ],
+                PrimaryKeys: [{ Name: 'OrgCode' }, { Name: 'ItemCode' }],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false }),
+            }],
+            GetEntityObject: async () => ({
+                EntityInfo: {
+                    Name: 'CompositeItems',
+                    Fields: [
+                        { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                        { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true },
+                        { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false },
+                    ],
+                    PrimaryKeys: [{ Name: 'OrgCode' }, { Name: 'ItemCode' }],
+                },
+                Dirty: true,
+                GetFieldByName: () => null,
+                NewRecord: () => undefined,
+                InnerLoad: async () => true,
+                SetMany: () => undefined,
+                Save: async () => true,
+                get PrimaryKey() {
+                    if (pkMode === 'partial-null') {
+                        return {
+                            KeyValuePairs: [
+                                { FieldName: 'OrgCode', Value: 'ORG1' },
+                                { FieldName: 'ItemCode', Value: null },
+                            ],
+                            ToCompactURLSegment: () => 'OrgCode|ORG1||ItemCode|null',
+                        } as unknown as CompositeKey;
+                    }
+                    return {
+                        KeyValuePairs: [
+                            { FieldName: 'OrgCode', Value: 'A|B' },
+                            { FieldName: 'ItemCode', Value: '1' },
+                        ],
+                        ToCompactURLSegment: () => 'OrgCode|A|B||ItemCode|1',
+                    } as unknown as CompositeKey;
+                },
+            } as unknown as BaseEntity),
+        } as unknown as IMetadataProvider;
+        const upsertedMapIds: string[] = [];
+        const compOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: compProvider,
+            RecordMapStore: {
+                LoadByEntity: async () =>
+                    new Map([['k1', { EntityRecordID: 'ORG1|ITEM1', ExternalSystemRecordID: 'k1' }]]),
+                Upsert: async entry => {
+                    upsertedMapIds.push(entry.EntityRecordID);
+                },
+            },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const compDesc: FlatFileEntityDescriptor = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            Name: 'CompositeItems',
+            Fields: [
+                { Name: 'OrgCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: true },
+                { Name: 'ItemCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: true },
+                { Name: 'Label', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const compSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-comp',
+            Name: 'Comp Spec',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-comp',
+                SourceFileName: 'comp.csv',
+                SourceSheetName: 'comp',
+                TargetEntityName: 'CompositeItems',
+                ExternalKeyColumns: ['Key'],
+                FieldMappings: [
+                    { SourceColumn: 'OrgCode', DestinationField: 'OrgCode' },
+                    { SourceColumn: 'ItemCode', DestinationField: 'ItemCode' },
+                    { SourceColumn: 'Label', DestinationField: 'Label' },
+                ],
+            }],
+        };
+        const resPartial = await compOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-COMP',
+            Files: [{ FileName: 'comp.csv', ContentText: 'Key,OrgCode,ItemCode,Label\nk1,ORG1,ITEM1,Hi\n' }],
+            MappingSpec: compSpec,
+            Entities: [compDesc],
+            ContextUser: makeTestUser(),
+        });
+        expect(resPartial.Success).toBe(true);
+        expect(upsertedMapIds[0]).toBe('ORG1|ITEM1');
+
+        pkMode = 'pipe-in-value';
+        const resPipe = await compOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-COMP',
+            Files: [{ FileName: 'comp.csv', ContentText: 'Key,OrgCode,ItemCode,Label\nk2,A|B,1,Pipe\n' }],
+            MappingSpec: compSpec,
+            Entities: [compDesc],
+            ContextUser: makeTestUser(),
+        });
+        expect(resPipe.Success).toBe(true);
+        expect(upsertedMapIds[1]).toBe('OrgCode|A|B||ItemCode|1');
+
+        // 6. FlatFileEntityMapSync persists deterministic non-empty FlatFileSliceID and reclaims legacy empty-SliceID maps
+        const savedEntityMapConfigs: string[] = [];
+        const staleMap = {
+            ID: 'EM-STALE-EMPTY-SLICE',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'legacy.csv::legacy',
+            Status: 'Active',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({
+                ManagedBy: 'FlatFileImportWizard',
+                FlatFileSliceID: '',
+                LayoutID: 'layout-empty-slice',
+                LayoutFingerprintHash: 'fp-es',
+            }),
+            Save: vi.fn(async () => true),
+        };
+        const createdEntityMap = {
+            ID: 'EM-NEW-1',
+            EntityID: '',
+            CompanyIntegrationID: '',
+            ExternalObjectName: '',
+            ExternalObjectLabel: '',
+            SyncDirection: '',
+            ConflictResolution: '',
+            DeleteBehavior: '',
+            SyncEnabled: false,
+            Priority: 0,
+            Status: '',
+            Configuration: '',
+            Save: vi.fn(async function (this: { Configuration: string }) {
+                savedEntityMapConfigs.push(this.Configuration);
+                return true;
+            }),
+        };
+        const syncMd = {
+            Entities: [{
+                ID: '11111111-1111-4111-8111-111111111111',
+                Name: 'Customers',
+                Fields: [{ Name: 'FirstName', Type: 'nvarchar' }],
+            }],
+            GetEntityObject: async (name: string) =>
+                name === 'MJ: Company Integration Entity Maps'
+                    ? createdEntityMap
+                    : { Save: async () => true },
+        } as unknown as IMetadataProvider;
+        const syncRv = {
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                    return { Success: true, Results: [staleMap] };
+                }
+                return { Success: true, Results: [] };
+            },
+        };
+        await SyncFlatFileLayoutToEntityMaps(
+            'CI-SYNC-ES',
+            {
+                LayoutID: 'layout-empty-slice',
+                Name: 'Empty Slice Layout',
+                FingerprintHash: 'fp-es',
+                NormalizedHeaders: ['firstname'],
+                UpdatedAt: '2026-01-01T00:00:00Z',
+                UsageCount: 1,
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-es',
+                    Name: 'Empty Slice Layout',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: '   ',
+                        SourceFileName: 'new.csv',
+                        SourceSheetName: 'new',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['FirstName'],
+                        FieldMappings: [{ SourceColumn: 'FirstName', DestinationField: 'FirstName' }],
+                    }],
+                },
+            },
+            makeTestUser(),
+            syncMd,
+            syncRv as unknown as Parameters<typeof SyncFlatFileLayoutToEntityMaps>[4]
+        );
+        // Legacy map with empty FlatFileSliceID is now recognized as owned by this layout and deactivated,
+        // while the synced map receives a deterministic non-empty FlatFileSliceID ('slice-1').
+        expect(staleMap.Save).toHaveBeenCalled();
+        expect(staleMap.Status).toBe('Inactive');
+        expect(savedEntityMapConfigs).toHaveLength(1);
+        const createdCfg = JSON.parse(savedEntityMapConfigs[0]) as Record<string, unknown>;
+        expect(createdCfg['FlatFileSliceID']).toBe('slice-1');
+
+        // 7. FlatFileIntegrationConnector.DiscoverObjects bypasses cached sheets when external storage changes
+        let storageBody = 'ID,Name\n1,Old\n';
+        const connector = new FlatFileIntegrationConnector(async () => ({ ContentText: storageBody }));
+        const ci = makeCompanyIntegration(
+            JSON.stringify({ flatFileSources: [{ FileName: 'data.csv', StoragePath: 'imports/data.csv' }] })
+        );
+        const firstObjs = await connector.DiscoverObjects(ci, makeTestUser());
+        expect(firstObjs[0].Description).toContain('1 row(s)');
+        storageBody = 'ID,Name\n1,Old\n2,New\n';
+        const secondObjs = await connector.DiscoverObjects(ci, makeTestUser());
+        expect(secondObjs[0].Description).toContain('2 row(s)');
     });
 });

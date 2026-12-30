@@ -454,7 +454,8 @@ function parseSingleInputFile(
         format = normalizedFmt;
     }
 
-    const isXlsx = format === 'xlsx' || fileName.toLowerCase().endsWith('.xlsx');
+    // Honor explicit Format: 'csv' | 'tsv' even when FileName ends with '.xlsx' (e.g. sampled sheet CSV payloads for AI preview).
+    const isXlsx = format === 'xlsx' || (format === undefined && fileName.toLowerCase().endsWith('.xlsx'));
     if (isXlsx && contentText !== undefined) {
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') is an XLSX workbook and must supply binary 'ContentBase64' or 'StoragePath', not 'ContentText'.`,
@@ -583,10 +584,10 @@ function parseSliceEntry(
     if (s['ExternalKeyColumns'] !== undefined && s['ExternalKeyColumns'] !== null) {
         if (
             !Array.isArray(s['ExternalKeyColumns']) ||
-            s['ExternalKeyColumns'].some(c => typeof c !== 'string')
+            s['ExternalKeyColumns'].some(c => typeof c !== 'string' || c.trim().length === 0)
         ) {
             return {
-                ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].ExternalKeyColumns must be an array of column name strings.`,
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].ExternalKeyColumns must be an array of non-empty column name strings.`,
             };
         }
     }
@@ -776,7 +777,7 @@ function parseFieldMappingsArray(
                 : undefined;
         out.push({
             SourceColumn: normalizedSourceColumn,
-            DestinationField: f['DestinationField'],
+            DestinationField: f['DestinationField'].trim(),
             TransformPipelineJson: transformPipelineJson,
             IsKeyField: typeof f['IsKeyField'] === 'boolean' ? f['IsKeyField'] : undefined,
             DefaultValue: defaultValue,
@@ -828,9 +829,9 @@ function parseReferenceMappingsArray(
             };
         }
         out.push({
-            DestinationField: r['DestinationField'],
-            ParentEntityName: r['ParentEntityName'],
-            SourceParentKeyColumn: r['SourceParentKeyColumn'],
+            DestinationField: r['DestinationField'].trim(),
+            ParentEntityName: r['ParentEntityName'].trim(),
+            SourceParentKeyColumn: r['SourceParentKeyColumn'].trim(),
             IsRequired: r['IsRequired'] === true,
         });
     }
@@ -910,7 +911,9 @@ function parseRowExpansionField(
             MaxExpansionPerRow: maxExpansionPerRow,
             SplitAmountColumns: splitCols,
             SequenceFieldName:
-                typeof obj['SequenceFieldName'] === 'string' ? obj['SequenceFieldName'] : undefined,
+                typeof obj['SequenceFieldName'] === 'string' && obj['SequenceFieldName'].trim().length > 0
+                    ? obj['SequenceFieldName'].trim()
+                    : undefined,
             ExternalIdSuffixFormat:
                 typeof obj['ExternalIdSuffixFormat'] === 'string'
                     ? obj['ExternalIdSuffixFormat']

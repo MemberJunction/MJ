@@ -56,12 +56,22 @@ function createFakeNavigation() {
   };
 }
 
+interface FakeCompanyIntegrationRow {
+  ID: string;
+  Name: string;
+  Integration: string;
+  IntegrationID?: string | null;
+  DriverClassName?: string | null;
+  IsActive: boolean;
+  Configuration: string | null;
+}
+
 function createFakeDataService() {
   return {
     Provider: null,
-    LoadCompanyIntegrations: vi.fn(async () => [
+    LoadCompanyIntegrations: vi.fn<() => Promise<FakeCompanyIntegrationRow[]>>(async () => [
       {
-        ID: 'CI-10000000-0000-4000-8000-000000000001',
+        ID: '10000000-0000-4000-8000-000000000001',
         Name: 'CSV Flat File Connection',
         Integration: 'Flat File Import',
         IsActive: true,
@@ -245,9 +255,18 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
 
     // Pass 8: blank IntegrationType fails closed (CanRetry=false), In Progress maps to 'info', DriverClassName maps to IntegrationClassName, and ConnectorAnalytics passes { queryParams: { view: 'telemetry' } }
+    const BUILTIN_UUID = '10000000-0000-4000-8000-000000000001';
+    const CUSTOM_1_UUID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     dataService.LoadCompanyIntegrations.mockResolvedValueOnce([
       {
-        ID: 'CI-CUSTOM-1',
+        ID: BUILTIN_UUID,
+        Name: 'Built-in Flat File',
+        Integration: 'Flat File Import',
+        IsActive: true,
+        Configuration: null,
+      },
+      {
+        ID: CUSTOM_1_UUID,
         Name: 'Custom Flat File',
         Integration: 'Custom Label',
         DriverClassName: 'FlatFileIntegrationConnector',
@@ -256,7 +275,7 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
       },
     ]);
     const options = await host.LoadIntegrationsCallback(false);
-    expect(options[0].IntegrationClassName).toBe('FlatFileIntegrationConnector');
+    expect(options[1].IntegrationClassName).toBe('FlatFileIntegrationConnector');
 
     dataService.LoadRecentRuns.mockResolvedValueOnce([
       {
@@ -288,11 +307,11 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     expect(scopedMixed.find(r => r.RunID === 'RUN-BLANK-TYPE')?.CanRetry).toBe(false);
     expect(scopedMixed.find(r => r.RunID === 'RUN-IN-PROGRESS')?.StatusColor).toBe('info');
 
-    // Pass 9: custom DriverClassName='FlatFileIntegrationConnector' runs are loaded and retryable even when IntegrationType != 'Flat File Import'
+    // Pass 9 & 11: custom DriverClassName='FlatFileIntegrationConnector' AND built-in 'Flat File Import' (without IntegrationID/DriverClassName) are BOTH included in SQL IN scoping
     dataService.LoadRecentRuns.mockResolvedValueOnce([
       {
         RunID: 'RUN-CUSTOM-FF-FAILED',
-        CompanyIntegrationID: 'CI-CUSTOM-1',
+        CompanyIntegrationID: CUSTOM_1_UUID,
         IntegrationType: 'Custom Label',
         IntegrationName: 'Custom Flat File',
         Status: 'Failed',
@@ -300,6 +319,18 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
         StartedAt: '2026-12-16T10:15:00Z',
         RelativeTime: '45m ago',
         TotalRecords: 9,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-BUILTIN-FF-FAILED',
+        CompanyIntegrationID: BUILTIN_UUID,
+        IntegrationType: 'Flat File Import',
+        IntegrationName: 'Built-in Flat File',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:15:30Z',
+        RelativeTime: '44m ago',
+        TotalRecords: 2,
         RunByUser: 'Alex Rivera',
       },
       {
@@ -316,23 +347,24 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
       },
     ]);
     const customRuns = await host.LoadRecentRunsCallback(20, null);
-    expect(customRuns.map(r => r.RunID)).toEqual(['RUN-CUSTOM-FF-FAILED']);
+    expect(customRuns.map(r => r.RunID)).toEqual(['RUN-CUSTOM-FF-FAILED', 'RUN-BUILTIN-FF-FAILED']);
     expect(customRuns[0]?.CanRetry).toBe(true);
-    // Pass 10: custom flat-file connections query via SQL IN (knownFlatFileIntegrationIDs) rather than unfiltered global top 20
+    expect(customRuns[1]?.CanRetry).toBe(true);
+    // Pass 10 & 11: custom + built-in flat-file connections BOTH appear in SQL IN (validKnownFlatFileIds)
     expect(dataService.LoadRecentRuns).toHaveBeenLastCalledWith(
       20,
       expect.anything(),
       null,
       null,
-      ['ci-custom-1']
+      [BUILTIN_UUID, CUSTOM_1_UUID]
     );
 
-    // Pass 10: concurrent mount race — LoadRecentRunsCallback awaits in-flight LoadIntegrationsCallback before deciding SQL filter
+    // Pass 10 & 11: concurrent mount race — LoadRecentRunsCallback awaits in-flight LoadIntegrationsCallback for BOTH unfiltered AND scoped queries
     const CUSTOM_UUID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-    let resolveIntegrationsGate!: (rows: Array<Record<string, unknown>>) => void;
+    let resolveIntegrationsGate!: (rows: FakeCompanyIntegrationRow[]) => void;
     dataService.LoadCompanyIntegrations.mockImplementationOnce(
       () =>
-        new Promise(res => {
+        new Promise<FakeCompanyIntegrationRow[]>(res => {
           resolveIntegrationsGate = res;
         })
     );
@@ -373,6 +405,46 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     );
     expect(raceRuns.map(r => r.RunID)).toEqual(['RUN-RACE-CUSTOM']);
     expect(raceRuns[0]?.CanRetry).toBe(true);
+
+    // Pass 11: scoped LoadRecentRunsCallback ALSO awaits in-flight LoadIntegrationsCallback so CanRetry is true for custom connectors
+    const CUSTOM_SCOPED_UUID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    let resolveScopedGate!: (rows: FakeCompanyIntegrationRow[]) => void;
+    dataService.LoadCompanyIntegrations.mockImplementationOnce(
+      () =>
+        new Promise<FakeCompanyIntegrationRow[]>(res => {
+          resolveScopedGate = res;
+        })
+    );
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-SCOPED-CUSTOM',
+        CompanyIntegrationID: CUSTOM_SCOPED_UUID,
+        IntegrationType: 'Custom Scoped Label',
+        IntegrationName: 'Custom Scoped CSV',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:22:00Z',
+        RelativeTime: '38m ago',
+        TotalRecords: 5,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const scopedIntegPromise = host.LoadIntegrationsCallback(false);
+    const scopedRunsPromise = host.LoadRecentRunsCallback(20, CUSTOM_SCOPED_UUID);
+    resolveScopedGate([
+      {
+        ID: CUSTOM_SCOPED_UUID,
+        Name: 'Custom Scoped CSV',
+        Integration: 'Custom Scoped Label',
+        DriverClassName: 'FlatFileIntegrationConnector',
+        IsActive: true,
+        Configuration: null,
+      },
+    ]);
+    await scopedIntegPromise;
+    const scopedCustomRuns = await scopedRunsPromise;
+    expect(scopedCustomRuns.map(r => r.RunID)).toEqual(['RUN-SCOPED-CUSTOM']);
+    expect(scopedCustomRuns[0]?.CanRetry).toBe(true);
 
     const registeredTools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] as Array<{
       Name: string;

@@ -1452,21 +1452,33 @@ function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
     return null;
 }
 
-function stripXmlComments(xml: string): string {
+function stripXmlCommentsAndCdata(xml: string): string {
     let out = '';
     let cursor = 0;
     while (cursor < xml.length) {
-        const start = xml.indexOf('<!--', cursor);
-        if (start < 0) {
+        const commentStart = xml.indexOf('<!--', cursor);
+        const cdataStart = xml.indexOf('<![CDATA[', cursor);
+        const nextComment = commentStart >= 0 ? commentStart : Number.POSITIVE_INFINITY;
+        const nextCdata = cdataStart >= 0 ? cdataStart : Number.POSITIVE_INFINITY;
+        if (!Number.isFinite(nextComment) && !Number.isFinite(nextCdata)) {
             out += xml.slice(cursor);
             break;
         }
-        out += xml.slice(cursor, start);
-        const end = xml.indexOf('-->', start + 4);
-        if (end < 0) {
-            break;
+        if (nextComment <= nextCdata) {
+            out += xml.slice(cursor, commentStart);
+            const commentEnd = xml.indexOf('-->', commentStart + 4);
+            if (commentEnd < 0) {
+                break;
+            }
+            cursor = commentEnd + 3;
+        } else {
+            out += xml.slice(cursor, cdataStart);
+            const cdataEnd = xml.indexOf(']]>', cdataStart + 9);
+            if (cdataEnd < 0) {
+                break;
+            }
+            cursor = cdataEnd + 3;
         }
-        cursor = end + 3;
     }
     return out;
 }
@@ -1524,7 +1536,7 @@ function tagHasTruthyDate1904Attribute(attrs: string): boolean {
 }
 
 function workbookXmlHasDate1904(xml: string): boolean {
-    const cleaned = stripXmlComments(xml);
+    const cleaned = stripXmlCommentsAndCdata(xml);
     let i = 0;
     while (i < cleaned.length) {
         const openIdx = cleaned.indexOf('<', i);
@@ -1568,6 +1580,12 @@ function workbookXmlHasDate1904(xml: string): boolean {
     return false;
 }
 
+/**
+ * Synchronously inspects an uncompressed (`Method === 0`) `xl/workbook.xml` ZIP entry for Excel's
+ * 1904 date system (`date1904="1"` / `"true"`). Returns `false` for deflated (`Method === 8`) entries,
+ * which are standard in Excel/openpyxl/ExcelJS files — callers that parse real `.xlsx` uploads should
+ * use {@link ParseFlatFileInputAsync} or {@link ParseXlsxBytesAsync} for full async deflation parity.
+ */
 export function DetectXlsxDate1904Sync(bytes: Uint8Array): boolean {
     const entry = findWorkbookXmlZipEntry(bytes);
     if (!entry || entry.Method !== 0) {
@@ -1844,7 +1862,9 @@ function isRealCalendarDate(year: number, month: number, day: number): boolean {
     if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
         return false;
     }
-    const check = new Date(Date.UTC(year, month - 1, day));
+    // Use setUTCFullYear rather than Date.UTC(year, ...) so years 0001..0099 are not shifted to 1901..1999.
+    const check = new Date(0);
+    check.setUTCFullYear(year, month - 1, day);
     return (
         check.getUTCFullYear() === year &&
         check.getUTCMonth() === month - 1 &&

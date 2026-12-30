@@ -294,9 +294,31 @@ export function ReadSavedLayoutsFromConfig(
   return layouts;
 }
 
-/** Sanitizes a SliceID into a DOM-safe identifier fragment (alphanumeric, '-', '_') for HTML id/aria attributes. */
+/** Sanitizes a SliceID into a DOM-safe identifier fragment (alphanumeric, '-', '_') in linear O(n) time without backtracking regexes. */
 export function SanitizeSliceDomId(rawId: string, fallback = 'slice'): string {
-  const cleaned = rawId.trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const trimmed = rawId.trim();
+  let out = '';
+  let prevWasDash = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    const isAlphaNumOrUnderscore =
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      code === 95;
+    if (isAlphaNumOrUnderscore) {
+      out += trimmed[i];
+      prevWasDash = false;
+    } else if (out.length > 0 && !prevWasDash) {
+      out += '-';
+      prevWasDash = true;
+    }
+  }
+  let end = out.length;
+  while (end > 0 && out.charCodeAt(end - 1) === 45) {
+    end--;
+  }
+  const cleaned = end < out.length ? out.slice(0, end) : out;
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
@@ -318,14 +340,28 @@ export function BuildEditableSlicesFromSavedLayout(
     }
     const savedKey = BuildFlatFileSheetKey(savedSlice.SourceFileName, savedSlice.SourceSheetName);
     const sheet = sheetAssignments?.get(savedKey) ?? resolveSheetForSavedSlice(savedSlice, sheets);
+    const colExactSet = new Set<string>();
+    const colByLower = new Map<string, string>();
     const colByNorm = new Map<string, string>();
     if (sheet) {
       for (const col of sheet.Columns) {
-        colByNorm.set(col.NormalizedName, col.Name);
+        colExactSet.add(col.Name);
+        const colLower = col.Name.toLowerCase();
+        if (!colByLower.has(colLower)) {
+          colByLower.set(colLower, col.Name);
+        }
+        if (col.NormalizedName.length > 0 && !colByNorm.has(col.NormalizedName)) {
+          colByNorm.set(col.NormalizedName, col.Name);
+        }
       }
     }
-    const rebindCol = (colName: string): string =>
-      colByNorm.get(NormalizeColumnName(colName)) ?? colName;
+    const rebindCol = (colName: string): string => {
+      if (colExactSet.has(colName)) return colName;
+      const byLower = colByLower.get(colName.toLowerCase());
+      if (byLower !== undefined) return byLower;
+      const norm = NormalizeColumnName(colName);
+      return norm.length > 0 ? (colByNorm.get(norm) ?? colName) : colName;
+    };
 
     const { ColumnMappings: columnMappings, AdditionalFieldMappings: additionalFieldMappings } =
       buildSavedColumnMappings(sheet, savedSlice);
@@ -600,41 +636,40 @@ function buildSavedColumnMappings(
   ColumnMappings: FlatFileEditableColumnMapping[];
   AdditionalFieldMappings: FlatFileFieldMappingEntry[];
 } {
-  const savedByNorm = new Map<string, FlatFileFieldMappingEntry>();
   const additionalFieldMappings: FlatFileFieldMappingEntry[] = [];
   const columns = sheet?.Columns ?? [];
-  const colByNorm = new Map<string, string>();
-  for (const col of columns) {
-    colByNorm.set(col.NormalizedName, col.Name);
-  }
 
-  for (const fm of savedSlice.FieldMappings) {
-    if (fm.SourceColumn.trim().length === 0) {
-      // Synthetic constant/default/transform mapping with no source column.
-      additionalFieldMappings.push({ ...fm });
-      continue;
-    }
-    const norm = NormalizeColumnName(fm.SourceColumn);
-    if (savedByNorm.has(norm)) {
-      // Fan-out mapping sharing an already-claimed source column; rebind SourceColumn to the uploaded header.
-      additionalFieldMappings.push({
-        ...fm,
-        SourceColumn: colByNorm.get(norm) ?? fm.SourceColumn,
-      });
-    } else {
-      savedByNorm.set(norm, fm);
-    }
-  }
-  const keyColsNorm = new Set(savedSlice.ExternalKeyColumns.map(c => NormalizeColumnName(c)));
+  const keyColsExact = new Set(savedSlice.ExternalKeyColumns);
+  const keyColsLower = new Set(savedSlice.ExternalKeyColumns.map(c => c.toLowerCase()));
+  const keyColsNorm = new Set(
+    savedSlice.ExternalKeyColumns.map(c => NormalizeColumnName(c)).filter(n => n.length > 0)
+  );
+  const isKeyHeader = (headerName: string, normalizedHeader: string): boolean =>
+    keyColsExact.has(headerName) ||
+    keyColsLower.has(headerName.toLowerCase()) ||
+    (normalizedHeader.length > 0 && keyColsNorm.has(normalizedHeader));
 
   if (columns.length === 0) {
+    const savedByKey = new Map<string, FlatFileFieldMappingEntry>();
+    for (const fm of savedSlice.FieldMappings) {
+      if (fm.SourceColumn.trim().length === 0) {
+        additionalFieldMappings.push({ ...fm });
+        continue;
+      }
+      const key = fm.SourceColumn.toLowerCase();
+      if (savedByKey.has(key)) {
+        additionalFieldMappings.push({ ...fm });
+      } else {
+        savedByKey.set(key, fm);
+      }
+    }
     return {
-      ColumnMappings: Array.from(savedByNorm.values()).map(fm => ({
+      ColumnMappings: Array.from(savedByKey.values()).map(fm => ({
         SourceColumn: fm.SourceColumn,
         InferredType: 'string',
         SampleValue: '',
         DestinationField: fm.DestinationField,
-        IsExternalKey: keyColsNorm.has(NormalizeColumnName(fm.SourceColumn)),
+        IsExternalKey: isKeyHeader(fm.SourceColumn, NormalizeColumnName(fm.SourceColumn)),
         TransformPipelineJson: fm.TransformPipelineJson ?? null,
         DefaultValue: fm.DefaultValue ?? null,
         Confidence: 1,
@@ -645,15 +680,72 @@ function buildSavedColumnMappings(
     };
   }
 
+  // Match exact header names first, then case-insensitive exact names, then non-empty normalized names
+  // so sibling headers sharing a normalized key (e.g. 'First-Name' vs 'First_Name') never collide and
+  // punctuation-only headers ('#', NormalizedName === '') never spuriously match.
+  const exactIndexByName = new Map<string, number>();
+  const lowerIndexByName = new Map<string, number>();
+  const normIndexByName = new Map<string, number>();
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i];
+    if (!exactIndexByName.has(col.Name)) {
+      exactIndexByName.set(col.Name, i);
+    }
+    const lower = col.Name.toLowerCase();
+    if (!lowerIndexByName.has(lower)) {
+      lowerIndexByName.set(lower, i);
+    }
+    if (col.NormalizedName.length > 0 && !normIndexByName.has(col.NormalizedName)) {
+      normIndexByName.set(col.NormalizedName, i);
+    }
+  }
+
+  const matchedByColIndex = new Map<number, FlatFileFieldMappingEntry>();
+  const unresolvedForNormPass: FlatFileFieldMappingEntry[] = [];
+
+  for (const fm of savedSlice.FieldMappings) {
+    if (fm.SourceColumn.trim().length === 0) {
+      // Synthetic constant/default/transform mapping with no source column.
+      additionalFieldMappings.push({ ...fm });
+      continue;
+    }
+    const exactIdx = exactIndexByName.get(fm.SourceColumn) ?? lowerIndexByName.get(fm.SourceColumn.toLowerCase());
+    if (exactIdx !== undefined) {
+      if (!matchedByColIndex.has(exactIdx)) {
+        matchedByColIndex.set(exactIdx, fm);
+      } else {
+        // Fan-out mapping sharing an already-claimed source column; rebind SourceColumn to the uploaded header.
+        additionalFieldMappings.push({ ...fm, SourceColumn: columns[exactIdx].Name });
+      }
+    } else {
+      unresolvedForNormPass.push(fm);
+    }
+  }
+
+  for (const fm of unresolvedForNormPass) {
+    const norm = NormalizeColumnName(fm.SourceColumn);
+    const normIdx = norm.length > 0 ? normIndexByName.get(norm) : undefined;
+    if (normIdx !== undefined) {
+      if (!matchedByColIndex.has(normIdx)) {
+        matchedByColIndex.set(normIdx, fm);
+      } else {
+        additionalFieldMappings.push({ ...fm, SourceColumn: columns[normIdx].Name });
+      }
+    } else {
+      // Preserve saved mappings whose source column is absent from this uploaded sheet instead of silently dropping them.
+      additionalFieldMappings.push({ ...fm });
+    }
+  }
+
   return {
-    ColumnMappings: columns.map(col => {
-      const matched = savedByNorm.get(col.NormalizedName);
+    ColumnMappings: columns.map((col, idx) => {
+      const matched = matchedByColIndex.get(idx);
       return {
         SourceColumn: col.Name,
         InferredType: col.InferredType,
         SampleValue: col.SampleValues[0] ?? '',
         DestinationField: matched?.DestinationField ?? '',
-        IsExternalKey: keyColsNorm.has(col.NormalizedName),
+        IsExternalKey: isKeyHeader(col.Name, col.NormalizedName),
         TransformPipelineJson: matched?.TransformPipelineJson ?? null,
         DefaultValue: matched?.DefaultValue ?? null,
         Confidence: matched ? 1 : undefined,
@@ -955,6 +1047,7 @@ export function MergeAiSuggestionsIntoSlices(
     existingSlices.some(
       s =>
         s.ExpansionEnabled ||
+        (s.AdditionalFieldMappings?.length ?? 0) > 0 ||
         s.ColumnMappings.some(
           cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout' || cm.ManuallyCleared === true
         )
@@ -983,6 +1076,7 @@ export function MergeAiSuggestionsIntoSlices(
       entityLower.length === 0 &&
       !slice.ExpansionEnabled &&
       slice.ReferenceMappings.length === 0 &&
+      (slice.AdditionalFieldMappings?.length ?? 0) === 0 &&
       slice.ColumnMappings.every(
         cm => cm.BadgeKind !== 'manual' && cm.BadgeKind !== 'saved-layout' && cm.ManuallyCleared !== true
       );
@@ -1004,9 +1098,24 @@ export function MergeAiSuggestionsIntoSlices(
         .filter(f => Boolean(f.RelatedEntityName))
         .map(f => f.Name.toLowerCase())
     );
+    // Avoid proposing destination fields already claimed by manual/saved-layout mappings or AdditionalFieldMappings.
+    const claimedDestFieldsLower = new Set<string>();
+    for (const fm of slice.AdditionalFieldMappings ?? []) {
+      const destLower = fm.DestinationField.trim().toLowerCase();
+      if (destLower.length > 0) claimedDestFieldsLower.add(destLower);
+    }
+    for (const cm of slice.ColumnMappings) {
+      if (
+        (cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout') &&
+        cm.DestinationField.trim().length > 0
+      ) {
+        claimedDestFieldsLower.add(cm.DestinationField.trim().toLowerCase());
+      }
+    }
     const byCol = new Map<string, FlatFileColumnSuggestion>();
     for (const s of matching) {
-      if (fkFieldNames.has(s.SuggestedFieldName.toLowerCase())) continue;
+      const suggestedFieldLower = s.SuggestedFieldName.toLowerCase();
+      if (fkFieldNames.has(suggestedFieldLower) || claimedDestFieldsLower.has(suggestedFieldLower)) continue;
       const colKey = s.SourceColumn.toLowerCase();
       const prev = byCol.get(colKey);
       if (!prev || s.Confidence > prev.Confidence) {

@@ -532,7 +532,12 @@ export class IntegrationDataService {
           }
         }
       }
-      merged.sort((a, b) => new Date(b.StartedAt ?? 0).getTime() - new Date(a.StartedAt ?? 0).getTime());
+      const toEpochMs = (startedAt: string | Date | null | undefined): number => {
+        if (!startedAt) return Number.NEGATIVE_INFINITY;
+        const ms = startedAt instanceof Date ? startedAt.getTime() : Date.parse(startedAt);
+        return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+      };
+      merged.sort((a, b) => toEpochMs(b.StartedAt) - toEpochMs(a.StartedAt));
       rawRows = merged.slice(0, limit);
     } else {
       const extraFilter = trimmedCI

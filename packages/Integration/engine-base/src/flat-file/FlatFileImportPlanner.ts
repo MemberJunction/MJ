@@ -305,7 +305,8 @@ export function ExpandGroupedRows(
     entityName?: string,
     scaleByColumn?: ReadonlyMap<string, number>,
     maxTotalExpandedRows: number = MAX_TOTAL_EXPANDED_ROWS,
-    maxScaleByColumn?: ReadonlyMap<string, number>
+    maxScaleByColumn?: ReadonlyMap<string, number>,
+    maxScannedRows: number = MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES
 ): FlatFileExpandedRowsResult {
     const rawMax = rule.MaxExpansionPerRow;
     const maxExpansion =
@@ -315,14 +316,32 @@ export function ExpandGroupedRows(
     const effectiveTotalCap = Number.isFinite(maxTotalExpandedRows)
         ? Math.max(0, Math.min(MAX_TOTAL_EXPANDED_ROWS, Math.floor(maxTotalExpandedRows)))
         : MAX_TOTAL_EXPANDED_ROWS;
+    const effectiveScanCap = Number.isFinite(maxScannedRows)
+        ? Math.max(0, Math.min(MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES, Math.floor(maxScannedRows)))
+        : MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES;
     const trimmedSeqField = rule.SequenceFieldName?.trim();
     const outputRows: FlatFileExpandedWorkingRow[] = [];
     const issues: FlatFileValidationIssue[] = [];
     let expandedRecordCount = 0;
+    let scannedRowCount = 0;
     const rowOffset = hasHeaderRow ? 2 : 1;
 
     for (let idx = 0; idx < rows.length; idx++) {
         const sourceRowNumber = rowSourceNumbers?.[idx] ?? (idx + rowOffset);
+        if (scannedRowCount >= effectiveScanCap) {
+            issues.push({
+                Severity: 'error',
+                Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+                Message: `Total scanned row count across all slices exceeds maximum allowed (${MAX_TOTAL_SCANNED_ROWS_ACROSS_SLICES.toLocaleString()}).`,
+                FileName: fileName,
+                SheetName: sheetName,
+                RowNumber: sourceRowNumber,
+                ColumnName: rule.QuantityColumn,
+                EntityName: entityName,
+            });
+            break;
+        }
+        scannedRowCount++;
         const row = rows[idx];
         const qtyResult = parseExpansionQuantity(getOwnProp(row, rule.QuantityColumn), maxExpansion);
 
@@ -396,6 +415,7 @@ export function ExpandGroupedRows(
     return {
         Rows: outputRows,
         ExpandedRecordCount: expandedRecordCount,
+        ScannedRowCount: scannedRowCount,
         Issues: issues,
     };
 }
@@ -435,6 +455,7 @@ export function SplitAndLinkRows(
 
     for (const slice of mappingSpec.EntitySlices) {
         const targetLower = slice.TargetEntityName.trim().toLowerCase();
+        const canonicalTargetName = effectiveEntityByNameLower.get(targetLower)?.Name ?? slice.TargetEntityName.trim();
         if (targetLower.length === 0) {
             priorIssues.push({
                 Severity: 'error',
@@ -443,7 +464,7 @@ export function SplitAndLinkRows(
                 FileName: slice.SourceFileName,
                 SheetName: slice.SourceSheetName,
                 RowNumber: 0,
-                EntityName: slice.TargetEntityName,
+                EntityName: canonicalTargetName,
             });
         } else if (
             requireKnownEntities &&
@@ -454,11 +475,11 @@ export function SplitAndLinkRows(
             priorIssues.push({
                 Severity: 'error',
                 Code: 'UNKNOWN_ENTITY',
-                Message: `Target entity '${slice.TargetEntityName}' does not exist in available MemberJunction entity metadata.`,
+                Message: `Target entity '${canonicalTargetName}' does not exist in available MemberJunction entity metadata.`,
                 FileName: slice.SourceFileName,
                 SheetName: slice.SourceSheetName,
                 RowNumber: 0,
-                EntityName: slice.TargetEntityName,
+                EntityName: canonicalTargetName,
             });
         }
         const sliceIdKey = slice.SliceID.trim().toLowerCase();
@@ -467,12 +488,12 @@ export function SplitAndLinkRows(
                 Severity: 'error',
                 Code: 'DUPLICATE_SLICE_ID',
                 Message: sliceIdKey.length > 0
-                    ? `Duplicate SliceID '${slice.SliceID}' in mapping specification for entity '${slice.TargetEntityName}'.`
-                    : `Multiple mapping slices have an empty SliceID (including entity '${slice.TargetEntityName}'). Assign a unique SliceID to each slice.`,
+                    ? `Duplicate SliceID '${slice.SliceID}' in mapping specification for entity '${canonicalTargetName}'.`
+                    : `Multiple mapping slices have an empty SliceID (including entity '${canonicalTargetName}'). Assign a unique SliceID to each slice.`,
                 FileName: slice.SourceFileName,
                 SheetName: slice.SourceSheetName,
                 RowNumber: 0,
-                EntityName: slice.TargetEntityName,
+                EntityName: canonicalTargetName,
             });
         } else {
             seenSliceIds.add(sliceIdKey);
@@ -492,7 +513,7 @@ export function SplitAndLinkRows(
                         FileName: resolved.FileName,
                         SheetName: resolved.SheetName,
                         RowNumber: 0,
-                        EntityName: slice.TargetEntityName,
+                        EntityName: canonicalTargetName,
                     });
                 }
             }
@@ -514,8 +535,10 @@ export function SplitAndLinkRows(
     const slicesByEntity = groupSlicesByEntity(mappingSpec.EntitySlices);
     const expandedEntityNamesLower = new Set<string>();
     for (const slice of mappingSpec.EntitySlices) {
+        const targetLower = slice.TargetEntityName.trim().toLowerCase();
+        const canonicalTargetName = effectiveEntityByNameLower.get(targetLower)?.Name ?? slice.TargetEntityName.trim();
         if (slice.RowExpansion) {
-            expandedEntityNamesLower.add(slice.TargetEntityName.trim().toLowerCase());
+            expandedEntityNamesLower.add(targetLower);
             const suffixFormat = slice.RowExpansion.ExternalIdSuffixFormat;
             if (
                 suffixFormat !== undefined &&
@@ -527,27 +550,30 @@ export function SplitAndLinkRows(
                 priorIssues.push({
                     Severity: 'error',
                     Code: 'INVALID_EXPANSION_SUFFIX',
-                    Message: `RowExpansion.ExternalIdSuffixFormat for entity '${slice.TargetEntityName}' cannot contain '|', '\\', control characters, or leading/trailing whitespace.`,
+                    Message: `RowExpansion.ExternalIdSuffixFormat for entity '${canonicalTargetName}' cannot contain '|', '\\', control characters, or leading/trailing whitespace.`,
                     FileName: slice.SourceFileName,
                     SheetName: slice.SourceSheetName,
                     RowNumber: 0,
-                    EntityName: slice.TargetEntityName,
+                    EntityName: canonicalTargetName,
                 });
             }
         }
     }
     for (const slice of mappingSpec.EntitySlices) {
+        const targetLower = slice.TargetEntityName.trim().toLowerCase();
+        const canonicalTargetName = effectiveEntityByNameLower.get(targetLower)?.Name ?? slice.TargetEntityName.trim();
         for (const ref of slice.ReferenceMappings ?? []) {
-            if (expandedEntityNamesLower.has(ref.ParentEntityName.trim().toLowerCase())) {
+            const parentTrimmed = ref.ParentEntityName.trim();
+            if (expandedEntityNamesLower.has(parentTrimmed.toLowerCase())) {
                 priorIssues.push({
                     Severity: 'warning',
                     Code: 'EXPANDED_PARENT_REFERENCE_WARNING',
-                    Message: `Reference '${slice.TargetEntityName}.${ref.DestinationField}' targets expanded parent '${ref.ParentEntityName}'. Expanded parents receive suffixed external IDs (e.g. 'KEY#1'); ensure '${ref.SourceParentKeyColumn}' supplies the suffixed parent key.`,
+                    Message: `Reference '${canonicalTargetName}.${ref.DestinationField}' targets expanded parent '${parentTrimmed}'. Expanded parents receive suffixed external IDs (e.g. 'KEY#1'); ensure '${ref.SourceParentKeyColumn}' supplies the suffixed parent key.`,
                     FileName: slice.SourceFileName,
                     SheetName: slice.SourceSheetName,
                     RowNumber: 0,
                     ColumnName: ref.SourceParentKeyColumn,
-                    EntityName: slice.TargetEntityName,
+                    EntityName: canonicalTargetName,
                     FieldName: ref.DestinationField,
                 });
             }
@@ -568,11 +594,11 @@ export function SplitAndLinkRows(
                 priorIssues.push({
                     Severity: 'error',
                     Code: 'MISSING_SOURCE_SHEET',
-                    Message: `Source sheet '${slice.SourceSheetName}' in file '${slice.SourceFileName}' was not found for entity '${slice.TargetEntityName}'.`,
+                    Message: `Source sheet '${slice.SourceSheetName}' in file '${slice.SourceFileName}' was not found for entity '${layerEntry.EntityName}'.`,
                     FileName: slice.SourceFileName,
                     SheetName: slice.SourceSheetName,
                     RowNumber: 0,
-                    EntityName: slice.TargetEntityName,
+                    EntityName: layerEntry.EntityName,
                 });
                 continue;
             }
@@ -1375,13 +1401,16 @@ function computeProportionalSplits(
             continue;
         }
 
-        // Never quantize/round when quantity === 1 so fractional values mapped to integer columns still
-        // surface INVALID_FIELD_TYPE and high-precision decimals/money values keep full precision.
+        const isNonIntegerStringOnIntCol = explicitScale === 0 && parsedStr !== null && !parsedStr.IsInteger;
+        // Never quantize/round when quantity === 1 so fractional/decimal-formatted values mapped to integer columns
+        // still surface INVALID_FIELD_TYPE and high-precision decimals/money values keep full precision.
         if (quantity === 1) {
-            splits.set(col, [numeric === 0 ? 0 : numeric]);
+            if (!isNonIntegerStringOnIntCol) {
+                splits.set(col, [numeric === 0 ? 0 : numeric]);
+            }
             continue;
         }
-        if (explicitScale === 0 && !Number.isInteger(numeric)) {
+        if (explicitScale === 0 && (!Number.isInteger(numeric) || isNonIntegerStringOnIntCol)) {
             issues.push({
                 Severity: 'error',
                 Code: 'INVALID_SPLIT_AMOUNT',
@@ -1820,7 +1849,7 @@ function materializeSliceRecords(
         fieldByNameLower.set(f.Name.toLowerCase(), f);
     }
 
-    const splitScales = buildSplitScaleByColumn(slice, fieldByNameLower);
+    const splitScales = buildSplitScaleByColumn(slice, fieldByNameLower, parsedTransforms);
     const hasHeaderRow = sheet.HasHeaderRow !== false;
     const rowOffset = hasHeaderRow ? 2 : 1;
     const records: FlatFilePlannedEntityRecord[] = [];
@@ -1840,11 +1869,12 @@ function materializeSliceRecords(
             canonicalEntityName,
             splitScales.ExactScales,
             remainingExpandedBudget,
-            splitScales.MaxScales
+            splitScales.MaxScales,
+            remainingScanBudget
         );
         appendAll(sliceIssues, working.Issues);
         workingRowCount = working.Rows.length;
-        scannedRowCount = sheet.Rows.length;
+        scannedRowCount = working.ScannedRowCount ?? sheet.Rows.length;
         expandedRecordCount = working.ExpandedRecordCount;
 
         for (const workingRow of working.Rows) {
@@ -2080,7 +2110,7 @@ function extractParentReferences(
             // Match composeExternalId escaping so parent keys containing '|' or '\' resolve identically.
             const escapedParentId = FormatEscapedCompositeKey([trimmed]);
             setOwnProp(parentRefs, ref.DestinationField, {
-                ParentEntityName: ref.ParentEntityName,
+                ParentEntityName: ref.ParentEntityName.trim(),
                 ParentExternalID: escapedParentId,
                 IsRequired: ref.IsRequired,
                 ColumnName: ref.SourceParentKeyColumn,
@@ -2318,11 +2348,11 @@ function detectSelfReferencingRowCycles(
     preExistingSelfKeys: ReadonlySet<string>,
     issues: FlatFileValidationIssue[]
 ): void {
-    const entityLower = entityName.toLowerCase();
+    const entityLower = entityName.trim().toLowerCase();
     const selfRefFields = new Set<string>();
     for (const slice of entitySlices) {
         for (const ref of slice.ReferenceMappings ?? []) {
-            if (ref.ParentEntityName.toLowerCase() === entityLower) {
+            if (ref.ParentEntityName.trim().toLowerCase() === entityLower) {
                 selfRefFields.add(ref.DestinationField);
             }
         }
@@ -3041,15 +3071,15 @@ function countErrorsInRange(
     requireEntityMatch: boolean
 ): number {
     let count = 0;
-    const targetLower = entityName.toLowerCase();
+    const targetLower = entityName.trim().toLowerCase();
     for (let i = startIdx; i < endIdx && i < issues.length; i++) {
         const issue = issues[i];
         if (issue.Severity !== 'error') continue;
         if (requireEntityMatch) {
-            if (issue.EntityName && issue.EntityName.toLowerCase() === targetLower) {
+            if (issue.EntityName && issue.EntityName.trim().toLowerCase() === targetLower) {
                 count++;
             }
-        } else if (!issue.EntityName || issue.EntityName.toLowerCase() === targetLower) {
+        } else if (!issue.EntityName || issue.EntityName.trim().toLowerCase() === targetLower) {
             count++;
         }
     }
@@ -3727,21 +3757,42 @@ function redactEmbeddedPiiAndSecrets(value: string): string {
     return redactEmbeddedNumericSpans(tokensRedacted);
 }
 
+function indexOfAsciiIgnoreCase(haystack: string, lowerNeedle: string, fromIndex: number): number {
+    const needleLen = lowerNeedle.length;
+    const maxStart = haystack.length - needleLen;
+    for (let i = Math.max(0, fromIndex); i <= maxStart; i++) {
+        let matched = true;
+        for (let j = 0; j < needleLen; j++) {
+            let code = haystack.charCodeAt(i + j);
+            if (code >= 65 && code <= 90) {
+                code += 32;
+            }
+            if (code !== lowerNeedle.charCodeAt(j)) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 function redactEmbeddedPemBlocks(value: string): string {
-    const lower = value.toLowerCase();
     const beginMarker = '-----begin';
     const endMarker = '-----end';
     let cursor = 0;
     let out = '';
     while (cursor < value.length) {
-        const beginIdx = lower.indexOf(beginMarker, cursor);
+        const beginIdx = indexOfAsciiIgnoreCase(value, beginMarker, cursor);
         if (beginIdx < 0) {
             out += value.slice(cursor);
             break;
         }
         out += value.slice(cursor, beginIdx);
         out += '[redacted]';
-        const endIdx = lower.indexOf(endMarker, beginIdx + beginMarker.length);
+        const endIdx = indexOfAsciiIgnoreCase(value, endMarker, beginIdx + beginMarker.length);
         if (endIdx < 0) {
             break;
         }
@@ -3829,6 +3880,16 @@ const MAX_NUMERIC_SPAN_LOOKAHEAD_CHARS = 40;
 /** Maximum digits scanned forward after whitespace for SSN/phone/card PII redaction (ISO/IEC 7812 PANs max out at 19 digits; bounds worst-case scan to O(n)). */
 const MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS = 20;
 
+function findFirstNumericSpanDelimiter(candidate: string): number {
+    for (let i = 0; i < candidate.length; i++) {
+        const ch = candidate[i];
+        if (ch === ' ' || ch === '-' || ch === '.') {
+            return i;
+        }
+    }
+    return -1;
+}
+
 function redactEmbeddedNumericSpans(value: string): string {
     let out = '';
     let i = 0;
@@ -3846,12 +3907,12 @@ function redactEmbeddedNumericSpans(value: string): string {
         }
         let sawDigit = isAsciiDigitCode(value.charCodeAt(i));
         let digitCount = sawDigit ? 1 : 0;
-        let sawSpace = false;
+        let sawSeparator = false;
         let end = i + 1;
         while (end < value.length && isNumericSpanChar(value[end])) {
             const c = value[end];
-            // Bound lookahead once whitespace has appeared so long space-separated numeric lists stay strictly O(n).
-            if (sawSpace && (end - i >= MAX_NUMERIC_SPAN_LOOKAHEAD_CHARS || digitCount >= MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS)) {
+            // Bound lookahead once any separator has appeared so long space/dash/dot-separated numeric lists stay strictly O(n).
+            if (sawSeparator && (end - i >= MAX_NUMERIC_SPAN_LOOKAHEAD_CHARS || digitCount >= MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS)) {
                 break;
             }
             // Never merge a second parenthesized number (e.g. "(555) 123-4567 (555) 987-6543" or "999999 (555) ...").
@@ -3866,8 +3927,8 @@ function redactEmbeddedNumericSpans(value: string): string {
             if (c === '+' && sawDigit) {
                 break;
             }
-            if (c === ' ') {
-                sawSpace = true;
+            if (c === ' ' || c === '-' || c === '.') {
+                sawSeparator = true;
                 if (digitCount > MAX_NUMERIC_SPAN_LOOKAHEAD_DIGITS) {
                     break;
                 }
@@ -3902,12 +3963,16 @@ function redactEmbeddedNumericSpans(value: string): string {
                 i = trimEnd;
                 continue;
             }
-            // If a space-separated prefix (e.g. "2026 4532 1234 5678 9012") pushed digits over the cap,
-            // emit only the leading token and rescan from the next whitespace-delimited token (still O(n)).
-            const firstSpace = candidate.indexOf(' ');
-            if (firstSpace > 0) {
-                let nextIdx = i + firstSpace;
-                while (nextIdx < trimEnd && value[nextIdx] === ' ') {
+            // If a space-, dash-, or dot-separated prefix (e.g. "2026 4532 1234 5678 9012", "v1.0-4532-...", or
+            // "1234567890-555-123-4567") prevented whole-span classification, emit only the leading token and
+            // rescan from the next delimited token (bounded to O(n) by MAX_NUMERIC_SPAN_LOOKAHEAD_*).
+            const firstDelim = findFirstNumericSpanDelimiter(candidate);
+            if (firstDelim > 0) {
+                let nextIdx = i + firstDelim;
+                while (
+                    nextIdx < trimEnd &&
+                    (value[nextIdx] === ' ' || value[nextIdx] === '-' || value[nextIdx] === '.')
+                ) {
                     nextIdx++;
                 }
                 if (nextIdx > i && nextIdx < trimEnd) {
@@ -4286,7 +4351,8 @@ function formatCellValueForIssue(value: unknown): string {
  */
 function buildSplitScaleByColumn(
     slice: FlatFileEntitySliceSpec,
-    fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>
+    fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>,
+    parsedTransforms?: ReadonlyMap<FlatFileFieldMappingEntry, TransformStep[]>
 ): { ExactScales: Map<string, number>; MaxScales: Map<string, number> } {
     const exactScales = new Map<string, number>();
     const maxScales = new Map<string, number>();
@@ -4297,8 +4363,11 @@ function buildSplitScaleByColumn(
     const splitLowerSet = new Set(splitCols.map(c => c.trim().toLowerCase()));
     for (const fm of slice.FieldMappings) {
         const trimmedPipeline = fm.TransformPipelineJson?.trim();
-        if (trimmedPipeline && trimmedPipeline.length > 0 && trimmedPipeline !== '[]') {
-            continue;
+        if (trimmedPipeline && trimmedPipeline.length > 0) {
+            const parsedSteps = parsedTransforms?.get(fm);
+            if (!parsedSteps || parsedSteps.length > 0) {
+                continue;
+            }
         }
         const srcLower = fm.SourceColumn.trim().toLowerCase();
         if (!splitLowerSet.has(srcLower)) {
@@ -4362,7 +4431,7 @@ function findUnsafeRegexTransformError(steps: readonly Record<string, unknown>[]
     return null;
 }
 
-type RegexAtomKind = 'digit' | 'space' | 'upper' | 'lower' | 'letter' | 'other';
+type RegexAtomKind = 'digit' | 'space' | 'upper' | 'lower' | 'letter' | 'punct' | 'other';
 
 interface RegexGroupSummary {
     BranchCount: number;
@@ -4380,6 +4449,9 @@ interface RegexGroupSummary {
     CurrentBranchConsumedAtom: boolean;
     AnyBranchEmpty: boolean;
     UniformAtomKind: RegexAtomKind | null;
+    CurrentBranchHasEntryAtom: boolean;
+    CurrentBranchEntryAtomKind: RegexAtomKind | null;
+    EntryAtomKind: RegexAtomKind | null;
 }
 
 interface ParsedRegexQuantifier {
@@ -4441,6 +4513,9 @@ function areRegexAtomKindsDisjoint(a: RegexAtomKind, b: RegexAtomKind, caseInsen
     if (a === 'space' || b === 'space') {
         return true;
     }
+    if (a === 'punct' || b === 'punct') {
+        return true;
+    }
     if ((a === 'upper' && b === 'lower') || (a === 'lower' && b === 'upper')) {
         return !caseInsensitive;
     }
@@ -4467,12 +4542,23 @@ function mergeUniformAtomKind(existing: RegexAtomKind | null, next: RegexAtomKin
     return existing === next ? existing : 'other';
 }
 
+function isAsciiPunctuationCode(code: number): boolean {
+    return (
+        (code >= 33 && code <= 47) ||
+        (code >= 58 && code <= 64) ||
+        (code >= 91 && code <= 96) ||
+        (code >= 123 && code <= 126)
+    );
+}
+
 function classifyPlainRegexChar(ch: string): RegexAtomKind {
+    if (ch === '.') return 'other';
     const code = ch.charCodeAt(0);
     if (code >= 48 && code <= 57) return 'digit';
     if (code >= 65 && code <= 90) return 'upper';
     if (code >= 97 && code <= 122) return 'lower';
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') return 'space';
+    if (isAsciiPunctuationCode(code)) return 'punct';
     return 'other';
 }
 
@@ -4548,6 +4634,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         return `pattern length (${pattern.length}) exceeds max (${MAX_REGEX_TRANSFORM_PATTERN_LENGTH}).`;
     }
     let caseInsensitive = false;
+    let hasUnicodeFlag = false;
     for (let i = 0; i < flags.length; i++) {
         const ch = flags[i];
         if (ch !== 'g' && ch !== 'i' && ch !== 'm' && ch !== 's' && ch !== 'u') {
@@ -4555,6 +4642,8 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         }
         if (ch === 'i') {
             caseInsensitive = true;
+        } else if (ch === 'u') {
+            hasUnicodeFlag = true;
         }
     }
 
@@ -4619,6 +4708,10 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 const top = groupStack[groupStack.length - 1];
                 top.CurrentBranchConsumedAtom = true;
                 top.UniformAtomKind = mergeUniformAtomKind(top.UniformAtomKind, atomKind);
+                if (!top.CurrentBranchHasEntryAtom) {
+                    top.CurrentBranchHasEntryAtom = true;
+                    top.CurrentBranchEntryAtomKind = atomKind;
+                }
             }
         }
     };
@@ -4655,12 +4748,16 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                         isZeroWidthEscape = true;
                     } else if (ch === 'd') {
                         atomKind = 'digit';
-                    } else if (ch === 's') {
+                    } else if (ch === 's' || ch === 't' || ch === 'n' || ch === 'r' || ch === 'f' || ch === 'v') {
                         atomKind = 'space';
+                    } else if (isAsciiPunctuationCode(ch.charCodeAt(0))) {
+                        atomKind = 'punct';
                     } else if (ch === 'x' && i + 2 < pattern.length && isHexDigitCode(pattern.charCodeAt(i + 1)) && isHexDigitCode(pattern.charCodeAt(i + 2))) {
                         i += 2;
                     } else if (ch === 'u') {
-                        if (pattern[i + 1] === '{') {
+                        // `\u{...}` is only a Unicode code point escape when the `u` flag is set;
+                        // in non-Unicode mode `\u` is an identity escape and `{...}` is live regex syntax.
+                        if (hasUnicodeFlag && pattern[i + 1] === '{') {
                             const closeBrace = pattern.indexOf('}', i + 2);
                             if (closeBrace !== -1) {
                                 i = closeBrace;
@@ -4674,7 +4771,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                         ) {
                             i += 4;
                         }
-                    } else if ((ch === 'p' || ch === 'P') && pattern[i + 1] === '{') {
+                    } else if ((ch === 'p' || ch === 'P') && hasUnicodeFlag && pattern[i + 1] === '{') {
                         const closeBrace = pattern.indexOf('}', i + 2);
                         if (closeBrace !== -1) {
                             i = closeBrace;
@@ -4755,6 +4852,9 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 CurrentBranchConsumedAtom: false,
                 AnyBranchEmpty: false,
                 UniformAtomKind: null,
+                CurrentBranchHasEntryAtom: false,
+                CurrentBranchEntryAtomKind: null,
+                EntryAtomKind: null,
             });
             prevWasGroupClose = false;
             prevWasBackref = false;
@@ -4769,6 +4869,10 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 if (!closed.CurrentBranchConsumedAtom) {
                     closed.AnyBranchEmpty = true;
                 }
+                const branchEntryKind: RegexAtomKind = closed.CurrentBranchHasEntryAtom
+                    ? (closed.CurrentBranchEntryAtomKind ?? 'other')
+                    : 'other';
+                closed.EntryAtomKind = mergeUniformAtomKind(closed.EntryAtomKind, branchEntryKind);
                 for (const kind of trailingMultiRepeatKinds) {
                     closed.ExitMultiRepeatKinds.add(kind);
                 }
@@ -4816,6 +4920,12 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                         if (closed.UniformAtomKind !== null) {
                             parent.UniformAtomKind = mergeUniformAtomKind(parent.UniformAtomKind, closed.UniformAtomKind);
                         }
+                        if (!parent.CurrentBranchHasEntryAtom) {
+                            parent.CurrentBranchHasEntryAtom = true;
+                            parent.CurrentBranchEntryAtomKind = closed.AnyBranchEmpty
+                                ? 'other'
+                                : (closed.EntryAtomKind ?? 'other');
+                        }
                     }
                 }
             } else {
@@ -4836,6 +4946,10 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 if (!top.CurrentBranchConsumedAtom) {
                     top.AnyBranchEmpty = true;
                 }
+                const branchEntryKind: RegexAtomKind = top.CurrentBranchHasEntryAtom
+                    ? (top.CurrentBranchEntryAtomKind ?? 'other')
+                    : 'other';
+                top.EntryAtomKind = mergeUniformAtomKind(top.EntryAtomKind, branchEntryKind);
                 for (const kind of trailingMultiRepeatKinds) {
                     top.ExitMultiRepeatKinds.add(kind);
                 }
@@ -4846,6 +4960,8 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                 top.CurrentBranchVariable = 0;
                 top.CurrentBranchMultiRepeat = 0;
                 top.CurrentBranchConsumedAtom = false;
+                top.CurrentBranchHasEntryAtom = false;
+                top.CurrentBranchEntryAtomKind = null;
                 trailingMultiRepeatKinds = new Set(top.OpenedAfterMultiRepeatKinds);
             } else {
                 topBranchCount++;
@@ -4889,9 +5005,15 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                     }
                 }
                 const groupAtomKind: RegexAtomKind = lastClosedGroup.UniformAtomKind ?? 'other';
+                // A repeated group whose mandatory leading atom is disjoint from any immediately preceding
+                // multi-repeat quantifier (e.g. `\d{1,3}(?:,\d{3})*` or `[A-Z]{2,4}(?:-[0-9]{3})*`) cannot
+                // ambiguously share boundary characters with the preceding quantifier.
+                const groupEntryKind: RegexAtomKind = lastClosedGroup.AnyBranchEmpty
+                    ? 'other'
+                    : (lastClosedGroup.EntryAtomKind ?? groupAtomKind);
                 if (
                     parsedQuant.IsMultiRepeat &&
-                    hasAnyOverlappingAtomKind(lastClosedGroup.OpenedAfterMultiRepeatKinds, groupAtomKind, caseInsensitive)
+                    hasAnyOverlappingAtomKind(lastClosedGroup.OpenedAfterMultiRepeatKinds, groupEntryKind, caseInsensitive)
                 ) {
                     return 'consecutive overlapping variable quantifiers are not permitted.';
                 }
@@ -4924,6 +5046,10 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                     if (!parsedQuant.IsZeroWidth && lastClosedGroup.UniformAtomKind !== null) {
                         parent.UniformAtomKind = mergeUniformAtomKind(parent.UniformAtomKind, lastClosedGroup.UniformAtomKind);
                     }
+                    if (!parsedQuant.IsZeroWidth && !parent.CurrentBranchHasEntryAtom) {
+                        parent.CurrentBranchHasEntryAtom = true;
+                        parent.CurrentBranchEntryAtomKind = parsedQuant.IsNullable ? 'other' : groupEntryKind;
+                    }
                 }
             } else {
                 const atomKind: RegexAtomKind = lastAtomKind ?? 'other';
@@ -4955,6 +5081,10 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                     }
                     if (!parsedQuant.IsZeroWidth && !lastAtomWasZeroWidth) {
                         top.UniformAtomKind = mergeUniformAtomKind(top.UniformAtomKind, atomKind);
+                        if (!top.CurrentBranchHasEntryAtom) {
+                            top.CurrentBranchHasEntryAtom = true;
+                            top.CurrentBranchEntryAtomKind = parsedQuant.IsNullable ? 'other' : atomKind;
+                        }
                     }
                 }
             }

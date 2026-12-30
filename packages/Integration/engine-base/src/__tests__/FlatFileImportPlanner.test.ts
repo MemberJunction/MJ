@@ -3101,5 +3101,273 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         commentedEocdXlsx.set(fakeComment, gtAttrXlsx.byteLength);
         new DataView(commentedEocdXlsx.buffer).setUint16(gtAttrXlsx.byteLength - 2, fakeComment.byteLength, true);
         expect(DetectXlsxDate1904Sync(commentedEocdXlsx)).toBe(true);
+
+        // CDATA containing a fake workbookPr or stray single quote must not spoof or hide real date1904="1"
+        const cdataFakeXlsx = makePatchedXlsx(`${baseWbXml}<ext><![CDATA[<workbookPr date1904="1"/>]]></ext>${sheetsXml}`, false);
+        expect(DetectXlsxDate1904Sync(cdataFakeXlsx)).toBe(false);
+        const cdataQuoteXlsx = makePatchedXlsx(
+            `${baseWbXml}<ext><![CDATA[don't break]]></ext><workbookPr date1904="1"/>${sheetsXml}`,
+            false
+        );
+        expect(DetectXlsxDate1904Sync(cdataQuoteXlsx)).toBe(true);
+    });
+
+    it('rejects non-Unicode \\u{...} and \\p{...} ReDoS bypasses while allowing valid currency/SKU regexes', () => {
+        const sheet = ParseDelimitedText('Code,Amount\nABC-123,1200.50\n', { FileName: 'items.csv', SheetName: 'items' });
+        const entity: FlatFileEntityDescriptor = {
+            ID: 'E1111111-1111-4111-8111-111111111111',
+            Name: 'Items',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+
+        const runWithRegex = (pattern: string, flags?: string) => {
+            const spec: FlatFileMappingSpec = {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-regex-pass11',
+                Name: 'Regex Pass 11',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 'items',
+                        SourceFileName: 'items.csv',
+                        SourceSheetName: 'items',
+                        TargetEntityName: 'Items',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [
+                            {
+                                SourceColumn: 'Code',
+                                DestinationField: 'Code',
+                                TransformPipelineJson: JSON.stringify([
+                                    {
+                                        Type: 'regex',
+                                        Config: {
+                                            Pattern: pattern,
+                                            ...(flags !== undefined ? { Flags: flags } : {}),
+                                            Replacement: '$0',
+                                        },
+                                    },
+                                ]),
+                            },
+                        ],
+                    },
+                ],
+            };
+            return SplitAndLinkRows([sheet], spec, [entity]).DryRun;
+        };
+
+        // ReDoS / lookahead / huge-bound bypasses via \u{...} and \p{...} without 'u' flag MUST be rejected
+        for (const badPattern of [
+            '\\u{(a+)+}$',
+            '\\p{(a+)+}$',
+            '\\P{(a+)+}$',
+            '\\u{100000}',
+            '\\p{(?=(a+))\\1}',
+            'a+(?:a,)+',
+            'a+(?:,?a)+',
+            '(?:,a)+(?:,a)+',
+            '\\d+(?:\\d{3})*',
+        ]) {
+            const report = runWithRegex(badPattern);
+            expect(report.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'), `Expected reject for ${badPattern}`).toBe(true);
+        }
+
+        // Legitimate currency, SKU, and Unicode property patterns MUST pass
+        expect(runWithRegex('^\\$?(\\d{1,3}(?:,\\d{3})*(?:\\.\\d{2})?)$').Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(false);
+        expect(runWithRegex('^[A-Z]{2,4}(?:-[0-9]{3})*$').Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(false);
+        expect(runWithRegex('^[A-Z]{2,4}(?:-[0-9]{3})*$', 'i').Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(false);
+        expect(runWithRegex('\\p{L}+', 'u').Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(false);
+    });
+
+    it('attributes prior issues and detects self-ref cycles when TargetEntityName or ParentEntityName has surrounding whitespace', () => {
+        const sheet = ParseDelimitedText('CatCode,ParentCode,Name\nA,B,Alpha\nB,A,Beta\n', {
+            FileName: 'cats.csv',
+            SheetName: 'cats',
+        });
+        const categoryEntity: FlatFileEntityDescriptor = {
+            ID: 'E2222222-2222-4222-8222-222222222222',
+            Name: 'Categories',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Name', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                {
+                    Name: 'ParentID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: true,
+                    HasDefault: false,
+                    IsPrimaryKey: false,
+                    RelatedEntityID: 'E2222222-2222-4222-8222-222222222222',
+                    RelatedEntityName: 'Categories',
+                },
+            ],
+        };
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-ws-entity',
+            Name: 'Whitespace Entity Spec',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's1',
+                    SourceFileName: 'cats.csv',
+                    SourceSheetName: 'cats',
+                    TargetEntityName: ' Categories ',
+                    ExternalKeyColumns: ['CatCode'],
+                    FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }],
+                    ReferenceMappings: [
+                        {
+                            DestinationField: 'ParentID',
+                            ParentEntityName: ' Categories ',
+                            SourceParentKeyColumn: 'ParentCode',
+                            IsRequired: false,
+                        },
+                    ],
+                },
+                {
+                    SliceID: 's1',
+                    SourceFileName: 'missing.csv',
+                    SourceSheetName: 'missing',
+                    TargetEntityName: ' Categories ',
+                    ExternalKeyColumns: ['CatCode'],
+                    FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }],
+                },
+            ],
+        };
+
+        const plan = SplitAndLinkRows([sheet], spec, [categoryEntity]);
+        expect(plan.DryRun.Issues.some(i => i.Code === 'SELF_REFERENCE_CYCLE')).toBe(true);
+        expect(plan.DryRun.Issues.some(i => i.Code === 'DUPLICATE_SLICE_ID' && i.EntityName === 'Categories')).toBe(true);
+        expect(plan.DryRun.Issues.some(i => i.Code === 'MISSING_SOURCE_SHEET' && i.EntityName === 'Categories')).toBe(true);
+        const catCount = plan.DryRun.PerEntityCounts.find(c => c.EntityName === 'Categories');
+        expect(catCount).toBeDefined();
+        expect(catCount!.ErrorCount).toBeGreaterThanOrEqual(4);
+    });
+
+    it('enforces maxScannedRows cap on ExpandGroupedRows and rejects decimal/scientific strings on integer split columns', () => {
+        const badQtyRows = Array.from({ length: 10 }, (_, idx) => ({ ID: `R${idx}`, Qty: 0 }));
+        const capped = ExpandGroupedRows(
+            badQtyRows,
+            { QuantityColumn: 'Qty' },
+            'lots.csv',
+            'lots',
+            true,
+            undefined,
+            'Lots',
+            undefined,
+            1000,
+            undefined,
+            3
+        );
+        expect(capped.ScannedRowCount).toBe(3);
+        expect(capped.Issues.some(i => i.Code === 'EXPANSION_TOTAL_LIMIT_EXCEEDED')).toBe(true);
+
+        const intEntity: FlatFileEntityDescriptor = {
+            ID: 'E3333333-3333-4333-8333-333333333333',
+            Name: 'Allocations',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Units', Type: 'int', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const sheet = ParseDelimitedText('Code,Qty,Units\nA1,1,100.00\nA2,2,100.00\nA3,1,1e2\nA4,2,1e2\n', {
+            FileName: 'alloc.csv',
+            SheetName: 'alloc',
+        });
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-int-split',
+            Name: 'Int Split Spec',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 'alloc',
+                    SourceFileName: 'alloc.csv',
+                    SourceSheetName: 'alloc',
+                    TargetEntityName: 'Allocations',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Units', DestinationField: 'Units', TransformPipelineJson: '[ ]' },
+                    ],
+                    RowExpansion: {
+                        QuantityColumn: 'Qty',
+                        SplitAmountColumns: ['Units'],
+                    },
+                },
+            ],
+        };
+        const plan = SplitAndLinkRows([sheet], spec, [intEntity]);
+        // Qty=1 decimal/scientific strings (rows 2 and 4) must NOT coerce silently — they surface INVALID_FIELD_TYPE
+        const typeIssueRows = plan.DryRun.Issues.filter(i => i.Code === 'INVALID_FIELD_TYPE').map(i => i.RowNumber);
+        expect(typeIssueRows).toContain(2);
+        expect(typeIssueRows).toContain(4);
+        // Qty=2 decimal/scientific strings on int column (rows 3 and 5) must emit INVALID_SPLIT_AMOUNT
+        const splitIssueRows = plan.DryRun.Issues.filter(i => i.Code === 'INVALID_SPLIT_AMOUNT').map(i => i.RowNumber);
+        expect(splitIssueRows).toEqual([3, 5]);
+    });
+
+    it('redacts PEM after Turkish capital I and dash/dot-prefixed numeric PII in linear time', () => {
+        const sheet = ParseDelimitedText(
+            'NoteA,NoteB\n' +
+                '"\u0130-----BEGIN RSA PRIVATE KEY-----SECRET-----END RSA PRIVATE KEY----- tail","1234567890-555-123-4567"\n' +
+                '"v1.0-4532-1234-5678-9012","12345678901234567890-123-45-6789"\n',
+            { FileName: 'pii.csv', SheetName: 'pii' }
+        );
+        const payload = BuildAiColumnMappingPromptPayload([sheet], []);
+        const samplesA = payload.SourceSheets[0].Columns[0].SampleValues;
+        const samplesB = payload.SourceSheets[0].Columns[1].SampleValues;
+        expect(samplesA[0]).not.toContain('SECRET');
+        expect(samplesA[0]).toContain('[redacted]');
+        expect(samplesA[1]).not.toContain('4532-1234-5678-9012');
+        expect(samplesA[1]).toContain('[number]');
+        expect(samplesB[0]).not.toContain('555-123-4567');
+        expect(samplesB[0]).toContain('[phone]');
+        expect(samplesB[1]).not.toContain('123-45-6789');
+        expect(samplesB[1]).toContain('[ssn]');
+
+        // Stress linearity on 100KB dash-separated numeric string (must finish well under 250ms)
+        const hugeDashSheet = ParseDelimitedText(`Code\n"${'1234-'.repeat(20_000)}"\n`, {
+            FileName: 'huge.csv',
+            SheetName: 'huge',
+        });
+        const startMs = Date.now();
+        BuildAiColumnMappingPromptPayload([hugeDashSheet], []);
+        expect(Date.now() - startMs).toBeLessThan(250);
+    });
+
+    it('handles years 0001..0099 in IsDateOnlyString and preserves audit user IDs in ParseFlatFileSavedLayout', () => {
+        expect(IsDateOnlyString('0001-01-01')).toBe(true);
+        expect(IsDateOnlyString('0001-02-29')).toBe(false);
+        expect(IsDateOnlyString('0004-02-29')).toBe(true);
+
+        const parsed = ParseFlatFileSavedLayout({
+            LayoutID: 'lay-1',
+            Name: 'Audit Layout',
+            FingerprintHash: 'fp-1',
+            NormalizedHeaders: ['id'],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-1',
+                Name: 'Audit Layout',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's1',
+                        SourceFileName: 'items.csv',
+                        SourceSheetName: 'items',
+                        TargetEntityName: 'Items',
+                        ExternalKeyColumns: ['id'],
+                        FieldMappings: [{ SourceColumn: 'id', DestinationField: 'Code' }],
+                    },
+                ],
+            },
+            UpdatedAt: '2026-01-01T00:00:00.000Z',
+            UsageCount: 2,
+            CreatedByUserID: '11111111-1111-4111-8111-111111111111',
+            UpdatedByUserID: '22222222-2222-4222-8222-222222222222',
+        });
+        expect(parsed?.CreatedByUserID).toBe('11111111-1111-4111-8111-111111111111');
+        expect(parsed?.UpdatedByUserID).toBe('22222222-2222-4222-8222-222222222222');
     });
 });

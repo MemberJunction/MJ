@@ -195,7 +195,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         contextUser: UserInfo
     ): Promise<ExternalObjectSchema[]> {
         const descriptors = this.resolveSourceDescriptors(companyIntegration);
-        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser, true);
 
         return resolvedSheets.map(entry => ({
             Name: entry.ObjectName,
@@ -215,7 +215,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         contextUser: UserInfo
     ): Promise<ExternalFieldSchema[]> {
         const descriptors = this.resolveSourceDescriptors(companyIntegration);
-        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+        const resolvedSheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser, false);
         const matched = this.findSheetByObjectName(resolvedSheets, objectName);
         if (!matched) {
             throw new Error(`Flat-file object '${objectName}' was not found among configured sources.`);

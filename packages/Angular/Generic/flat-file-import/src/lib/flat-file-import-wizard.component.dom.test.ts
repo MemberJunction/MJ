@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ComputeLayoutFingerprint,
+  ParseDelimitedText,
   ParseFlatFileActionResult,
   ParseFlatFilePreviewActionResult,
   type FlatFileEntityDescriptor,
@@ -34,6 +35,7 @@ import {
   IsRetryableFlatFileRunStatus,
   MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
+  SanitizeSliceDomId,
   type FlatFileIntegrationOption,
   type FlatFileRecentRunSummary,
   type FlatFileStorageUploadResult,
@@ -487,7 +489,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
 
     expect(instance.SelectedIntegrationID).toBe(DEFAULT_INTEGRATION_ID);
     expect(instance.AvailableEntities.map(e => e.Name)).toEqual(['Customers']);
-    expect(Query(fixture, '#ffi-integration-select')).toBeNull();
+    expect(Query(fixture, `#${instance.InstanceIdPrefix}integration-select`)).toBeNull();
   });
 
   it('uploads files via UploadFileToStorageFn and sends StoragePath instead of inline bytes to RunImport', async () => {
@@ -1152,7 +1154,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
         })
     );
     const { fixture, instance } = await renderWidget({ showIntegrationPicker: true, previewImportFn: hangingAi });
-    expect(Query(fixture, '#ffi-integration-select')).not.toBeNull();
+    expect(Query(fixture, `#${instance.InstanceIdPrefix}integration-select`)).not.toBeNull();
 
     // Mid-flight SelectIntegration resets IsSuggestingWithAi (no permanent deadlock)
     instance.HandleParsedFiles([{ FileName: 'customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' }]);
@@ -1611,7 +1613,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.ProviderToUse).toBe(instance.Provider);
 
     // Header Connection picker renders as <mj-dropdown> and updates SelectedIntegrationID via overlay selection
-    const connectionTrigger = Query(fixture, '#ffi-integration-select') as HTMLElement | null;
+    const connectionTrigger = Query(fixture, `#${instance.InstanceIdPrefix}integration-select`) as HTMLElement | null;
     expect(connectionTrigger).not.toBeNull();
     expect(connectionTrigger?.getAttribute('role')).toBe('combobox');
     connectionTrigger!.click();
@@ -2020,12 +2022,12 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     ];
     instance.GoToStep(2);
     fixture.detectChanges();
-    const sheetLabels = Array.from(fixture.nativeElement.querySelectorAll('[id^="ffi-sheet-label-"]')).map(
-      el => (el as HTMLElement).id
-    );
+    const sheetLabels = Array.from(
+      fixture.nativeElement.querySelectorAll(`[id^="${instance.InstanceIdPrefix}sheet-label-"]`)
+    ).map(el => (el as HTMLElement).id);
     expect(new Set(sheetLabels).size).toBe(sheetLabels.length);
-    expect(sheetLabels).toContain('ffi-sheet-label-0-Bill-To');
-    expect(sheetLabels).toContain('ffi-sheet-label-1-Bill-To');
+    expect(sheetLabels).toContain(`${instance.InstanceIdPrefix}sheet-label-0-Bill-To`);
+    expect(sheetLabels).toContain(`${instance.InstanceIdPrefix}sheet-label-1-Bill-To`);
 
     // 5. CompanyIntegrationID changed while IsLoading is queued and applied once LoadInitialData completes
     let resolveDelayedIntegrations!: (opts: FlatFileIntegrationOption[]) => void;
@@ -2043,5 +2045,130 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     await loadPromise;
     expect(instance.IsLoading).toBe(false);
     expect(instance.SelectedIntegrationID).toBe(CI_B);
+  });
+
+  it('covers Pass 11 fixes: linear SanitizeSliceDomId, AdditionalFieldMappings conflict cleanup & AI merge, exact saved header matching, RunImport/IsLoading mutual guard, unique multi-instance DOM IDs, ARIA controls, and IsVirtual filtering', async () => {
+    // 1. Linear SanitizeSliceDomId (CodeQL #1372): handles normal IDs + 50k repeated dashes in <50ms
+    expect(SanitizeSliceDomId('Bill To')).toBe('Bill-To');
+    expect(SanitizeSliceDomId('---abc_123---')).toBe('abc_123');
+    expect(SanitizeSliceDomId('---')).toBe('slice');
+    const t0 = Date.now();
+    expect(SanitizeSliceDomId('-'.repeat(50_000))).toBe('slice');
+    expect(Date.now() - t0).toBeLessThan(100);
+
+    // 2. Saved layout exact header matching ('First-Name' vs 'First_Name') + punctuation header '#' + unmatched preservation
+    const collidedSheet = ParseDelimitedText('First-Name,First_Name,#\nAlice,Marie,1\n', {
+      FileName: 'people.csv',
+      SheetName: 'people',
+    });
+    const personEntity: FlatFileEntityDescriptor = {
+      ID: '11111111-1111-4111-8111-111111111199',
+      Name: 'People',
+      Fields: [
+        { Name: 'FirstName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+        { Name: 'MiddleName', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+        { Name: 'ExtraNote', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+        { Name: 'ComputedVirtual', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, IsVirtual: true },
+        { Name: 'IsaParentWritable', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, IsVirtual: true, IsReadOnly: false },
+      ],
+    };
+    const savedLayout: FlatFileSavedLayout = {
+      LayoutID: 'lay-collide',
+      Name: 'People Layout',
+      FingerprintHash: collidedSheet.Fingerprint.Hash,
+      NormalizedHeaders: collidedSheet.Fingerprint.NormalizedHeaders,
+      UpdatedAt: '2026-01-01T00:00:00Z',
+      UsageCount: 1,
+      MappingSpec: {
+        Version: '1.0',
+        LayoutFingerprintHash: collidedSheet.Fingerprint.Hash,
+        Name: 'People Layout',
+        RejectOnValidationError: true,
+        EntitySlices: [
+          {
+            SliceID: 's-people',
+            SourceFileName: 'people.csv',
+            SourceSheetName: 'people',
+            TargetEntityName: 'People',
+            ExternalKeyColumns: ['First-Name'],
+            FieldMappings: [
+              { SourceColumn: 'First-Name', DestinationField: 'FirstName' },
+              { SourceColumn: 'First_Name', DestinationField: 'MiddleName' },
+              { SourceColumn: 'First-Name', DestinationField: 'ExtraNote' }, // fan-out from First-Name
+              { SourceColumn: 'MissingLegacyCol', DestinationField: 'IsaParentWritable' }, // unmatched header preserved
+              { SourceColumn: '', DestinationField: 'ComputedVirtual', DefaultValue: 'const' }, // synthetic
+            ],
+          },
+        ],
+      },
+    };
+    const hydrated = BuildEditableSlicesFromSavedLayout(savedLayout, [collidedSheet], [personEntity]);
+    expect(hydrated).toHaveLength(1);
+    const colBySrc = new Map(hydrated[0].ColumnMappings.map(c => [c.SourceColumn, c]));
+    expect(colBySrc.get('First-Name')?.DestinationField).toBe('FirstName');
+    expect(colBySrc.get('First_Name')?.DestinationField).toBe('MiddleName');
+    expect(colBySrc.get('#')?.DestinationField).toBe('');
+    expect(hydrated[0].AdditionalFieldMappings?.some(m => m.SourceColumn === 'MissingLegacyCol')).toBe(true);
+
+    // 3. MergeAiSuggestionsIntoSlices respects AdditionalFieldMappings as customization and skips claimed destinations
+    const mergedAi = MergeAiSuggestionsIntoSlices(
+      hydrated,
+      [collidedSheet],
+      [
+        {
+          SourceColumn: '#',
+          SourceFileName: 'people.csv',
+          SourceSheetName: 'people',
+          SuggestedEntityName: 'People',
+          SuggestedFieldName: 'ExtraNote', // already claimed in AdditionalFieldMappings!
+          Confidence: 0.95,
+          Rationale: 'AI',
+          MatchedBy: 'ai',
+        },
+      ],
+      [personEntity]
+    );
+    expect(mergedAi[0].ColumnMappings.find(c => c.SourceColumn === '#')?.DestinationField).toBe('');
+    expect(mergedAi[0].AdditionalFieldMappings?.length).toBe(hydrated[0].AdditionalFieldMappings?.length);
+
+    // 4. OnColumnDestinationChange prunes colliding AdditionalFieldMappings (on map) and fan-out entries (on clear)
+    const { fixture, instance } = await renderWidget({
+      showIntegrationPicker: true,
+    });
+    instance.EntityDescriptors = [personEntity];
+    fixture.detectChanges();
+    // GetEntityFields excludes virtual fields without IsReadOnly:false while keeping IS-A writable virtual fields
+    const selectableFields = instance.GetEntityFields('People').map(f => f.Name);
+    expect(selectableFields).not.toContain('ComputedVirtual');
+    expect(selectableFields).toContain('IsaParentWritable');
+
+    const slice = hydrated[0];
+    const hashCol = slice.ColumnMappings.find(c => c.SourceColumn === '#')!;
+    instance.OnColumnDestinationChange(slice, hashCol, 'ExtraNote');
+    expect(slice.AdditionalFieldMappings?.some(m => m.DestinationField === 'ExtraNote')).toBe(false);
+
+    // Add a fresh fan-out on First-Name, then clear First-Name -> fan-out must be pruned
+    slice.AdditionalFieldMappings = [
+      ...(slice.AdditionalFieldMappings ?? []),
+      { SourceColumn: 'First-Name', DestinationField: 'ExtraNote' },
+    ];
+    const firstCol = slice.ColumnMappings.find(c => c.SourceColumn === 'First-Name')!;
+    instance.OnColumnDestinationChange(slice, firstCol, '');
+    expect(slice.AdditionalFieldMappings?.some(m => m.SourceColumn === 'First-Name')).toBe(false);
+
+    // 5. Stepper ARIA controls only set on active tab + file input has tabindex="-1" + unique InstanceIdPrefix across widgets
+    const tabButtons = Array.from(fixture.nativeElement.querySelectorAll('button[role="tab"]')) as HTMLElement[];
+    const activeTab = tabButtons.find(b => b.getAttribute('aria-selected') === 'true');
+    const inactiveTabs = tabButtons.filter(b => b.getAttribute('aria-selected') === 'false');
+    expect(activeTab?.getAttribute('aria-controls')).toBe(`${instance.InstanceIdPrefix}step-panel-1`);
+    expect(inactiveTabs.every(b => b.getAttribute('aria-controls') === null)).toBe(true);
+    const fileInput = fixture.nativeElement.querySelector('input[type="file"]') as HTMLInputElement | null;
+    expect(fileInput?.getAttribute('tabindex')).toBe('-1');
+
+    // 6. RunImport returns null while IsLoading is true
+    instance.IsLoading = true;
+    const blocked = await instance.RunImport();
+    expect(blocked).toBeNull();
+    instance.IsLoading = false;
   });
 });

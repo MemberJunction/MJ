@@ -6,7 +6,7 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import type {
@@ -96,10 +96,13 @@ export class FlatFileImportWizardComponent
   private knownFlatFileIntegrationIDs = new UUIDSet();
   private customFlatFileIntegrationIDs = new UUIDSet();
   private integrationsLoadPromise: Promise<void> | null = null;
+  private integrationsLoadGeneration = 0;
+  private hasLoadedIntegrations = false;
 
   public readonly LoadIntegrationsCallback = async (
     forceRefresh = false
   ): Promise<FlatFileIntegrationOption[]> => {
+    const loadGen = ++this.integrationsLoadGeneration;
     let resolveLoad!: () => void;
     const loadGate = new Promise<void>(resolve => {
       resolveLoad = resolve;
@@ -113,6 +116,7 @@ export class FlatFileImportWizardComponent
         const typeLower = (integration.Integration ?? '').trim().toLowerCase();
         const classLower = (integration.DriverClassName ?? '').trim().toLowerCase();
         const isFlatFile =
+          typeLower === 'flat file import' ||
           (Boolean(integration.IntegrationID) && UUIDsEqual(integration.IntegrationID, FLAT_FILE_INTEGRATION_ID)) ||
           classLower === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase();
         if (isFlatFile) {
@@ -122,8 +126,11 @@ export class FlatFileImportWizardComponent
           }
         }
       }
-      this.knownFlatFileIntegrationIDs = known;
-      this.customFlatFileIntegrationIDs = custom;
+      if (loadGen === this.integrationsLoadGeneration) {
+        this.knownFlatFileIntegrationIDs = known;
+        this.customFlatFileIntegrationIDs = custom;
+        this.hasLoadedIntegrations = true;
+      }
       return integrations.map(integration => ({
         ID: integration.ID,
         Name: integration.Name,
@@ -145,12 +152,19 @@ export class FlatFileImportWizardComponent
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
-    // Wait for any in-flight LoadIntegrationsCallback started during mount so known/custom flat-file
-    // connection IDs are populated before choosing the SQL filter for unfiltered run history.
-    if (!companyIntegrationID && this.integrationsLoadPromise) {
+    // Always await any in-flight LoadIntegrationsCallback (and lazily warm once if never loaded)
+    // so both unfiltered SQL scoping AND scoped CanRetry recognize custom flat-file connections.
+    if (this.integrationsLoadPromise) {
       await this.integrationsLoadPromise;
+    } else if (!this.hasLoadedIntegrations) {
+      try {
+        await this.LoadIntegrationsCallback(false);
+      } catch {
+        // Fail closed on unknown integrations if loading integrations fails.
+      }
     }
-    const hasCustomFlatFile = this.customFlatFileIntegrationIDs.Size > 0;
+    const validKnownFlatFileIds = Array.from(this.knownFlatFileIntegrationIDs).filter(id => IsValidUUID(id));
+    const hasCustomFlatFile = this.customFlatFileIntegrationIDs.Size > 0 && validKnownFlatFileIds.length > 0;
     const runs = companyIntegrationID
       ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, companyIntegrationID)
       : hasCustomFlatFile
@@ -159,7 +173,7 @@ export class FlatFileImportWizardComponent
             this.RunViewToUse,
             null,
             null,
-            Array.from(this.knownFlatFileIntegrationIDs)
+            validKnownFlatFileIds
           )
         : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
     const isFlatFileRun = (run: (typeof runs)[number]): boolean => {

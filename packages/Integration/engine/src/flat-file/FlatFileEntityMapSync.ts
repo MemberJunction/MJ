@@ -250,13 +250,17 @@ function parseFlatFileMapOwnership(
             return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
         }
         const cfg = parsed as Record<string, unknown>;
+        const managedBy = typeof cfg['ManagedBy'] === 'string' ? cfg['ManagedBy'].trim() : '';
         const sliceId = typeof cfg['FlatFileSliceID'] === 'string' ? cfg['FlatFileSliceID'].trim() : '';
-        if (sliceId.length === 0) {
-            return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
-        }
         const mapLayoutId = typeof cfg['LayoutID'] === 'string' ? cfg['LayoutID'].trim() : '';
         const mapFingerprint =
             typeof cfg['LayoutFingerprintHash'] === 'string' ? cfg['LayoutFingerprintHash'].trim() : '';
+        const isManagedFlatFile =
+            sliceId.length > 0 ||
+            (managedBy === 'FlatFileImportWizard' && (mapLayoutId.length > 0 || mapFingerprint.length > 0));
+        if (!isManagedFlatFile) {
+            return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
+        }
         return { IsFlatFile: true, SliceID: sliceId, LayoutID: mapLayoutId, FingerprintHash: mapFingerprint };
     } catch {
         return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
@@ -461,7 +465,7 @@ async function upsertEntityMap(
     entityMap.Status = 'Active';
     entityMap.Configuration = JSON.stringify({
         ManagedBy: 'FlatFileImportWizard',
-        FlatFileSliceID: slice.SliceID,
+        FlatFileSliceID: slice.SliceID.trim() || `slice-${priority}`,
         LayoutID: layoutID,
         LayoutFingerprintHash: fingerprintHash,
         SourceFileName: slice.SourceFileName,
