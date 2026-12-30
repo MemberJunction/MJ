@@ -567,6 +567,49 @@ export const MEDIA_STUDIO_CSS = `
   color: var(--mj-status-on-warning, var(--mj-text-primary));
 }
 
+.ms-region-pin--active {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 40%, transparent);
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.ms-region-box {
+  position: absolute;
+  border: 2px solid var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+  border-radius: 6px;
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ms-region-box--active {
+  border-color: var(--mj-status-warning);
+  background: color-mix(in srgb, var(--mj-status-warning) 20%, transparent);
+}
+
+.ms-status-badge--failed {
+  background: color-mix(in srgb, var(--mj-status-error) 14%, var(--mj-bg-surface));
+  color: var(--mj-status-error);
+  border-color: color-mix(in srgb, var(--mj-status-error) 35%, var(--mj-border-default));
+}
+
+.ms-status-badge--blocked {
+  background: color-mix(in srgb, var(--mj-status-warning) 16%, var(--mj-bg-surface));
+  color: var(--mj-status-warning);
+  border-color: color-mix(in srgb, var(--mj-status-warning) 35%, var(--mj-border-default));
+}
+
+.ms-status-badge--published {
+  background: color-mix(in srgb, var(--mj-status-success) 16%, var(--mj-bg-surface));
+  color: var(--mj-status-success);
+  border-color: color-mix(in srgb, var(--mj-status-success) 35%, var(--mj-border-default));
+}
+
+.ms-comment-item--highlighted {
+  border-color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+}
+
 .ms-compare-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

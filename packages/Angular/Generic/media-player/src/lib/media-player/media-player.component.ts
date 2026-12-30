@@ -307,7 +307,7 @@ export class MJMediaPlayerComponent implements AfterViewInit, OnChanges, OnDestr
       OnEnded: () => this.Ended.emit(),
       OnStateChanged: (state) => this.StateChanged.emit(state),
       OnTranscriptVisibilityChanged: (visible) => this.TranscriptVisibilityChanged.emit(visible),
-      OnMediaError: (code) => this.MediaError.emit(code),
+      OnMediaError: (positionMs) => this.MediaError.emit(positionMs),
       OnCaptionsError: () => this.CaptionsError.emit(),
       OnSnapshotChanged: () => this.cdr.markForCheck(),
     };

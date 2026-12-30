@@ -28,6 +28,7 @@ import {
   ResolveMediaStudioRenderAction,
   ResolveMediaStudioStatus,
   type MediaBeatStripItem,
+  type MediaStudioStatusVariant,
   type MediaImageVariantCard,
   type MediaStudioCommentThread,
   type MediaStudioSuggestionItem,
@@ -214,6 +215,8 @@ export interface HeaderRenderParams {
   Spec: MediaProjectSpec;
   HasPlayableMedia: boolean;
   IsRendering: boolean;
+  StatusLabel?: string | null;
+  StatusVariant?: MediaStudioStatusVariant | null;
   Readonly: boolean;
   CanRequestDirectRender: boolean;
   CanJumpToRenderInStudio: boolean;
@@ -244,7 +247,11 @@ export function BuildMediaStudioHeader(doc: Document, p: HeaderRenderParams): HT
   kindPill.appendChild(CreateMsEl(doc, 'span', undefined, GetMediaKindLabel(p.Spec.MediaKind)));
   identity.appendChild(kindPill);
 
-  const statusInfo = ResolveMediaStudioStatus(p.Spec, p.HasPlayableMedia, p.IsRendering);
+  const resolved = ResolveMediaStudioStatus(p.Spec, p.HasPlayableMedia, p.IsRendering, p.StatusLabel);
+  const statusInfo = {
+    Variant: p.StatusVariant ?? resolved.Variant,
+    Label: p.StatusLabel?.trim() || resolved.Label,
+  };
   const statusEl = CreateMsEl(
     doc,
     'span',
@@ -587,6 +594,8 @@ export function BuildImageIterationHistory(doc: Document, spec: ImageMediaProjec
 export interface CommentsPanelParams {
   Kind: MediaKind;
   Threads: readonly MediaStudioCommentThread[];
+  HighlightedThreadID?: string | null;
+  Readonly?: boolean;
   PendingPin: { X: number; Y: number } | null;
   DraftLabel: string;
   DraftBody: string;
@@ -664,7 +673,12 @@ export function BuildCommentsPanel(doc: Document, p: CommentsPanelParams): HTMLE
   const list = CreateMsEl(doc, 'div', 'ms-comment-list');
   list.setAttribute('data-testid', 'media-comment-list');
   for (const thread of p.Threads) {
-    const item = CreateMsEl(doc, 'div', 'ms-comment-item');
+    const isHighlighted = Boolean(p.HighlightedThreadID && p.HighlightedThreadID === thread.ThreadID);
+    const item = CreateMsEl(
+      doc,
+      'div',
+      isHighlighted ? 'ms-comment-item ms-comment-item--highlighted' : 'ms-comment-item',
+    );
     item.setAttribute('data-testid', `media-comment-${thread.ThreadID}`);
     const thHdr = CreateMsEl(doc, 'div', 'ms-comment-item__hdr');
     thHdr.appendChild(CreateMsEl(doc, 'strong', undefined, thread.AuthorName));
@@ -698,11 +712,25 @@ export function BuildCommentsPanel(doc: Document, p: CommentsPanelParams): HTMLE
           Label: 'Resolve',
           Variant: 'outline',
           Small: true,
+          TestId: `media-comment-resolve-${thread.ThreadID}`,
           OnClick: () => p.OnResolve(thread.ThreadID),
         }),
       );
     } else {
-      item.appendChild(CreateMsEl(doc, 'span', 'ms-timecode', 'Resolved'));
+      const resolvedRow = CreateMsEl(doc, 'div', 'ms-comment-item__hdr');
+      resolvedRow.appendChild(CreateMsEl(doc, 'span', 'ms-timecode', 'Resolved'));
+      if (!p.Readonly) {
+        resolvedRow.appendChild(
+          CreateMsButton(doc, {
+            Label: 'Reopen',
+            Variant: 'outline',
+            Small: true,
+            TestId: `media-comment-reopen-${thread.ThreadID}`,
+            OnClick: () => p.OnResolve(thread.ThreadID),
+          }),
+        );
+      }
+      item.appendChild(resolvedRow);
     }
     list.appendChild(item);
   }

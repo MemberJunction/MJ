@@ -420,7 +420,7 @@ export const MEDIA_PLAYER_CSS = `
   border-radius: var(--mj-radius-md, 8px);
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-elevated);
-  box-shadow: var(--mj-shadow-md, 0 8px 20px rgba(0, 0, 0, 0.14));
+  box-shadow: var(--mj-shadow-md);
 }
 
 .mj-media-rate__item {

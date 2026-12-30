@@ -198,6 +198,7 @@ export const MJConnectedMediaStudio = forwardRef<MJMediaStudioHandle, MJConnecte
           const objUrl = base64ToObjectUrl(res.Output.AudioBase64, res.Output.MimeType || 'audio/mpeg');
           await playUrl(objUrl, true);
         } catch (err) {
+          if (seq !== previewSeqRef.current) return;
           stopAudio();
           setTtsStatusMessage(err instanceof Error ? err.message : 'Voice preview failed.');
           setTtsStatusIsError(true);

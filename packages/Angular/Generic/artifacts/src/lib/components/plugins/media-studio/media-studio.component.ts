@@ -185,9 +185,14 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private readonly publishService = inject(MediaStudioPublishService);
   private readonly collabService = inject(DocumentCollaborationService, { optional: true });
 
+  private static nextProviderScopeId = 1;
+  private static readonly providerScopeIds = new WeakMap<object, number>();
   private initialized = false;
   private destroyed = false;
   private assetMintSeq = 0;
+  private trackHydrateSeq = 0;
+  private signedMediaError: string | null = null;
+  private signedMediaErrorRetryCount = 0;
   private commentLoadSeq = 0;
   private publishGovernanceSeq = 0;
   private draftCommitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -463,6 +468,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   ngOnDestroy(): void {
     this.destroyed = true;
     this.assetMintSeq++;
+    this.trackHydrateSeq++;
     this.publishGovernanceSeq++;
     this.clearPendingDraftCommitTimer();
     this.stopTTSPreviewAudio();
@@ -3117,12 +3123,31 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   private buildStudioControllerOptions(): MediaStudioControllerOptions {
-    const activePlayerTracks =
+    const captionsEnabled = this.VideoSpec?.Video.CaptionsMode !== 'None';
+    const rawTracks =
       this.resolvedPlayerTracks.length > 0 ? this.resolvedPlayerTracks : this.InlineVideoTracks;
+    const activePlayerTracks = rawTracks.map((t) =>
+      t.CaptionsUrl ? { ...t, CaptionsDefault: captionsEnabled } : t,
+    );
+    const rawStatusVariant = this.StatusVariant;
+    const mappedStatusVariant =
+      rawStatusVariant === 'error'
+        ? 'failed'
+        : rawStatusVariant === 'warning'
+          ? 'blocked'
+          : rawStatusVariant === 'success'
+            ? this.StatusText.toLowerCase().includes('publish') || this.StatusText.toLowerCase().includes('deliver')
+              ? 'published'
+              : 'rendered'
+            : rawStatusVariant === 'info'
+              ? 'rendering'
+              : 'draft';
     return {
       Spec: this.Spec,
       Readonly: this.Readonly,
       IsRendering: this.StatusText.toLowerCase().includes('rendering'),
+      StatusLabel: this.StatusText,
+      StatusVariant: mappedStatusVariant,
       HasPlayableMedia: this.HasPlayableMedia,
       ShowOpenInStudioButton: this.ShowOpenInStudioButton,
       CanRequestDirectRender: this.CanRequestDirectRender,
@@ -3130,7 +3155,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       CanJumpToRenderInStudio: this.CanJumpToRenderInStudio,
       PlayerTracks: activePlayerTracks,
       TranscriptCues: this.TimelineTranscriptCues,
+      AvailableVideoFormats: this.AvailableVideoFormats,
       ImageVariantCardsOverride: this.ImageVariantCards,
+      RegionAnnotationsOverride: this.ActiveVariantAnnotations,
+      HighlightedThreadID: this.HighlightedThreadID,
+      MediaAccessError: this.signedMediaError,
       BrandKitBadgeLabel: this.BrandKitBadgeLabel,
       BrandKitPolicy: this.BrandKitPolicy,
       BrandKitVoiceTone: this.BrandKitVoiceTone,
@@ -3225,11 +3254,24 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         if (match) this.RejectSuggestion(match);
       },
       OnSelectVideoFormat: (fmt) => this.SelectVideoFormat(fmt),
+      OnToggleVideoBriefFormat: (fmt) => this.ToggleVideoBriefFormat(fmt),
       OnSelectBeat: (beatId) => this.OnBeatSelected(beatId),
       OnSelectVariant: (variantId) => this.SelectImageVariant(variantId),
       OnCompareVariant: (variantId) => this.SetCompareVariant(variantId),
-      OnToggleCompareMode: () => this.ToggleCompareMode(),
+      OnToggleCompareMode: (active) => {
+        if (typeof active === 'boolean') {
+          if (this.IsCompareMode !== active) this.ToggleCompareMode();
+        } else {
+          this.ToggleCompareMode();
+        }
+      },
       OnTogglePinCommentMode: () => this.TogglePinCommentMode(),
+      OnSelectRegionAnnotation: (ann) => this.SelectRegionAnnotation(ann),
+      OnRetryMediaAccess: () => {
+        this.lastTrackFileKey = '';
+        this.signedMediaErrorRetryCount = 0;
+        void this.hydrateSignedPlayerTracks();
+      },
       OnRegionPinPicked: (pin, bounds) => {
         this.PendingRegionPin = pin;
         if (bounds) {
@@ -3262,13 +3304,43 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         const match = this.CommentThreads.find((t) => t.ThreadID === threadId);
         if (match) void this.ToggleResolveComment(match);
       },
+      OnFocusComment: (thread) => {
+        const match = this.CommentThreads.find((t) => t.ThreadID === thread.ThreadID) ?? thread;
+        this.FocusCommentThread(match);
+      },
       OnPlayerTimeUpdate: (ms) => this.OnPlayerTimeUpdate(ms),
+      OnPlayerMediaError: (posMs) => {
+        if (this.signedMediaErrorRetryCount < 1) {
+          this.signedMediaErrorRetryCount += 1;
+          this.CurrentPlayheadMs = posMs;
+          this.lastTrackFileKey = '';
+          void this.hydrateSignedPlayerTracks(posMs);
+        } else {
+          this.signedMediaError = 'Signed media access expired or could not be loaded.';
+          this.resolvedPlayerTracks = [];
+          this.syncStudioController();
+          this.cdr.markForCheck();
+        }
+      },
     };
   }
 
-  private async hydrateSignedPlayerTracks(): Promise<void> {
+  private getProviderScopeToken(provider: IMetadataProvider | null): string {
+    if (!provider || typeof provider !== 'object') return 'none';
+    let id = MediaStudioComponent.providerScopeIds.get(provider);
+    if (!id) {
+      id = MediaStudioComponent.nextProviderScopeId++;
+      MediaStudioComponent.providerScopeIds.set(provider, id);
+    }
+    const userId = provider.CurrentUser?.ID ?? '';
+    return `p${id}:u${userId}`;
+  }
+
+  private async hydrateSignedPlayerTracks(resumeAtMs?: number): Promise<void> {
+    const provider = this.ProviderToUse;
     const fileId = this.MediaKind === 'audio' ? this.AudioFileID : this.SelectedVideoFileID;
     const key = [
+      this.getProviderScopeToken(provider),
       this.MediaKind ?? '',
       fileId ?? '',
       this.SidecarFileIds.PosterFileID ?? '',
@@ -3278,30 +3350,36 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (key === this.lastTrackFileKey) return;
     this.lastTrackFileKey = key;
 
-    if (!fileId || fileId.trim().startsWith('inline:') || !this.ProviderToUse) {
-      this.resolvedPlayerTracks = [];
+    // Always bump sequence & clear stale media before any early return (H8)
+    const seq = ++this.trackHydrateSeq;
+    this.resolvedPlayerTracks = [];
+    this.signedMediaError = null;
+
+    if (!fileId || fileId.trim().startsWith('inline:') || !provider) {
       this.syncStudioController();
+      this.cdr.markForCheck();
       return;
     }
 
-    const seq = ++this.assetMintSeq;
     try {
       const [primary, poster, captions, peaksRes] = await Promise.all([
-        MintMediaAccessUrl(this.ProviderToUse, fileId),
+        MintMediaAccessUrl(provider, fileId),
         this.SidecarFileIds.PosterFileID
-          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.PosterFileID)
+          ? MintMediaAccessUrl(provider, this.SidecarFileIds.PosterFileID)
           : Promise.resolve(null),
         this.SidecarFileIds.CaptionsFileID
-          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.CaptionsFileID)
+          ? MintMediaAccessUrl(provider, this.SidecarFileIds.CaptionsFileID)
           : Promise.resolve(null),
         this.SidecarFileIds.PeaksFileID
-          ? MintMediaAccessUrl(this.ProviderToUse, this.SidecarFileIds.PeaksFileID)
+          ? MintMediaAccessUrl(provider, this.SidecarFileIds.PeaksFileID)
           : Promise.resolve(null),
       ]);
-      if (this.destroyed || seq !== this.assetMintSeq) return;
+      if (this.destroyed || seq !== this.trackHydrateSeq) return;
       if (!primary?.Success || !primary.Url) {
         this.resolvedPlayerTracks = [];
+        this.signedMediaError = primary?.ErrorMessage || 'Access denied or media file could not be loaded.';
         this.syncStudioController();
+        this.cdr.markForCheck();
         return;
       }
 
@@ -3309,6 +3387,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       if (!peaks && peaksRes?.Success && peaksRes.Url && typeof fetch === 'function') {
         try {
           const r = await fetch(peaksRes.Url);
+          if (this.destroyed || seq !== this.trackHydrateSeq) return;
           if (r.ok) {
             const parsed = ParseWaveformPeaksJson(await r.text());
             if (parsed) peaks = parsed;
@@ -3318,19 +3397,26 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         }
       }
 
+      let parsedCaptionCues: MediaTranscriptCue[] | null = null;
       if (captions?.Success && captions.Url && typeof fetch === 'function') {
         try {
           const r = await fetch(captions.Url);
+          if (this.destroyed || seq !== this.trackHydrateSeq) return;
           if (r.ok) {
             const cues = ParseWebVtt(await r.text());
-            if (cues.length > 0) this.TimelineTranscriptCues = cues;
+            if (cues.length > 0) parsedCaptionCues = cues;
           }
         } catch {
           // Retain spec-derived transcript cues
         }
       }
-      if (this.destroyed || seq !== this.assetMintSeq) return;
+      if (this.destroyed || seq !== this.trackHydrateSeq) return;
 
+      if (parsedCaptionCues) {
+        this.TimelineTranscriptCues = parsedCaptionCues;
+      }
+      this.signedMediaError = null;
+      this.signedMediaErrorRetryCount = 0;
       this.resolvedPlayerTracks = [
         {
           Id: fileId,
@@ -3342,16 +3428,22 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
             ? {
                 CaptionsUrl: captions.Url,
                 CaptionsLang: this.VideoSpec?.Video.Brief.Language || 'en',
-                CaptionsDefault: this.VideoSpec?.Video.CaptionsMode !== 'None',
               }
             : {}),
           ...(peaks ? { Peaks: peaks } : {}),
         },
       ];
       this.syncStudioController();
+      if (typeof resumeAtMs === 'number' && resumeAtMs > 0) {
+        this.studioController?.SeekToMs(resumeAtMs);
+      }
       this.cdr.markForCheck();
-    } catch {
-      // Non-fatal in test/offline environments
+    } catch (err) {
+      if (this.destroyed || seq !== this.trackHydrateSeq) return;
+      this.resolvedPlayerTracks = [];
+      this.signedMediaError = err instanceof Error ? err.message : 'Unable to load signed media.';
+      this.syncStudioController();
+      this.cdr.markForCheck();
     }
   }
 
@@ -3509,6 +3601,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       const blobUrl = URL.createObjectURL(new Blob([bytes], { type: res.Output.MimeType || 'audio/mpeg' }));
       playUrl(blobUrl, true);
     } catch (err) {
+      if (this.destroyed || seq !== this.ttsPreviewSeq) return;
       this.stopTTSPreviewAudio();
       this.ttsStatusMessage = err instanceof Error ? err.message : 'Preview synthesis failed.';
       this.ttsStatusIsError = true;

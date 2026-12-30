@@ -78,7 +78,8 @@ export interface MediaPlayerControllerOptions {
   OnEnded?: () => void;
   OnStateChanged?: (state: MediaPlaybackState) => void;
   OnTranscriptVisibilityChanged?: (visible: boolean) => void;
-  OnMediaError?: (code: number) => void;
+  /** Invoked on native media error with the current playback position in ms and optional MediaError code. */
+  OnMediaError?: (positionMs: number, errorCode?: number) => void;
   OnCaptionsError?: () => void;
   OnSnapshotChanged?: (snapshot: MediaPlayerSnapshot) => void;
 }
@@ -157,6 +158,8 @@ export class MJMediaPlayerController {
   private bufferingTimer: ReturnType<typeof setTimeout> | null = null;
   private prefersReducedMotion = false;
   private destroyed = false;
+  private suppressTimeUpdate = false;
+  private readonly durationForced = new WeakSet<HTMLMediaElement>();
 
   private readonly peaksByTrackId = new Map<string, number[]>();
   private readonly waveformFailedTrackIds = new Set<string>();
@@ -164,10 +167,13 @@ export class MJMediaPlayerController {
   private audioCtx: AudioContext | null = null;
 
   // Dynamic sub-elements updated in-place on timeupdate to avoid thrashing <video>/<audio> nodes
+  private scrubSliderEl: HTMLElement | null = null;
   private scrubFillEl: HTMLElement | null = null;
   private scrubThumbEl: HTMLElement | null = null;
+  private waveformSliderEl: HTMLElement | null = null;
   private waveformBars: HTMLElement[] = [];
   private waveformProgressEl: HTMLElement | null = null;
+  private waveformFallbackSliderEl: HTMLElement | null = null;
   private waveformFallbackFillEl: HTMLElement | null = null;
   private timeDisplayEl: HTMLElement | null = null;
   private statusChipEl: HTMLElement | null = null;
@@ -296,6 +302,7 @@ export class MJMediaPlayerController {
   public Destroy(): void {
     this.destroyed = true;
     this.clearBufferingTimer();
+    this.unloadMediaElements(this.resolveAllMediaElements());
     if (this.container) {
       this.container.ownerDocument.removeEventListener('fullscreenchange', this.onDocumentFullscreenChange);
       this.container.ownerDocument.removeEventListener('click', this.onDocumentClickOutside);
@@ -303,11 +310,27 @@ export class MJMediaPlayerController {
     }
     this.primaryMediaEl = null;
     this.mediaElements = [];
+    this.scrubSliderEl = null;
+    this.waveformSliderEl = null;
+    this.waveformFallbackSliderEl = null;
     this.rootEl = null;
     this.container = null;
     if (this.audioCtx) {
       this.audioCtx.close().catch(() => undefined);
       this.audioCtx = null;
+    }
+  }
+
+  private unloadMediaElements(elements: HTMLMediaElement[]): void {
+    for (const el of elements) {
+      try {
+        el.pause?.();
+        el.querySelectorAll?.('track').forEach((t) => t.remove());
+        el.removeAttribute?.('src');
+        el.load?.();
+      } catch {
+        // Ignore teardown errors in synthetic/jsdom media elements
+      }
     }
   }
 
@@ -373,35 +396,46 @@ export class MJMediaPlayerController {
 
   /** Starts playback unless canceled by `OnBeforePlay`. */
   public Play(): void {
+    const targets = this.resolveAllMediaElements();
+    if (targets.length === 0) return;
     const ev: MediaPlayerCancelableEvent = { Cancel: false };
     this.options.OnBeforePlay?.(ev);
     if (ev.Cancel) return;
 
-    this.isPlaying = true;
-    const targets = this.resolveAllMediaElements();
     for (const el of targets) {
+      if (el !== this.primaryMediaEl) {
+        el.muted = true;
+      }
       try {
         const res = el.play?.();
         if (res && typeof res.catch === 'function') {
-          res.catch(() => undefined);
+          res.catch(() => {
+            if (el === this.primaryMediaEl && !this.destroyed) {
+              this.isPlaying = false;
+              this.syncControlChrome();
+              this.emitSnapshot();
+            }
+          });
         }
       } catch {
-        // Autoplay or jsdom media playback rejection is handled gracefully
+        if (el === this.primaryMediaEl) {
+          this.isPlaying = false;
+        }
       }
     }
     this.syncControlChrome();
-    this.options.OnAfterPlay?.();
     this.emitSnapshot();
   }
 
   /** Pauses playback unless canceled by `OnBeforePause`. */
   public Pause(): void {
+    const targets = this.resolveAllMediaElements();
+    if (targets.length === 0) return;
     const ev: MediaPlayerCancelableEvent = { Cancel: false };
     this.options.OnBeforePause?.(ev);
     if (ev.Cancel) return;
 
-    this.isPlaying = false;
-    for (const el of this.resolveAllMediaElements()) {
+    for (const el of targets) {
       try {
         el.pause?.();
       } catch {
@@ -409,7 +443,6 @@ export class MJMediaPlayerController {
       }
     }
     this.syncControlChrome();
-    this.options.OnAfterPause?.();
     this.emitSnapshot();
   }
 
@@ -497,18 +530,20 @@ export class MJMediaPlayerController {
     this.volume = clamped;
     this.muted = clamped === 0;
     for (const el of this.resolveAllMediaElements()) {
+      const isPrimary = el === this.primaryMediaEl;
       el.volume = clamped;
-      el.muted = this.muted;
+      el.muted = isPrimary ? this.muted : true;
     }
     this.syncControlChrome();
     this.emitSnapshot();
   }
 
-  /** Toggles muted state. */
+  /** Toggles muted state on the primary media element (secondary tracks stay muted). */
   public ToggleMute(): void {
     this.muted = !this.muted;
     for (const el of this.resolveAllMediaElements()) {
-      el.muted = this.muted;
+      const isPrimary = el === this.primaryMediaEl;
+      el.muted = isPrimary ? this.muted : true;
     }
     this.syncControlChrome();
     this.emitSnapshot();
@@ -537,7 +572,8 @@ export class MJMediaPlayerController {
 
   /** Processes a `timeupdate` from a native or test media element. */
   public HandleMediaTimeUpdate(el: HTMLMediaElement): void {
-    if (this.isScrubbing) return;
+    if (this.destroyed || this.isScrubbing || this.suppressTimeUpdate) return;
+    if (this.primaryMediaEl && el !== this.primaryMediaEl) return;
     const ms = Number.isFinite(el.currentTime) ? Math.round(el.currentTime * 1000) : 0;
     this.currentTimeMs = ms;
     this.refreshActiveCue();
@@ -589,11 +625,15 @@ export class MJMediaPlayerController {
   private rebuildDom(resetMedia: boolean): void {
     if (!this.container) return;
     const doc = this.container.ownerDocument;
-    this.container.innerHTML = '';
     if (resetMedia) {
+      this.unloadMediaElements(this.resolveAllMediaElements());
       this.primaryMediaEl = null;
       this.mediaElements = [];
     }
+    this.scrubSliderEl = null;
+    this.waveformSliderEl = null;
+    this.waveformFallbackSliderEl = null;
+    this.container.innerHTML = '';
     this.primaryIdentity = resolvePrimaryIdentity(this.options.Tracks);
 
     const root = createEl(doc, 'div', 'mj-media-player');
@@ -638,8 +678,10 @@ export class MJMediaPlayerController {
   private renderStageContent(doc: Document, stage: HTMLElement): void {
     stage.innerHTML = '';
     this.mediaElements = [];
+    this.waveformSliderEl = null;
     this.waveformBars = [];
     this.waveformProgressEl = null;
+    this.waveformFallbackSliderEl = null;
     this.waveformFallbackFillEl = null;
 
     const errorEl = createEl(doc, 'div', 'mj-media-error');
@@ -719,6 +761,7 @@ export class MJMediaPlayerController {
       }
       const progress = createEl(doc, 'div', 'mj-media-waveform__progress');
       wave.appendChild(progress);
+      this.waveformSliderEl = wave;
       this.waveformBars = bars;
       this.waveformProgressEl = progress;
       stage.appendChild(wave);
@@ -732,6 +775,7 @@ export class MJMediaPlayerController {
       const fill = createEl(doc, 'div', 'mj-media-waveform-fallback__fill');
       rail.appendChild(fill);
       fb.appendChild(rail);
+      this.waveformFallbackSliderEl = fb;
       this.waveformFallbackFillEl = fill;
       stage.appendChild(fb);
     } else {
@@ -770,7 +814,7 @@ export class MJMediaPlayerController {
     if (track.PosterUrl) video.poster = track.PosterUrl;
     this.syncVideoCaptionsTrack(doc, video, track);
     this.wireMediaElementEvents(video, isPrimary);
-    this.initializeMediaElement(video);
+    this.initializeMediaElement(video, isPrimary);
     if (isPrimary) {
       this.primaryMediaEl = video;
     }
@@ -802,6 +846,18 @@ export class MJMediaPlayerController {
         this.options.OnCaptionsError?.();
       });
       video.appendChild(trackEl);
+    }
+    this.syncNativeCaptionsMode(video, track);
+  }
+
+  private syncNativeCaptionsMode(mediaEl: HTMLMediaElement | null, track?: MediaTrack): void {
+    const el = mediaEl ?? this.primaryMediaEl;
+    const videoTrack = track ?? this.getVideoTracks()[0];
+    if (!el || !videoTrack || !el.textTracks || el.textTracks.length === 0) return;
+    const desiredMode: TextTrackMode = videoTrack.CaptionsDefault !== false ? 'showing' : 'hidden';
+    const textTrack = el.textTracks[0];
+    if (textTrack && textTrack.mode !== desiredMode) {
+      textTrack.mode = desiredMode;
     }
   }
 
@@ -835,6 +891,8 @@ export class MJMediaPlayerController {
     const nextIds = new Set(videos.map((t) => t.Id));
     for (const [id, cell] of existingCells) {
       if (!nextIds.has(id)) {
+        const staleVideo = cell.querySelector('video');
+        if (staleVideo) this.unloadMediaElements([staleVideo]);
         cell.remove();
       }
     }
@@ -877,6 +935,7 @@ export class MJMediaPlayerController {
     rail.appendChild(fill);
     rail.appendChild(thumb);
     scrubber.appendChild(rail);
+    this.scrubSliderEl = scrubber;
     this.scrubFillEl = fill;
     this.scrubThumbEl = thumb;
     transport.appendChild(scrubber);
@@ -1114,29 +1173,44 @@ export class MJMediaPlayerController {
   }
 
   private handleNativeMediaEvent(event: MediaStateEvent, el: HTMLMediaElement): void {
+    if (this.destroyed || (this.primaryMediaEl && el !== this.primaryMediaEl)) return;
     if (event === 'loadedmetadata') {
-      this.syncDurationFromElement(el);
+      this.hasError = false;
+      this.syncNativeCaptionsMode(el);
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        this.syncDurationFromElement(el);
+      } else {
+        this.forceDurationResolution(el);
+      }
       if (this.options.StartAtMs && this.options.StartAtMs > 0) {
         this.SeekToMs(this.options.StartAtMs);
       }
       if (this.options.Autoplay) {
         this.Play();
       }
-    } else if (event === 'play' || event === 'playing') {
+    } else if (event === 'play') {
+      this.isPlaying = true;
+      this.options.OnAfterPlay?.();
+    } else if (event === 'playing') {
       this.isPlaying = true;
     } else if (event === 'pause') {
       this.isPlaying = false;
+      this.options.OnAfterPause?.();
     } else if (event === 'ended') {
       this.isPlaying = false;
       this.options.OnEnded?.();
     } else if (event === 'error') {
+      const positionMs =
+        Number.isFinite(el.currentTime) && el.currentTime > 0
+          ? Math.round(el.currentTime * 1000)
+          : this.currentTimeMs;
       this.hasError = true;
       this.isPlaying = false;
-      this.options.OnMediaError?.(el.error?.code ?? 0);
+      this.options.OnMediaError?.(positionMs, el.error?.code ?? 0);
     }
 
     const next = NextPlaybackState(event, this.mediaState, {
-      IsPlaying: !el.paused && !el.ended,
+      IsPlaying: this.isPlaying || (!el.paused && !el.ended),
       ReadyState: el.readyState ?? 0,
       Ended: Boolean(el.ended),
     });
@@ -1146,11 +1220,40 @@ export class MJMediaPlayerController {
   }
 
   private syncDurationFromElement(el: HTMLMediaElement): void {
+    if (this.destroyed || (this.primaryMediaEl && el !== this.primaryMediaEl)) return;
     if (Number.isFinite(el.duration) && el.duration > 0) {
       this.durationMs = Math.round(el.duration * 1000);
       this.syncProgressDom();
       this.options.OnDurationChange?.(this.durationMs);
       this.emitSnapshot();
+    }
+  }
+
+  /**
+   * Forces a header-less media element (e.g. a MediaRecorder WebM reporting Infinity duration)
+   * to resolve a finite duration by briefly seeking far past the end, then restoring position.
+   */
+  private forceDurationResolution(el: HTMLMediaElement): void {
+    if (this.durationForced.has(el)) return;
+    this.durationForced.add(el);
+    const restoreSeconds = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    this.suppressTimeUpdate = true;
+    const onResolved = (): void => {
+      if (!Number.isFinite(el.duration)) return;
+      el.removeEventListener('durationchange', onResolved);
+      this.suppressTimeUpdate = false;
+      try {
+        el.currentTime = restoreSeconds;
+      } catch {
+        // Best-effort restore
+      }
+    };
+    el.addEventListener('durationchange', onResolved);
+    try {
+      el.currentTime = 1e101;
+    } catch {
+      el.removeEventListener('durationchange', onResolved);
+      this.suppressTimeUpdate = false;
     }
   }
 
@@ -1217,31 +1320,49 @@ export class MJMediaPlayerController {
   }
 
   private handleRootKeyDown(ev: KeyboardEvent): void {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) {
+      return;
+    }
     const target = ev.target as HTMLElement | null;
     if (
       target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.getAttribute('role') === 'slider')
     ) {
       return;
     }
-    const skipSec = this.options.SkipSeconds ?? DEFAULT_SKIP_SECONDS;
-    if (ev.key === ' ' || ev.key.toLowerCase() === 'k') {
+    const keyLower = ev.key.toLowerCase();
+    if (ev.key === ' ' || keyLower === 'k') {
       if (target?.tagName === 'BUTTON' && ev.key === ' ') return;
       ev.preventDefault();
       this.TogglePlay();
-    } else if (ev.key.toLowerCase() === 'j') {
+    } else if (ev.key === 'ArrowLeft') {
       ev.preventDefault();
-      this.SeekBySeconds(-skipSec);
-    } else if (ev.key.toLowerCase() === 'l') {
+      this.SeekBySeconds(-5);
+    } else if (ev.key === 'ArrowRight') {
       ev.preventDefault();
-      this.SeekBySeconds(skipSec);
-    } else if (ev.key.toLowerCase() === 'm') {
+      this.SeekBySeconds(5);
+    } else if (keyLower === 'j') {
+      ev.preventDefault();
+      this.SeekBySeconds(-10);
+    } else if (keyLower === 'l') {
+      ev.preventDefault();
+      this.SeekBySeconds(10);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      this.SetVolume(this.volume + 0.05);
+    } else if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      this.SetVolume(this.volume - 0.05);
+    } else if (keyLower === 'm') {
       ev.preventDefault();
       this.ToggleMute();
-    } else if (ev.key.toLowerCase() === 'c' && this.hasTranscript()) {
+    } else if (keyLower === 'c' && this.hasTranscript()) {
       ev.preventDefault();
       this.ToggleTranscript();
-    } else if (ev.key.toLowerCase() === 'f' && this.getVideoTracks().length > 0) {
+    } else if (keyLower === 'f' && (this.options.ShowFullscreen ?? true) && this.getVideoTracks().length > 0) {
       ev.preventDefault();
       this.ToggleFullscreen();
     }
@@ -1272,6 +1393,18 @@ export class MJMediaPlayerController {
     const count = this.waveformBars.length;
     for (let i = 0; i < count; i++) {
       this.waveformBars[i].classList.toggle('mj-media-waveform__bar--played', (i + 1) / count <= frac);
+    }
+
+    const ariaMax = String(Math.max(0, Math.round(this.durationMs)));
+    const ariaNow = String(Math.max(0, Math.round(this.currentTimeMs)));
+    const ariaText = `${FormatTimeMs(this.currentTimeMs)} of ${FormatTimeMs(this.durationMs)}`;
+    const sliders = [this.scrubSliderEl, this.waveformSliderEl, this.waveformFallbackSliderEl];
+    for (const slider of sliders) {
+      if (!slider) continue;
+      slider.setAttribute('aria-valuemin', '0');
+      slider.setAttribute('aria-valuemax', ariaMax);
+      slider.setAttribute('aria-valuenow', ariaNow);
+      slider.setAttribute('aria-valuetext', ariaText);
     }
 
     if (this.timeDisplayEl) {
@@ -1364,10 +1497,10 @@ export class MJMediaPlayerController {
     }
   }
 
-  private initializeMediaElement(el: HTMLMediaElement): void {
+  private initializeMediaElement(el: HTMLMediaElement, isPrimary = true): void {
     el.playbackRate = this.playbackRate;
     el.volume = this.volume;
-    el.muted = this.muted;
+    el.muted = isPrimary ? this.muted : true;
   }
 
   private resetPlaybackState(): void {

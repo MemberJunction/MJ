@@ -123,8 +123,10 @@ export interface MediaBeatStripItem {
 }
 
 /** Media Studio high-level status badge state. */
+export type MediaStudioStatusVariant = 'draft' | 'rendering' | 'rendered' | 'failed' | 'blocked' | 'published';
+
 export interface MediaStudioStatusInfo {
-  Variant: 'draft' | 'rendering' | 'rendered' | 'failed';
+  Variant: MediaStudioStatusVariant;
   Label: string;
 }
 
@@ -251,7 +253,28 @@ export function ResolveMediaStudioStatus(
   spec: MediaProjectSpec | null,
   hasPlayableMedia: boolean,
   isRendering = false,
+  statusTextOverride?: string | null,
 ): MediaStudioStatusInfo {
+  const override = (statusTextOverride ?? '').trim();
+  if (override) {
+    const lower = override.toLowerCase();
+    if (lower.includes('fail') || lower.includes('error')) {
+      return { Variant: 'failed', Label: override };
+    }
+    if (lower.includes('block') || lower.includes('denied') || lower.includes('cancel')) {
+      return { Variant: 'blocked', Label: override };
+    }
+    if (lower.includes('publish') || lower.includes('deliver')) {
+      return { Variant: 'published', Label: override };
+    }
+    if (lower.includes('render') && !lower.includes('rendered')) {
+      return { Variant: 'rendering', Label: override };
+    }
+    if (lower.includes('rendered') || lower.includes('complete') || lower.includes('ready')) {
+      return { Variant: 'rendered', Label: override };
+    }
+    return { Variant: 'draft', Label: override };
+  }
   if (isRendering) {
     return { Variant: 'rendering', Label: 'Rendering' };
   }
