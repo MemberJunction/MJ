@@ -2662,9 +2662,10 @@ export class DocumentCollaborationSession {
    * `control = 2`, or `permission-status = 3`) from the collaboration server.
    */
   public ApplyBinaryFrame(frame: Uint8Array): void {
+    const preRead = this.tryReadContentSafe();
     const hadUnreconciledLocalEdits =
       (this.hasUnsentLocalEdits || this.awaitingReconnectSync) &&
-      this.hasUnreconciledLocalEdits(this.GetContent());
+      (!preRead.Ok || this.hasUnreconciledLocalEdits(preRead.Content));
     this.applyingRemote = true;
     let decoded;
     try {
@@ -2698,11 +2699,11 @@ export class DocumentCollaborationSession {
           this.seededInDoc = true;
         }
         if (!this.awaitEditConfirmation(hadUnreconciledLocalEdits)) {
-          this.awaitingReconnectSync = false;
-          this.hasUnsentLocalEdits = false;
-          this.lastValidLocalContent = null;
           const syncedRead = this.tryReadContentSafe();
           if (syncedRead.Ok) {
+            this.awaitingReconnectSync = false;
+            this.hasUnsentLocalEdits = false;
+            this.lastValidLocalContent = null;
             this.lastSyncedRemoteContent = syncedRead.Content;
           }
         }

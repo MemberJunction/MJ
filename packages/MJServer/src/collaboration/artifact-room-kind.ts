@@ -827,7 +827,7 @@ export function ValidateIncomingRoomUpdate(params: ValidateIncomingRoomUpdatePar
                     };
                 }
                 if (!IsClientWritableRootForKind(roomKind, rawParent, params.AllowLegacyContentMirror === true)) {
-                    return { Allowed: false, Reason: `Write rejected: foreign root '${rawParent}' is not permitted in '${roomKind}' rooms.` };
+                    return { Allowed: false, Reason: rawParent.startsWith('media') ? `Write rejected: foreign root '${rawParent}' is not permitted in non-Media '${roomKind}' rooms.` : `Write rejected: foreign root '${rawParent}' is not permitted in '${roomKind}' rooms.` };
                 }
             }
         }
@@ -875,7 +875,7 @@ export function ValidateIncomingRoomUpdate(params: ValidateIncomingRoomUpdatePar
                 };
             }
             if (!IsClientWritableRootForKind(roomKind, root, params.AllowLegacyContentMirror === true)) {
-                return { Allowed: false, Reason: `Write rejected: foreign root '${root}' is not permitted in '${roomKind}' rooms.` };
+                return { Allowed: false, Reason: root.startsWith('media') ? `Write rejected: foreign root '${root}' is not permitted in non-Media '${roomKind}' rooms.` : `Write rejected: foreign root '${root}' is not permitted in '${roomKind}' rooms.` };
             }
         }
 
