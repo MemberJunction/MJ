@@ -2424,7 +2424,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         artQueryIndices.push(hydrateQueries.length);
         hydrateQueries.push({
           EntityName: 'MJ: Artifacts',
-          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${SqlUuidInList(chunk)})`,
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND (Visibility IS NULL OR Visibility <> 'System Only') AND ID IN (${SqlUuidInList(chunk)})`,
           Fields: ['ID', 'Name', 'Description', 'TypeID', 'Type', 'UserID', 'User', '__mj_UpdatedAt'],
           IgnoreMaxRows: true,
           ResultType: 'simple',
