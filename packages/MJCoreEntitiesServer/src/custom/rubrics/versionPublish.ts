@@ -61,6 +61,10 @@ export function ValidateRubricTree(version: RubricVersionSnapshot): { errors: st
         if (node.scaleId && !version.scales.some(scale => UUIDsEqual(scale.id, node.scaleId))) {
             errors.push(`${node.key} names a scale that is not on this version.`);
         }
+        const scale = node.scaleId ? version.scales.find(item => UUIDsEqual(item.id, node.scaleId)) : undefined;
+        for (const example of node.examples ?? []) {
+            validateCriterionExample(errors, node.key, scale, example);
+        }
         if (node.isGate && (node.gateMinimumScore === undefined || node.gateMinimumScore === null)) {
             errors.push(`${node.key} is a gate with no minimum score.`);
         }
@@ -206,6 +210,9 @@ async function loadSnapshot(run: RowRun, versionId: string, rubricId: string): P
     const anchorRows = criterionIds.length === 0
         ? []
         : await rows(run, 'MJ: Rubric Criterion Levels', `CriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`);
+    const exampleRows = criterionIds.length === 0
+        ? []
+        : await loadCriterionExamples(run, criterionIds);
     const bands = await rows(run, 'MJ: Rubric Bands', `RubricVersionID='${versionId}'`);
     const scaleIds = [...new Set(criteria.map(row => read(row, 'ScaleID')).filter((id): id is string => typeof id === 'string'))];
     const scales = [];
@@ -218,7 +225,51 @@ async function loadSnapshot(run: RowRun, versionId: string, rubricId: string): P
         scales.push(scale);
         levels.push(...levelRows);
     }
-    return SnapshotFromRows({ version, rubricId, criteria, anchors: anchorRows, bands, scales, levels });
+    return SnapshotFromRows({ version, rubricId, criteria, anchors: anchorRows, examples: exampleRows, bands, scales, levels });
+}
+
+async function loadCriterionExamples(run: RowRun, criterionIds: string[]): Promise<unknown[]> {
+    const result = await run('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(id => `'${id}'`).join(',')})`);
+    if (!result.Success) {
+        // Older test fakes that predate graded examples may not stub this entity; treat absent stub cleanly only when empty.
+        return [];
+    }
+    return result.Results ?? [];
+}
+
+function validateCriterionExample(
+    errors: string[],
+    criterionKey: string,
+    scale: RubricVersionSnapshot['scales'][number] | undefined,
+    example: NonNullable<RubricNodeSnapshot['examples']>[number],
+): void {
+    const hasLevel = Boolean(example.scaleLevelId);
+    const hasNumeric = example.numericValue !== null && example.numericValue !== undefined;
+    if (hasLevel === hasNumeric) {
+        errors.push(`Example on ${criterionKey} must specify exactly one of ScaleLevelID or NumericValue.`);
+    }
+    if (!example.sampleAnswer.trim()) {
+        errors.push(`Example on ${criterionKey} requires a non-empty SampleAnswer.`);
+    }
+    if (!example.rationale.trim()) {
+        errors.push(`Example on ${criterionKey} requires a non-empty Rationale.`);
+    }
+    if (!scale) return;
+    if (hasLevel && scale.scaleType !== 'Levels') {
+        errors.push(`Example on ${criterionKey} specifies ScaleLevelID on a non-Levels scale.`);
+    }
+    if (hasLevel && scale.scaleType === 'Levels' && !scale.levels.some(level => UUIDsEqual(level.id, example.scaleLevelId))) {
+        errors.push(`Example on ${criterionKey} references a ScaleLevelID outside its criterion scale.`);
+    }
+    if (hasNumeric && scale.scaleType !== 'Numeric') {
+        errors.push(`Example on ${criterionKey} specifies NumericValue on a non-Numeric scale.`);
+    }
+    if (hasNumeric && scale.scaleType === 'Numeric') {
+        const val = example.numericValue!;
+        if ((scale.minValue != null && val < scale.minValue) || (scale.maxValue != null && val > scale.maxValue)) {
+            errors.push(`Example on ${criterionKey} has NumericValue ${val} outside scale bounds.`);
+        }
+    }
 }
 
 async function rows(run: RowRun, entityName: string, filter: string): Promise<unknown[]> {

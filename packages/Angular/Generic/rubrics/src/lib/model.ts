@@ -1,5 +1,5 @@
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { BandFor, DraftProblems, EvidenceJson, NodeSnapshotFromRecord, RubricScoring, RubricVersionDiff, SnapshotFromRows, WeightShares, type NotApplicablePolicy, type RubricBandSnapshot, type RubricNodeSnapshot, type RubricScaleSnapshot, type RubricScoreResult, type RubricVersionSnapshot, type SnapshotRows, type VersionChange } from '@memberjunction/rubrics-base';
+import { BandFor, DraftProblems, EvidenceJson, NodeSnapshotFromRecord, RubricScoring, RubricVersionDiff, SnapshotFromRows, WeightShares, type NotApplicablePolicy, type RubricBandSnapshot, type RubricCriterionExampleSnapshot, type RubricNodeSnapshot, type RubricScaleSnapshot, type RubricScoreResult, type RubricVersionSnapshot, type SnapshotRows, type VersionChange } from '@memberjunction/rubrics-base';
 
 export { BandFor, DraftProblems, EvidenceJson, WeightShares };
 
@@ -69,6 +69,46 @@ export function SetAnchor(nodes: RubricNodeSnapshot[], id: string, scaleLevelId:
         if (node.id !== id) return node;
         const anchors = [...(node.anchors ?? []).filter(anchor => anchor.scaleLevelId !== scaleLevelId), { scaleLevelId, descriptor }];
         return { ...node, anchors };
+    });
+}
+
+export function AddCriterionExample(
+    nodes: RubricNodeSnapshot[],
+    id: string,
+    initial: Omit<RubricCriterionExampleSnapshot, 'sequence'>,
+): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== id) return node;
+        const existing = node.examples ?? [];
+        const next: RubricCriterionExampleSnapshot = {
+            ...initial,
+            id: initial.id ?? crypto.randomUUID(),
+            sequence: existing.length,
+        };
+        return { ...node, examples: [...existing, next] };
+    });
+}
+
+export function UpdateCriterionExample(
+    nodes: RubricNodeSnapshot[],
+    nodeId: string,
+    exampleIndex: number,
+    patch: Partial<RubricCriterionExampleSnapshot>,
+): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== nodeId) return node;
+        const examples = (node.examples ?? []).map((ex, idx) => idx === exampleIndex ? { ...ex, ...patch } : ex);
+        return { ...node, examples };
+    });
+}
+
+export function RemoveCriterionExample(nodes: RubricNodeSnapshot[], nodeId: string, exampleIndex: number): RubricNodeSnapshot[] {
+    return nodes.map(node => {
+        if (node.id !== nodeId) return node;
+        const examples = (node.examples ?? [])
+            .filter((_, idx) => idx !== exampleIndex)
+            .map((ex, idx) => ({ ...ex, sequence: idx }));
+        return { ...node, examples };
     });
 }
 
@@ -280,6 +320,15 @@ function snapshotRows(version: RubricVersionSnapshot): SnapshotRows {
             AnchorValue: anchor.anchorValue ?? null,
             Descriptor: anchor.descriptor,
             Sequence: sequence,
+        }))),
+        examples: version.nodes.flatMap(node => (node.examples ?? []).map((example, index) => ({
+            ID: example.id ?? `${node.id}:ex:${index}`,
+            RubricCriterionID: node.id,
+            ScaleLevelID: example.scaleLevelId ?? null,
+            NumericValue: example.numericValue ?? null,
+            SampleAnswer: example.sampleAnswer,
+            Rationale: example.rationale,
+            Sequence: example.sequence,
         }))),
         bands: version.bands.map(band => ({
             ID: band.id,

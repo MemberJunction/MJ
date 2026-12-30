@@ -485,6 +485,7 @@ import { MJRoleFormComponent } from "./Entities/MJRole/mjrole.form.component";
 import { MJRowLevelSecurityFilterFormComponent } from "./Entities/MJRowLevelSecurityFilter/mjrowlevelsecurityfilter.form.component";
 import { MJRubricBandFormComponent } from "./Entities/MJRubricBand/mjrubricband.form.component";
 import { MJRubricCategoryFormComponent } from "./Entities/MJRubricCategory/mjrubriccategory.form.component";
+import { MJRubricCriterionExampleFormComponent } from "./Entities/MJRubricCriterionExample/mjrubriccriterionexample.form.component";
 import { MJRubricCriterionFormComponent } from "./Entities/MJRubricCriterion/mjrubriccriterion.form.component";
 import { MJRubricCriterionLevelFormComponent } from "./Entities/MJRubricCriterionLevel/mjrubriccriterionlevel.form.component";
 import { MJRubricEvaluationFormComponent } from "./Entities/MJRubricEvaluation/mjrubricevaluation.form.component";
@@ -951,6 +952,7 @@ declarations: [
     MJMeetingChatMessageFormComponent,
     MJProcessRunFormComponent,
     MJRecordDigestRequestFormComponent,
+    MJRubricCriterionExampleFormComponent,
     MJTestRunFeedbackFormComponent,
     MJUserViewCategoryFormComponent,
     MJVideoArchetypeFormComponent
