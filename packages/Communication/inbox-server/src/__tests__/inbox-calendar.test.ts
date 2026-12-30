@@ -772,4 +772,129 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
       expect(Date.parse(slot.StartIso)).toBeGreaterThanOrEqual(jan14LaEndMs);
     }
   });
+
+  it('Smoke Fix #2 (server latency): CreateEvent resolves only the target account and reuses warm authorized secondary calendar cache without redundant ListCalendars round-trips', async () => {
+    const owner = createUser(OWNER_ID, 'claire.dubois@icf-cheese.org');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-latency-'));
+    tempDirs.push(tmpDir);
+    const fixtureFile = path.join(tmpDir, 'fixture.json');
+    fs.writeFileSync(fixtureFile, JSON.stringify({ Events: [], Messages: [] }, null, 2));
+    const lj = new LocalJsonCommunicationProvider();
+    const creds = { disableEnvironmentFallback: false, FixtureFilePath: fixtureFile };
+
+    let listCalendarsCalls = 0;
+    lj.ListCalendars = async () => {
+      listCalendarsCalls++;
+      return {
+        Success: true,
+        Calendars: [
+          {
+            CalendarID: 'cal-secondary-guid-1',
+            Name: 'Executive Calendar',
+            IsPrimary: true,
+            CanEdit: true,
+            OwnerEmail: owner.Email,
+          },
+        ],
+      };
+    };
+
+    const resolvedAccountIds: string[] = [];
+    const provider = createFakeMetadataProvider({ allowWriteback: true });
+    const svc = new InboxCalendarService(async (_p, _u, acct, ct): Promise<ResolvedCalendarAccountHandle> => {
+      resolvedAccountIds.push(acct.ID);
+      return {
+        Account: acct,
+        ChannelType: ct,
+        DriverClass: 'LocalJson',
+        ProviderName: 'Local JSON',
+        ProviderLabel: 'Outlook',
+        ColorSlot: 'brand',
+        Driver: lj,
+        Credentials: creds,
+        Mailbox: owner.Email,
+        HealthStatus: 'Healthy',
+        RemediationHint: null,
+      };
+    });
+
+    // Warm discovery via ListSources -> populates authorized calendar cache (1 ListCalendars call)
+    const srcRes = await svc.ListSources(provider, owner);
+    expect(srcRes.Success).toBe(true);
+    expect(listCalendarsCalls).toBe(1);
+
+    // CreateEvent on the discovered non-'primary' CalendarID MUST NOT trigger another ListCalendars call!
+    resolvedAccountIds.length = 0;
+    const created = await svc.CreateEvent(provider, owner, {
+      SourceID: `${ACCOUNT_ID}::cal-secondary-guid-1`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'cal-secondary-guid-1',
+      Subject: 'Fast Save Check',
+      StartIso: '2027-01-20T14:00:00.000Z',
+      EndIso: '2027-01-20T14:30:00.000Z',
+      TimeZone: 'UTC',
+      IsAllDay: false,
+    });
+    expect(created.Success).toBe(true);
+    expect(created.Event?.Subject).toBe('Fast Save Check');
+    expect(listCalendarsCalls).toBe(1);
+    expect(resolvedAccountIds).toEqual([ACCOUNT_ID]);
+
+    // Unauthorized unknown CalendarID still fails closed after live check (IDOR protection intact)
+    const unauthorized = await svc.CreateEvent(provider, owner, {
+      SourceID: `${ACCOUNT_ID}::someone-elses-calendar-id`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'someone-elses-calendar-id',
+      Subject: 'Unauthorized Save',
+      StartIso: '2027-01-20T15:00:00.000Z',
+      EndIso: '2027-01-20T15:30:00.000Z',
+      TimeZone: 'UTC',
+      IsAllDay: false,
+    });
+    expect(unauthorized.Success).toBe(false);
+    expect(unauthorized.ErrorMessage).toContain('not found or is not accessible');
+    expect(listCalendarsCalls).toBe(2);
+
+    // Astra M5 + Round 3 H7 regression: failed discovery deletion MUST NOT cause generation reuse that lets an older discovery overwrite a newer cache
+    svc.ClearAuthorizedCalendarCache();
+    let resolveFirstDiscovery!: (res: { Success: boolean; Calendars: Array<{ CalendarID: string; Name: string; IsPrimary: boolean; CanEdit: boolean; OwnerEmail: string }> }) => void;
+    let discoveryAttempt = 0;
+    lj.ListCalendars = () => {
+      discoveryAttempt++;
+      if (discoveryAttempt === 1) {
+        return new Promise((resolve) => {
+          resolveFirstDiscovery = resolve;
+        });
+      }
+      if (discoveryAttempt === 2) {
+        return Promise.resolve({ Success: false, Calendars: [] });
+      }
+      return Promise.resolve({
+        Success: true,
+        Calendars: [{ CalendarID: 'cal-newer-only', Name: 'Newer', IsPrimary: true, CanEdit: true, OwnerEmail: owner.Email }],
+      });
+    };
+    const pOld = svc.ListSources(provider, owner);
+    const pFailed = svc.ListSources(provider, owner);
+    await pFailed;
+    const pNew = svc.ListSources(provider, owner);
+    await pNew;
+    resolveFirstDiscovery({
+      Success: true,
+      Calendars: [{ CalendarID: 'cal-stale-removed', Name: 'Stale', IsPrimary: true, CanEdit: true, OwnerEmail: owner.Email }],
+    });
+    await pOld;
+    // Live ListCalendars now returns ONLY cal-newer-only; cal-stale-removed MUST NOT have overwritten cache!
+    const staleCreate = await svc.CreateEvent(provider, owner, {
+      SourceID: `${ACCOUNT_ID}::cal-stale-removed`,
+      AccountID: ACCOUNT_ID,
+      CalendarID: 'cal-stale-removed',
+      Subject: 'Must Reject Stale Calendar',
+      StartIso: '2027-01-20T16:00:00.000Z',
+      EndIso: '2027-01-20T16:30:00.000Z',
+      TimeZone: 'UTC',
+      IsAllDay: false,
+    });
+    expect(staleCreate.Success).toBe(false);
+  });
 });

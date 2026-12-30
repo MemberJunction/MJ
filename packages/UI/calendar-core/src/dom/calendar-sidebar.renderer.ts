@@ -19,6 +19,7 @@ export interface CalendarSidebarRenderParams {
   TodayKey: string;
   ShowMiniMonth: boolean;
   ShowCalendarSources: boolean;
+  IsLoading?: boolean;
   Sources: readonly CalendarSourceSummary[];
   Events: readonly CalendarEventModel[];
   Listeners: CalendarDomListenerBag;
@@ -40,7 +41,7 @@ export function RenderCalendarSidebar(params: CalendarSidebarRenderParams): HTML
   }
 
   if (ShowCalendarSources) {
-    sidebar.appendChild(buildSourcesSection(Doc, Sources, Listeners, params.OnToggleSource));
+    sidebar.appendChild(buildSourcesSection(Doc, Sources, Boolean(params.IsLoading), Listeners, params.OnToggleSource));
   }
 
   return sidebar;
@@ -102,6 +103,7 @@ function buildMiniMonthSection(
 function buildSourcesSection(
   doc: Document,
   sources: readonly CalendarSourceSummary[],
+  isLoading: boolean,
   listeners: CalendarDomListenerBag,
   onToggleSource: (sourceId: string, visible: boolean) => void,
 ): HTMLElement {
@@ -110,6 +112,14 @@ function buildSourcesSection(
   srcWrap.appendChild(CreateEl(doc, 'div', 'mj-cal-section-label', 'My Calendars'));
 
   if (sources.length === 0) {
+    if (isLoading) {
+      for (let i = 0; i < 3; i++) {
+        const sk = CreateEl(doc, 'div', 'mj-cal-source-skeleton');
+        sk.append(CreateEl(doc, 'span', 'mj-cal-skeleton-dot'), CreateEl(doc, 'span', 'mj-cal-skeleton-line'));
+        srcWrap.appendChild(sk);
+      }
+      return srcWrap;
+    }
     srcWrap.appendChild(CreateEl(doc, 'div', 'mj-cal-card-secondary', 'No calendar sources connected.'));
     return srcWrap;
   }

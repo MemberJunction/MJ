@@ -1477,6 +1477,7 @@ export class MJUnifiedCalendarController {
           Sources: this.sources,
           ShowMiniMonth: showMini,
           ShowCalendarSources: this.showCalendarSources,
+          IsLoading: this.isLoading,
           Listeners: this.listeners,
           OnSelectDate: (k) => this.SelectDate(k),
           OnToggleSource: (id) => this.toggleSource(id),

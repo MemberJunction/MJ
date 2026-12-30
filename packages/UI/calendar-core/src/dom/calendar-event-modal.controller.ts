@@ -283,20 +283,21 @@ export class MJCalendarEventModalController {
     const backdrop = CreateEl(doc, 'div', 'mj-cal-modal-backdrop');
     backdrop.dataset['testid'] = 'calendar-event-modal-backdrop';
     this.listeners.Add(backdrop, 'click', (e) => {
-      if (e.target === backdrop) this.Close();
+      if (e.target === backdrop && !this.isSubmitting) this.Close();
     });
 
     const dialog = CreateEl(doc, 'div', 'mj-cal-modal');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', this.editingEvent ? 'Edit Calendar Event' : 'New Calendar Event');
+    if (this.isSubmitting) dialog.setAttribute('aria-busy', 'true');
     dialog.dataset['testid'] = 'calendar-event-modal';
     this.listeners.Add(dialog, 'keydown', (ev) => {
       const ke = ev as KeyboardEvent;
       if (ke.key === 'Escape') {
         ke.preventDefault();
         ke.stopPropagation();
-        this.Close();
+        if (!this.isSubmitting) this.Close();
         return;
       }
       if (ke.key === 'Tab') {
@@ -326,41 +327,67 @@ export class MJCalendarEventModalController {
     );
     const closeBtn = CreateBtn(doc, 'mj-cal-icon-btn', '×', 'calendar-modal-close-btn');
     closeBtn.setAttribute('aria-label', 'Close modal');
-    this.listeners.Add(closeBtn, 'click', () => this.Close());
+    closeBtn.disabled = this.isSubmitting;
+    this.listeners.Add(closeBtn, 'click', () => {
+      if (!this.isSubmitting) this.Close();
+    });
     head.append(titleEl, closeBtn);
     dialog.appendChild(head);
 
-    // Body
-    const bodyEl = CreateEl(doc, 'div', 'mj-cal-modal-body');
+    // Body — wrap editable fields in a fieldset disabled atomically while submitting
+    const bodyWrap = CreateEl(doc, 'div', 'mj-cal-modal-body');
+    const bodyEl = doc.createElement('fieldset');
+    bodyEl.className = 'mj-cal-modal-fieldset';
+    bodyEl.disabled = this.isSubmitting;
+    bodyWrap.appendChild(bodyEl);
 
-    // Source / Calendar selector
-    const srcField = CreateEl(doc, 'div', 'mj-cal-field');
-    srcField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Calendar'));
-    const select = doc.createElement('select');
-    select.className = 'mj-cal-select';
-    select.dataset['testid'] = 'calendar-modal-source-select';
-    select.disabled = Boolean(this.editingEvent) || this.sources.length <= 1;
-    select.dataset['singleSource'] = String(this.sources.length <= 1);
-    for (const src of this.sources) {
-      const opt = doc.createElement('option');
-      opt.value = src.SourceID;
-      opt.textContent = `${src.DisplayName} (${src.AccountEmail})`;
-      if (src.SourceID === this.selectedSourceId) opt.selected = true;
-      select.appendChild(opt);
+    // Source / Calendar selector — hidden on single-calendar creation (Smoke Fix #2)
+    const showSourceSelector = Boolean(this.editingEvent) || this.sources.length > 1 || (this.editSourceMissing && this.sources.length > 0);
+    if (showSourceSelector) {
+      const srcField = CreateEl(doc, 'div', 'mj-cal-field');
+      const srcLbl = CreateEl(doc, 'label', 'mj-cal-label', 'Calendar');
+      srcLbl.htmlFor = 'mj-cal-modal-source';
+      srcField.appendChild(srcLbl);
+      const select = doc.createElement('select');
+      select.id = 'mj-cal-modal-source';
+      select.className = 'mj-cal-select';
+      select.dataset['testid'] = 'calendar-modal-source-select';
+      select.disabled = Boolean(this.editingEvent) || (this.sources.length <= 1 && !this.editSourceMissing);
+      select.dataset['singleSource'] = String(this.sources.length <= 1);
+      if (this.editSourceMissing && !this.editingEvent) {
+        const placeholderOpt = doc.createElement('option');
+        placeholderOpt.value = '';
+        placeholderOpt.textContent = 'Select a calendar...';
+        placeholderOpt.selected = true;
+        select.appendChild(placeholderOpt);
+      }
+      for (const src of this.sources) {
+        const opt = doc.createElement('option');
+        opt.value = src.SourceID;
+        opt.textContent = `${src.DisplayName} (${src.AccountEmail})`;
+        if (src.SourceID === this.selectedSourceId) opt.selected = true;
+        select.appendChild(opt);
+      }
+      this.listeners.Add(select, 'change', () => {
+        if (!select.value) return;
+        this.selectedSourceId = select.value;
+        this.editSourceMissing = false;
+        this.sourceErrorMessage = null;
+        const nextSrc = this.getSelectedSource();
+        this.isOnlineMeeting = Boolean(nextSrc?.Capabilities.SupportsOnlineMeetingCreation);
+        this.render();
+      });
+      srcField.appendChild(select);
+      bodyEl.appendChild(srcField);
     }
-    this.listeners.Add(select, 'change', () => {
-      this.selectedSourceId = select.value;
-      const nextSrc = this.getSelectedSource();
-      this.isOnlineMeeting = Boolean(nextSrc?.Capabilities.SupportsOnlineMeetingCreation);
-      this.render();
-    });
-    srcField.appendChild(select);
-    bodyEl.appendChild(srcField);
 
     // Subject
     const subjField = CreateEl(doc, 'div', 'mj-cal-field');
-    subjField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Title'));
+    const subjLbl = CreateEl(doc, 'label', 'mj-cal-label', 'Title');
+    subjLbl.htmlFor = 'mj-cal-modal-subject';
+    subjField.appendChild(subjLbl);
     const subjInput = doc.createElement('input');
+    subjInput.id = 'mj-cal-modal-subject';
     subjInput.type = 'text';
     subjInput.className = 'mj-cal-input';
     subjInput.placeholder = 'e.g., Lyon Pavilion Final Sign-Off';
@@ -679,8 +706,9 @@ export class MJCalendarEventModalController {
 
     // Agenda / Notes
     const notesField = CreateEl(doc, 'div', 'mj-cal-field');
-    notesField.appendChild(CreateEl(doc, 'label', 'mj-cal-label', 'Agenda / Notes'));
+    const notesLbl = CreateEl(doc, 'label', 'mj-cal-label', 'Agenda / Notes'); notesLbl.htmlFor = 'mj-cal-modal-notes'; notesField.appendChild(notesLbl);
     const notesArea = doc.createElement('textarea');
+    notesArea.id = 'mj-cal-modal-notes';
     notesArea.className = 'mj-cal-textarea';
     notesArea.rows = 3;
     notesArea.placeholder = 'Optional agenda items or context...';
@@ -700,25 +728,42 @@ export class MJCalendarEventModalController {
       bodyEl.appendChild(errBox);
     }
 
-    dialog.appendChild(bodyEl);
+    dialog.appendChild(bodyWrap);
 
     // Footer: PRIMARY ACTION BUTTON ALWAYS LEFTMOST, Cancel on right!
     const footer = CreateEl(doc, 'div', 'mj-cal-modal-footer');
     const submitBtn = CreateBtn(
       doc,
       'mj-cal-btn mj-cal-btn-primary',
-      this.isSubmitting ? 'Saving...' : this.editingEvent ? 'Save Changes' : 'Create Event',
+      undefined,
       'calendar-modal-submit-btn',
     );
+    if (this.isSubmitting) {
+      submitBtn.setAttribute('aria-busy', 'true');
+      const spinner = CreateEl(doc, 'span', 'mj-cal-spinner mj-cal-spinner--sm mj-cal-spinner--on-primary');
+      spinner.dataset['testid'] = 'calendar-modal-saving-spinner';
+      submitBtn.append(spinner, doc.createTextNode(' Saving event...'));
+    } else {
+      submitBtn.textContent = this.editingEvent ? 'Save Changes' : 'Create Event';
+    }
     submitBtn.disabled = this.isSubmitting || this.isReadOnly || this.editSourceMissing || !source || !source.CanEdit || !source.Capabilities.SupportsCalendarWrite;
     this.listeners.Add(submitBtn, 'click', () => {
       void this.handleSubmit();
     });
 
     const cancelBtn = CreateBtn(doc, 'mj-cal-btn', 'Cancel', 'calendar-modal-cancel-btn');
-    this.listeners.Add(cancelBtn, 'click', () => this.Close());
+    cancelBtn.disabled = this.isSubmitting;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      if (!this.isSubmitting) this.Close();
+    });
 
     footer.append(submitBtn, cancelBtn);
+    if (this.isSubmitting) {
+      const statusEl = CreateEl(doc, 'span', 'mj-cal-modal-saving-status', 'Saving event...');
+      statusEl.setAttribute('role', 'status');
+      statusEl.dataset['testid'] = 'calendar-modal-saving-status';
+      footer.appendChild(statusEl);
+    }
     dialog.appendChild(footer);
 
     backdrop.appendChild(dialog);

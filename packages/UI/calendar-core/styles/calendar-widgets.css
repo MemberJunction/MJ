@@ -2457,3 +2457,160 @@
   flex-direction: column;
   gap: 10px;
 }
+
+/* Smoke Fixes #1 & #2: Loading overlay, source skeletons, spinner & modal fieldset (100% --mj-* tokens) */
+.mj-cal-modal-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.mj-cal-stage-wrap {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mj-cal-stage-wrap[data-loading='true'] > .mj-cal-grid-wrap,
+.mj-cal-stage-wrap[data-loading='true'] > .mj-cal-agenda {
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.mj-cal-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--mj-z-dropdown, 20);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--mj-bg-surface) 58%, transparent);
+  backdrop-filter: blur(1px);
+}
+
+.mj-cal-skeleton-layer {
+  position: absolute;
+  inset: 44px 12px 12px 58px;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.mj-cal-skeleton-block,
+.mj-cal-skeleton-agenda-card,
+.mj-cal-skeleton-dot,
+.mj-cal-skeleton-line {
+  background: linear-gradient(
+    90deg,
+    var(--mj-bg-surface-sunken) 25%,
+    color-mix(in srgb, var(--mj-border-default) 55%, var(--mj-bg-surface-sunken)) 50%,
+    var(--mj-bg-surface-sunken) 75%
+  );
+  background-size: 200% 100%;
+  animation: mj-cal-shimmer 1.4s ease-in-out infinite;
+}
+
+.mj-cal-skeleton-block {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.mj-cal-skeleton-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 4px;
+}
+
+.mj-cal-skeleton-agenda-card {
+  height: 54px;
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.mj-cal-source-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+}
+
+.mj-cal-skeleton-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.mj-cal-skeleton-line {
+  flex: 1;
+  height: 12px;
+  border-radius: 4px;
+}
+
+.mj-cal-loading-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-elevated);
+  box-shadow: var(--mj-shadow-md);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mj-cal-spinner {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+  border-top-color: var(--mj-brand-primary);
+  animation: mj-cal-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.mj-cal-spinner--sm {
+  width: 13px;
+  height: 13px;
+  border-width: 2px;
+}
+
+.mj-cal-spinner--on-primary {
+  border-color: color-mix(in srgb, var(--mj-brand-on-primary) 32%, transparent);
+  border-top-color: var(--mj-brand-on-primary);
+}
+
+.mj-cal-modal-saving-status {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mj-text-secondary);
+}
+
+@keyframes mj-cal-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-cal-skeleton-block,
+  .mj-cal-skeleton-agenda-card,
+  .mj-cal-skeleton-dot,
+  .mj-cal-skeleton-line { animation: none; }
+  .mj-cal-spinner { animation-duration: 1.5s; }
+}

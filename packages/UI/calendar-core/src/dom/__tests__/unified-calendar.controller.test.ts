@@ -164,9 +164,8 @@ describe('MJUnifiedCalendarController (L1 Canonical Data Viewing + Multi-Account
     modal.Mount(host);
     modal.Open({ Sources: [sources[0]!], ExistingEvents: [] });
 
-    const select = host.querySelector<HTMLSelectElement>('[data-testid="calendar-modal-source-select"]');
-    expect(select?.disabled).toBe(true);
-    expect(select?.dataset['singleSource']).toBe('true');
+    // Smoke Fix #2: single writable calendar hides redundant Calendar dropdown
+    expect(host.querySelector('[data-testid="calendar-modal-source-select"]')).toBeNull();
 
     const subjectInput = host.querySelector<HTMLInputElement>('[data-testid="calendar-modal-subject-input"]');
     expect(document.activeElement).toBe(subjectInput);

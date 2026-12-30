@@ -86,19 +86,69 @@ export function RenderCalendarLoadingSkeleton(doc: Document): HTMLElement {
   return wrap;
 }
 
-/** Render the active rich-event view (`month` | `week` | `day` | `agenda`). */
+/** Render the active rich-event view (`month` | `week` | `day` | `agenda`) inside a stage wrapper with loading overlay & skeletons. */
 export function RenderCalendarEventsView(params: CalendarEventsGridRenderParams): HTMLElement {
+  const doc = params.Doc;
+  const stage = CreateEl(doc, 'div', 'mj-cal-stage-wrap');
+  stage.dataset['loading'] = String(params.IsLoading);
   if (params.IsLoading) {
-    return RenderCalendarLoadingSkeleton(params.Doc);
+    stage.setAttribute('aria-busy', 'true');
   }
+
+  let content: HTMLElement;
   if (params.Mode === 'agenda') {
-    return buildEventsAgendaView(params);
+    content = buildEventsAgendaView(params);
+  } else if (params.Mode === 'month') {
+    content = buildEventsMonthView(params);
+  } else {
+    const dateKeys = resolveTimeGridDateKeys(params.Mode, params.AnchorDateKey, params.WorkweekOnly);
+    content = buildEventsTimeGridView(params, dateKeys);
   }
-  if (params.Mode === 'month') {
-    return buildEventsMonthView(params);
+  if (params.IsLoading) {
+    content.setAttribute('inert', '');
   }
-  const dateKeys = resolveTimeGridDateKeys(params.Mode, params.AnchorDateKey, params.WorkweekOnly);
-  return buildEventsTimeGridView(params, dateKeys);
+  stage.appendChild(content);
+
+  if (params.IsLoading) {
+    const overlay = CreateEl(doc, 'div', 'mj-cal-loading-overlay');
+    overlay.dataset['testid'] = 'cal-loading-overlay';
+
+    const skLayer = CreateEl(doc, 'div', 'mj-cal-skeleton-layer');
+    skLayer.dataset['testid'] = 'cal-loading-skeleton';
+    if (params.Mode === 'agenda') {
+      const agSk = CreateEl(doc, 'div', 'mj-cal-skeleton-agenda');
+      for (let i = 0; i < 4; i++) {
+        agSk.appendChild(CreateEl(doc, 'div', 'mj-cal-skeleton-agenda-card'));
+      }
+      skLayer.appendChild(agSk);
+    } else {
+      const skGrid = CreateEl(doc, 'div', 'mj-cal-skeleton-grid');
+      const colCount = params.Mode === 'day' ? 1 : params.WorkweekOnly ? SKELETON_COL_COUNT : 7;
+      skGrid.style.setProperty('--mj-cal-col-count', String(colCount));
+      for (let c = 0; c < colCount; c++) {
+        const col = CreateEl(doc, 'div', 'mj-cal-skeleton-col');
+        for (let r = 0; r < SKELETON_ROWS_PER_COL; r++) {
+          const blk = CreateEl(doc, 'div', 'mj-cal-skeleton-block');
+          blk.style.top = `${12 + r * 26 + (c % 2) * 5}%`;
+          blk.style.height = '14%';
+          col.appendChild(blk);
+        }
+        skGrid.appendChild(col);
+      }
+      skLayer.appendChild(skGrid);
+    }
+    overlay.appendChild(skLayer);
+
+    const pill = CreateEl(doc, 'div', 'mj-cal-loading-pill');
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+    pill.dataset['testid'] = 'cal-loading-indicator';
+    pill.append(CreateEl(doc, 'span', 'mj-cal-spinner'), CreateEl(doc, 'span', '', 'Loading calendar...'));
+    overlay.appendChild(pill);
+    stage.appendChild(overlay);
+  }
+
+  return stage;
 }
 
 function resolveTimeGridDateKeys(mode: CalendarMode, anchorDateKey: string, workweekOnly: boolean): string[] {
