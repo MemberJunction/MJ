@@ -344,7 +344,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (688 classes)
+// @memberjunction/core-entities (689 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -879,6 +879,7 @@ import {
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -1930,7 +1931,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (173 classes)
+// @memberjunction/core-entities-server (174 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2063,6 +2064,7 @@ import {
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -3456,6 +3458,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricBandEntity,
     MJRubricCategoryEntity,
     MJRubricCriterionEntity,
+    MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
     MJRubricEntity,
     MJRubricEvaluationEntity,
@@ -3581,11 +3584,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
     MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJVisitorEntity,
     MJWebSearchProviderEntity,
@@ -3785,11 +3788,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
-    MJEntityCommunicationMessageTypeEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJEntityCommunicationMessageTypeEntityExtended,
     ExcelAddinBuildWorkbookServerOperation,
     ExcelAddinCreateConnectionServerOperation,
     ExcelAddinEvaluateCustomFunctionServerOperation,
@@ -3989,11 +3992,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentCompactionHelper,
     AgentIterationHelper,
     AgentLimitsHelper,
-    AgentMessagingHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentMessagingHelper,
     AgentPayloadHelper,
     AgentPromptHelper,
     AgentRealtimeHelper,
@@ -4193,11 +4196,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
-    RecordProcessScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
@@ -4340,6 +4343,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
+    MJRubricCriterionExampleEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -4396,12 +4400,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
-    PlaywrightTestDriver,
-    PromptEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PlaywrightTestDriver,
+    PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
     TestingApplyProposalServerOperation,
@@ -4600,12 +4604,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
-    GetObjectAction,
-    GetQueryDisplaySchemaAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetObjectAction,
+    GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -4804,12 +4808,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxApplyTriagePlanServerOperation,
     InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
-    InboxAttachToRecordServerOperation,
-    InboxCancelUndoOutboxServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxAttachToRecordServerOperation,
+    InboxCancelUndoOutboxServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
@@ -4997,7 +5001,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2166;
+export const CLASS_REGISTRATIONS_COUNT = 2168;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

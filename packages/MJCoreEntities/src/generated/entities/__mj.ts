@@ -477,6 +477,7 @@ import type {
   MJRubricBandEntityType,
   MJRubricCategoryEntityType,
   MJRubricCriterionEntityType,
+  MJRubricCriterionExampleEntityType,
   MJRubricCriterionLevelEntityType,
   MJRubricEvaluationScoreEntityType,
   MJRubricEvaluationEntityType,
@@ -138941,6 +138942,168 @@ export class MJRubricCriterionEntity extends BaseEntity<MJRubricCriterionEntityT
 
 
 /**
+ * MJ: Rubric Criterion Examples - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RubricCriterionExample
+ * * Base View: vwRubricCriterionExamples
+ * * @description Graded anchor examples for a rubric criterion, rendered into judge prompts to calibrate scoring and guard against verbosity bias.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Rubric Criterion Examples')
+export class MJRubricCriterionExampleEntity extends BaseEntity<MJRubricCriterionExampleEntityType> {
+    /**
+    * Loads the MJ: Rubric Criterion Examples record from the database
+    * @param ID: string - primary key value to load the MJ: Rubric Criterion Examples record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRubricCriterionExampleEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RubricCriterionID
+    * * Display Name: Rubric Criterion
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Rubric Criteria (vwRubricCriteria.ID)
+    */
+    get RubricCriterionID(): string {
+        return this.Get('RubricCriterionID');
+    }
+    set RubricCriterionID(value: string) {
+        this.Set('RubricCriterionID', value);
+    }
+
+    /**
+    * * Field Name: ScaleLevelID
+    * * Display Name: Scale Level
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Rubric Scale Levels (vwRubricScaleLevels.ID)
+    */
+    get ScaleLevelID(): string | null {
+        return this.Get('ScaleLevelID');
+    }
+    set ScaleLevelID(value: string | null) {
+        this.Set('ScaleLevelID', value);
+    }
+
+    /**
+    * * Field Name: NumericValue
+    * * Display Name: Numeric Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Numeric score for this example when the owning criterion uses a Numeric scale. Mutually exclusive with ScaleLevelID.
+    */
+    get NumericValue(): number | null {
+        return this.Get('NumericValue');
+    }
+    set NumericValue(value: number | null) {
+        this.Set('NumericValue', value);
+    }
+
+    /**
+    * * Field Name: SampleAnswer
+    * * Display Name: Sample Answer
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Representative sample answer illustrating the target score level or numeric value.
+    */
+    get SampleAnswer(): string {
+        return this.Get('SampleAnswer');
+    }
+    set SampleAnswer(value: string) {
+        this.Set('SampleAnswer', value);
+    }
+
+    /**
+    * * Field Name: Rationale
+    * * Display Name: Rationale
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Explanation of why the sample answer deserves its assigned score.
+    */
+    get Rationale(): string {
+        return this.Get('Rationale');
+    }
+    set Rationale(value: string) {
+        this.Set('Rationale', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Display and prompt presentation order of graded examples within a criterion.
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RubricCriterion
+    * * Display Name: Rubric Criterion Name
+    * * SQL Data Type: nvarchar(255)
+    */
+    get RubricCriterion(): string | null {
+        return this.Get('RubricCriterion');
+    }
+
+    /**
+    * * Field Name: ScaleLevel
+    * * Display Name: Scale Level Name
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ScaleLevel(): string | null {
+        return this.Get('ScaleLevel');
+    }
+}
+
+
+/**
  * MJ: Rubric Criterion Levels - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: RubricCriterionLevel
@@ -153367,15 +153530,16 @@ export class MJSplitTestEntity extends BaseEntity<MJSplitTestEntityType> {
     *   * Checkout
     *   * Custom
     *   * Email
+    *   * Form
     *   * Page
     *   * Prompt
     *   * Tour
     * * Description: Surface type under test: Page, Email, Prompt, Agent, Tour, Checkout, or Custom.
     */
-    get TargetKind(): 'Agent' | 'Checkout' | 'Custom' | 'Email' | 'Page' | 'Prompt' | 'Tour' {
+    get TargetKind(): 'Agent' | 'Checkout' | 'Custom' | 'Email' | 'Form' | 'Page' | 'Prompt' | 'Tour' {
         return this.Get('TargetKind');
     }
-    set TargetKind(value: 'Agent' | 'Checkout' | 'Custom' | 'Email' | 'Page' | 'Prompt' | 'Tour') {
+    set TargetKind(value: 'Agent' | 'Checkout' | 'Custom' | 'Email' | 'Form' | 'Page' | 'Prompt' | 'Tour') {
         this.Set('TargetKind', value);
     }
 

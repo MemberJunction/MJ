@@ -49630,6 +49630,70 @@ export const MJRubricCriterionSchema = /* @__PURE__ */ deferredEntitySchema(() =
 export type MJRubricCriterionEntityType = z.infer<typeof MJRubricCriterionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Rubric Criterion Examples
+ */
+export const MJRubricCriterionExampleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RubricCriterionID: z.string().describe(`
+        * * Field Name: RubricCriterionID
+        * * Display Name: Rubric Criterion
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Rubric Criteria (vwRubricCriteria.ID)`),
+    ScaleLevelID: z.string().nullable().describe(`
+        * * Field Name: ScaleLevelID
+        * * Display Name: Scale Level
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Rubric Scale Levels (vwRubricScaleLevels.ID)`),
+    NumericValue: z.number().nullable().describe(`
+        * * Field Name: NumericValue
+        * * Display Name: Numeric Value
+        * * SQL Data Type: decimal(18, 6)
+        * * Description: Numeric score for this example when the owning criterion uses a Numeric scale. Mutually exclusive with ScaleLevelID.`),
+    SampleAnswer: z.string().describe(`
+        * * Field Name: SampleAnswer
+        * * Display Name: Sample Answer
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Representative sample answer illustrating the target score level or numeric value.`),
+    Rationale: z.string().describe(`
+        * * Field Name: Rationale
+        * * Display Name: Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Explanation of why the sample answer deserves its assigned score.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Display and prompt presentation order of graded examples within a criterion.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    RubricCriterion: z.string().nullable().describe(`
+        * * Field Name: RubricCriterion
+        * * Display Name: Rubric Criterion Name
+        * * SQL Data Type: nvarchar(255)`),
+    ScaleLevel: z.string().nullable().describe(`
+        * * Field Name: ScaleLevel
+        * * Display Name: Scale Level Name
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJRubricCriterionExampleEntityType = z.infer<typeof MJRubricCriterionExampleSchema>;
+
+/**
  * zod schema definition for the entity MJ: Rubric Criterion Levels
  */
 export const MJRubricCriterionLevelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -54309,7 +54373,7 @@ export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
         * * Description: Optional parent SplitTestGroup coordinating consistent variant keys across channels.`),
-    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
+    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Form'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
         * * Field Name: TargetKind
         * * Display Name: Target Kind
         * * SQL Data Type: nvarchar(30)
@@ -54319,6 +54383,7 @@ export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     *   * Checkout
     *   * Custom
     *   * Email
+    *   * Form
     *   * Page
     *   * Prompt
     *   * Tour
