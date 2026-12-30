@@ -916,14 +916,23 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
 
     const isClientSide = md.ProviderType === 'Network';
+    if (isClientSide && this._loadedForUserId && !UUIDsEqual(this._loadedForUserId, userId)) {
+      console.warn(
+        `UserInfoEngine.SetSetting: ignoring write for '${settingKey}' because client cache is loaded for a different user`,
+      );
+      return false;
+    }
     if (isClientSide && IsSharedAnonymousUserID(userId)) {
       return this.setSessionOnlySetting(md, userId, settingKey, value, contextUser);
     }
 
     try {
       // Try to find existing setting (per-user RunView on server; local cache on client)
+      const cachedClientEntity = isClientSide ? this.GetSettingEntity(settingKey) : undefined;
       let setting: MJUserSettingEntity | undefined = isClientSide
-        ? this.GetSettingEntity(settingKey)
+        ? cachedClientEntity && (!cachedClientEntity.UserID || UUIDsEqual(cachedClientEntity.UserID, userId))
+          ? cachedClientEntity
+          : undefined
         : await this.findServerSettingEntity(md, userId, settingKey, contextUser ?? md.CurrentUser);
 
       if (setting) {
@@ -1603,6 +1612,15 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    */
   public get LoadedForUserId(): string | null {
     return this._loadedForUserId;
+  }
+
+  /**
+   * Get the user ID whose client-side sensitive per-user entities (`MJ: User Settings`,
+   * `MJ: User Notifications`, `MJ: User Notification Preferences`) last loaded successfully,
+   * or `null` if not yet loaded or if the latest load failed.
+   */
+  public get ClientSensitiveLoadedForUserId(): string | null {
+    return this._clientSensitiveLoadedForUserId;
   }
 
   // ========================================================================
