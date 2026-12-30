@@ -18,6 +18,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { EscapeSQLString } from '@memberjunction/global';
 import {
     LogError,
@@ -158,6 +159,14 @@ export interface BookingEdgeRouterOptions {
     TurnstileSecretKey?: string;
     /** Optional Turnstile public site key rendered in the widget (defaults to env MJ_TURNSTILE_SITE_KEY). */
     TurnstileSiteKey?: string;
+}
+
+function trimTrailingSlashes(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '/') {
+        end--;
+    }
+    return value.slice(0, end);
 }
 
 function escapeHtml(value: string): string {
@@ -320,8 +329,8 @@ function buildManageUrls(
     rescheduleToken: string | undefined,
     cancelToken: string | undefined,
 ): { RescheduleURL?: string; CancelURL?: string } {
-    const cleanApi = apiBaseUrl.replace(/\/+$/, '');
-    const cleanPage = publicBookingBaseUrl.replace(/\/+$/, '');
+    const cleanApi = trimTrailingSlashes(apiBaseUrl);
+    const cleanPage = trimTrailingSlashes(publicBookingBaseUrl);
     return {
         ...(rescheduleToken ? { RescheduleURL: `${cleanPage}/manage/${encodeURIComponent(rescheduleToken)}` } : {}),
         ...(cancelToken ? { CancelURL: `${cleanPage}/manage/${encodeURIComponent(cancelToken)}` } : {}),
@@ -341,7 +350,7 @@ export function RenderBookingPageHtml(params: {
     TurnstileSiteKey?: string;
 }): string {
     const { Event, InitialSlots, ApiBaseUrl, Nonce, TurnstileSiteKey } = params;
-    const cleanApi = ApiBaseUrl.replace(/\/+$/, '');
+    const cleanApi = trimTrailingSlashes(ApiBaseUrl);
     const hostModeLabel =
         Event.HostMode === 'Collective'
             ? 'Collective Panel'
@@ -991,7 +1000,7 @@ body {
  * served at `GET /booking/page-island.js`.
  */
 export function BuildSchedulingPageIslandScript(apiBaseUrl: string): string {
-    const cleanApi = apiBaseUrl.replace(/\/+$/, '');
+    const cleanApi = trimTrailingSlashes(apiBaseUrl);
     return `(function(){
   var API_BASE = ${JSON.stringify(cleanApi)};
   function hydrateIsland(el) {
@@ -1023,6 +1032,13 @@ export function BuildSchedulingPageIslandScript(apiBaseUrl: string): string {
 /** Creates the pre-auth SSR public booking page router mounted at `ApiRoute(BOOKING_PAGE_MOUNT_PATH)` (`/book`). */
 export function CreateBookingPageRouter(options: BookingEdgeRouterOptions = {}): Router {
     const router = express.Router();
+    const expressPageLimiter = rateLimit({
+        windowMs: READ_RATE_LIMIT_WINDOW_MS,
+        limit: READ_RATE_LIMIT_MAX_REQUESTS,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+    });
+    router.use(expressPageLimiter);
     const rateLimiter = options.RateLimiter ?? new InMemoryPublicRateLimiter();
     const identityResolver = new PublicClientIdentityResolver({
         TrustedProxyCIDRs: options.TrustedProxyCIDRs ? [...options.TrustedProxyCIDRs] : [],
@@ -1053,7 +1069,7 @@ export function CreateBookingPageRouter(options: BookingEdgeRouterOptions = {}):
             return;
         }
 
-        const cleanApi = apiBaseUrl.replace(/\/+$/, '');
+        const cleanApi = trimTrailingSlashes(apiBaseUrl);
         const safePurpose = escapeHtml(verified.Claims.Purpose);
         const tokenJson = JSON.stringify(token).replace(/</g, '\\u003c');
         const apiJson = JSON.stringify(cleanApi).replace(/</g, '\\u003c');
@@ -1137,6 +1153,24 @@ export function CreateBookingPageRouter(options: BookingEdgeRouterOptions = {}):
 /** Creates the pre-auth public booking API & island router mounted at `ApiRoute(BOOKING_API_MOUNT_PATH)` (`/booking`). */
 export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): Router {
     const router = express.Router();
+    const expressApiReadLimiter = rateLimit({
+        windowMs: READ_RATE_LIMIT_WINDOW_MS,
+        limit: READ_RATE_LIMIT_MAX_REQUESTS,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+    });
+    const expressApiWriteLimiter = rateLimit({
+        windowMs: WRITE_RATE_LIMIT_WINDOW_MS,
+        limit: WRITE_RATE_LIMIT_MAX_REQUESTS,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+    });
+    const expressApiOtpLimiter = rateLimit({
+        windowMs: OTP_RATE_LIMIT_WINDOW_MS,
+        limit: OTP_RATE_LIMIT_MAX_REQUESTS,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+    });
     const rateLimiter = options.RateLimiter ?? new InMemoryPublicRateLimiter();
     const identityResolver = new PublicClientIdentityResolver({
         TrustedProxyCIDRs: options.TrustedProxyCIDRs ? [...options.TrustedProxyCIDRs] : [],
@@ -1167,7 +1201,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Public event metadata (zero internal emails/IDs/schedules). */
-    router.get('/v1/event/:profile/:event', async (req: Request, res: Response) => {
+    router.get('/v1/event/:profile/:event', expressApiReadLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const limit = await rateLimiter.CheckAndConsume(`booking:read:${clientIp}`, {
             WindowMs: READ_RATE_LIMIT_WINDOW_MS,
@@ -1209,7 +1243,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
      * (`MJ: Calendar Availability Projections`), NEVER calling Graph/Google APIs.
      * Returns strictly zero-leak slot objects `{ StartAt, EndAt, LocalStart, LocalDate, TimeZone }`.
      */
-    router.get('/v1/slots', async (req: Request, res: Response) => {
+    router.get('/v1/slots', expressApiReadLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const limit = await rateLimiter.CheckAndConsume(`booking:slots:${clientIp}`, {
             WindowMs: READ_RATE_LIMIT_WINDOW_MS,
@@ -1292,7 +1326,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Creates an atomic slot hold using sorted DB locks + risk-based verification assessment. */
-    router.post('/v1/holds', async (req: Request, res: Response) => {
+    router.post('/v1/holds', expressApiWriteLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const limit = await rateLimiter.CheckAndConsume(`booking:write:${clientIp}`, {
             WindowMs: WRITE_RATE_LIMIT_WINDOW_MS,
@@ -1359,7 +1393,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
             ipRecentHoldTimestamps.set(clientIp, recentList);
             let turnstileVerified = false;
             const turnstileToken = typeof body['TurnstileToken'] === 'string' ? body['TurnstileToken'].trim() : '';
-            if (turnstileVerifier && turnstileToken) {
+            if (turnstileVerifier) {
                 const tv = await turnstileVerifier.Verify({ Token: turnstileToken, RemoteIp: clientIp });
                 turnstileVerified = Boolean(tv.Valid);
             }
@@ -1411,7 +1445,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Verifies a 6-digit email OTP for an Elevated/AlwaysVerify booking hold. */
-    router.post('/v1/verify-code', async (req: Request, res: Response) => {
+    router.post('/v1/verify-code', expressApiOtpLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const limit = await rateLimiter.CheckAndConsume(`booking:otp:${clientIp}`, {
             WindowMs: OTP_RATE_LIMIT_WINDOW_MS,
@@ -1449,7 +1483,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Confirms a verified or low-risk hold via two-phase booking dispatch. */
-    router.post('/v1/bookings', async (req: Request, res: Response) => {
+    router.post('/v1/bookings', expressApiWriteLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const limit = await rateLimiter.CheckAndConsume(`booking:write:${clientIp}`, {
             WindowMs: WRITE_RATE_LIMIT_WINDOW_MS,
@@ -1510,7 +1544,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Inspects an opaque HMAC-signed single-use capability link without exposing internal host data. */
-    router.get('/v1/manage/:token', async (req: Request, res: Response) => {
+    router.get('/v1/manage/:token', expressApiReadLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const mLimit = await rateLimiter.CheckAndConsume(`booking:manage:${clientIp}`, {
             WindowMs: READ_RATE_LIMIT_WINDOW_MS,
@@ -1556,7 +1590,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Single-use HMAC-authenticated reschedule excluding the booking's own event to avoid self-conflict. */
-    router.post('/v1/manage/:token/reschedule', async (req: Request, res: Response) => {
+    router.post('/v1/manage/:token/reschedule', expressApiWriteLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const mLimit = await rateLimiter.CheckAndConsume(`booking:write:${clientIp}`, {
             WindowMs: WRITE_RATE_LIMIT_WINDOW_MS,
@@ -1610,7 +1644,7 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
     });
 
     /** Single-use HMAC-authenticated cancellation. */
-    router.post('/v1/manage/:token/cancel', async (req: Request, res: Response) => {
+    router.post('/v1/manage/:token/cancel', expressApiWriteLimiter, async (req: Request, res: Response) => {
         const clientIp = identityResolver.Resolve(req).ClientIp ?? 'unknown';
         const mLimit = await rateLimiter.CheckAndConsume(`booking:write:${clientIp}`, {
             WindowMs: WRITE_RATE_LIMIT_WINDOW_MS,
