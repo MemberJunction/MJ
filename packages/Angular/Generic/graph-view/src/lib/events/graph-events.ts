@@ -11,7 +11,13 @@
  */
 
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
-import type { GraphNode, GraphEdge, GraphLayoutMode, GraphViewportTransform } from '../models/graph-models';
+import type {
+    GraphDiagramScopePreview,
+    GraphEdge,
+    GraphLayoutMode,
+    GraphNode,
+    GraphViewportTransform,
+} from '../models/graph-models';
 
 /**
  * Base class for all cancelable graph events. Extends L0 `MJCancellableEventArgs`
@@ -251,6 +257,60 @@ export class BeforeCategoryFilterEventArgs<TSource = unknown> extends Cancellabl
     constructor(
         public readonly NextCategory: string | null,
         public readonly CurrentCategory: string | null,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 9. Multi-Selection Change Events
+// ────────────────────────────────────────────────────────────────────
+
+/**
+ * Fired AFTER the active node/edge selection set changes (single click, multi-select toggle,
+ * keyboard `Shift+Space` / `Ctrl+A`, edge selection, or clear).
+ */
+export class GraphSelectionChangedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
+    constructor(
+        public readonly SelectedNodes: GraphNode[],
+        public readonly SelectedNodeIds: string[],
+        public readonly SelectedEdge: GraphEdge | null = null,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 10. Send Subgraph to MJ Diagram Intent Events (§5.8)
+// ────────────────────────────────────────────────────────────────────
+
+/**
+ * Fired BEFORE dispatching the "Send Subgraph to MJ Diagram" intent to a host callback.
+ * Listeners may inspect the allowlisted preview, refine `Title`, or set `Cancel = true` to veto.
+ */
+export class BeforeSendToDiagramEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
+    public Title: string;
+
+    constructor(
+        public readonly Preview: GraphDiagramScopePreview,
+        title: string,
+        source: TSource | null = null,
+    ) {
+        super(source);
+        this.Title = title;
+    }
+}
+
+/**
+ * Fired AFTER the user confirms sending the authorized visible subgraph to MJ Diagram.
+ * Carries only allowlisted node/edge DTOs and scope metadata — zero raw `TData` or provenance.
+ */
+export class SendToDiagramEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
+    constructor(
+        public readonly Preview: GraphDiagramScopePreview,
+        public readonly Title: string,
         source: TSource | null = null,
     ) {
         super(source);

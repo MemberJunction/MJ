@@ -2081,6 +2081,8 @@ export interface InboxExecuteMessageActionResult {
 /** Authoritative per-view badge counts (independent of the currently loaded view slice). */
 export interface InboxWorkspaceViewCounts {
   Inbox: number;
+  /** Authoritative unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;

@@ -146,6 +146,37 @@ import {
   UnresolvedRedactionError,
   type RedactionSpan,
 } from '../promotion/promotion-service.js';
+import {
+  BuildChunkedSqlNotInClauses,
+  ChunkValues,
+  INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+  INBOX_SQL_IN_CHUNK_SIZE,
+} from '../registries/collaboration-scope-guard.js';
+
+/** Shared account + channel provenance metadata used for summary rendering and live driver access enforcement. */
+interface InboxAccountChannelProvenance {
+  ChannelTypeID: string;
+  ChannelDisplayName: string;
+  ChannelDriverClass: string;
+  ChannelCategory: MJInboxChannelTypeEntity['Category'];
+  ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+  AccountAddress: string;
+  AccountScope: MJInboxAccountEntity['AccountScope'];
+  /** True only when the account's channel type row and non-empty DriverClass were cleanly loaded. */
+  ChannelResolved: boolean;
+  /** Resolved fail-closed effective CachePolicy for the account's channel. */
+  CachePolicy: InboxCachePolicy;
+}
+
+/** Pre-pagination exclusion result applied across ListThreads, Search, and GetViewCounts. */
+interface InboxDriverAccessExclusions {
+  ProvenanceByAccount: UUIDMap<InboxAccountChannelProvenance>;
+  ExcludedAccountIds: UUIDSet;
+  ExcludedThreadIds: UUIDSet;
+  Clauses: string[];
+  /** True when at least one candidate account existed and every candidate account failed provenance/driver validation. */
+  AllCandidateAccountsExcluded: boolean;
+}
 import { BuildLocalJsonSourceCapabilities } from '../registries/local-json-multisource-helpers.js';
 import {
   EvaluateDeterministicRules,
@@ -1096,6 +1127,8 @@ export interface InboxThreadSummaryParticipant extends InboxRecipient {
 /** Authoritative independent per-view counts scoped to the caller's accessible accounts and active channel/account filter. */
 export interface InboxViewCountsSummary {
   Inbox: number;
+  /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
+  InboxUnread: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -2554,6 +2587,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Success: boolean;
     MessageID: string;
     Reactions: InboxMessageReaction[];
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const messageId = input.MessageID?.trim() ?? '';
@@ -2625,6 +2659,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Success: boolean;
     MessageID: string;
     Reactions: InboxMessageReaction[];
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
@@ -2632,15 +2667,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Message not found.' };
     }
 
-    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-    if (!access) {
+    const accessResult = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+    if (accessResult.Status !== 'ok') {
       return {
         Success: false,
         MessageID: messageId,
         Reactions: [],
-        ErrorMessage: 'Message thread is not accessible to caller.',
+        ...(accessResult.Status === 'scope_restricted'
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: accessResult.ErrorMessage,
+            }
+          : {
+              ErrorMessage: 'Message thread is not accessible to caller.',
+            }),
       };
     }
+    const access = accessResult;
     if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
       return {
         Success: false,
@@ -3322,7 +3365,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveAgentId = trustedAgentId ?? AgentExecutionContext.Instance.ActiveAgentID;
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, effectiveAgentId);
     if (gated.Status === 'not_found') {
-      return { Success: false, ThreadID: threadId, ErrorMessage: 'Thread not found.' };
+      return {
+        Success: false,
+        ThreadID: threadId,
+        ...(gated.ScopeRestricted
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: gated.ErrorMessage,
+            }
+          : {
+              ErrorMessage: 'Thread not found.',
+            }),
+      };
     }
     if (gated.Status === 'not_bound') {
       return {
@@ -8523,6 +8577,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       commonClauses.push(`(${likeParts.join(' OR ')})`);
     }
 
+    const driverExclusions = await this.resolveDriverAccessExclusions(
+      provider,
+      user,
+      partition,
+      sharedSet,
+      inactiveAccountIds,
+      agentAllowedIds,
+      filters.AccountID,
+      allowedAccountIds,
+    );
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return emptyResultWithOptionalCounts();
+    }
+    if (driverExclusions.Clauses.length > 0) {
+      commonClauses.push(...driverExclusions.Clauses);
+    }
+
     const startRow = Math.max(0, Math.floor(filters.StartRow ?? 0));
     const page = await this.queryPartitionedThreads(
       provider,
@@ -8543,6 +8614,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (agentAllowedIds) {
       visibleThreads = visibleThreads.filter((t) => agentAllowedIds.Has(t.AccountID));
     }
+    if (driverExclusions.ExcludedAccountIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedAccountIds.Has(t.AccountID));
+    }
+    if (driverExclusions.ExcludedThreadIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedThreadIds.Has(t.ID));
+    }
+    const provenanceByAccount = await this.ensureProvenanceForThreads(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+      driverExclusions.ProvenanceByAccount,
+    );
+    visibleThreads = await this.filterThreadsByDriverAccess(provider, user, visibleThreads, provenanceByAccount);
     const visibleTotal =
       visibleThreads.length < page.Threads.length
         ? Math.max(visibleThreads.length, page.TotalCount - (page.Threads.length - visibleThreads.length))
@@ -8554,7 +8639,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       sharedSet,
     );
     const [summaryResult, viewCounts] = await Promise.all([
-      this.buildThreadSummaries(provider, user, visibleThreads, sharedSet, suppressedTriageSummaryThreadIds),
+      this.buildThreadSummaries(
+        provider,
+        user,
+        visibleThreads,
+        sharedSet,
+        suppressedTriageSummaryThreadIds,
+        provenanceByAccount,
+      ),
       filters.IncludeViewCounts
         ? this.GetViewCounts(provider, user, {
             AccountID: filters.AccountID,
@@ -8588,8 +8680,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       TrustedAgentID?: string | null;
     } = {},
   ): Promise<InboxViewCountsSummary> {
+    return this.computeViewCountsInternal(provider, user, filters);
+  }
+
+  private async computeViewCountsInternal(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      IncludeInactiveAccounts?: boolean;
+      TrustedAgentID?: string | null;
+    } = {},
+    precomputedExclusions?: InboxDriverAccessExclusions,
+  ): Promise<InboxViewCountsSummary> {
     const empty: InboxViewCountsSummary = {
       Inbox: 0,
+      InboxUnread: 0,
       NeedsReply: 0,
       Starred: 0,
       Snoozed: 0,
@@ -8642,6 +8749,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const driverExclusions =
+      precomputedExclusions ??
+      (await this.resolveDriverAccessExclusions(
+        provider,
+        user,
+        partition,
+        sharedSet,
+        inactiveAccountIds,
+        agentAllowedIds,
+        filters.AccountID,
+        allowedAccountIds,
+      ));
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return empty;
+    }
+
     const nowIso = new Date().toISOString();
     const baseClauses: string[] = [`DeletionState = 'Active'`];
     if (inactiveAccountIds.Size > 0) {
@@ -8655,6 +8778,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (filters.AccountID) {
       baseClauses.push(`AccountID = '${EscapeSQLString(filters.AccountID)}'`);
     }
+    if (driverExclusions.Clauses.length > 0) {
+      baseClauses.push(...driverExclusions.Clauses);
+    }
 
     const openClause = buildThreadStatusFilterClause('Open', nowIso);
     const snoozedClause = buildThreadStatusFilterClause('Snoozed', nowIso);
@@ -8662,13 +8788,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
+      { Key: 'InboxUnread', Extra: `${openClause} AND IsRead = 0` },
       { Key: 'NeedsReply', Extra: `${openClause} AND NeedsReply = 1` },
       { Key: 'Starred', Extra: `IsStarred = 1 AND Status <> 'Trash'` },
       { Key: 'Snoozed', Extra: snoozedClause },
       { Key: 'Archive', Extra: archivedClause },
     ];
 
-    const [sentThreadIds, attachmentThreadIds] = await Promise.all([
+    const [rawSentThreadIds, rawAttachmentThreadIds] = await Promise.all([
       this.findSentThreadIds(provider, user, partition, sharedSet, filters.AccountID),
       this.findAttachmentThreadIds(
         provider,
@@ -8679,6 +8806,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         allowedAccountIds,
       ),
     ]);
+    const sentThreadIds =
+      driverExclusions.ExcludedThreadIds.Size > 0
+        ? rawSentThreadIds.filter((id) => !driverExclusions.ExcludedThreadIds.Has(id))
+        : rawSentThreadIds;
+    const attachmentThreadIds =
+      driverExclusions.ExcludedThreadIds.Size > 0
+        ? rawAttachmentThreadIds.filter((id) => !driverExclusions.ExcludedThreadIds.Has(id))
+        : rawAttachmentThreadIds;
     const sentExtra =
       sentThreadIds.length > 0
         ? `Status <> 'Trash' AND ID IN (${sentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
@@ -9353,6 +9488,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     commonClauses.push(`(${textClauses.join(' OR ')})`);
 
+    const driverExclusions = await this.resolveDriverAccessExclusions(
+      provider,
+      user,
+      partition,
+      sharedSet,
+      inactiveAccountIds,
+      agentAllowedIds,
+      filters.AccountID,
+      agentAllowedIds ? [...agentAllowedIds] : null,
+    );
+    if (driverExclusions.AllCandidateAccountsExcluded) {
+      return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
+    }
+    if (driverExclusions.Clauses.length > 0) {
+      commonClauses.push(...driverExclusions.Clauses);
+    }
+
     const page = await this.queryPartitionedThreads(
       provider,
       user,
@@ -9370,6 +9522,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (agentAllowedIds) {
       visibleThreads = visibleThreads.filter((t) => agentAllowedIds.Has(t.AccountID));
     }
+    if (driverExclusions.ExcludedAccountIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedAccountIds.Has(t.AccountID));
+    }
+    if (driverExclusions.ExcludedThreadIds.Size > 0) {
+      visibleThreads = visibleThreads.filter((t) => !driverExclusions.ExcludedThreadIds.Has(t.ID));
+    }
+    const provenanceByAccount = await this.ensureProvenanceForThreads(
+      provider,
+      user,
+      visibleThreads,
+      sharedSet,
+      driverExclusions.ProvenanceByAccount,
+    );
+    visibleThreads = await this.filterThreadsByDriverAccess(provider, user, visibleThreads, provenanceByAccount);
+    const visibleTotal =
+      visibleThreads.length < page.Threads.length
+        ? Math.max(visibleThreads.length, page.TotalCount - (page.Threads.length - visibleThreads.length))
+        : page.TotalCount;
     const suppressedTriageSummaryThreadIds = await this.scrubRevokedThreadTriageSummaries(
       provider,
       user,
@@ -9382,11 +9552,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       visibleThreads,
       sharedSet,
       suppressedTriageSummaryThreadIds,
+      provenanceByAccount,
     );
     return {
       Threads: summaryResult.Threads,
       ThreadSummaries: summaryResult.ThreadSummaries,
-      TotalCount: summaryResult.Threads.length,
+      TotalCount: visibleTotal,
     };
   }
 
@@ -9423,7 +9594,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, trustedAgentId);
     if (gated.Status === 'not_found') {
-      return { Thread: null, Messages: [], Links: [], ReanchoredLinks: [], Tags: [], AudienceHash: null };
+      return {
+        Thread: null,
+        Messages: [],
+        Links: [],
+        ReanchoredLinks: [],
+        Tags: [],
+        AudienceHash: null,
+        ...(gated.ScopeRestricted
+          ? {
+              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+              ErrorMessage: gated.ErrorMessage,
+            }
+          : {}),
+      };
     }
     if (gated.Status === 'not_bound') {
       return {
@@ -9966,7 +10150,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     if (gated.Status === 'not_found') {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Thread not found.' };
+      return {
+        Success: false,
+        ErrorCode: gated.ScopeRestricted ? INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE : 'NOT_FOUND',
+        ErrorMessage: gated.ScopeRestricted && gated.ErrorMessage ? gated.ErrorMessage : 'Thread not found.',
+      };
     }
 
     const principal = CreatePrincipalContext(user);
@@ -10861,7 +11049,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     BodyPlainText?: string;
     Cautions?: string[];
     PromptRunID?: string;
-    ErrorCode?: 'NOT_FOUND' | 'DRAFT_BLOCKED' | 'SAVE_FAILED' | 'AGENT_NOT_BOUND';
+    ErrorCode?:
+      | 'NOT_FOUND'
+      | 'DRAFT_BLOCKED'
+      | 'SAVE_FAILED'
+      | 'AGENT_NOT_BOUND'
+      | typeof INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE;
     ErrorMessage?: string;
     BindingDenial?: InboxAgentBindingDenial;
   }> {
@@ -10875,7 +11068,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     if (!data.Thread) {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Thread not found.' };
+      const isScopeRestricted = data.ErrorCode === INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE;
+      return {
+        Success: false,
+        ErrorCode: isScopeRestricted ? INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE : 'NOT_FOUND',
+        ErrorMessage: data.ErrorMessage ?? 'Thread not found.',
+      };
     }
 
     const [account, policy] = await Promise.all([
@@ -11222,6 +11420,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Recipients: InboxRecipient[];
     HasExternalRecipient: boolean;
     AudienceHash?: string;
+    ErrorCode?: string;
     ErrorMessage?: string;
   }> {
     const isReplyLike = input.MessageKind === 'Reply' || input.MessageKind === 'Reply All';
@@ -11275,13 +11474,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let existingThreadIsShared = false;
     let threadMessages: MJInboxMessageEntity[] = [];
     if (effectiveThreadId) {
-      const access = await this.LoadAccessibleThread(provider, user, effectiveThreadId, true);
-      if (!access) {
+      const access = await this.loadAccessibleThreadWithStatus(provider, user, effectiveThreadId, true);
+      if (access.Status !== 'ok') {
         return {
           Success: false,
           Recipients: [],
           HasExternalRecipient: false,
-          ErrorMessage: `Thread '${effectiveThreadId}' not found or not accessible to caller.`,
+          ...(access.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: access.ErrorMessage,
+              }
+            : {
+                ErrorMessage: `Thread '${effectiveThreadId}' not found or not accessible to caller.`,
+              }),
         };
       }
       existingThread = access.Thread;
@@ -11695,12 +11901,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let existingThreadIsShared = false;
     let threadMessages: MJInboxMessageEntity[] = [];
     if (input.ThreadID) {
-      const access = await this.LoadAccessibleThread(provider, user, input.ThreadID, true);
-      if (!access) {
+      const access = await this.loadAccessibleThreadWithStatus(provider, user, input.ThreadID, true);
+      if (access.Status !== 'ok') {
         return {
           Success: false,
           OutboxState: 'None',
-          ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.`,
+          ...(access.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: access.ErrorMessage,
+              }
+            : {
+                ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.`,
+              }),
         };
       }
       existingThread = access.Thread;
@@ -12453,7 +12666,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       BodyHTML?: string | null;
       Recipients?: unknown;
     },
-  ): Promise<{ Success: boolean; MessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
+  ): Promise<{ Success: boolean; MessageID?: string; AudienceHash?: string; ErrorCode?: string; ErrorMessage?: string }> {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.' };
     }
@@ -12479,6 +12692,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ErrorMessage: `Message cannot be edited in state '${msg.OutboxState}'.`,
         };
       }
+      let verifiedDraftThreadAccess: { Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null = null;
+      if (msg.ThreadID) {
+        const draftAccess = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+        if (draftAccess.Status !== 'ok') {
+          return {
+            Success: false,
+            ...(draftAccess.Status === 'scope_restricted'
+              ? {
+                  ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                  ErrorMessage: draftAccess.ErrorMessage,
+                }
+              : {
+                  ErrorMessage: 'Draft thread not found or not accessible.',
+                }),
+          };
+        }
+        verifiedDraftThreadAccess = {
+          Thread: draftAccess.Thread,
+          IsSharedGrant: draftAccess.IsSharedGrant,
+        };
+      }
+
       const updateDraftCachePolicy = await ResolveAccountEffectiveCachePolicy(
         provider,
         user,
@@ -12511,11 +12746,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (structuralErr) {
           return { Success: false, ErrorMessage: structuralErr };
         }
-        const [account, resolvedPolicy, threadAccess] = await Promise.all([
+        const [account, resolvedPolicy] = await Promise.all([
           this.loadAccount(provider, user, msg.AccountID),
           LoadAndResolveEffectiveInboxPolicy(provider, user),
-          msg.ThreadID ? this.LoadAccessibleThread(provider, user, msg.ThreadID, true) : Promise.resolve(null),
         ]);
+        const threadAccess = verifiedDraftThreadAccess;
         const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
         const driver = channelType ? this.ChannelRegistry.ResolveDriver(channelType) : null;
         if (account && channelType && driver) {
@@ -12885,11 +13120,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
 
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-      const draftThreadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-      const draftThread = draftThreadAccess?.Thread ?? null;
-      if (!draftThread) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft thread not found or not accessible.' };
+      const draftThreadAccessRes = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+      if (draftThreadAccessRes.Status !== 'ok') {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ...(draftThreadAccessRes.Status === 'scope_restricted'
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: draftThreadAccessRes.ErrorMessage,
+              }
+            : {
+                ErrorMessage: 'Draft thread not found or not accessible.',
+              }),
+        };
       }
+      const draftThreadAccess = draftThreadAccessRes;
+      const draftThread = draftThreadAccess.Thread;
       const normalizedDraftThreadTarget = NormalizeThreadProviderTarget(draftThread.ProviderThreadID);
       const draftThreadMessagesRes = await this.loadThreadMessagesWithStatus(
         provider,
@@ -18884,11 +19131,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     // right before dispatch to defeat direct CRUD tampering, policy tightening, thread redirection,
     // or participant additions during the grace or approval window.
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-    const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-    const thread = threadAccess?.Thread ?? null;
-    if (!thread) {
-      return cancelAndFailDispatch('Dispatch blocked: target Inbox thread is missing or inaccessible at dispatch.');
+    const threadAccessRes = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+    if (threadAccessRes.Status !== 'ok') {
+      const reason =
+        threadAccessRes.Status === 'scope_restricted'
+          ? `Dispatch blocked: ${threadAccessRes.ErrorMessage}`
+          : 'Dispatch blocked: target Inbox thread is missing or inaccessible at dispatch.';
+      return cancelAndFailDispatch(reason);
     }
+    const threadAccess = threadAccessRes;
+    const thread = threadAccess.Thread;
     if (!UUIDsEqual(thread.AccountID, msg.AccountID)) {
       return cancelAndFailDispatch('Dispatch blocked: target Inbox thread account does not match message account.');
     }
@@ -19726,8 +19978,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean }
   > {
     const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, trustedAgentId);
+    if (gated.Status === 'not_bound') {
+      return { Status: 'not_bound', Denial: gated.Denial };
+    }
     if (gated.Status !== 'ok') {
-      return gated;
+      return { Status: 'not_found' };
     }
     return { Status: 'ok', Thread: gated.Thread, IsSharedGrant: gated.IsSharedGrant };
   }
@@ -19739,16 +19994,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     trustedAgentId?: string | null,
     bypassCache: boolean = false,
   ): Promise<
-    | { Status: 'not_found' }
+    | { Status: 'not_found'; ScopeRestricted?: boolean; ErrorMessage?: string }
     | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
     | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity | null }
   > {
     try {
-      const access = await this.LoadAccessibleThread(provider, user, threadId, bypassCache);
-      if (!access) {
+      const authorized = await this.loadCallerAuthorizedThread(provider, user, threadId, bypassCache);
+      if (authorized.Status !== 'ok') {
         return { Status: 'not_found' };
       }
-      const account = await this.loadAccount(provider, user, access.Thread.AccountID);
+      const account = (await this.loadAccount(provider, user, authorized.Thread.AccountID)) ?? authorized.Account;
       if (trustedAgentId && trustedAgentId.trim()) {
         if (!account) {
           return { Status: 'not_found' };
@@ -19758,7 +20013,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           return { Status: 'not_bound', Denial: gate.Denial };
         }
       }
-      return { Status: 'ok', Thread: access.Thread, IsSharedGrant: access.IsSharedGrant, Account: account };
+      const driverVerdict = await this.validateThreadDriverAccess(
+        provider,
+        user,
+        authorized.Thread,
+        account ?? authorized.Account,
+        authorized.SystemUser,
+      );
+      if (!driverVerdict.Allowed) {
+        return {
+          Status: 'not_found',
+          ...(driverVerdict.ScopeRestricted && driverVerdict.ErrorMessage
+            ? { ScopeRestricted: true, ErrorMessage: driverVerdict.ErrorMessage }
+            : {}),
+        };
+      }
+      return { Status: 'ok', Thread: authorized.Thread, IsSharedGrant: authorized.IsSharedGrant, Account: account };
     } catch (err) {
       if (err instanceof AgentInboxBindingError) {
         return { Status: 'not_bound', Denial: err.Denial };
@@ -21024,6 +21294,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threads: ReadonlyArray<MJInboxThreadEntity>,
     sharedSet: UUIDSet,
     suppressedTriageSummaryThreadIds?: UUIDSet,
+    preloadedProvenanceByAccount?: UUIDMap<InboxAccountChannelProvenance>,
   ): Promise<{ Threads: MJInboxThreadEntity[]; ThreadSummaries: InboxThreadSummary[] }> {
     if (threads.length === 0) {
       return { Threads: [], ThreadSummaries: [] };
@@ -21137,12 +21408,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         user,
         threads.map((t) => t.ID),
       ),
-      this.loadAccountChannelProvenanceMap(
-        provider,
-        user,
-        threads.map((t) => t.AccountID),
-        sharedSet,
-      ),
+      preloadedProvenanceByAccount
+        ? Promise.resolve(preloadedProvenanceByAccount)
+        : this.loadAccountChannelProvenanceMap(
+            provider,
+            user,
+            threads.map((t) => t.AccountID),
+            sharedSet,
+          ),
     ]);
 
     const nowMs = Date.now();
@@ -21380,28 +21653,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     accountIds: ReadonlyArray<string>,
     sharedSet: UUIDSet,
-  ): Promise<
-    UUIDMap<{
-      ChannelTypeID: string;
-      ChannelDisplayName: string;
-      ChannelDriverClass: string;
-      ChannelCategory: MJInboxChannelTypeEntity['Category'];
-      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
-      AccountAddress: string;
-      AccountScope: MJInboxAccountEntity['AccountScope'];
-      CachePolicy: InboxCachePolicy;
-    }>
-  > {
-    const out = new UUIDMap<{
-      ChannelTypeID: string;
-      ChannelDisplayName: string;
-      ChannelDriverClass: string;
-      ChannelCategory: MJInboxChannelTypeEntity['Category'];
-      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
-      AccountAddress: string;
-      AccountScope: MJInboxAccountEntity['AccountScope'];
-      CachePolicy: InboxCachePolicy;
-    }>();
+  ): Promise<UUIDMap<InboxAccountChannelProvenance>> {
+    const out = new UUIDMap<InboxAccountChannelProvenance>();
     const ownAccountIds = new UUIDSet();
     const sharedAccountIds = new UUIDSet();
     for (const id of accountIds) {
@@ -21424,8 +21677,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const rv = RunView.FromMetadataProvider(provider);
     const loadedAccounts: AccountProvenanceRow[] = [];
-    if (ownAccountIds.Size > 0) {
-      const ownIds = [...ownAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    for (const chunk of ChunkValues([...ownAccountIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const ownIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
@@ -21439,17 +21692,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     if (sharedAccountIds.Size > 0) {
       const systemUser = await this.resolveSystemUser(provider, user);
-      const sharedIds = [...sharedAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const res = await rv.RunView<AccountProvenanceRow>(
-        {
-          EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
-          ExtraFilter: `ID IN (${sharedIds})`,
-          ResultType: 'simple',
-        },
-        systemUser,
-      );
-      if (res.Success) loadedAccounts.push(...res.Results);
+      for (const chunk of ChunkValues([...sharedAccountIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+        const sharedIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const res = await rv.RunView<AccountProvenanceRow>(
+          {
+            EntityName: 'MJ: Inbox Accounts',
+            Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
+            ExtraFilter: `ID IN (${sharedIds})`,
+            ResultType: 'simple',
+          },
+          systemUser,
+        );
+        if (res.Success) loadedAccounts.push(...res.Results);
+      }
     }
     if (loadedAccounts.length === 0) {
       return out;
@@ -21460,8 +21715,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (acct.ChannelTypeID) channelTypeIds.Add(acct.ChannelTypeID);
     }
     const channelById = new UUIDMap<ChannelProvenanceRow>();
-    if (channelTypeIds.Size > 0) {
-      const chIds = [...channelTypeIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const failedChannelTypeIds = new UUIDSet();
+    for (const chunk of ChunkValues([...channelTypeIds], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const chIds = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const chRes = await rv.RunView<ChannelProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Channel Types',
@@ -21475,25 +21731,36 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         for (const ch of chRes.Results) {
           if (ch.ID) channelById.Set(ch.ID, ch);
         }
+      } else {
+        for (const id of chunk) failedChannelTypeIds.Add(id);
       }
     }
 
     for (const acct of loadedAccounts) {
-      if (!acct.ID || !acct.ChannelTypeID) continue;
-      const ch = channelById.Get(acct.ChannelTypeID);
+      if (!acct.ID) continue;
+      const channelTypeId = (acct.ChannelTypeID ?? '').trim();
+      const ch = channelTypeId ? channelById.Get(channelTypeId) : undefined;
+      const driverClass = (ch?.DriverClass || '').trim();
+      const channelResolved = Boolean(
+        channelTypeId &&
+          !failedChannelTypeIds.Has(channelTypeId) &&
+          ch &&
+          driverClass.length > 0,
+      );
       const shape = parseChannelShapeFromCapabilities(ch?.CapabilitiesJSON);
       const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
         ChannelType: ch ?? null,
         ChannelRegistry: this.ChannelRegistry,
       });
       out.Set(acct.ID, {
-        ChannelTypeID: acct.ChannelTypeID,
+        ChannelTypeID: channelTypeId,
         ChannelDisplayName: (ch?.DisplayName || ch?.Name || acct.ChannelType || '').trim(),
-        ChannelDriverClass: (ch?.DriverClass || '').trim(),
+        ChannelDriverClass: driverClass,
         ChannelCategory: ch?.Category ?? 'Custom',
         ChannelShape: shape,
         AccountAddress: (acct.AddressOrHandle ?? '').trim(),
         AccountScope: acct.AccountScope ?? 'Personal',
+        ChannelResolved: channelResolved,
         CachePolicy: effectiveCachePolicy,
       });
     }
@@ -22669,8 +22936,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadId: string,
     bypassCache: boolean = false,
   ): Promise<{ Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null> {
-    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+    const res = await this.loadAccessibleThreadWithStatus(provider, user, threadId, bypassCache);
+    if (res.Status !== 'ok') {
       return null;
+    }
+    return { Thread: res.Thread, IsSharedGrant: res.IsSharedGrant };
+  }
+
+  private async loadCallerAuthorizedThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    bypassCache: boolean = false,
+  ): Promise<
+    | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity; SystemUser: UserInfo }
+    | { Status: 'not_found' }
+  > {
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Status: 'not_found' };
     }
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
@@ -22688,7 +22971,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         systemUser,
       );
       if (!sysRes.Success || sysRes.Results.length === 0) {
-        return null;
+        return { Status: 'not_found' };
       }
       thread = sysRes.Results[0];
     }
@@ -22704,19 +22987,443 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       systemUser,
     );
     if (!acctRes.Success || acctRes.Results.length === 0) {
-      return null;
+      return { Status: 'not_found' };
     }
     const account = acctRes.Results[0];
     if (account.AccountScope === 'Org Shared') {
       if (!this.canSendFromAccount(user, account)) {
-        return null;
+        return { Status: 'not_found' };
       }
-      return { Thread: thread, IsSharedGrant: true };
+      return { Status: 'ok', Thread: thread, IsSharedGrant: true, Account: account, SystemUser: systemUser };
     }
     if (!owned) {
+      return { Status: 'not_found' };
+    }
+    return { Status: 'ok', Thread: owned, IsSharedGrant: false, Account: account, SystemUser: systemUser };
+  }
+
+  private async loadAccessibleThreadWithStatus(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    bypassCache: boolean = false,
+  ): Promise<
+    | { Status: 'ok'; Thread: MJInboxThreadEntity; IsSharedGrant: boolean; Account: MJInboxAccountEntity }
+    | { Status: 'not_found' }
+    | { Status: 'scope_restricted'; ErrorMessage: string }
+  > {
+    const authorized = await this.loadCallerAuthorizedThread(provider, user, threadId, bypassCache);
+    if (authorized.Status !== 'ok') {
+      return { Status: 'not_found' };
+    }
+    const driverVerdict = await this.validateThreadDriverAccess(
+      provider,
+      user,
+      authorized.Thread,
+      authorized.Account,
+      authorized.SystemUser,
+    );
+    if (!driverVerdict.Allowed) {
+      if (driverVerdict.ScopeRestricted && driverVerdict.ErrorMessage) {
+        return { Status: 'scope_restricted', ErrorMessage: driverVerdict.ErrorMessage };
+      }
+      return { Status: 'not_found' };
+    }
+    return {
+      Status: 'ok',
+      Thread: authorized.Thread,
+      IsSharedGrant: authorized.IsSharedGrant,
+      Account: authorized.Account,
+    };
+  }
+
+  private tryResolveChannelDriverByClass(driverClass: string): BaseInboxChannelProvider | null {
+    const trimmed = driverClass.trim();
+    if (!trimmed) {
       return null;
     }
-    return { Thread: owned, IsSharedGrant: false };
+    try {
+      return this.ChannelRegistry.ResolveDriver(trimmed);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fail-closed single-thread driver access gate (H1).
+   * Only returns `Allowed: true` when the account's channel type and driver cleanly resolve AND
+   * either the driver does not require live validation or its `ValidateThreadAccess` allows the thread.
+   */
+  private async validateThreadDriverAccess(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    account: MJInboxAccountEntity,
+    systemUser: UserInfo,
+  ): Promise<{ Allowed: boolean; ScopeRestricted?: boolean; ErrorMessage?: string }> {
+    const channelTypeId = (account.ChannelTypeID ?? '').trim();
+    if (!channelTypeId) {
+      return { Allowed: false };
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const channelTypeRes = await rv.RunView<MJInboxChannelTypeEntity>(
+      {
+        EntityName: 'MJ: Inbox Channel Types',
+        ExtraFilter: `ID = '${EscapeSQLString(channelTypeId)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      systemUser,
+    );
+    if (!channelTypeRes.Success || channelTypeRes.Results.length === 0) {
+      return { Allowed: false };
+    }
+    const channelType = channelTypeRes.Results[0];
+    if (!channelType) {
+      return { Allowed: false };
+    }
+    const driver = this.tryResolveChannelDriver(channelType);
+    if (!driver) {
+      return { Allowed: false };
+    }
+    if (!driver.RequiresLiveThreadAccessValidation) {
+      return { Allowed: true };
+    }
+    const channelCtx = this.buildChannelContext(provider, user, channelType, account, []);
+    return driver.ValidateThreadAccess(channelCtx, thread.ProviderThreadID);
+  }
+
+  /**
+   * Loads account and channel entities in bounded SQL chunks (M6) for accounts requiring live driver validation.
+   */
+  private async loadAccountsAndChannelTypesChunked(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    accountIds: ReadonlyArray<string>,
+    channelTypeIds: ReadonlyArray<string>,
+  ): Promise<{
+    AccountsById: UUIDMap<MJInboxAccountEntity>;
+    ChannelTypesById: UUIDMap<MJInboxChannelTypeEntity>;
+  }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const accountsById = new UUIDMap<MJInboxAccountEntity>();
+    const channelTypesById = new UUIDMap<MJInboxChannelTypeEntity>();
+
+    for (const chunk of ChunkValues([...new UUIDSet(accountIds)], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<MJInboxAccountEntity>(
+        { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID IN (${inList})`, ResultType: 'entity_object' },
+        systemUser,
+      );
+      if (res.Success) {
+        for (const a of res.Results) accountsById.Set(a.ID, a);
+      }
+    }
+    for (const chunk of ChunkValues([...new UUIDSet(channelTypeIds)], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<MJInboxChannelTypeEntity>(
+        { EntityName: 'MJ: Inbox Channel Types', ExtraFilter: `ID IN (${inList})`, ResultType: 'entity_object' },
+        systemUser,
+      );
+      if (res.Success) {
+        for (const c of res.Results) channelTypesById.Set(c.ID, c);
+      }
+    }
+    return { AccountsById: accountsById, ChannelTypesById: channelTypesById };
+  }
+
+  /**
+   * Computes pre-pagination SQL exclusion clauses for unresolved-provenance accounts (H2) and
+   * driver-restricted threads (M1), ensuring consistent pagination totals across pages and full
+   * parity across `ListThreads`, `Search`, and `GetViewCounts`.
+   */
+  private async resolveDriverAccessExclusions(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] },
+    sharedSet: UUIDSet,
+    inactiveAccountIds: UUIDSet,
+    agentAllowedIds: UUIDSet | null,
+    filterAccountId: string | undefined,
+    allowedAccountIds: ReadonlyArray<string> | null,
+  ): Promise<InboxDriverAccessExclusions> {
+    const excludedAccountIds = new UUIDSet();
+    const excludedThreadIds = new UUIDSet();
+
+    const candidateAccountIds = new UUIDSet();
+    if (filterAccountId && filterAccountId.trim()) {
+      candidateAccountIds.Add(filterAccountId.trim());
+    } else if (allowedAccountIds) {
+      for (const id of allowedAccountIds) {
+        if (id && !inactiveAccountIds.Has(id)) candidateAccountIds.Add(id);
+      }
+    } else {
+      const rv = RunView.FromMetadataProvider(provider);
+      const ownAcctRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID'],
+          ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}'`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!ownAcctRes.Success) {
+        LogError(
+          `[InboxService.resolveDriverAccessExclusions] Owned accounts query failed: ${ownAcctRes.ErrorMessage || 'query failed'}`,
+        );
+        return {
+          ProvenanceByAccount: new UUIDMap<InboxAccountChannelProvenance>(),
+          ExcludedAccountIds: excludedAccountIds,
+          ExcludedThreadIds: excludedThreadIds,
+          Clauses: [],
+          AllCandidateAccountsExcluded: true,
+        };
+      }
+      for (const row of ownAcctRes.Results) {
+        if (!row.ID) continue;
+        if (inactiveAccountIds.Has(row.ID)) continue;
+        if (agentAllowedIds && !agentAllowedIds.Has(row.ID)) continue;
+        candidateAccountIds.Add(row.ID);
+      }
+      for (const sharedId of partition.AuthorizedIDs) {
+        if (!sharedId) continue;
+        if (inactiveAccountIds.Has(sharedId)) continue;
+        if (agentAllowedIds && !agentAllowedIds.Has(sharedId)) continue;
+        candidateAccountIds.Add(sharedId);
+      }
+    }
+
+    if (candidateAccountIds.Size === 0) {
+      return {
+        ProvenanceByAccount: new UUIDMap<InboxAccountChannelProvenance>(),
+        ExcludedAccountIds: excludedAccountIds,
+        ExcludedThreadIds: excludedThreadIds,
+        Clauses: [],
+        AllCandidateAccountsExcluded: false,
+      };
+    }
+
+    const candidateIdList = [...candidateAccountIds];
+    const provenanceByAccount = await this.loadAccountChannelProvenanceMap(
+      provider,
+      user,
+      candidateIdList,
+      sharedSet,
+    );
+
+    const validatedDriverAccounts: Array<{ AccountID: string; Driver: BaseInboxChannelProvider; ChannelTypeID: string }> = [];
+    for (const acctId of candidateIdList) {
+      const prov = provenanceByAccount.Get(acctId);
+      if (!prov || !prov.ChannelResolved) {
+        excludedAccountIds.Add(acctId);
+        continue;
+      }
+      const driver = this.tryResolveChannelDriverByClass(prov.ChannelDriverClass);
+      if (!driver) {
+        excludedAccountIds.Add(acctId);
+        continue;
+      }
+      if (driver.RequiresLiveThreadAccessValidation) {
+        validatedDriverAccounts.push({
+          AccountID: acctId,
+          Driver: driver,
+          ChannelTypeID: prov.ChannelTypeID,
+        });
+      }
+    }
+
+    if (validatedDriverAccounts.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const { AccountsById, ChannelTypesById } = await this.loadAccountsAndChannelTypesChunked(
+        provider,
+        systemUser,
+        validatedDriverAccounts.map((a) => a.AccountID),
+        validatedDriverAccounts.map((a) => a.ChannelTypeID),
+      );
+      const rv = RunView.FromMetadataProvider(provider);
+      for (const entry of validatedDriverAccounts) {
+        const acct = AccountsById.Get(entry.AccountID);
+        const ct = ChannelTypesById.Get(entry.ChannelTypeID);
+        if (!acct || !ct) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        const queryUser = sharedSet.Has(entry.AccountID) ? systemUser : user;
+        const threadHeadersRes = await rv.RunView<{ ID: string; ProviderThreadID?: string | null }>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            Fields: ['ID', 'ProviderThreadID'],
+            ExtraFilter: `AccountID = '${EscapeSQLString(entry.AccountID)}' AND DeletionState = 'Active'`,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          queryUser,
+        );
+        if (!threadHeadersRes.Success) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        if (threadHeadersRes.Results.length === 0) {
+          continue;
+        }
+        const providerThreadIds = threadHeadersRes.Results
+          .map((t) => (t.ProviderThreadID ?? '').trim())
+          .filter((id) => id.length > 0);
+        const channelCtx = this.buildChannelContext(provider, user, ct, acct, []);
+        const allowedSet = await entry.Driver.FilterAccessibleThreadProviderIDs(channelCtx, providerThreadIds);
+        if (allowedSet === null) {
+          excludedAccountIds.Add(entry.AccountID);
+          continue;
+        }
+        for (const t of threadHeadersRes.Results) {
+          const rawProviderId = (t.ProviderThreadID ?? '').trim();
+          if (!rawProviderId || !allowedSet.Has(rawProviderId)) {
+            excludedThreadIds.Add(t.ID);
+          }
+        }
+      }
+    }
+
+    const clauses: string[] = [
+      ...BuildChunkedSqlNotInClauses('AccountID', [...excludedAccountIds]),
+      ...BuildChunkedSqlNotInClauses('ID', [...excludedThreadIds]),
+    ];
+    return {
+      ProvenanceByAccount: provenanceByAccount,
+      ExcludedAccountIds: excludedAccountIds,
+      ExcludedThreadIds: excludedThreadIds,
+      Clauses: clauses,
+      AllCandidateAccountsExcluded:
+        candidateIdList.length > 0 && excludedAccountIds.Size >= candidateIdList.length,
+    };
+  }
+
+  private async ensureProvenanceForThreads(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: ReadonlyArray<MJInboxThreadEntity>,
+    sharedSet: UUIDSet,
+    existing: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<UUIDMap<InboxAccountChannelProvenance>> {
+    if (threads.length === 0) {
+      return existing;
+    }
+    const missingAccountIds = new UUIDSet();
+    for (const t of threads) {
+      if (t.AccountID && !existing.Get(t.AccountID)) {
+        missingAccountIds.Add(t.AccountID);
+      }
+    }
+    if (missingAccountIds.Size === 0) {
+      return existing;
+    }
+    const extra = await this.loadAccountChannelProvenanceMap(
+      provider,
+      user,
+      [...missingAccountIds],
+      sharedSet,
+    );
+    const merged = new UUIDMap<InboxAccountChannelProvenance>();
+    for (const [k, v] of existing) {
+      merged.Set(k, v);
+    }
+    for (const [k, v] of extra) {
+      merged.Set(k, v);
+    }
+    return merged;
+  }
+
+  /**
+   * Fail-closed defense-in-depth batch filter (H2).
+   * Retains a thread ONLY when its account resolved cleanly to an unrestricted channel driver OR
+   * its live-validating channel driver explicitly returned its `ProviderThreadID` in the allowlist.
+   */
+  private async filterThreadsByDriverAccess(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: MJInboxThreadEntity[],
+    provenanceByAccount?: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<MJInboxThreadEntity[]> {
+    if (threads.length === 0) {
+      return [];
+    }
+    if (!provenanceByAccount) {
+      return [];
+    }
+    const accountIds = new UUIDSet();
+    for (const t of threads) {
+      if (t.AccountID) accountIds.Add(t.AccountID);
+    }
+    if (accountIds.Size === 0) {
+      return [];
+    }
+
+    const unrestrictedAccounts = new UUIDSet();
+    const filteredDriverAccounts: Array<{ AccountID: string; Driver: BaseInboxChannelProvider; ChannelTypeID: string }> = [];
+    for (const acctId of accountIds) {
+      const prov = provenanceByAccount.Get(acctId);
+      if (!prov || !prov.ChannelResolved) {
+        continue;
+      }
+      const driver = this.tryResolveChannelDriverByClass(prov.ChannelDriverClass);
+      if (!driver) {
+        continue;
+      }
+      if (!driver.RequiresLiveThreadAccessValidation) {
+        unrestrictedAccounts.Add(acctId);
+      } else {
+        filteredDriverAccounts.push({
+          AccountID: acctId,
+          Driver: driver,
+          ChannelTypeID: prov.ChannelTypeID,
+        });
+      }
+    }
+
+    const allowedByAccountId = new UUIDMap<UUIDSet>();
+    if (filteredDriverAccounts.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const { AccountsById, ChannelTypesById } = await this.loadAccountsAndChannelTypesChunked(
+        provider,
+        systemUser,
+        filteredDriverAccounts.map((a) => a.AccountID),
+        filteredDriverAccounts.map((a) => a.ChannelTypeID),
+      );
+
+      const threadsByAccountId = GroupByUUID(threads, (t) => t.AccountID);
+      for (const entry of filteredDriverAccounts) {
+        const acct = AccountsById.Get(entry.AccountID);
+        const ct = ChannelTypesById.Get(entry.ChannelTypeID);
+        if (!acct || !ct) {
+          continue;
+        }
+        const acctThreads = threadsByAccountId.Get(entry.AccountID) ?? [];
+        const providerThreadIds = acctThreads
+          .map((t) => (t.ProviderThreadID ?? '').trim())
+          .filter((id) => id.length > 0);
+        const channelCtx = this.buildChannelContext(provider, user, ct, acct, []);
+        const allowedSet = await entry.Driver.FilterAccessibleThreadProviderIDs(channelCtx, providerThreadIds);
+        if (allowedSet !== null) {
+          allowedByAccountId.Set(entry.AccountID, allowedSet);
+        }
+      }
+    }
+
+    return threads.filter((t) => {
+      if (!t.AccountID) {
+        return false;
+      }
+      if (unrestrictedAccounts.Has(t.AccountID)) {
+        return true;
+      }
+      const allowedSet = allowedByAccountId.Get(t.AccountID);
+      if (!allowedSet) {
+        return false;
+      }
+      const rawProviderId = t.ProviderThreadID?.trim() ?? '';
+      return rawProviderId.length > 0 && allowedSet.Has(rawProviderId);
+    });
   }
 
   private async loadAccessibleMessage(

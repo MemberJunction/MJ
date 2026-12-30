@@ -49,6 +49,7 @@ import {
   ApplyThreadMutationToViewCounts,
   ComputeViewCounts,
   CreateInitialStreamState,
+  ResolveRailViewBadge,
   GetLatestRealInboxMessage,
   INBOX_VIEW_LABELS,
   INBOX_VIEW_ORDER,
@@ -2557,10 +2558,16 @@ export class MJInboxWorkspaceController {
     return [...map.values()].sort((a, b) => a.localeCompare(b));
   }
 
-  private getEffectiveViewCounts(): InboxViewCounts {
+  private getEffectiveViewCounts(): InboxViewCounts & { InboxUnread: number } {
     if (this.data.ViewCounts) {
+      const inboxUnread =
+        typeof this.data.ViewCounts.InboxUnread === 'number' &&
+        Number.isFinite(this.data.ViewCounts.InboxUnread)
+          ? Math.max(0, this.data.ViewCounts.InboxUnread)
+          : (ComputeViewCounts(this.getActiveAccountThreads()).InboxUnread ?? 0);
       return {
         Inbox: this.data.ViewCounts.Inbox,
+        InboxUnread: inboxUnread,
         NeedsReply: this.data.ViewCounts.NeedsReply,
         Starred: this.data.ViewCounts.Starred,
         Snoozed: this.data.ViewCounts.Snoozed,
@@ -2569,7 +2576,11 @@ export class MJInboxWorkspaceController {
         Attachments: this.data.ViewCounts.Attachments ?? 0,
       };
     }
-    return ComputeViewCounts(this.getActiveAccountThreads());
+    const computed = ComputeViewCounts(this.getActiveAccountThreads());
+    return {
+      ...computed,
+      InboxUnread: computed.InboxUnread ?? 0,
+    };
   }
 
   private computeLeftRailFingerprint(): string {
@@ -2617,6 +2628,7 @@ export class MJInboxWorkspaceController {
       Boolean(this.callbacks.OnUpdateAccountSyncPolicy),
       Boolean(this.callbacks.OnListAccountFolders),
       counts.Inbox,
+      counts.InboxUnread,
       counts.NeedsReply,
       counts.Starred,
       counts.Snoozed,
@@ -2747,16 +2759,6 @@ export class MJInboxWorkspaceController {
 
   private buildViews(doc: Document): HTMLElement {
     const counts = this.getEffectiveViewCounts();
-    const countMap: Record<InboxViewKey, number> = {
-      inbox: counts.Inbox,
-      needsReply: counts.NeedsReply,
-      starred: counts.Starred,
-      snoozed: counts.Snoozed,
-      archive: counts.Archive,
-      sent: counts.Sent,
-      attachments: counts.Attachments,
-      calendar: 0,
-    };
 
     // Views section
     const viewsWrap = CreateEl(doc, 'div');
@@ -2775,10 +2777,18 @@ export class MJInboxWorkspaceController {
       if (isActiveStandard) {
         btn.setAttribute('aria-current', 'page');
       }
-      btn.append(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]),
-        CreateEl(doc, 'span', 'mj-inbox-rail-count', String(countMap[viewKey])),
-      );
+      const badge = ResolveRailViewBadge(viewKey, counts);
+      if (badge.Title) {
+        btn.title = badge.Title;
+      }
+      btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
+      if (badge.BadgeCount !== null) {
+        const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(badge.BadgeCount));
+        if (badge.Emphasize) {
+          countEl.dataset['emphasis'] = 'unread';
+        }
+        btn.appendChild(countEl);
+      }
       this.railListeners.Add(btn, 'click', () => {
         this.pendingSelectedThreadID = null;
         this.streamState = {

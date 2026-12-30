@@ -324,6 +324,14 @@ function matchesSimpleFilter(row: MockRow, filter: string | undefined): boolean 
     if (row[field] == null) return false;
   }
 
+  // Check Field IS NULL
+  const isNullRe = /\b([A-Za-z_][A-Za-z0-9_]*)\s+IS\s+NULL\b/gi;
+  let nm: RegExpExecArray | null;
+  while ((nm = isNullRe.exec(strippedOrNotNull)) !== null) {
+    const field = nm[1]!;
+    if (row[field] != null) return false;
+  }
+
   return true;
 }
 
@@ -355,7 +363,7 @@ function createInMemoryProvider(
     makeEntityInfo('e-ext', 'MJ: Inbox Agent Extensions', ['ID', 'DriverClass', 'Priority', 'IsEnabled']),
     makeEntityInfo('e-cats', 'MJ: Inbox Categories', ['ID', 'Name', 'OwnerUserID', 'IsActive']),
     makeEntityInfo('e-req', 'MJ: AI Agent Requests', ['ID', 'AgentID', 'RequestForUserID', 'ResponseByUserID', 'Status', 'Priority', 'Request', 'ResponseSchema', 'Comments', 'ExpiresAt', 'RespondedAt', 'Response', 'ResponseData']),
-    makeEntityInfo('e-conv', 'MJ: Conversations', ['ID', 'UserID', 'Name', 'IsArchived', '__mj_UpdatedAt']),
+    makeEntityInfo('e-conv', 'MJ: Conversations', ['ID', 'UserID', 'Name', 'IsArchived', 'ApplicationScope', 'ApplicationID', '__mj_UpdatedAt']),
     makeEntityInfo('e-convd', 'MJ: Conversation Details', ['ID', 'ConversationID', 'Role', 'UserID', 'Message', 'HiddenToUser', 'Status', '__mj_CreatedAt', '__mj_UpdatedAt']),
     makeEntityInfo('e-rp', 'MJ: Resource Permissions', ['ID', 'ResourceTypeID', 'ResourceRecordID', 'UserID', 'Type', 'Status', 'PermissionLevel']),
     makeEntityInfo('e-users', 'MJ: Users', ['ID', 'Name', 'Email', 'IsActive']),
@@ -684,7 +692,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Board Prep', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Board Prep', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-1', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },
@@ -828,7 +836,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Private Board Sync', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Private Board Sync', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-1', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },
@@ -1232,6 +1240,9 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
       'MJ: Inbox Entity Links': [],
       'MJ: Inbox Rules': [],
       'MJ: Inbox Promotion Sinks': [{ ID: 'sink-1', Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true }],
+      'MJ: Conversations': [
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Quarterly Security Review', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
+      ],
       Members: [{ ID: 'mem-1', Name: 'Acme', Email: 'bob@example.org' }],
     };
     const provider = createInMemoryProvider(tables);
@@ -1340,14 +1351,29 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
     });
     const failedOracleSearch = await svc.Search(failingAccountProvider, alice, { Query: STALE_SECRET_TOKEN });
     expect(failedOracleSearch.Threads).toHaveLength(0);
-    // Subject search STILL works even when account policy metadata is temporarily unavailable!
     const failedSubjectSearch = await svc.Search(failingAccountProvider, alice, { Query: 'Quarterly Security Review' });
-    expect(failedSubjectSearch.Threads.some((t) => t.ID === THR_NOCACHE_ID)).toBe(true);
     expect(failedSubjectSearch.Threads.every((t) => t.Snippet === null && t.TriageSummary === null)).toBe(true);
-
     const failedList = await svc.ListThreads(failingAccountProvider, alice, {});
-    expect(failedList.Threads.length).toBeGreaterThan(0);
     expect(failedList.Threads.every((t) => t.Snippet === null && t.TriageSummary === null)).toBe(true);
+
+    // When channel type resolves cleanly but CapabilitiesJSON is malformed/missing, CachePolicy fails
+    // closed to NoCache while Subject search & ListThreads continue working with scrubbed Snippet/TriageSummary!
+    const malformedCapsTables: Record<string, MockRow[]> = {
+      ...tables,
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB_ID, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, CapabilitiesJSON: JSON.stringify({ CachePolicy: 'NoCache' }) },
+        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: '{malformed-json' },
+      ],
+    };
+    const malformedCapsProvider = createInMemoryProvider(malformedCapsTables);
+    const malformedOracle = await svc.Search(malformedCapsProvider, alice, { Query: 'Cached outlook summary text' });
+    expect(malformedOracle.Threads.find((t) => t.ID === THR_CACHED_ID)).toBeUndefined();
+    const malformedSubject = await svc.Search(malformedCapsProvider, alice, { Query: 'Quarterly Security Review Cached' });
+    expect(malformedSubject.Threads.some((t) => t.ID === THR_CACHED_ID)).toBe(true);
+    expect(malformedSubject.Threads.every((t) => t.Snippet === null && t.TriageSummary === null)).toBe(true);
+    const malformedList = await svc.ListThreads(malformedCapsProvider, alice, {});
+    expect(malformedList.Threads.length).toBeGreaterThan(0);
+    expect(malformedList.Threads.every((t) => t.Snippet === null && t.TriageSummary === null)).toBe(true);
 
     // 5. M1 + H7: InboxGraphContributor fails closed on missing metadata AND uses affirmative AccountID IN pre-pagination!
     const contributor = new InboxGraphContributor();
@@ -1396,7 +1422,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Executive Deal Room', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Executive Deal Room', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-bob', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },
@@ -1553,7 +1579,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Urgent Compliance Note', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'Urgent Compliance Note', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-bob', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },
@@ -2316,7 +2342,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'H2 Draft Room', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'H2 Draft Room', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-h2', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },
@@ -2587,7 +2613,7 @@ describe('Unified Inbox CachePolicy: NoCache fail-closed enforcement', () => {
         { ID: ACCT_COLLAB_ALICE_ID, ChannelTypeID: CH_COLLAB_ID, OwnerUserID: ALICE_ID, AccountScope: 'Native Virtual', AddressOrHandle: 'alice@example.org', IsActive: true },
       ],
       'MJ: Conversations': [
-        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'H5 Room', IsArchived: false, __mj_UpdatedAt: now },
+        { ID: CONV_SHARED_ID, UserID: ALICE_ID, Name: 'H5 Room', IsArchived: false, ApplicationScope: 'Global', ApplicationID: null, __mj_UpdatedAt: now },
       ],
       'MJ: Resource Permissions': [
         { ID: 'rp-h5', ResourceTypeID: CONV_RESOURCE_TYPE_ID, ResourceRecordID: CONV_SHARED_ID, UserID: BOB_ID, Type: 'User', Status: 'Approved' },

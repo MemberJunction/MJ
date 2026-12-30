@@ -201,6 +201,7 @@ import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mention
 import { InboxSnoozeMirrorChecks } from '../checks/inbox-snooze-mirror.checks.js';
 import { InboxMediaPreviewTilesChecks } from '../checks/inbox-media-preview-tiles.checks.js';
 import { InboxNoCachePolicyChecks } from '../checks/inbox-nocache-policy.checks.js';
+import { InboxCollabScopeGuardChecks } from '../checks/inbox-collab-scope-guard.checks.js';
 import { UnifiedSchedulingBookingChecks } from '../checks/unified-scheduling-booking.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
@@ -467,6 +468,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-snooze-mirror', InboxSnoozeMirrorChecks, 2],
         ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
         ['inbox-nocache-policy', InboxNoCachePolicyChecks, 3],
+        ['inbox-collab-scope-guard', InboxCollabScopeGuardChecks, 2],
         ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
@@ -671,6 +673,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-user-calendars': 2,
         'inbox-media-preview-tiles': 2,
         'inbox-nocache-policy': 3,
+        'inbox-collab-scope-guard': 2,
         'unified-scheduling-booking': 4,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
@@ -926,7 +929,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(379);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(380);
     });
 });
 

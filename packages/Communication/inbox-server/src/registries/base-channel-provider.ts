@@ -1,5 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BuildEligibleCollaborationConversationSqlFilter,
+  ChunkValues,
+  EvaluateCollaborationConversationScope,
+  FilterAccessibleCollaborationConversationIds,
+  HasReadableConversationScopeFields,
+  INBOX_SQL_IN_CHUNK_SIZE,
+  IsSystemOwnedUserId,
+  IsUnreconciledLocalThreadId,
+  NormalizeCollaborationConversationTarget,
+  ResolveKnownSystemUserIds,
+  VerifyCollaborationConversationScope,
+  VerifyCollaborationConversationScopeBatch,
+} from './collaboration-scope-guard.js';
+import {
   BuildSnoozeMirrorCacheKey,
   GetSnoozeMirrorProviderScope,
   GetSnoozeMirrorState,
@@ -13,6 +27,7 @@ import {
 import {
   EscapeSQLString,
   GetGlobalObjectStore,
+  IsValidUUID,
   MJGlobal,
   RegisterClass,
   RequiresSubclass,
@@ -1916,6 +1931,14 @@ export interface InboxExecuteProviderActionResult {
   ErrorMessage?: string;
 }
 
+/** Verdict returned by {@link BaseInboxChannelProvider.ValidateThreadAccess}. */
+export interface InboxThreadAccessValidationResult {
+  Allowed: boolean;
+  /** True when the caller can read the backing resource and it is explicitly restricted by channel scope policy. */
+  ScopeRestricted?: boolean;
+  ErrorMessage?: string;
+}
+
 /**
  * Axis 1 Plugin Base Class — Channel Providers.
  * First-party channels, OpenApp plugins, and custom customer adapters all
@@ -1925,6 +1948,13 @@ export interface InboxExecuteProviderActionResult {
 export abstract class BaseInboxChannelProvider {
   public abstract readonly DriverClass: string;
   public abstract readonly Capabilities: InboxChannelCapabilities;
+
+  /**
+   * Explicit capability flag indicating whether threads belonging to this driver must pass
+   * live {@link ValidateThreadAccess} / {@link FilterAccessibleThreadProviderIDs} checks
+   * before being served, listed, searched, counted, or mutated.
+   */
+  public readonly RequiresLiveThreadAccessValidation: boolean = false;
 
   public abstract SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -1953,6 +1983,31 @@ export abstract class BaseInboxChannelProvider {
     _ctx: InboxChannelProviderContext,
     _input: InboxConversationAudienceInput,
   ): Promise<InboxConversationAudienceResult | null> {
+    return null;
+  }
+
+  /**
+   * Optional live thread-access validation hook invoked before serving or mutating a synced
+   * Inbox thread. Drivers with backing resources governed by independent ownership or scope
+   * rules (such as `MJCollaboration`) override this to fail closed on restricted threads,
+   * including pre-existing legacy rows.
+   */
+  public async ValidateThreadAccess(
+    _ctx: InboxChannelProviderContext,
+    _threadProviderId: string | null | undefined,
+  ): Promise<InboxThreadAccessValidationResult> {
+    return { Allowed: true };
+  }
+
+  /**
+   * Optional batch filter invoked by `ListThreads` / `Search` to hide pre-existing threads
+   * whose backing channel resource is no longer eligible for Unified Inbox. Returns `null`
+   * when no driver-level filtering is required, or a `UUIDSet` of permitted `ProviderThreadID`s.
+   */
+  public async FilterAccessibleThreadProviderIDs(
+    _ctx: InboxChannelProviderContext,
+    _threadProviderIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet | null> {
     return null;
   }
 
@@ -3386,12 +3441,17 @@ async function upsertSyncedMessage(
     SkipDedupeCheck?: boolean;
   },
   syncBatchMemo?: { ReclassifiedEmailThreadIds: Set<string> },
+  txHooks?: {
+    BeforePersist?: () => Promise<'allow' | 'skip'>;
+    AfterPersist?: () => Promise<void>;
+  },
 ): Promise<{
   CreatedThread: boolean;
   CreatedMessage: boolean;
   MessageID?: string;
   ThreadID?: string;
   WokeSnoozedThread?: boolean;
+  Skipped?: boolean;
 }> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
   const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
@@ -3959,6 +4019,12 @@ async function upsertSyncedMessage(
   // existing threads save the message first before updating counters (cleaning up any
   // newly created orphan row when running on a non-transactional provider).
   return RunInEntityTransaction(txProvider, async () => {
+    if (txHooks?.BeforePersist) {
+      const decision = await txHooks.BeforePersist();
+      if (decision === 'skip') {
+        return { CreatedThread: false, CreatedMessage: false, Skipped: true };
+      }
+    }
     const threadRes = await rv.RunView<MJInboxThreadEntity>(
       {
         EntityName: 'MJ: Inbox Threads',
@@ -4166,6 +4232,9 @@ async function upsertSyncedMessage(
           `Failed to update synced thread '${thread.ID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
       }
+      if (supportsTx && txHooks?.AfterPersist) {
+        await txHooks.AfterPersist();
+      }
       return {
         CreatedThread: createdThread,
         CreatedMessage: true,
@@ -4175,6 +4244,9 @@ async function upsertSyncedMessage(
       };
     }
 
+    if (supportsTx && txHooks?.AfterPersist) {
+      await txHooks.AfterPersist();
+    }
     return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID, ThreadID: thread.ID };
   });
 }
@@ -11196,6 +11268,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     SupportsSnoozeFolderMirror: false,
   };
 
+  public override readonly RequiresLiveThreadAccessValidation: boolean = true;
+
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
     if (channelType === 'Collaboration') {
       return {
@@ -11207,8 +11281,96 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     return { ...UNSUPPORTED_REACTION_CAPABILITIES };
   }
 
+  public override async ValidateThreadAccess(
+    ctx: InboxChannelProviderContext,
+    threadProviderId: string | null | undefined,
+  ): Promise<InboxThreadAccessValidationResult> {
+    if (IsUnreconciledLocalThreadId(threadProviderId)) {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Allowed: false,
+          ScopeRestricted: false,
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Allowed: false,
+          ScopeRestricted: true,
+          ErrorMessage:
+            'System-owned accounts cannot access or create MJ Collaboration threads through Unified Inbox.',
+        };
+      }
+      return { Allowed: true };
+    }
+    const target = NormalizeCollaborationConversationTarget(threadProviderId);
+    if (target.Kind !== 'persisted') {
+      return {
+        Allowed: false,
+        ScopeRestricted: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'MJ Collaboration conversation ID is required.',
+      };
+    }
+    const verdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (verdict.Allowed === false) {
+      return {
+        Allowed: false,
+        ScopeRestricted: verdict.ScopeRestricted,
+        ErrorMessage: verdict.ErrorMessage,
+      };
+    }
+    return { Allowed: true };
+  }
+
+  public override async FilterAccessibleThreadProviderIDs(
+    ctx: InboxChannelProviderContext,
+    threadProviderIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet | null> {
+    const allowed = new UUIDSet();
+    if (threadProviderIds.length === 0) {
+      return allowed;
+    }
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      return allowed;
+    }
+    const isSystemCaller = IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds);
+    const idsToCheck: string[] = [];
+    for (const rawId of threadProviderIds) {
+      if (IsUnreconciledLocalThreadId(rawId)) {
+        if (!isSystemCaller) {
+          allowed.Add(rawId.trim());
+        }
+        continue;
+      }
+      const target = NormalizeCollaborationConversationTarget(rawId);
+      if (target.Kind === 'persisted') {
+        idsToCheck.push(target.ConversationId);
+      }
+    }
+    if (idsToCheck.length > 0) {
+      const verified = await FilterAccessibleCollaborationConversationIds(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        idsToCheck,
+      );
+      for (const id of verified) {
+        allowed.Add(id);
+      }
+    }
+    return allowed;
+  }
+
   public override async AddMessageReaction(
-    _ctx: InboxChannelProviderContext,
+    ctx: InboxChannelProviderContext,
     input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
     const channelType = input.ChannelType ?? 'Collaboration';
@@ -11220,11 +11382,30 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     if (validation.Valid === false) {
       return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
     }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind !== 'persisted') {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'Reactions require a persisted MJ Collaboration conversation.',
+      };
+    }
+    const scopeVerdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (scopeVerdict.Allowed === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: scopeVerdict.ErrorMessage };
+    }
     return { Success: true, PropagatedToSource: true };
   }
 
   public override async RemoveMessageReaction(
-    _ctx: InboxChannelProviderContext,
+    ctx: InboxChannelProviderContext,
     input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
     const channelType = input.ChannelType ?? 'Collaboration';
@@ -11235,6 +11416,25 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     );
     if (validation.Valid === false) {
       return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
+    }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind !== 'persisted') {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage:
+          target.Kind === 'invalid'
+            ? target.ErrorMessage
+            : 'Reactions require a persisted MJ Collaboration conversation.',
+      };
+    }
+    const scopeVerdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      target.ConversationId,
+    );
+    if (scopeVerdict.Allowed === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: scopeVerdict.ErrorMessage };
     }
     return { Success: true, PropagatedToSource: true };
   }
@@ -11250,11 +11450,36 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         ErrorMessage: 'MJ Collaboration does not support forwarding messages to another conversation.',
       };
     }
-    const conversationId = input.ThreadProviderID?.trim();
-    if (!conversationId) {
-      // Brand-new Original conversation compose: no existing conversation readership yet.
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind === 'invalid') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: target.ErrorMessage,
+      };
+    }
+    if (target.Kind === 'new_compose') {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage:
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+        };
+      }
+      // Brand-new Original conversation compose (including unreconciled local-thr-* draft):
+      // no persisted conversation readership exists yet.
       return null;
     }
+    const conversationId = target.ConversationId;
 
     const selfEmailLower = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '')
       .trim()
@@ -11442,6 +11667,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           MJConversationEntity,
           | 'ID'
           | 'UserID'
+          | 'ApplicationScope'
+          | 'ApplicationID'
           | 'ParentID'
           | 'ProjectID'
           | 'AdditionalData'
@@ -11456,11 +11683,35 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
     | { Ok: false; NotFound?: boolean; ErrorMessage: string }
   > {
+    const trimmedConvId = typeof conversationId === 'string' ? conversationId.trim() : '';
+    if (!trimmedConvId || !IsValidUUID(trimmedConvId)) {
+      return {
+        Ok: false,
+        ErrorMessage: 'Invalid MJ Collaboration conversation identifier.',
+      };
+    }
+    if (!HasReadableConversationScopeFields(ctx.Provider, ctx.Principal.ContextUser)) {
+      return {
+        Ok: false,
+        ErrorMessage:
+          'Unable to verify MJ Collaboration conversation scope due to field-level security restrictions.',
+      };
+    }
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      return {
+        Ok: false,
+        ErrorMessage: sysRes.ErrorMessage,
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     type ConvSecurityRow = Pick<
       MJConversationEntity,
       | 'ID'
       | 'UserID'
+      | 'ApplicationScope'
+      | 'ApplicationID'
       | 'ParentID'
       | 'ProjectID'
       | 'AdditionalData'
@@ -11480,6 +11731,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       Fields: [
         'ID',
         'UserID',
+        'ApplicationScope',
+        'ApplicationID',
         'ParentID',
         'ProjectID',
         'AdditionalData',
@@ -11489,13 +11742,13 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         'LinkedRecordID',
         'ExternalID',
       ],
-      ExtraFilter: `ID = '${EscapeSQLString(conversationId)}'`,
+      ExtraFilter: `ID = '${EscapeSQLString(trimmedConvId)}'`,
       MaxRows: 1,
       BypassCache: true,
       ResultType: 'simple',
     };
     // Case-insensitive ResourceRecordID lookup for CS_AS SQL Server / PostgreSQL parity (R4-H4 + R5-M2).
-    const convRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', conversationId);
+    const convRecordClause = buildCaseInsensitiveRecordIdClause('ResourceRecordID', trimmedConvId);
     const convPermBaseParams = {
       EntityName: 'MJ: Resource Permissions',
       Fields: ['ID', 'Type', 'UserID', 'RoleID', 'Status', 'StartSharingAt', 'EndSharingAt'],
@@ -11530,20 +11783,40 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     }
 
     if (!convRes.Success) {
+      LogError(
+        `[MJCollaborationInboxProvider] Failed to load conversation '${trimmedConvId}': ${convRes.ErrorMessage || 'query failed'}`,
+      );
       return {
         Ok: false,
-        ErrorMessage: `Unable to load MJ Collaboration conversation '${conversationId}': ${convRes.ErrorMessage || 'query failed'}.`,
+        ErrorMessage: 'Unable to load MJ Collaboration conversation.',
       };
     }
     if (convRes.Results.length === 0) {
       return {
         Ok: false,
         NotFound: true,
-        ErrorMessage: `MJ Collaboration conversation '${conversationId}' was not found or is not accessible to the caller.`,
+        ErrorMessage: 'MJ Collaboration conversation was not found or is not accessible to the caller.',
       };
     }
 
     const conv = convRes.Results[0]!;
+    if (!conv.ID || !UUIDsEqual(conv.ID, trimmedConvId)) {
+      LogError(
+        `[MJCollaborationInboxProvider] Conversation lookup returned mismatched ID '${conv.ID ?? ''}' for '${trimmedConvId}'.`,
+      );
+      return {
+        Ok: false,
+        NotFound: true,
+        ErrorMessage: 'MJ Collaboration conversation was not found or is not accessible to the caller.',
+      };
+    }
+    const scopeVerdict = EvaluateCollaborationConversationScope(conv, sysRes.SystemUserIds);
+    if (scopeVerdict.Allowed === false) {
+      return {
+        Ok: false,
+        ErrorMessage: scopeVerdict.ErrorMessage,
+      };
+    }
     // R4-H4: Match ConversationReadSecurityHook semantics strictly — fail closed on anchored or
     // anonymous-scoped conversations whose readership cannot be bounded to a finite user list.
     if (conv.AnchorType && conv.LinkedEntityID && conv.LinkedRecordID) {
@@ -11905,9 +12178,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         internalDomains,
       );
     } catch (err) {
+      LogError(
+        `[MJCollaborationInboxProvider] Membership lookup threw for '${conversationId}': ${err instanceof Error ? err.message : String(err)}`,
+      );
       return {
         Ok: false,
-        ErrorMessage: `Unable to verify MJ Collaboration conversation membership: ${err instanceof Error ? err.message : String(err)}.`,
+        ErrorMessage: 'Unable to verify MJ Collaboration conversation membership.',
       };
     }
   }
@@ -11916,18 +12192,43 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
+    if (!HasReadableConversationScopeFields(ctx.Provider, ctx.Principal.ContextUser)) {
+      throw new InboxChannelError(
+        'Unable to verify MJ Collaboration conversation scope due to field-level security restrictions.',
+        'Disconnected',
+        'Definite',
+      );
+    }
+
+    const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+    if (sysRes.Ok === false) {
+      throw new InboxChannelError(sysRes.ErrorMessage, 'Disconnected', 'Definite');
+    }
+    const systemUserIds = sysRes.SystemUserIds;
+    if (IsSystemOwnedUserId(ctx.Principal.UserID, systemUserIds)) {
+      return {
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
+        NewMessageIDs: [],
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
+    const scopeSqlFilter = BuildEligibleCollaborationConversationSqlFilter(systemUserIds);
 
     // Do NOT filter conversations by their own __mj_UpdatedAt (inserting ConversationDetail
     // rows does not touch the parent Conversation). Select candidate conversations from membership
+    // with BypassCache: true so scope transitions are never masked by opportunistic caching,
     // and apply the incremental cursor to ConversationDetail.__mj_UpdatedAt instead (F-2).
     const [ownedRes, sharedPermRes] = await Promise.all([
       rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0`,
+          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0 AND ${scopeSqlFilter}`,
           OrderBy: '__mj_UpdatedAt DESC',
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
@@ -11940,34 +12241,53 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
             `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
             `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND ` +
             `Status = 'Approved'`,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
       ),
     ]);
     if (!ownedRes.Success) {
-      throw new InboxChannelError(`Failed to sync MJ Conversations: ${ownedRes.ErrorMessage}`, 'Disconnected', 'Definite');
+      LogError(`[MJCollaborationInboxProvider.SyncAccount] Owned conversations query failed: ${ownedRes.ErrorMessage}`);
+      throw new InboxChannelError('Failed to sync MJ Collaboration conversations.', 'Disconnected', 'Definite');
+    }
+    if (!sharedPermRes.Success) {
+      LogError(`[MJCollaborationInboxProvider.SyncAccount] Shared permissions query failed: ${sharedPermRes.ErrorMessage}`);
+      throw new InboxChannelError('Failed to load MJ Collaboration shared permissions.', 'Disconnected', 'Definite');
     }
 
+    // Defense-in-depth scope filter so test fakes ignoring SQL ExtraFilter and malformed rows
+    // never admit application-scoped, application-bound, or system-owned conversations.
     const conversationsById = new UUIDMap<MJConversationEntity>();
     for (const c of ownedRes.Results) {
-      conversationsById.Set(c.ID, c);
+      if (EvaluateCollaborationConversationScope(c, systemUserIds).Allowed) {
+        conversationsById.Set(c.ID, c);
+      }
     }
-    const sharedConvIds = (sharedPermRes.Success ? sharedPermRes.Results : [])
-      .map((p) => p.ResourceRecordID)
-      .filter((id) => id && !conversationsById.Has(id));
-    if (sharedConvIds.length > 0) {
-      const inList = sharedConvIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const sharedConvIdSet = new UUIDSet();
+    for (const p of sharedPermRes.Results) {
+      const id = typeof p.ResourceRecordID === 'string' ? p.ResourceRecordID.trim() : '';
+      if (id && IsValidUUID(id) && !conversationsById.Has(id)) {
+        sharedConvIdSet.Add(id);
+      }
+    }
+    for (const chunk of ChunkValues([...sharedConvIdSet], INBOX_SQL_IN_CHUNK_SIZE)) {
+      const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const sharedConvRes = await rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0`,
+          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0 AND ${scopeSqlFilter}`,
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
       );
-      if (sharedConvRes.Success) {
-        for (const c of sharedConvRes.Results) {
+      if (!sharedConvRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Shared conversations query failed: ${sharedConvRes.ErrorMessage}`);
+        throw new InboxChannelError('Failed to load shared MJ Collaboration conversations.', 'Disconnected', 'Definite');
+      }
+      for (const c of sharedConvRes.Results) {
+        if (EvaluateCollaborationConversationScope(c, systemUserIds).Allowed) {
           conversationsById.Set(c.ID, c);
         }
       }
@@ -11983,27 +12303,33 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    // Batch-load all approved share rows to restrict sync strictly to collaboration conversations (F-21).
-    const convInList = candidateConvIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-    const allPermRes = await rv.RunView<Pick<MJResourcePermissionEntity, 'ResourceRecordID' | 'UserID'>>(
-      {
-        EntityName: 'MJ: Resource Permissions',
-        Fields: ['ResourceRecordID', 'UserID'],
-        ExtraFilter:
-          `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
-          `ResourceRecordID IN (${convInList}) AND ` +
-          `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
-        ResultType: 'simple',
-      },
-      ctx.Principal.ContextUser,
-    );
-
+    // Batch-load all approved share rows in bounded chunks to restrict sync strictly to collaboration conversations (F-21).
     const permsByConvId = new UUIDMap<string[]>();
-    for (const p of allPermRes.Success ? allPermRes.Results : []) {
-      if (!p.ResourceRecordID || !p.UserID) continue;
-      const list = permsByConvId.Get(p.ResourceRecordID) ?? [];
-      list.push(p.UserID);
-      permsByConvId.Set(p.ResourceRecordID, list);
+    for (const chunk of ChunkValues(candidateConvIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const convInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const allPermRes = await rv.RunView<Pick<MJResourcePermissionEntity, 'ResourceRecordID' | 'UserID'>>(
+        {
+          EntityName: 'MJ: Resource Permissions',
+          Fields: ['ResourceRecordID', 'UserID'],
+          ExtraFilter:
+            `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+            `ResourceRecordID IN (${convInList}) AND ` +
+            `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!allPermRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Collaborator permissions query failed: ${allPermRes.ErrorMessage}`);
+        throw new InboxChannelError('Failed to verify MJ Collaboration participants.', 'Disconnected', 'Definite');
+      }
+      for (const p of allPermRes.Results) {
+        if (!p.ResourceRecordID || !p.UserID) continue;
+        const list = permsByConvId.Get(p.ResourceRecordID) ?? [];
+        list.push(p.UserID);
+        permsByConvId.Set(p.ResourceRecordID, list);
+      }
     }
 
     // Keep only conversations that have at least one collaborator share row (excludes solo AI chats).
@@ -12023,27 +12349,29 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    const collabInList = collabConversations.map((c) => `'${EscapeSQLString(c.ID)}'`).join(', ');
-
     // Identify conversations for which this account has no thread yet so newly shared
     // older conversations backfill their full message history even during incremental sync (F-2).
     const trackedConvIdSet = new UUIDSet();
     if (receivedAfter) {
-      const normalizedCollabInList = collabConversations
-        .map((c) => `'${EscapeSQLString(normalizeCollaborationProviderId(c.ID))}'`)
-        .join(', ');
-      const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
-        {
-          EntityName: 'MJ: Inbox Threads',
-          Fields: ['ProviderThreadID'],
-          ExtraFilter:
-            `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
-            `ProviderThreadID IN (${normalizedCollabInList})`,
-          ResultType: 'simple',
-        },
-        ctx.Principal.ContextUser,
-      );
-      if (existingThreadsRes.Success) {
+      const normalizedCollabIds = collabConversations.map((c) => normalizeCollaborationProviderId(c.ID));
+      for (const chunk of ChunkValues(normalizedCollabIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+        const normalizedCollabInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            Fields: ['ProviderThreadID'],
+            ExtraFilter:
+              `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+              `ProviderThreadID IN (${normalizedCollabInList})`,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          ctx.Principal.ContextUser,
+        );
+        if (!existingThreadsRes.Success) {
+          LogError(`[MJCollaborationInboxProvider.SyncAccount] Existing threads lookup failed: ${existingThreadsRes.ErrorMessage}`);
+          throw new InboxChannelError('Failed to check existing MJ Collaboration threads.', 'Disconnected', 'Definite');
+        }
         for (const t of existingThreadsRes.Results) {
           if (t.ProviderThreadID) trackedConvIdSet.Add(t.ProviderThreadID);
         }
@@ -12062,47 +12390,45 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
     }
 
-    let detailFilter: string;
+    const allDetailResults: MJConversationDetailEntity[] = [];
+    const loadDetailsForIds = async (ids: ReadonlyArray<string>, applySinceCursor: boolean): Promise<void> => {
+      for (const chunk of ChunkValues(ids, INBOX_SQL_IN_CHUNK_SIZE)) {
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const extraFilter = applySinceCursor && receivedAfter
+          ? `ConversationID IN (${inList}) AND HiddenToUser = 0 AND Status = 'Complete' AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'`
+          : `ConversationID IN (${inList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+        const detailsRes = await rv.RunView<MJConversationDetailEntity>(
+          {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: extraFilter,
+            OrderBy: '__mj_UpdatedAt ASC',
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          ctx.Principal.ContextUser,
+        );
+        if (!detailsRes.Success) {
+          LogError(`[MJCollaborationInboxProvider.SyncAccount] Conversation details query failed: ${detailsRes.ErrorMessage}`);
+          throw new InboxChannelError('Failed to load MJ Conversation Details.', 'Disconnected', 'Definite');
+        }
+        allDetailResults.push(...detailsRes.Results);
+      }
+    };
     if (!receivedAfter) {
-      detailFilter = `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
-    } else if (untrackedIds.length === 0) {
-      detailFilter =
-        `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete' ` +
-        `AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'`;
-    } else if (trackedIds.length === 0) {
-      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      detailFilter = `ConversationID IN (${untrackedInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+      await loadDetailsForIds(collabConversations.map((c) => c.ID), false);
     } else {
-      const trackedInList = trackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      detailFilter =
-        `HiddenToUser = 0 AND Status = 'Complete' AND (` +
-        `(ConversationID IN (${trackedInList}) AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}') OR ` +
-        `ConversationID IN (${untrackedInList})` +
-        `)`;
-    }
-
-    const allDetailsRes = await rv.RunView<MJConversationDetailEntity>(
-      {
-        EntityName: 'MJ: Conversation Details',
-        ExtraFilter: detailFilter,
-        OrderBy: '__mj_UpdatedAt ASC',
-        ResultType: 'entity_object',
-      },
-      ctx.Principal.ContextUser,
-    );
-    if (!allDetailsRes.Success) {
-      throw new InboxChannelError(
-        `Failed to load MJ Conversation Details: ${allDetailsRes.ErrorMessage}`,
-        'Disconnected',
-        'Definite',
-      );
+      if (trackedIds.length > 0) {
+        await loadDetailsForIds(trackedIds, true);
+      }
+      if (untrackedIds.length > 0) {
+        await loadDetailsForIds(untrackedIds, false);
+      }
     }
 
     // Defense-in-depth filter for test fakes that ignore SQL ExtraFilter clauses.
     // Uses __mj_UpdatedAt so rows that transition from In-Progress to Complete after the
     // previous cursor are captured, and always backfills untracked (newly shared) conversations.
-    const completedDetails = allDetailsRes.Results.filter((d) => {
+    const completedDetails = allDetailResults.filter((d) => {
       if (!collabConversationsById.Has(d.ConversationID)) return false;
       if (d.HiddenToUser) return false;
       if (d.Status !== 'Complete' && d.Status !== undefined && d.Status !== null) return false;
@@ -12122,17 +12448,16 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    // Batch-dedupe existing ProviderMessageIDs in one query (F-21), normalized to lowercase for CS_AS / PG parity.
-    // Also detect any stale cached BodyPlainText/BodyHTML/CanonicalDigest or thread Snippet/TriageSummary so
-    // NoCache re-syncs route those rows through upsertSyncedMessage to scrub them cleanly!
-    const detailIdInList = completedDetails
-      .map((d) => `'${EscapeSQLString(normalizeCollaborationProviderId(d.ID))}'`)
-      .join(', ');
-    const normalizedCollabIdsForCheck = collabConversations
-      .map((c) => `'${EscapeSQLString(normalizeCollaborationProviderId(c.ID))}'`)
-      .join(', ');
-    const [existingRes, existingCollabThreadsRes] = await Promise.all([
-      rv.RunView<{
+    // Batch-dedupe existing ProviderMessageIDs and inspect existing NoCache threads in bounded
+    // chunks (F-21 / #8520), normalized to lowercase for CS_AS / PG parity. Any stale cached body,
+    // digest, metadata preview/malformed JSON, or thread Snippet/TriageSummary routes through
+    // upsertSyncedMessage for mandatory scrubbing (H4 / H5).
+    const existingIds = new Set<string>();
+    const staleCachedMessageIds = new Set<string>();
+    const normalizedDetailIds = completedDetails.map((d) => normalizeCollaborationProviderId(d.ID));
+    for (const chunk of ChunkValues(normalizedDetailIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const detailIdInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const existingRes = await rv.RunView<{
         ProviderMessageID: string;
         BodyPlainText?: string | null;
         BodyHTML?: string | null;
@@ -12143,11 +12468,40 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           EntityName: 'MJ: Inbox Messages',
           Fields: ['ProviderMessageID', 'BodyPlainText', 'BodyHTML', 'CanonicalDigest', 'MetadataJSON'],
           ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderMessageID IN (${detailIdInList})`,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
-      ),
-      rv.RunView<{
+      );
+      if (!existingRes.Success) {
+        LogError(`[MJCollaborationInboxProvider.SyncAccount] Message dedupe lookup failed: ${existingRes.ErrorMessage}`);
+        throw new InboxChannelError(
+          `Failed to inspect existing NoCache collaboration messages for account '${ctx.Account.ID}': ${existingRes.ErrorMessage || 'RunView failed'}`,
+          'Disconnected',
+          'Definite',
+        );
+      }
+      for (const r of existingRes.Results) {
+        const pid = r.ProviderMessageID ? normalizeCollaborationProviderId(r.ProviderMessageID) : '';
+        if (!pid) continue;
+        existingIds.add(pid);
+        if (
+          r.BodyPlainText != null ||
+          r.BodyHTML != null ||
+          r.CanonicalDigest != null ||
+          ScrubNoCacheMetadataJsonString(r.MetadataJSON).Changed
+        ) {
+          staleCachedMessageIds.add(pid);
+        }
+      }
+    }
+
+    const verifiedCleanThreadProviderIds = new Set<string>();
+    const staleThreadProviderIds = new Set<string>();
+    const normalizedCollabIds = collabConversations.map((c) => normalizeCollaborationProviderId(c.ID));
+    for (const chunk of ChunkValues(normalizedCollabIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const convIdInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const existingCollabThreadsRes = await rv.RunView<{
         ProviderThreadID: string;
         Snippet?: string | null;
         TriageSummary?: string | null;
@@ -12155,50 +12509,30 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         {
           EntityName: 'MJ: Inbox Threads',
           Fields: ['ProviderThreadID', 'Snippet', 'TriageSummary'],
-          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID IN (${normalizedCollabIdsForCheck})`,
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID IN (${convIdInList})`,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
-      ),
-    ]);
-    if (!existingRes.Success) {
-      throw new InboxChannelError(
-        `Failed to inspect existing NoCache collaboration messages for account '${ctx.Account.ID}': ${existingRes.ErrorMessage || 'RunView failed'}`,
-        'Disconnected',
-        'Definite',
       );
-    }
-    if (!existingCollabThreadsRes.Success) {
-      throw new InboxChannelError(
-        `Failed to inspect existing NoCache collaboration threads for account '${ctx.Account.ID}': ${existingCollabThreadsRes.ErrorMessage || 'RunView failed'}`,
-        'Disconnected',
-        'Definite',
-      );
-    }
-    const verifiedCleanThreadProviderIds = new Set<string>();
-    const staleThreadProviderIds = new Set<string>();
-    for (const t of existingCollabThreadsRes.Results) {
-      const tid = t.ProviderThreadID ? normalizeCollaborationProviderId(t.ProviderThreadID) : '';
-      if (!tid) continue;
-      if (t.Snippet != null || t.TriageSummary != null) {
-        staleThreadProviderIds.add(tid);
-      } else {
-        verifiedCleanThreadProviderIds.add(tid);
+      if (!existingCollabThreadsRes.Success) {
+        LogError(
+          `[MJCollaborationInboxProvider.SyncAccount] Thread scrub inspection failed: ${existingCollabThreadsRes.ErrorMessage}`,
+        );
+        throw new InboxChannelError(
+          `Failed to inspect existing NoCache collaboration threads for account '${ctx.Account.ID}': ${existingCollabThreadsRes.ErrorMessage || 'RunView failed'}`,
+          'Disconnected',
+          'Definite',
+        );
       }
-    }
-    const existingIds = new Set<string>();
-    const staleCachedMessageIds = new Set<string>();
-    for (const r of existingRes.Results) {
-      const pid = r.ProviderMessageID ? normalizeCollaborationProviderId(r.ProviderMessageID) : '';
-      if (!pid) continue;
-      existingIds.add(pid);
-      if (
-        r.BodyPlainText != null ||
-        r.BodyHTML != null ||
-        r.CanonicalDigest != null ||
-        ScrubNoCacheMetadataJsonString(r.MetadataJSON).Changed
-      ) {
-        staleCachedMessageIds.add(pid);
+      for (const t of existingCollabThreadsRes.Results) {
+        const tid = t.ProviderThreadID ? normalizeCollaborationProviderId(t.ProviderThreadID) : '';
+        if (!tid) continue;
+        if (t.Snippet != null || t.TriageSummary != null) {
+          staleThreadProviderIds.add(tid);
+        } else {
+          verifiedCleanThreadProviderIds.add(tid);
+        }
       }
     }
 
@@ -12320,18 +12654,75 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       staleThreadProviderIds.delete(normalizedConvId);
     }
 
+    // Revalidate all pending candidate conversation IDs live (BypassCache: true) right before
+    // persistence so any scope transition during sync cannot persist restricted rows (#8520 H4).
+    const pendingConvIds = new UUIDSet();
+    for (const item of syncItems) {
+      if (!item.AlreadyPersisted && item.ProviderThreadID) {
+        pendingConvIds.Add(item.ProviderThreadID);
+      }
+    }
+    let eligibleSyncItems = syncItems;
+    if (pendingConvIds.Size > 0) {
+      const revalidation = await VerifyCollaborationConversationScopeBatch(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        [...pendingConvIds],
+      );
+      if (revalidation.Ok === false) {
+        throw new InboxChannelError(revalidation.ErrorMessage, 'Disconnected', 'Definite');
+      }
+      eligibleSyncItems = syncItems.filter(
+        (item) => item.AlreadyPersisted || revalidation.AllowedIds.Has(item.ProviderThreadID),
+      );
+    }
+
+    const verifyItemScopeAtWriteBoundary = async (
+      item: NormalizedSyncItem,
+    ): Promise<'allow' | 'skip'> => {
+      const verdict = await VerifyCollaborationConversationScope(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        item.ProviderThreadID,
+      );
+      if (verdict.Allowed === true) {
+        return 'allow';
+      }
+      if (
+        verdict.ReasonCode === 'LOOKUP_FAILED' ||
+        verdict.ReasonCode === 'FLS_DENIED' ||
+        verdict.ReasonCode === 'IDENTITY_RESOLUTION_FAILED'
+      ) {
+        throw new InboxChannelError(verdict.ErrorMessage, 'Disconnected', 'Definite');
+      }
+      return 'skip';
+    };
+
     return PersistNormalizedSyncItems(
       { ...ctx, ChannelDriver: this },
-      syncItems,
+      eligibleSyncItems,
       'MJCollaborationInboxProvider.SyncAccount',
+      {
+        BeforePersistItem: verifyItemScopeAtWriteBoundary,
+        AfterPersistItem: async (item) => {
+          const postCheck = await verifyItemScopeAtWriteBoundary(item);
+          if (postCheck !== 'allow') {
+            throw new InboxChannelError(
+              'MJ Collaboration conversation scope changed during sync persistence; write rolled back.',
+              'Disconnected',
+              'Definite',
+            );
+          }
+        },
+      },
     );
   }
 
   /**
-   * Live read-through hydration for `MJCollaboration` (`CachePolicy: 'NoCache'`): verifies the
-   * viewing caller still holds active ownership or an approved `MJ: Resource Permissions` grant
-   * on the backing `MJ: Conversations` record before loading `MJ: Conversation Details.Message`.
-   * Never writes back to `MJ: Inbox Messages` or `MJ: Inbox Threads`.
+   * Live read-through hydration for `MJCollaboration` (`CachePolicy: 'NoCache'`): enforces both
+   * `ApplicationScope = 'Global'` isolation and active caller ownership or approved
+   * `MJ: Resource Permissions` on the backing `MJ: Conversations` record before loading
+   * `MJ: Conversation Details.Message`. Never writes back to `MJ: Inbox Messages` or `MJ: Inbox Threads`.
    */
   public override async HydrateMessageBodies(
     ctx: InboxChannelProviderContext,
@@ -12356,6 +12747,14 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     conversationId: string,
   ): Promise<string | null> {
+    const scopeVerdict = await VerifyCollaborationConversationScope(
+      ctx.Provider,
+      ctx.Principal.ContextUser,
+      conversationId,
+    );
+    if (scopeVerdict.Allowed !== true) {
+      return null;
+    }
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const [convRes, permRes] = await Promise.all([
       rv.RunView<Pick<MJConversationEntity, 'ID' | 'UserID' | 'IsArchived'>>(
@@ -12364,6 +12763,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           Fields: ['ID', 'UserID', 'IsArchived'],
           ExtraFilter: `ID = '${EscapeSQLString(conversationId)}'`,
           MaxRows: 1,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
@@ -12378,6 +12778,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
             `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND ` +
             `Type = 'User' AND Status = 'Approved'`,
           MaxRows: 1,
+          BypassCache: true,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
@@ -12410,35 +12811,38 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
   ): Promise<Map<string, InboxLiveMessageBody>> {
     const out = new Map<string, InboxLiveMessageBody>();
     const wantedSet = new Set(wantedIds);
-    const idInList = wantedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const detailRes = await rv.RunView<
-      Pick<MJConversationDetailEntity, 'ID' | 'ConversationID' | 'Message' | 'HiddenToUser' | 'Status'>
-    >(
-      {
-        EntityName: 'MJ: Conversation Details',
-        Fields: ['ID', 'ConversationID', 'Message', 'HiddenToUser', 'Status'],
-        ExtraFilter:
-          `ConversationID = '${EscapeSQLString(conversationId)}' AND ID IN (${idInList}) AND ` +
-          `HiddenToUser = 0 AND Status = 'Complete'`,
-        ResultType: 'simple',
-      },
-      ctx.Principal.ContextUser,
-    );
-    if (!detailRes.Success) {
-      return out;
-    }
-    for (const detail of detailRes.Results) {
-      if (!detail.ID || !detail.ConversationID || !UUIDsEqual(detail.ConversationID, conversationId)) continue;
-      if (detail.HiddenToUser) continue;
-      if (detail.Status !== 'Complete' && detail.Status !== undefined && detail.Status !== null) continue;
-      const normalizedId = normalizeCollaborationProviderId(detail.ID);
-      if (!wantedSet.has(normalizedId)) continue;
-      out.set(normalizedId, {
-        ProviderMessageID: normalizedId,
-        BodyPlainText: NormalizeCanonicalText(detail.Message ?? ''),
-        BodyHTML: null,
-      });
+    for (const chunk of ChunkValues(wantedIds, INBOX_SQL_IN_CHUNK_SIZE)) {
+      const idInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const detailRes = await rv.RunView<
+        Pick<MJConversationDetailEntity, 'ID' | 'ConversationID' | 'Message' | 'HiddenToUser' | 'Status'>
+      >(
+        {
+          EntityName: 'MJ: Conversation Details',
+          Fields: ['ID', 'ConversationID', 'Message', 'HiddenToUser', 'Status'],
+          ExtraFilter:
+            `ConversationID = '${EscapeSQLString(conversationId)}' AND ID IN (${idInList}) AND ` +
+            `HiddenToUser = 0 AND Status = 'Complete'`,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!detailRes.Success) {
+        return new Map<string, InboxLiveMessageBody>();
+      }
+      for (const detail of detailRes.Results) {
+        if (!detail.ID || !detail.ConversationID || !UUIDsEqual(detail.ConversationID, conversationId)) continue;
+        if (detail.HiddenToUser) continue;
+        if (detail.Status !== 'Complete' && detail.Status !== undefined && detail.Status !== null) continue;
+        const normalizedId = normalizeCollaborationProviderId(detail.ID);
+        if (!wantedSet.has(normalizedId)) continue;
+        out.set(normalizedId, {
+          ProviderMessageID: normalizedId,
+          BodyPlainText: NormalizeCanonicalText(detail.Message ?? ''),
+          BodyHTML: null,
+        });
+      }
     }
     return out;
   }
@@ -12463,6 +12867,41 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         ErrorMessage: 'MJ Collaboration does not support outbound file attachments.',
       };
     }
+    const target = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (target.Kind === 'invalid') {
+      return {
+        Valid: false,
+        ErrorMessage: target.ErrorMessage,
+      };
+    }
+    if (target.Kind === 'persisted') {
+      const scopeVerdict = await VerifyCollaborationConversationScope(
+        ctx.Provider,
+        ctx.Principal.ContextUser,
+        target.ConversationId,
+      );
+      if (scopeVerdict.Allowed === false) {
+        return {
+          Valid: false,
+          ErrorMessage: scopeVerdict.ErrorMessage,
+        };
+      }
+    } else {
+      const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+      if (sysRes.Ok === false) {
+        return {
+          Valid: false,
+          ErrorMessage: sysRes.ErrorMessage,
+        };
+      }
+      if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+        return {
+          Valid: false,
+          ErrorMessage:
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+        };
+      }
+    }
     return { Valid: true };
   }
 
@@ -12484,6 +12923,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         'Definite',
       );
     }
+    const dispatchTarget = NormalizeCollaborationConversationTarget(input.ThreadProviderID);
+    if (dispatchTarget.Kind === 'invalid') {
+      throw new InboxChannelError(dispatchTarget.ErrorMessage, 'Disconnected', 'Definite');
+    }
+    const normalizedTargetConversationId =
+      dispatchTarget.Kind === 'persisted' ? dispatchTarget.ConversationId : null;
     const executeWriteBoundary = async (): Promise<InboxDispatchReceipt> => {
       // R5-H6 + R4-M1: Perform recipient-user resolution INSIDE the transaction/write boundary!
       const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
@@ -12572,7 +13017,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         };
       };
 
-      let conversationId = input.ThreadProviderID ?? null;
+      let conversationId = normalizedTargetConversationId;
       let convOwnerId: string | null = null;
       let isAgentChannel = false;
       let existingMemberIds = new UUIDSet();
@@ -12638,10 +13083,23 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
 
       if (!conversationId) {
+        const sysRes = await ResolveKnownSystemUserIds(ctx.Provider);
+        if (sysRes.Ok === false) {
+          throw new InboxChannelError(sysRes.ErrorMessage, 'Disconnected', 'Definite');
+        }
+        if (IsSystemOwnedUserId(ctx.Principal.UserID, sysRes.SystemUserIds)) {
+          throw new InboxChannelError(
+            'System-owned accounts cannot create MJ Collaboration conversations through Unified Inbox.',
+            'Disconnected',
+            'Definite',
+          );
+        }
         const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.Principal.ContextUser);
         conv.UserID = ctx.Principal.UserID;
         conv.Name = input.Subject || 'Inbox Collaboration';
         conv.IsArchived = false;
+        conv.ApplicationScope = 'Global';
+        conv.ApplicationID = null;
         if (!(await conv.Save())) {
           throw new InboxChannelError(
             `Failed to create MJ Collaboration conversation: ${conv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -12682,8 +13140,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       detail.HiddenToUser = false;
       detail.Status = 'Complete';
 
-      // Final pre-save membership & added-recipient identity verification immediately before any write (R5-H6 + R6-7)!
-      if (input.ThreadProviderID && input.ExpectedAudienceHash) {
+      // Final pre-save scope, membership & added-recipient identity verification immediately before any write (R5-H6 + R6-7)!
+      if (normalizedTargetConversationId && input.ExpectedAudienceHash) {
         if (recipientsToShare.length > 0) {
           const recheckAdded = await this.loadUsersByIdsComplete(
             ctx,
@@ -12716,6 +13174,15 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
             finalBoundary.AudienceHash,
           );
         }
+      } else if (normalizedTargetConversationId) {
+        const preSaveScope = await VerifyCollaborationConversationScope(
+          ctx.Provider,
+          ctx.Principal.ContextUser,
+          conversationId,
+        );
+        if (preSaveScope.Allowed === false) {
+          throw new InboxChannelError(preSaveScope.ErrorMessage, 'Disconnected', 'Definite');
+        }
       }
 
       for (const { Entity: perm, Recipient: recipient } of permEntitiesToSave) {
@@ -12738,14 +13205,25 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
 
       // Inside a real DB transaction, perform a post-save verification before commit so any
-      // concurrent permission write rolls back the entire transaction atomically (R5-H6).
-      if (isTransactional && input.ThreadProviderID && input.ExpectedAudienceHash) {
-        const postSaveBoundary = await computeBoundaryAudience(conversationId);
-        if (!VerifyAudienceHash(postSaveBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
-          throw new InboxAudienceMismatchError(
-            'Dispatch blocked: AudienceHash missing or does not match current recipients.',
-            postSaveBoundary.AudienceHash,
+      // concurrent permission or ApplicationScope change rolls back the entire transaction atomically (R5-H6).
+      if (isTransactional && normalizedTargetConversationId) {
+        if (input.ExpectedAudienceHash) {
+          const postSaveBoundary = await computeBoundaryAudience(conversationId);
+          if (!VerifyAudienceHash(postSaveBoundary.Audience, input.ExpectedAudienceHash, ctx.HmacSecret)) {
+            throw new InboxAudienceMismatchError(
+              'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+              postSaveBoundary.AudienceHash,
+            );
+          }
+        } else {
+          const postSaveScope = await VerifyCollaborationConversationScope(
+            ctx.Provider,
+            ctx.Principal.ContextUser,
+            conversationId,
           );
+          if (postSaveScope.Allowed === false) {
+            throw new InboxChannelError(postSaveScope.ErrorMessage, 'Disconnected', 'Definite');
+          }
         }
       }
 
@@ -12768,8 +13246,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           )
         : executeWriteBoundary();
 
-    return input.ThreadProviderID
-      ? withCollaborationConversationLock(input.ThreadProviderID, runLocked)
+    return normalizedTargetConversationId
+      ? withCollaborationConversationLock(normalizedTargetConversationId, runLocked)
       : runLocked();
   }
 }
@@ -15192,10 +15670,19 @@ async function resolveEmailBranchThreadIdsForSyncItems(
  * the incremental cursor strictly before the earliest failed message's timestamp so dedupe
  * handles re-fetch and retries succeed on the next incremental sync.
  */
+/** Optional write-boundary hooks for {@link PersistNormalizedSyncItems}. */
+export interface PersistNormalizedSyncItemsOptions {
+  /** Invoked inside the per-item persistence transaction before writing; return `'skip'` to drop ineligible items. */
+  BeforePersistItem?: (item: NormalizedSyncItem) => Promise<'allow' | 'skip'>;
+  /** Invoked inside the per-item transaction after writing and before commit when transactions are supported. */
+  AfterPersistItem?: (item: NormalizedSyncItem) => Promise<void>;
+}
+
 export async function PersistNormalizedSyncItems(
   ctx: InboxChannelProviderContext,
   items: ReadonlyArray<NormalizedSyncItem>,
   logContext: string,
+  options?: PersistNormalizedSyncItemsOptions,
 ): Promise<InboxChannelSyncResult> {
   let syncedThreads = 0;
   let syncedMessages = 0;
@@ -15257,7 +15744,20 @@ export async function PersistNormalizedSyncItems(
           SkipDedupeCheck: item.SkipDedupeCheck,
         },
         syncBatchMemo,
+        options?.BeforePersistItem || options?.AfterPersistItem
+          ? {
+              BeforePersist: options.BeforePersistItem
+                ? () => options.BeforePersistItem!(item)
+                : undefined,
+              AfterPersist: options.AfterPersistItem
+                ? () => options.AfterPersistItem!(item)
+                : undefined,
+            }
+          : undefined,
       );
+      if (outcome.Skipped === true) {
+        continue;
+      }
       if (outcome.CreatedThread) syncedThreads++;
       if (outcome.CreatedMessage) {
         syncedMessages++;
