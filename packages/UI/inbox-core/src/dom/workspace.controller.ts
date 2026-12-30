@@ -563,6 +563,7 @@ export class MJInboxWorkspaceController {
   private calendarEvents: CalendarEventModel[] = [];
   private myDayEvents: CalendarEventModel[] = [];
   private calendarWindowRequestGen = 0;
+  private pendingCalendarWindow: { StartIso: string; EndIso: string } | null = null;
   private calendarDataVersion = 0;
   private calendarIncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
   private calendarLoadedOnce = false;
@@ -6427,9 +6428,11 @@ export class MJInboxWorkspaceController {
   private async loadCalendarWindow(startIso: string, endIso: string): Promise<void> {
     if (!this.callbacks.OnLoadCalendarEvents) return;
     const reqGen = ++this.calendarWindowRequestGen;
+    this.pendingCalendarWindow = { StartIso: startIso, EndIso: endIso };
     try {
       const res = await this.callbacks.OnLoadCalendarEvents(startIso, endIso);
       if (this.isDestroyed || reqGen !== this.calendarWindowRequestGen) return;
+      this.pendingCalendarWindow = null;
       if (res.Success === false) {
         if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
         this.pushToast(res.ErrorMessage ?? 'Unable to refresh calendar events.', 'error');
@@ -6452,6 +6455,7 @@ export class MJInboxWorkspaceController {
       }
     } catch (err) {
       if (this.isDestroyed || reqGen !== this.calendarWindowRequestGen) return;
+      this.pendingCalendarWindow = null;
       if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
       this.pushToast(err instanceof Error ? err.message : 'Unable to load calendar events.', 'error');
     }
@@ -6468,12 +6472,19 @@ export class MJInboxWorkspaceController {
       }
       return [...list, event];
     };
+    const pendingWindowToReload = this.pendingCalendarWindow;
+    this.pendingCalendarWindow = null;
     this.calendarWindowRequestGen++;
     this.calendarEvents = applyTo(this.calendarEvents);
     this.myDayEvents = applyTo(this.myDayEvents);
     this.calendarDataVersion++;
     this.syncCalendarControllers();
     this.threadDetailCtrl?.Update({ CalendarDataVersion: this.calendarDataVersion });
+    // If a navigation window load was in flight when this mutation succeeded, re-fetch that window
+    // fresh after invalidation so the user never stays stranded on the previous month's events.
+    if (pendingWindowToReload && !this.isDestroyed) {
+      void this.loadCalendarWindow(pendingWindowToReload.StartIso, pendingWindowToReload.EndIso);
+    }
   }
 
   private syncCalendarControllers(): void {

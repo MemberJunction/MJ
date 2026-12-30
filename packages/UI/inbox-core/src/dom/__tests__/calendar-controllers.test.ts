@@ -648,14 +648,41 @@ describe('L1 Calendar DOM Controllers', () => {
     expect(internals.myDayEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
     expect(internals.calendarEvents.some((e) => e.ID === createdEvt.ID)).toBe(false);
 
-    // HIGH 5: mutation invalidates calendarWindowRequestGen so an in-flight window load cannot overwrite it
-    const genInternals = ws as unknown as {
+    // HIGH 5: mutation invalidates an in-flight window load AND automatically re-fetches that pending window fresh
+    const loadResolvers: Array<(res: { Success: boolean; Events: CalendarEventModel[]; Sources: typeof sources; IncompleteSources: [] }) => void> = [];
+    const loadCalls: Array<{ s: string; e: string }> = [];
+    const wsInternals = ws as unknown as {
       calendarWindowRequestGen: number;
+      callbacks: { OnLoadCalendarEvents?: (s: string, e: string) => Promise<{ Success: boolean; Events: CalendarEventModel[]; Sources: typeof sources; IncompleteSources: [] }> };
       loadCalendarWindow: (s: string, e: string) => Promise<void>;
     };
-    const genBefore = genInternals.calendarWindowRequestGen;
+    wsInternals.callbacks.OnLoadCalendarEvents = (s, e) => {
+      loadCalls.push({ s, e });
+      return new Promise((resolve) => {
+        loadResolvers.push(resolve);
+      });
+    };
+
+    // Start navigating to Feb window
+    const firstLoad = wsInternals.loadCalendarWindow('2026-11-01T00:00:00Z', '2026-11-30T00:00:00Z');
+    expect(loadCalls).toHaveLength(1);
+
+    // Mutation completes mid-flight -> invalidates firstLoad AND schedules fresh reload of Nov window!
     internals.reconcileCalendarMutation('create', createdEvt);
-    expect(genInternals.calendarWindowRequestGen).toBe(genBefore + 1);
+    expect(loadCalls).toHaveLength(2);
+    expect(loadCalls[1]).toEqual({ s: '2026-11-01T00:00:00Z', e: '2026-11-30T00:00:00Z' });
+
+    // Stale first response arrives (missing createdEvt) -> MUST be ignored!
+    loadResolvers[0]!({ Success: true, Events: [], Sources: sources, IncompleteSources: [] });
+    await firstLoad;
+    expect(internals.calendarEvents.some((e) => e.ID === createdEvt.ID)).toBe(true);
+
+    // Fresh second response arrives with Nov events -> MUST populate cleanly!
+    const novEvt: CalendarEventModel = { ...createdEvt, ID: 'acct-1::primary::nov-1', ExternalEventID: 'nov-1', Subject: 'November Summit' };
+    loadResolvers[1]!({ Success: true, Events: [novEvt], Sources: sources, IncompleteSources: [] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(internals.calendarEvents.some((e) => e.ID === novEvt.ID)).toBe(true);
 
     ws.Destroy();
     host.remove();
