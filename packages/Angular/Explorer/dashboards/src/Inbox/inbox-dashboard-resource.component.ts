@@ -163,11 +163,11 @@ export class InboxDashboardResourceComponent
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
-    this.SelectedThreadID = args.SelectedThreadID;
+    this.SelectedThreadID = args.View === 'calendar' ? null : args.SelectedThreadID;
     this.UpdateQueryParams({
       view: args.View === 'inbox' ? null : args.View,
       channel: args.ChannelID ?? null,
-      thread: args.SelectedThreadID ?? null,
+      thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
     });
     this.publishAgentContext();
   }
@@ -206,7 +206,10 @@ export class InboxDashboardResourceComponent
     this.SchedulingSubView = params['schedView']?.trim().toLowerCase() === 'booking' ? 'booking' : 'team';
     this.ActiveView = this.SchedulingOpen ? 'inbox' : ParseInboxViewKey(params['view']);
     this.ActiveChannelID = params['channel']?.trim() || null;
-    this.SelectedThreadID = params['thread']?.trim() || null;
+    this.SelectedThreadID =
+      this.SchedulingOpen || this.ActiveView === 'calendar'
+        ? null
+        : params['thread']?.trim() || null;
   }
 
   private publishAgentContext(): void {
