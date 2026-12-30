@@ -169,6 +169,34 @@ describe('PR1-S28: Direct Diagram version save validation, locks, signed scenes,
                 HostArtifactID: hostId, SigningSecret: SIGNING_SECRET, RequireSignature: true,
             }).Valid
         ).toBe(false);
+
+        // Whiteboard JSON (paged active + inactive pages and legacy items) save-time validation (H3)
+        const wbValidItem = {
+            ID: 'blk-diag-1', Kind: 'artifact', Author: 'user', Z: 1,
+            ArtifactID: sourceId, ArtifactType: 'Diagram', Mode: 'Frozen', VersionID: versionId, PageID: 'page-1',
+            BlockRef: { BlockID: 'blk-diag-1', ArtifactID: sourceId, ArtifactType: 'Diagram', Mode: 'Frozen', VersionID: versionId, PageID: 'page-1', FrozenSnapshot: validSnap },
+            X: 40, Y: 40, W: 480, H: 320,
+        };
+        const wbValidPaged = JSON.stringify({
+            version: 2, activePageId: 'page-1',
+            pages: [{ id: 'page-1', name: 'Page 1', items: [] }, { id: 'page-2', name: 'Page 2', items: [wbValidItem] }],
+        });
+        expect(ValidateSignedFrozenScenesInVersionContent({ Content: wbValidPaged, HostArtifactID: hostId, SigningSecret: SIGNING_SECRET, RequireSignature: true }).Valid).toBe(true);
+
+        const wbTamperedInactive = JSON.stringify({
+            version: 2, activePageId: 'page-1',
+            pages: [
+                { id: 'page-1', name: 'Page 1', items: [wbValidItem] },
+                { id: 'page-2', name: 'Page 2', items: [{ ...wbValidItem, ID: 'blk-bad', BlockRef: { ...wbValidItem.BlockRef, BlockID: 'blk-bad', FrozenSnapshot: rawWfSnap } }] },
+            ],
+        });
+        expect(ValidateSignedFrozenScenesInVersionContent({ Content: wbTamperedInactive, HostArtifactID: hostId, SigningSecret: SIGNING_SECRET, RequireSignature: true }).Valid).toBe(false);
+
+        const wbLegacyUnsigned = JSON.stringify({
+            version: 1,
+            items: [{ ...wbValidItem, BlockRef: { ...wbValidItem.BlockRef, FrozenSnapshot: { ...validSnap, SnapshotContentHash: undefined } } }],
+        });
+        expect(ValidateSignedFrozenScenesInVersionContent({ Content: wbLegacyUnsigned, HostArtifactID: hostId, SigningSecret: SIGNING_SECRET, RequireSignature: true }).Valid).toBe(false);
     });
 
     it('applies inherited Diagram extract rules on real MJArtifactVersionEntityServer save path over a scoped in-memory JSON -> Diagram -> Workflow chain', async () => {

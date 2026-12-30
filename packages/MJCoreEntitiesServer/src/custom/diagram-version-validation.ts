@@ -271,25 +271,28 @@ function scanForbiddenSceneKeys(value: unknown, depth = 0): string | null {
 /** Validates a single frozen Diagram or Workflow scene payload and outer selector bindings (§2.7.2–2.7.3). */
 export function ValidateProtectedFrozenSceneSnapshot(params: {
     Snapshot: FrozenBlockSnapshot;
-    OuterSpec: { BlockID?: string; Kind?: string; ArtifactID?: string; VersionID?: string; PageID?: string };
+    OuterSpec: { BlockID?: string; Kind?: string; ArtifactID?: string; ArtifactType?: string; VersionID?: string; PageID?: string };
     HostArtifactID?: string | null;
     SigningSecret?: string;
     RequireSignature?: boolean;
 }): DiagramVersionValidationResult {
     const { Snapshot: snap, OuterSpec: outer, HostArtifactID: hostId } = params;
     const declaredType = isProtectedLeafName(snap.ArtifactTypeSnapshot);
+    const outerType = isProtectedLeafName(outer.ArtifactType);
     let parsedScene: Record<string, unknown> | null = null;
     if (typeof snap.ArtifactContentSnapshot === 'string' && snap.ArtifactContentSnapshot.trim().startsWith('{')) {
         try {
             const c = JSON.parse(snap.ArtifactContentSnapshot) as unknown;
             if (c && typeof c === 'object' && !Array.isArray(c)) parsedScene = c as Record<string, unknown>;
         } catch {
-            if (declaredType) return { Valid: false, Reason: `Invalid frozen ${declaredType} snapshot: ArtifactContentSnapshot is not valid JSON.` };
+            if (declaredType || outerType) {
+                return { Valid: false, Reason: `Invalid frozen ${declaredType ?? outerType} snapshot: ArtifactContentSnapshot is not valid JSON.` };
+            }
         }
     }
     const sceneType = parsedScene && typeof parsedScene['SourceType'] === 'string' ? isProtectedLeafName(parsedScene['SourceType']) : null;
     const isRaw = Boolean(parsedScene && looksRawProtected(parsedScene));
-    if (!declaredType && !sceneType && !isRaw) return { Valid: true };
+    if (!declaredType && !sceneType && !isRaw && !outerType) return { Valid: true };
     if (isRaw || !parsedScene || parsedScene['SceneSchema'] !== 1) {
         return { Valid: false, Reason: 'Write rejected: frozen Diagram/Workflow blocks must contain a projected SceneSchema=1 scene, never raw content.' };
     }
@@ -301,7 +304,13 @@ export function ValidateProtectedFrozenSceneSnapshot(params: {
     if (declaredType && sceneType && declaredType !== sceneType) {
         return { Valid: false, Reason: `Write rejected: frozen scene SourceType '${sceneType}' does not match ArtifactTypeSnapshot '${declaredType}'.` };
     }
-    const effectiveType = declaredType ?? sceneType;
+    if (outerType && declaredType && outerType !== declaredType) {
+        return { Valid: false, Reason: `Write rejected: outer ArtifactType '${outerType}' does not match ArtifactTypeSnapshot '${declaredType}'.` };
+    }
+    if (outerType && sceneType && outerType !== sceneType) {
+        return { Valid: false, Reason: `Write rejected: outer ArtifactType '${outerType}' does not match frozen scene SourceType '${sceneType}'.` };
+    }
+    const effectiveType = declaredType ?? sceneType ?? outerType;
     const sceneArtifactId = typeof parsedScene['SourceArtifactID'] === 'string' ? parsedScene['SourceArtifactID'].trim() : '';
     const sceneVersionId = typeof parsedScene['SourceVersionID'] === 'string' ? parsedScene['SourceVersionID'].trim() : '';
     const scenePageId = typeof parsedScene['PageID'] === 'string' ? parsedScene['PageID'].trim() : '';
@@ -343,7 +352,116 @@ interface HostBlockWithSelectors extends DocumentBlockSpec {
     PageID?: string;
 }
 
-/** Inspects host Docs, Slides, Sheets, and `Configuration.liveBlocks` on direct save for invalid frozen protected scenes (§2.7.3). */
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isWhiteboardArtifactItem(raw: Record<string, unknown>): boolean {
+    const kind = raw['Kind'] ?? raw['kind'];
+    return typeof kind === 'string' && kind.trim().toLowerCase() === 'artifact';
+}
+
+function normalizeWhiteboardFrozenSnapshot(raw: unknown): FrozenBlockSnapshot | null {
+    const obj = asPlainRecord(raw);
+    if (!obj) return null;
+    return {
+        ...(obj as unknown as FrozenBlockSnapshot),
+        Columns: obj['Columns'] === undefined ? [] : (obj['Columns'] as FrozenBlockSnapshot['Columns']),
+        Rows: obj['Rows'] === undefined ? [] : (obj['Rows'] as FrozenBlockSnapshot['Rows']),
+        TotalRowCount: obj['TotalRowCount'] === undefined ? 0 : (obj['TotalRowCount'] as number),
+    };
+}
+
+function collectWhiteboardArtifactItems(parsed: Record<string, unknown>): Record<string, unknown>[] {
+    const collected: Record<string, unknown>[] = [];
+    if (Array.isArray(parsed['pages'])) {
+        for (const rawPage of parsed['pages'] as unknown[]) {
+            const page = asPlainRecord(rawPage);
+            if (!page || !Array.isArray(page['items'])) continue;
+            for (const rawItem of page['items'] as unknown[]) {
+                const item = asPlainRecord(rawItem);
+                if (item && isWhiteboardArtifactItem(item)) collected.push(item);
+            }
+        }
+    }
+    if (Array.isArray(parsed['items'])) {
+        for (const rawItem of parsed['items'] as unknown[]) {
+            const item = asPlainRecord(rawItem);
+            if (item && isWhiteboardArtifactItem(item)) collected.push(item);
+        }
+    }
+    return collected;
+}
+
+function validateWhiteboardArtifactItemOnSave(
+    rawItem: Record<string, unknown>,
+    params: { HostArtifactID?: string | null; SigningSecret?: string; RequireSignature?: boolean },
+): DiagramVersionValidationResult {
+    const blockRef = asPlainRecord(rawItem['BlockRef'] ?? rawItem['blockRef']);
+    const itemId = readNonEmptyString(rawItem['ID'] ?? rawItem['id']);
+    const blockId = readNonEmptyString(blockRef?.['BlockID'] ?? blockRef?.['blockId']) ?? itemId;
+    const itemMode = readNonEmptyString(rawItem['Mode'] ?? rawItem['mode']);
+    const refMode = readNonEmptyString(blockRef?.['Mode'] ?? blockRef?.['mode']);
+    const itemArtifactId = readNonEmptyString(rawItem['ArtifactID'] ?? rawItem['artifactId']);
+    const refArtifactId = readNonEmptyString(blockRef?.['ArtifactID'] ?? blockRef?.['artifactId']);
+    const itemArtifactType = readNonEmptyString(rawItem['ArtifactType'] ?? rawItem['artifactType']);
+    const refArtifactType = readNonEmptyString(blockRef?.['ArtifactType'] ?? blockRef?.['artifactType']);
+    const itemVersionId = readNonEmptyString(rawItem['VersionID'] ?? rawItem['versionId']);
+    const refVersionId = readNonEmptyString(blockRef?.['VersionID'] ?? blockRef?.['versionId']);
+    const itemPageId = readNonEmptyString(rawItem['PageID'] ?? rawItem['pageId']);
+    const refPageId = readNonEmptyString(blockRef?.['PageID'] ?? blockRef?.['pageId']);
+    const rawSnap = blockRef?.['FrozenSnapshot'] ?? blockRef?.['frozenSnapshot'] ?? rawItem['FrozenSnapshot'] ?? rawItem['frozenSnapshot'];
+
+    if (itemArtifactId && refArtifactId && !UUIDsEqual(itemArtifactId, refArtifactId)) {
+        return { Valid: false, Reason: 'Write rejected: Whiteboard artifact item ArtifactID does not match BlockRef.ArtifactID.' };
+    }
+    if (itemArtifactType && refArtifactType && itemArtifactType.toLowerCase() !== refArtifactType.toLowerCase()) {
+        return { Valid: false, Reason: 'Write rejected: Whiteboard artifact item ArtifactType does not match BlockRef.ArtifactType.' };
+    }
+    if (itemVersionId && refVersionId && !UUIDsEqual(itemVersionId, refVersionId)) {
+        return { Valid: false, Reason: 'Write rejected: Whiteboard artifact item VersionID does not match BlockRef.VersionID.' };
+    }
+    if (itemPageId && refPageId && CanonicalDiagramKey(itemPageId) !== CanonicalDiagramKey(refPageId)) {
+        return { Valid: false, Reason: 'Write rejected: Whiteboard artifact item PageID does not match BlockRef.PageID.' };
+    }
+
+    const isFrozen = itemMode === 'Frozen' || refMode === 'Frozen';
+    const hasRawSnap = rawSnap !== undefined && rawSnap !== null;
+    if (!isFrozen && !hasRawSnap) {
+        return { Valid: true };
+    }
+    if (!hasRawSnap) {
+        return { Valid: false, Reason: 'Write rejected: frozen Whiteboard artifact card requires a signed FrozenSnapshot.' };
+    }
+    const normalizedSnap = normalizeWhiteboardFrozenSnapshot(rawSnap);
+    if (!normalizedSnap) {
+        return { Valid: false, Reason: 'Write rejected: Whiteboard artifact card FrozenSnapshot must be a valid object.' };
+    }
+    return ValidateProtectedFrozenSceneSnapshot({
+        Snapshot: normalizedSnap,
+        OuterSpec: {
+            BlockID: blockId,
+            Kind: 'Artifact',
+            ArtifactID: itemArtifactId ?? refArtifactId,
+            ArtifactType: itemArtifactType ?? refArtifactType,
+            VersionID: itemVersionId ?? refVersionId,
+            PageID: itemPageId ?? refPageId,
+        },
+        HostArtifactID: params.HostArtifactID ?? null,
+        SigningSecret: params.SigningSecret,
+        RequireSignature: params.RequireSignature,
+    });
+}
+
+/** Inspects host Docs, Slides, Sheets, Whiteboards, and `Configuration.liveBlocks` on direct save for invalid frozen protected scenes (§2.7.3). */
 export function ValidateSignedFrozenScenesInVersionContent(params: {
     Content?: string | null;
     Configuration?: string | null;
@@ -356,7 +474,14 @@ export function ValidateSignedFrozenScenesInVersionContent(params: {
         if (spec?.Mode !== 'Frozen' || !spec.FrozenSnapshot) return { Valid: true };
         return ValidateProtectedFrozenSceneSnapshot({
             Snapshot: spec.FrozenSnapshot,
-            OuterSpec: { BlockID: spec.BlockID, Kind: spec.Kind, ArtifactID: spec.ArtifactID, VersionID: spec.VersionID, PageID: spec.PageID },
+            OuterSpec: {
+                BlockID: spec.BlockID,
+                Kind: spec.Kind,
+                ArtifactID: spec.ArtifactID,
+                ArtifactType: spec.ArtifactType,
+                VersionID: spec.VersionID,
+                PageID: spec.PageID,
+            },
             HostArtifactID: params.HostArtifactID ?? null,
             SigningSecret: params.SigningSecret,
             RequireSignature: params.RequireSignature,
@@ -373,30 +498,38 @@ export function ValidateSignedFrozenScenesInVersionContent(params: {
     }
     if (content.trim().startsWith('{')) {
         try {
-            const parsed = JSON.parse(content) as {
-                Slides?: Array<{ Regions?: Array<{ BlockSpec?: HostBlockWithSelectors }> }>;
-                Worksheets?: Array<{
-                    EmbeddedArtifacts?: Array<{ EmbedID?: string; ArtifactID?: string; VersionID?: string; PageID?: string; Mode?: string; FrozenSnapshot?: FrozenBlockSnapshot | null }>;
-                }>;
-            };
-            for (const slide of parsed.Slides ?? []) {
-                for (const region of slide?.Regions ?? []) {
-                    const res = checkSpec(region?.BlockSpec);
-                    if (!res.Valid) return res;
-                }
-            }
-            for (const sheet of parsed.Worksheets ?? []) {
-                for (const emb of sheet?.EmbeddedArtifacts ?? []) {
-                    if (emb?.Mode === 'Frozen' && emb.FrozenSnapshot) {
-                        const res = ValidateProtectedFrozenSceneSnapshot({
-                            Snapshot: emb.FrozenSnapshot,
-                            OuterSpec: { BlockID: emb.EmbedID, Kind: 'EmbeddedArtifact', ArtifactID: emb.ArtifactID, VersionID: emb.VersionID, PageID: emb.PageID },
-                            HostArtifactID: params.HostArtifactID ?? null,
-                            SigningSecret: params.SigningSecret,
-                            RequireSignature: params.RequireSignature,
-                        });
+            const parsedRaw = JSON.parse(content) as unknown;
+            const parsedObj = asPlainRecord(parsedRaw);
+            if (parsedObj) {
+                const parsed = parsedObj as {
+                    Slides?: Array<{ Regions?: Array<{ BlockSpec?: HostBlockWithSelectors }> }>;
+                    Worksheets?: Array<{
+                        EmbeddedArtifacts?: Array<{ EmbedID?: string; ArtifactID?: string; VersionID?: string; PageID?: string; Mode?: string; FrozenSnapshot?: FrozenBlockSnapshot | null }>;
+                    }>;
+                };
+                for (const slide of parsed.Slides ?? []) {
+                    for (const region of slide?.Regions ?? []) {
+                        const res = checkSpec(region?.BlockSpec);
                         if (!res.Valid) return res;
                     }
+                }
+                for (const sheet of parsed.Worksheets ?? []) {
+                    for (const emb of sheet?.EmbeddedArtifacts ?? []) {
+                        if (emb?.Mode === 'Frozen' && emb.FrozenSnapshot) {
+                            const res = ValidateProtectedFrozenSceneSnapshot({
+                                Snapshot: emb.FrozenSnapshot,
+                                OuterSpec: { BlockID: emb.EmbedID, Kind: 'EmbeddedArtifact', ArtifactID: emb.ArtifactID, VersionID: emb.VersionID, PageID: emb.PageID },
+                                HostArtifactID: params.HostArtifactID ?? null,
+                                SigningSecret: params.SigningSecret,
+                                RequireSignature: params.RequireSignature,
+                            });
+                            if (!res.Valid) return res;
+                        }
+                    }
+                }
+                for (const wbArtifactItem of collectWhiteboardArtifactItems(parsedObj)) {
+                    const res = validateWhiteboardArtifactItemOnSave(wbArtifactItem, params);
+                    if (!res.Valid) return res;
                 }
             }
         } catch {

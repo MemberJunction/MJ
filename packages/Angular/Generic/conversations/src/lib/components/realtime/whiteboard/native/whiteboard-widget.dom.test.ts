@@ -673,4 +673,209 @@ describe('PR3-S04: WhiteboardArtifactSessionService & WhiteboardDiagramWidgetCom
     broker.Dispose();
     service.Dispose();
   });
+
+  it('H2: verifies Frozen cards via VerifyFrozenSnapshotOnServer with NO SigningSecret, stays loading until resolved, ignores stale results, and reuses verified visuals in exports', async () => {
+    const provider = { ProviderName: 'BrowserGqlProvider' } as unknown as IMetadataProvider;
+    const user = makeUser('88888888-8888-4888-8888-888888888888');
+    const frozenItem = buildSignedDiagramItem({
+      ItemID: 'slot-server-verified',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Frozen',
+    });
+
+    // Deferred server response so we can assert 'loading' before resolve and stale-result suppression
+    let resolveVerify!: (v: boolean) => void;
+    const verifySpy = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        resolveVerify = resolve;
+      }),
+    );
+    const collabService = {
+      VerifyFrozenSnapshotOnServer: verifySpy,
+    } as unknown as DocumentCollaborationService;
+
+    const service = new WhiteboardArtifactSessionService(collabService);
+
+    // 1. Acquire WITHOUT SigningSecret and WITHOUT PreVerifiedFrozenSnapshots
+    const handle = service.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: frozenItem,
+      Provider: provider,
+      CurrentUser: user,
+    });
+    expect(handle.Snapshot.Status).toBe('loading');
+    expect(handle.Snapshot.SvgMarkup).toBeNull();
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+
+    // Resolve true -> validates projected scene & renders SVG
+    resolveVerify(true);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(handle.Snapshot.Status).toBe('frozen');
+    expect(handle.Snapshot.ControlsEnabled).toBe(true);
+    expect(handle.Snapshot.SvgMarkup).toContain('<svg');
+    expect(handle.Snapshot.SvgMarkup).toContain('Claire Dubois Intake');
+
+    // Export reuses the server-verified visual WITHOUT issuing a second server verification call
+    const syncExport = service.BuildAuthorizedExportVisuals([frozenItem], {
+      HostArtifactID: HOST_BOARD_ID,
+      Provider: provider,
+      CurrentUser: user,
+    });
+    expect(syncExport[frozenItem.ID].Masked).toBe(false);
+    expect(syncExport[frozenItem.ID].SvgMarkup).toContain('Claire Dubois Intake');
+
+    const asyncExport = await service.BuildAuthorizedExportVisualsAsync([frozenItem], {
+      HostArtifactID: HOST_BOARD_ID,
+      Provider: provider,
+      CurrentUser: user,
+      CollaborationService: collabService,
+    });
+    expect(asyncExport[frozenItem.ID].Masked).toBe(false);
+    expect(asyncExport[frozenItem.ID].SvgMarkup).toContain('Claire Dubois Intake');
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+    handle.Release();
+
+    // 2. When server returns false -> card stays strictly denied
+    const denySpy = vi.fn(async () => false);
+    const denyCollab = { VerifyFrozenSnapshotOnServer: denySpy } as unknown as DocumentCollaborationService;
+    const denyService = new WhiteboardArtifactSessionService(denyCollab);
+    const deniedHandle = denyService.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: frozenItem,
+      Provider: provider,
+      CurrentUser: user,
+    });
+    expect(deniedHandle.Snapshot.Status).toBe('loading');
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(deniedHandle.Snapshot.Status).toBe('denied');
+    expect(deniedHandle.Snapshot.SvgMarkup).toBeNull();
+    expect(deniedHandle.Snapshot.ControlsEnabled).toBe(false);
+    deniedHandle.Release();
+    denyService.Dispose();
+
+    // 3. Stale async verification resolving AFTER host revocation is strictly ignored
+    let resolveStale!: (v: boolean) => void;
+    const staleCollab = {
+      VerifyFrozenSnapshotOnServer: vi.fn(
+        () => new Promise<boolean>((resolve) => {
+          resolveStale = resolve;
+        }),
+      ),
+    } as unknown as DocumentCollaborationService;
+    const staleService = new WhiteboardArtifactSessionService(staleCollab);
+    const staleHandle = staleService.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: frozenItem,
+      Provider: provider,
+      CurrentUser: user,
+    });
+    expect(staleHandle.Snapshot.Status).toBe('loading');
+    staleService.NotifyPermissionLost(user.ID, DIAGRAM_ARTIFACT_ID, { HostAccessAllowed: false });
+    expect(staleHandle.Snapshot.Status).toBe('denied');
+    resolveStale(true);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(staleHandle.Snapshot.Status).toBe('denied');
+    expect(staleHandle.Snapshot.SvgMarkup).toBeNull();
+    staleHandle.Release();
+    staleService.Dispose();
+
+    service.Dispose();
+  });
+
+  it('M5: BuildAuthorizedExportVisualsAsync returns masked visuals when LiveLoader throws instead of returning cached live content', async () => {
+    const service = new WhiteboardArtifactSessionService();
+    const user = makeUser('99999999-9999-4999-8999-999999999999');
+    let failLoad = false;
+    const loader: WhiteboardArtifactLiveLoader = {
+      Load: async () => {
+        if (failLoad) {
+          throw new Error('Network error during export recheck');
+        }
+        return {
+          Authorized: true,
+          VersionID: DIAGRAM_VERSION_ID,
+          DiagramJson: JSON.stringify(makeDiagramDoc()),
+        };
+      },
+    };
+    const liveItem = buildSignedDiagramItem({
+      ItemID: 'slot-m5-throw',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Live',
+      AllowSignedFallback: false,
+    });
+
+    const handle = service.AcquireSubscription({
+      HostArtifactID: HOST_BOARD_ID,
+      Item: liveItem,
+      CurrentUser: user,
+      LiveLoader: loader,
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(handle.Snapshot.Status).toBe('live');
+    expect(handle.Snapshot.SvgMarkup).toContain('Claire Dubois Intake');
+
+    failLoad = true;
+    const visuals = await service.BuildAuthorizedExportVisualsAsync([liveItem], {
+      HostArtifactID: HOST_BOARD_ID,
+      CurrentUser: user,
+      LiveLoader: loader,
+    });
+    expect(visuals[liveItem.ID].Masked).toBe(true);
+    expect(visuals[liveItem.ID].SvgMarkup).toBeUndefined();
+    expect(visuals[liveItem.ID].StatusLabel).toBe(WHITEBOARD_RESTRICTED_CARD_LABEL);
+
+    handle.Release();
+    service.Dispose();
+  });
+
+  it('M6: WhiteboardDiagramWidgetComponent detects BlockRef changes via saved identity key and rebinds subscription', async () => {
+    const service = new WhiteboardArtifactSessionService();
+    const acquireSpy = vi.spyOn(service, 'AcquireSubscription');
+    const user = makeUser('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+    const frozenV1 = buildSignedDiagramItem({
+      ItemID: 'slot-m6-rebind',
+      HostArtifactID: HOST_BOARD_ID,
+      Mode: 'Frozen',
+    });
+
+    const fix = renderComponentFixture(WhiteboardDiagramWidgetComponent, {
+      inputs: {
+        Item: frozenV1,
+        HostArtifactID: HOST_BOARD_ID,
+        Visible: true,
+        CurrentUser: user,
+        SigningSecret: TEST_SIGNING_SECRET,
+        SessionService: service,
+      },
+    });
+    fix.detectChanges();
+    expect(acquireSpy).toHaveBeenCalledTimes(1);
+    expect(fix.nativeElement.innerHTML).toContain('Claire Dubois Intake');
+
+    // Reassign a new Item with ONLY BlockRef.FrozenSnapshot tampered -> saved identity key detects change and rebinds
+    const tamperedV2: WhiteboardArtifactItem = {
+      ...frozenV1,
+      BlockRef: {
+        ...frozenV1.BlockRef!,
+        FrozenSnapshot: {
+          ...frozenV1.BlockRef!.FrozenSnapshot!,
+          SnapshotContentHash: 'hmac-sha256:0000000000000000',
+        },
+      },
+    };
+    fix.componentInstance.Item = tamperedV2;
+    fix.detectChanges();
+
+    expect(acquireSpy).toHaveBeenCalledTimes(2);
+    expect(fix.componentInstance.ViewState?.Status).toBe('denied');
+    expect(fix.componentInstance.ViewState?.SvgMarkup).toBeNull();
+    expect(fix.nativeElement.innerHTML).not.toContain('Claire Dubois Intake');
+    expect(fix.nativeElement.querySelector('.wb-native-widget')?.getAttribute('data-status')).toBe('denied');
+    expect(fix.nativeElement.textContent).toMatch(/HMAC verification failed|Restricted card/i);
+
+    fix.destroy();
+    service.Dispose();
+  });
 });

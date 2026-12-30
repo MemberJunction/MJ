@@ -50,6 +50,8 @@ export interface WhiteboardFrozenSnapshotEnvelope {
   FrozenByUserID?: string;
   FrozenByUserName?: string;
   SecurityWarningAcknowledged?: boolean;
+  VersionPinnedByFreeze?: boolean;
+  PagePinnedByFreeze?: boolean;
 }
 
 /**
@@ -203,6 +205,12 @@ function normalizeFrozenSnapshotEnvelope(raw: unknown): WhiteboardFrozenSnapshot
   }
   if (typeof raw['SecurityWarningAcknowledged'] === 'boolean') {
     out.SecurityWarningAcknowledged = raw['SecurityWarningAcknowledged'];
+  }
+  if (typeof raw['VersionPinnedByFreeze'] === 'boolean') {
+    out.VersionPinnedByFreeze = raw['VersionPinnedByFreeze'];
+  }
+  if (typeof raw['PagePinnedByFreeze'] === 'boolean') {
+    out.PagePinnedByFreeze = raw['PagePinnedByFreeze'];
   }
   return out;
 }

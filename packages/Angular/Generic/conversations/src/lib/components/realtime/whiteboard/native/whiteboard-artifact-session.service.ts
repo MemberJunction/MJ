@@ -24,7 +24,9 @@ import {
   type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
+  BuildFrozenSnapshotCacheKey,
   RenderProjectedFrozenSceneToSvg,
+  ResolveFrozenSnapshotSigningSecret,
   ValidateProjectedFrozenDiagramScene,
   VerifyProtectedDiagramFrozenBlock,
   WORKFLOW_CANONICAL_PAGE_ID,
@@ -164,6 +166,13 @@ export interface WhiteboardExportVisualContext {
   PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
   SigningSecret?: string;
   LiveLoader?: WhiteboardArtifactLiveLoader | null;
+  CollaborationService?: DocumentCollaborationService | null;
+}
+
+interface VerifiedFrozenVisualRecord {
+  readonly Fingerprint: string;
+  readonly Scene: ProjectedFrozenDiagramScene;
+  readonly SvgMarkup: string;
 }
 
 interface SlotHandleState {
@@ -172,8 +181,11 @@ interface SlotHandleState {
   HostAccessAllowed: boolean;
   readonly PreVerifiedFrozenSnapshots: PreVerifiedFrozenSnapshotMap | null;
   readonly SigningSecret?: string;
+  readonly CollaborationService: DocumentCollaborationService | null;
   ActivePageID: string | null;
   PageLoadSeq: number;
+  FrozenVerifySeq: number;
+  VerifiedFrozen: VerifiedFrozenVisualRecord | null;
   readonly Subject: BehaviorSubject<WhiteboardArtifactWidgetViewState>;
 }
 
@@ -285,28 +297,53 @@ export function BuildWhiteboardArtifactSubscriptionKey(request: {
   return `${providerKey}|${viewerKey}|host:${hostKey}|art:${artifactKey}|type:${request.ArtifactType}|ver:${versionKey}|page:${pageKey}|mode:${modeKey}${slotPart}`;
 }
 
-/**
- * Verifies a slot-bound signed frozen snapshot strictly bound to the Whiteboard host artifact ID
- * and Whiteboard slot/block ID (§2.7.2–2.7.3, §5.7). Fails closed on any mismatch or host denial.
- */
-export function VerifyWhiteboardSlotFrozenSnapshot(params: {
+interface BuiltWhiteboardFrozenBlock {
+  Valid: boolean;
+  HostArtifactID: string;
+  SlotBlockID: string;
+  ExpectedVersionID: string;
+  ExpectedPageID: string;
+  BlockSpec?: DocumentBlockSpec;
+  ErrorMessage?: string;
+}
+
+function buildWhiteboardFrozenBlockSpec(params: {
   HostArtifactID: string;
   Item: WhiteboardArtifactItem;
   HostAccessAllowed?: boolean;
-  SigningSecret?: string;
-  PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
-}): WhiteboardSlotFrozenVerificationResult {
+}): BuiltWhiteboardFrozenBlock {
   if (params.HostAccessAllowed === false) {
-    return { Verified: false, ErrorMessage: 'Host Whiteboard access denied.' };
+    return {
+      Valid: false,
+      HostArtifactID: '',
+      SlotBlockID: '',
+      ExpectedVersionID: '',
+      ExpectedPageID: '',
+      ErrorMessage: 'Host Whiteboard access denied.',
+    };
   }
   const hostId = (params.HostArtifactID ?? '').trim();
   if (!hostId) {
-    return { Verified: false, ErrorMessage: 'Host Whiteboard artifact ID is required for frozen verification.' };
+    return {
+      Valid: false,
+      HostArtifactID: '',
+      SlotBlockID: '',
+      ExpectedVersionID: '',
+      ExpectedPageID: '',
+      ErrorMessage: 'Host Whiteboard artifact ID is required for frozen verification.',
+    };
   }
   const blockRef = params.Item.BlockRef;
   const rawSnap = blockRef?.FrozenSnapshot;
   if (!blockRef || !rawSnap) {
-    return { Verified: false, ErrorMessage: 'No signed frozen snapshot is attached to this Whiteboard card.' };
+    return {
+      Valid: false,
+      HostArtifactID: hostId,
+      SlotBlockID: '',
+      ExpectedVersionID: '',
+      ExpectedPageID: '',
+      ErrorMessage: 'No signed frozen snapshot is attached to this Whiteboard card.',
+    };
   }
   const slotBlockId = (blockRef.BlockID || params.Item.ID || '').trim();
   const expectedVersionId = (blockRef.VersionID ?? params.Item.VersionID ?? '').trim();
@@ -315,7 +352,14 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
     : (blockRef.PageID ?? params.Item.PageID ?? '').trim();
 
   if (!slotBlockId || !expectedVersionId || !expectedPageId) {
-    return { Verified: false, ErrorMessage: 'Frozen Whiteboard card requires pinned BlockID, VersionID, and PageID.' };
+    return {
+      Valid: false,
+      HostArtifactID: hostId,
+      SlotBlockID: slotBlockId,
+      ExpectedVersionID: expectedVersionId,
+      ExpectedPageID: expectedPageId,
+      ErrorMessage: 'Frozen Whiteboard card requires pinned BlockID, VersionID, and PageID.',
+    };
   }
 
   const frozenSnapshot: FrozenBlockSnapshot = {
@@ -337,6 +381,12 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
         }
       : undefined,
     SecurityWarningAcknowledged: rawSnap.SecurityWarningAcknowledged === true,
+    ...(typeof rawSnap.VersionPinnedByFreeze === 'boolean'
+      ? { VersionPinnedByFreeze: rawSnap.VersionPinnedByFreeze }
+      : {}),
+    ...(typeof rawSnap.PagePinnedByFreeze === 'boolean'
+      ? { PagePinnedByFreeze: rawSnap.PagePinnedByFreeze }
+      : {}),
   };
 
   const blockSpec: DocumentBlockSpec = {
@@ -350,6 +400,33 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
     FrozenSnapshot: frozenSnapshot,
   };
 
+  return {
+    Valid: true,
+    HostArtifactID: hostId,
+    SlotBlockID: slotBlockId,
+    ExpectedVersionID: expectedVersionId,
+    ExpectedPageID: expectedPageId,
+    BlockSpec: blockSpec,
+  };
+}
+
+/**
+ * Verifies a slot-bound signed frozen snapshot strictly bound to the Whiteboard host artifact ID
+ * and Whiteboard slot/block ID (§2.7.2–2.7.3, §5.7). Fails closed on any mismatch or host denial.
+ */
+export function VerifyWhiteboardSlotFrozenSnapshot(params: {
+  HostArtifactID: string;
+  Item: WhiteboardArtifactItem;
+  HostAccessAllowed?: boolean;
+  SigningSecret?: string;
+  PreVerifiedFrozenSnapshots?: PreVerifiedFrozenSnapshotMap | null;
+}): WhiteboardSlotFrozenVerificationResult {
+  const built = buildWhiteboardFrozenBlockSpec(params);
+  if (!built.Valid || !built.BlockSpec) {
+    return { Verified: false, ErrorMessage: built.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL };
+  }
+  const { HostArtifactID: hostId, SlotBlockID: slotBlockId, ExpectedVersionID: expectedVersionId, ExpectedPageID: expectedPageId, BlockSpec: blockSpec } = built;
+
   // Check explicit server-supplied PreVerified map first (fail closed if explicitly false).
   const preVerified = ResolvePreVerifiedFrozenSnapshotState(params.PreVerifiedFrozenSnapshots, [
     slotBlockId,
@@ -360,7 +437,7 @@ export function VerifyWhiteboardSlotFrozenSnapshot(params: {
     return { Verified: false, ErrorMessage: 'Server pre-verification rejected frozen Whiteboard snapshot.' };
   }
   if (preVerified && preVerified.Verified === true) {
-    const sceneCheck = ValidateProjectedFrozenDiagramScene(rawSnap.ArtifactContentSnapshot, {
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(blockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
       SourceType: params.Item.ArtifactType,
       SourceArtifactID: params.Item.ArtifactID,
       SourceVersionID: expectedVersionId,
@@ -622,33 +699,24 @@ function renderDiagramDocumentToSvg(
   };
 }
 
-function buildFrozenSlotViewState(
-  slot: SlotHandleState,
-  hostAccessAllowed: boolean,
+function buildVerifiedFrozenViewState(
+  item: WhiteboardArtifactItem,
+  scene: ProjectedFrozenDiagramScene,
+  svgMarkup: string,
   status: 'frozen' | 'fallback',
 ): WhiteboardArtifactWidgetViewState {
-  const check = VerifyWhiteboardSlotFrozenSnapshot({
-    HostArtifactID: slot.HostArtifactID,
-    Item: slot.Item,
-    HostAccessAllowed: hostAccessAllowed && slot.HostAccessAllowed,
-    PreVerifiedFrozenSnapshots: slot.PreVerifiedFrozenSnapshots,
-    SigningSecret: slot.SigningSecret,
-  });
-  if (!check.Verified || !check.Scene || !check.SvgMarkup) {
-    return buildDeniedState(slot.Item, check.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL);
-  }
   return {
     Status: status,
-    ArtifactID: slot.Item.ArtifactID,
-    ArtifactType: slot.Item.ArtifactType,
+    ArtifactID: item.ArtifactID,
+    ArtifactType: item.ArtifactType,
     Mode: 'Frozen',
-    VersionID: check.Scene.SourceVersionID,
-    PageID: check.Scene.PageID,
-    Title: check.Scene.Title || slot.Item.Title || slot.Item.ArtifactType,
-    SvgMarkup: check.SvgMarkup,
+    VersionID: scene.SourceVersionID,
+    PageID: scene.PageID,
+    Title: scene.Title || item.Title || item.ArtifactType,
+    SvgMarkup: svgMarkup,
     Pages: [],
-    NodeCount: check.Scene.Nodes.length,
-    EdgeCount: check.Scene.Edges.length,
+    NodeCount: scene.Nodes.length,
+    EdgeCount: scene.Edges.length,
     ControlsEnabled: true,
     Message: status === 'fallback' ? 'Showing verified signed snapshot.' : undefined,
   };
@@ -661,6 +729,7 @@ function buildFrozenSlotViewState(
 @Injectable({ providedIn: 'root' })
 export class WhiteboardArtifactSessionService implements OnDestroy {
   private readonly entries = new Map<string, ScopedSubscriptionEntry>();
+  private verifiedFrozenByProvider = new WeakMap<IMetadataProvider, Map<string, VerifiedFrozenVisualRecord>>();
 
   constructor(
     @Optional() private readonly defaultCollaborationService?: DocumentCollaborationService | null,
@@ -694,16 +763,20 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       Mode: request.Item.Mode,
     });
 
+    const effectiveCollab = request.CollaborationService ?? this.defaultCollaborationService ?? null;
     const slot: SlotHandleState = {
       HostArtifactID: request.HostArtifactID,
       Item: request.Item,
       HostAccessAllowed: request.HostAccessAllowed !== false,
       PreVerifiedFrozenSnapshots: request.PreVerifiedFrozenSnapshots ?? null,
       SigningSecret: request.SigningSecret,
+      CollaborationService: effectiveCollab,
       ActivePageID: request.Item.ArtifactType === 'Workflow'
         ? WORKFLOW_CANONICAL_PAGE_ID
         : (request.Item.PageID ?? null),
       PageLoadSeq: 0,
+      FrozenVerifySeq: 0,
+      VerifiedFrozen: null,
       Subject: new BehaviorSubject<WhiteboardArtifactWidgetViewState>(buildLoadingState(request.Item)),
     };
 
@@ -711,7 +784,6 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     let created = false;
     if (!entry) {
       created = true;
-      const effectiveCollab = request.CollaborationService ?? this.defaultCollaborationService ?? null;
       const effectiveLoader = request.LiveLoader
         ?? (request.Provider && request.HostArtifactID
           ? CreateDefaultWhiteboardArtifactLiveLoader(effectiveCollab)
@@ -798,6 +870,15 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
           slot.HostAccessAllowed = false;
         }
       }
+      if (options?.HostAccessAllowed === false) {
+        entry.HostAccessAllowed = false;
+        this.clearVerifiedFrozenCacheForHost(entry.Provider, entry.ViewerKey, entry.HostArtifactID);
+        for (const slot of entry.Slots) {
+          slot.HostAccessAllowed = false;
+          slot.FrozenVerifySeq++;
+          slot.VerifiedFrozen = null;
+        }
+      }
       this.applyPermissionLoss(entry, options?.Reason ?? 'Access to this artifact was revoked.');
     }
   }
@@ -821,15 +902,17 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
   /**
    * Asynchronously re-checks live authorization via `LiveLoader` or `ExecuteDocumentLiveBlock`
    * before Whiteboard export, falling back to slot-bound signed snapshots only when permitted (§5.7).
+   * Never returns cached live content when live authorization recheck throws (M5).
    */
   public async BuildAuthorizedExportVisualsAsync(
     items: readonly WhiteboardArtifactItem[],
     context: WhiteboardExportVisualContext,
   ): Promise<Record<string, WhiteboardArtifactExportVisual>> {
     const visuals: Record<string, WhiteboardArtifactExportVisual> = {};
+    const effectiveCollab = context.CollaborationService ?? this.defaultCollaborationService ?? null;
     const effectiveLoader = context.LiveLoader
       ?? (context.Provider && context.HostArtifactID
-        ? CreateDefaultWhiteboardArtifactLiveLoader(this.defaultCollaborationService)
+        ? CreateDefaultWhiteboardArtifactLiveLoader(effectiveCollab)
         : null);
 
     for (const item of items) {
@@ -838,13 +921,31 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
         continue;
       }
       if (item.Mode === 'Frozen') {
-        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
+        visuals[item.ID] = await this.resolveFrozenExportVisualAsync(item, context, effectiveCollab);
         continue;
       }
       if (!effectiveLoader) {
-        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
+        visuals[item.ID] = item.BlockRef?.AllowSignedFallback
+          ? await this.resolveFrozenExportVisualAsync(item, context, effectiveCollab)
+          : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
         continue;
       }
+      const activeKey = BuildWhiteboardArtifactSubscriptionKey({
+        Provider: context.Provider,
+        CurrentUser: context.CurrentUser,
+        HostArtifactID: context.HostArtifactID,
+        ItemID: item.ID,
+        ArtifactID: item.ArtifactID,
+        ArtifactType: item.ArtifactType,
+        VersionID: item.VersionID,
+        PageID: item.PageID,
+        Mode: item.Mode,
+      });
+      const activeEntry = this.entries.get(activeKey);
+      const activeSlot = activeEntry?.SlotsByItemId.Get(item.ID)?.[0];
+      const requestedPageId = item.ArtifactType === 'Workflow'
+        ? WORKFLOW_CANONICAL_PAGE_ID
+        : (activeSlot?.ActivePageID ?? item.PageID ?? null);
       try {
         const res = await effectiveLoader.Load({
           HostArtifactID: context.HostArtifactID,
@@ -852,7 +953,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
           ArtifactID: item.ArtifactID,
           ArtifactType: item.ArtifactType,
           VersionID: item.VersionID ?? null,
-          PageID: item.ArtifactType === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (item.PageID ?? null),
+          PageID: requestedPageId,
           Provider: context.Provider ?? null,
           CurrentUser: context.CurrentUser ?? null,
         });
@@ -861,29 +962,21 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
           continue;
         }
         const liveView = res.Authorized && !res.AccessDenied
-          ? this.projectLiveResultToViewState(item, item.PageID ?? null, res)
+          ? this.projectLiveResultToViewState(item, requestedPageId, res)
           : null;
         if (liveView && liveView.SvgMarkup) {
           visuals[item.ID] = { Masked: false, SvgMarkup: liveView.SvgMarkup };
         }
         else if (item.BlockRef?.AllowSignedFallback) {
-          const fallback = VerifyWhiteboardSlotFrozenSnapshot({
-            HostArtifactID: context.HostArtifactID,
-            Item: item,
-            HostAccessAllowed: context.HostAccessAllowed,
-            PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
-            SigningSecret: context.SigningSecret,
-          });
-          visuals[item.ID] = fallback.Verified && fallback.SvgMarkup
-            ? { Masked: false, SvgMarkup: fallback.SvgMarkup }
-            : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+          visuals[item.ID] = await this.resolveFrozenExportVisualAsync(item, context, effectiveCollab);
         }
         else {
           visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
         }
       }
       catch {
-        visuals[item.ID] = this.resolveItemExportVisualSync(item, context);
+        // Fail closed: never reuse cached live content when live export recheck throws (M5).
+        visuals[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
       }
     }
     return visuals;
@@ -895,20 +988,96 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       this.teardownEntry(entry);
     }
     this.entries.clear();
+    this.verifiedFrozenByProvider = new WeakMap<IMetadataProvider, Map<string, VerifiedFrozenVisualRecord>>();
   }
 
   public ngOnDestroy(): void {
     this.Dispose();
   }
 
-  private resolveItemExportVisualSync(
+  private buildVerifiedFrozenCacheKey(viewerKey: string, hostArtifactId: string, fingerprint: string): string {
+    const normHost = NormalizeUUID(hostArtifactId) || hostArtifactId.trim().toLowerCase();
+    return `${viewerKey}|${normHost}|${fingerprint}`;
+  }
+
+  private getVerifiedFrozenVisual(
+    provider: IMetadataProvider | null | undefined,
+    viewerKey: string,
+    hostArtifactId: string,
+    fingerprint: string,
+  ): VerifiedFrozenVisualRecord | null {
+    if (!provider || typeof provider !== 'object' || !fingerprint) {
+      return null;
+    }
+    const providerMap = this.verifiedFrozenByProvider.get(provider);
+    if (!providerMap) {
+      return null;
+    }
+    return providerMap.get(this.buildVerifiedFrozenCacheKey(viewerKey, hostArtifactId, fingerprint)) ?? null;
+  }
+
+  private storeVerifiedFrozenVisual(
+    provider: IMetadataProvider | null | undefined,
+    viewerKey: string,
+    hostArtifactId: string,
+    record: VerifiedFrozenVisualRecord,
+  ): void {
+    if (!provider || typeof provider !== 'object' || !record.Fingerprint) {
+      return;
+    }
+    let providerMap = this.verifiedFrozenByProvider.get(provider);
+    if (!providerMap) {
+      providerMap = new Map<string, VerifiedFrozenVisualRecord>();
+      this.verifiedFrozenByProvider.set(provider, providerMap);
+    }
+    providerMap.set(this.buildVerifiedFrozenCacheKey(viewerKey, hostArtifactId, record.Fingerprint), record);
+  }
+
+  private clearVerifiedFrozenCacheForHost(
+    provider: IMetadataProvider | null | undefined,
+    viewerKey: string,
+    hostArtifactId: string,
+  ): void {
+    if (!provider || typeof provider !== 'object') {
+      return;
+    }
+    const providerMap = this.verifiedFrozenByProvider.get(provider);
+    if (!providerMap) {
+      return;
+    }
+    const normHost = NormalizeUUID(hostArtifactId) || hostArtifactId.trim().toLowerCase();
+    const prefix = `${viewerKey}|${normHost}|`;
+    for (const cacheKey of Array.from(providerMap.keys())) {
+      if (cacheKey.startsWith(prefix)) {
+        providerMap.delete(cacheKey);
+      }
+    }
+  }
+
+  private resolveFrozenExportVisualSync(
     item: WhiteboardArtifactItem,
     context: WhiteboardExportVisualContext,
   ): WhiteboardArtifactExportVisual {
     if (context.HostAccessAllowed === false) {
       return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
     }
-    if (item.Mode === 'Frozen') {
+    const built = buildWhiteboardFrozenBlockSpec({
+      HostArtifactID: context.HostArtifactID,
+      Item: item,
+      HostAccessAllowed: context.HostAccessAllowed,
+    });
+    if (!built.Valid || !built.BlockSpec) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const preVerified = ResolvePreVerifiedFrozenSnapshotState(context.PreVerifiedFrozenSnapshots, [
+      built.SlotBlockID,
+      `${built.HostArtifactID}:${built.SlotBlockID}`,
+      item.ID,
+    ]);
+    if (preVerified?.Verified === false) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
       const check = VerifyWhiteboardSlotFrozenSnapshot({
         HostArtifactID: context.HostArtifactID,
         Item: item,
@@ -919,6 +1088,98 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       return check.Verified && check.SvgMarkup
         ? { Masked: false, SvgMarkup: check.SvgMarkup }
         : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
+    const cached = this.getVerifiedFrozenVisual(
+      context.Provider,
+      resolveViewerScopeKey(context.CurrentUser),
+      built.HostArtifactID,
+      fingerprint,
+    );
+    return cached
+      ? { Masked: false, SvgMarkup: cached.SvgMarkup }
+      : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+  }
+
+  private async resolveFrozenExportVisualAsync(
+    item: WhiteboardArtifactItem,
+    context: WhiteboardExportVisualContext,
+    collab: DocumentCollaborationService | null,
+  ): Promise<WhiteboardArtifactExportVisual> {
+    if (context.HostAccessAllowed === false) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const built = buildWhiteboardFrozenBlockSpec({
+      HostArtifactID: context.HostArtifactID,
+      Item: item,
+      HostAccessAllowed: context.HostAccessAllowed,
+    });
+    if (!built.Valid || !built.BlockSpec) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const preVerified = ResolvePreVerifiedFrozenSnapshotState(context.PreVerifiedFrozenSnapshots, [
+      built.SlotBlockID,
+      `${built.HostArtifactID}:${built.SlotBlockID}`,
+      item.ID,
+    ]);
+    if (preVerified?.Verified === false) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const syncVisual = this.resolveFrozenExportVisualSync(item, context);
+    if (!syncVisual.Masked && syncVisual.SvgMarkup) {
+      return syncVisual;
+    }
+    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(context.SigningSecret)) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (!collab || !context.Provider) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
+    if (!fingerprint) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    let serverVerified = false;
+    try {
+      serverVerified = await collab.VerifyFrozenSnapshotOnServer(
+        built.BlockSpec,
+        built.HostArtifactID,
+        context.Provider,
+      );
+    }
+    catch {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (!serverVerified) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(built.BlockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
+      SourceType: item.ArtifactType,
+      SourceArtifactID: item.ArtifactID,
+      SourceVersionID: built.ExpectedVersionID,
+      PageID: built.ExpectedPageID,
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    const svgMarkup = RenderProjectedFrozenSceneToSvg(sceneCheck.Scene, { IncludeDimensions: false });
+    this.storeVerifiedFrozenVisual(context.Provider, resolveViewerScopeKey(context.CurrentUser), built.HostArtifactID, {
+      Fingerprint: fingerprint,
+      Scene: sceneCheck.Scene,
+      SvgMarkup: svgMarkup,
+    });
+    return { Masked: false, SvgMarkup: svgMarkup };
+  }
+
+  private resolveItemExportVisualSync(
+    item: WhiteboardArtifactItem,
+    context: WhiteboardExportVisualContext,
+  ): WhiteboardArtifactExportVisual {
+    if (context.HostAccessAllowed === false) {
+      return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+    }
+    if (item.Mode === 'Frozen') {
+      return this.resolveFrozenExportVisualSync(item, context);
     }
     const key = BuildWhiteboardArtifactSubscriptionKey({
       Provider: context.Provider,
@@ -943,16 +1204,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       }
     }
     if (item.BlockRef?.AllowSignedFallback) {
-      const fallback = VerifyWhiteboardSlotFrozenSnapshot({
-        HostArtifactID: context.HostArtifactID,
-        Item: item,
-        HostAccessAllowed: context.HostAccessAllowed,
-        PreVerifiedFrozenSnapshots: context.PreVerifiedFrozenSnapshots,
-        SigningSecret: context.SigningSecret,
-      });
-      return fallback.Verified && fallback.SvgMarkup
-        ? { Masked: false, SvgMarkup: fallback.SvgMarkup }
-        : { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+      return this.resolveFrozenExportVisualSync(item, context);
     }
     return { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
   }
@@ -1095,8 +1347,11 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
     if (result.HostAccessDenied) {
       entry.HostAccessAllowed = false;
+      this.clearVerifiedFrozenCacheForHost(entry.Provider, entry.ViewerKey, entry.HostArtifactID);
       for (const slot of entry.Slots) {
         slot.HostAccessAllowed = false;
+        slot.FrozenVerifySeq++;
+        slot.VerifiedFrozen = null;
       }
       this.applyPermissionLoss(entry, result.ErrorMessage ?? 'Host Whiteboard access denied.');
       return;
@@ -1254,11 +1509,13 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
   private syncSlotFromEntry(entry: ScopedSubscriptionEntry, slot: SlotHandleState): void {
     const effectiveHostAllowed = entry.HostAccessAllowed && slot.HostAccessAllowed;
     if (!effectiveHostAllowed) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
       slot.Subject.next(buildDeniedState(slot.Item, entry.LatestFailureReason ?? 'Host Whiteboard access denied.'));
       return;
     }
     if (entry.LatestStatus === 'frozen' || slot.Item.Mode === 'Frozen') {
-      slot.Subject.next(buildFrozenSlotViewState(slot, effectiveHostAllowed, 'frozen'));
+      this.syncSlotFrozenOrFallback(entry, slot, 'frozen');
       return;
     }
     if (entry.LatestStatus === 'loading') {
@@ -1266,6 +1523,7 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       return;
     }
     if (entry.LatestStatus === 'live' && entry.LatestLiveState) {
+      slot.FrozenVerifySeq++;
       if (entry.CachedDocument && slot.Item.ArtifactType === 'Diagram') {
         const rendered = renderDiagramDocumentToSvg(entry.CachedDocument, slot.ActivePageID);
         slot.Subject.next({
@@ -1287,9 +1545,11 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     }
     // Revoked / offline / error: evaluate THIS slot's own signed fallback strictly bound to slot.Item & slot.HostArtifactID
     if (slot.Item.BlockRef?.AllowSignedFallback) {
-      slot.Subject.next(buildFrozenSlotViewState(slot, effectiveHostAllowed, 'fallback'));
+      this.syncSlotFrozenOrFallback(entry, slot, 'fallback');
       return;
     }
+    slot.FrozenVerifySeq++;
+    slot.VerifiedFrozen = null;
     const reason = entry.LatestFailureReason ?? WHITEBOARD_RESTRICTED_CARD_LABEL;
     slot.Subject.next({
       ...buildDeniedState(slot.Item, reason),
@@ -1297,7 +1557,149 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
     });
   }
 
+  private syncSlotFrozenOrFallback(
+    entry: ScopedSubscriptionEntry,
+    slot: SlotHandleState,
+    status: 'frozen' | 'fallback',
+  ): void {
+    const effectiveHostAllowed = entry.HostAccessAllowed && slot.HostAccessAllowed;
+    const built = buildWhiteboardFrozenBlockSpec({
+      HostArtifactID: slot.HostArtifactID,
+      Item: slot.Item,
+      HostAccessAllowed: effectiveHostAllowed,
+    });
+    if (!built.Valid || !built.BlockSpec) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, built.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
+    const preVerified = ResolvePreVerifiedFrozenSnapshotState(slot.PreVerifiedFrozenSnapshots, [
+      built.SlotBlockID,
+      `${built.HostArtifactID}:${built.SlotBlockID}`,
+      slot.Item.ID,
+    ]);
+    if (preVerified?.Verified === false) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, 'Server pre-verification rejected frozen Whiteboard snapshot.'));
+      return;
+    }
+    if (preVerified?.Verified === true || ResolveFrozenSnapshotSigningSecret(slot.SigningSecret)) {
+      slot.FrozenVerifySeq++;
+      const check = VerifyWhiteboardSlotFrozenSnapshot({
+        HostArtifactID: slot.HostArtifactID,
+        Item: slot.Item,
+        HostAccessAllowed: effectiveHostAllowed,
+        PreVerifiedFrozenSnapshots: slot.PreVerifiedFrozenSnapshots,
+        SigningSecret: slot.SigningSecret,
+      });
+      if (!check.Verified || !check.Scene || !check.SvgMarkup) {
+        slot.VerifiedFrozen = null;
+        slot.Subject.next(buildDeniedState(slot.Item, check.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
+        return;
+      }
+      const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
+      slot.VerifiedFrozen = { Fingerprint: fingerprint, Scene: check.Scene, SvgMarkup: check.SvgMarkup };
+      slot.Subject.next(buildVerifiedFrozenViewState(slot.Item, check.Scene, check.SvgMarkup, status));
+      return;
+    }
+
+    const fingerprint = BuildFrozenSnapshotCacheKey(built.BlockSpec, built.HostArtifactID);
+    if (!fingerprint) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
+    const cached = slot.VerifiedFrozen?.Fingerprint === fingerprint
+      ? slot.VerifiedFrozen
+      : this.getVerifiedFrozenVisual(entry.Provider, entry.ViewerKey, built.HostArtifactID, fingerprint);
+    if (cached) {
+      slot.VerifiedFrozen = cached;
+      slot.Subject.next(buildVerifiedFrozenViewState(slot.Item, cached.Scene, cached.SvgMarkup, status));
+      return;
+    }
+
+    const collab = slot.CollaborationService ?? this.defaultCollaborationService ?? null;
+    if (!collab || !entry.Provider) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
+
+    // Signed-in browser verification via VerifyFrozenSnapshotOnServer: stay in 'loading' until resolved (H2).
+    const verifySeq = ++slot.FrozenVerifySeq;
+    slot.Subject.next(buildLoadingState(slot.Item));
+    void this.verifySlotFrozenOnServerAsync(entry, slot, built as BuiltWhiteboardFrozenBlock & { BlockSpec: DocumentBlockSpec }, fingerprint, verifySeq, status, collab);
+  }
+
+  private async verifySlotFrozenOnServerAsync(
+    entry: ScopedSubscriptionEntry,
+    slot: SlotHandleState,
+    built: BuiltWhiteboardFrozenBlock & { BlockSpec: DocumentBlockSpec },
+    fingerprint: string,
+    verifySeq: number,
+    status: 'frozen' | 'fallback',
+    collab: DocumentCollaborationService,
+  ): Promise<void> {
+    let serverVerified = false;
+    try {
+      serverVerified = await collab.VerifyFrozenSnapshotOnServer(
+        built.BlockSpec,
+        built.HostArtifactID,
+        entry.Provider,
+      );
+    }
+    catch {
+      serverVerified = false;
+    }
+    if (verifySeq !== slot.FrozenVerifySeq || !this.entries.has(entry.Key) || !entry.Slots.has(slot)) {
+      return;
+    }
+    if (!entry.HostAccessAllowed || !slot.HostAccessAllowed) {
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, entry.LatestFailureReason ?? 'Host Whiteboard access denied.'));
+      return;
+    }
+    if (status === 'fallback' && entry.LatestStatus === 'live' && !entry.Revoked) {
+      return;
+    }
+    const postBuilt = buildWhiteboardFrozenBlockSpec({
+      HostArtifactID: slot.HostArtifactID,
+      Item: slot.Item,
+      HostAccessAllowed: true,
+    });
+    const postFingerprint = postBuilt.Valid && postBuilt.BlockSpec
+      ? BuildFrozenSnapshotCacheKey(postBuilt.BlockSpec, postBuilt.HostArtifactID)
+      : '';
+    if (!serverVerified || !postFingerprint || postFingerprint !== fingerprint) {
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(built.BlockSpec.FrozenSnapshot?.ArtifactContentSnapshot, {
+      SourceType: slot.Item.ArtifactType,
+      SourceArtifactID: slot.Item.ArtifactID,
+      SourceVersionID: built.ExpectedVersionID,
+      PageID: built.ExpectedPageID,
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+      slot.VerifiedFrozen = null;
+      slot.Subject.next(buildDeniedState(slot.Item, sceneCheck.ErrorMessage ?? WHITEBOARD_RESTRICTED_CARD_LABEL));
+      return;
+    }
+    const svgMarkup = RenderProjectedFrozenSceneToSvg(sceneCheck.Scene, { IncludeDimensions: false });
+    const record: VerifiedFrozenVisualRecord = { Fingerprint: fingerprint, Scene: sceneCheck.Scene, SvgMarkup: svgMarkup };
+    slot.VerifiedFrozen = record;
+    this.storeVerifiedFrozenVisual(entry.Provider, entry.ViewerKey, built.HostArtifactID, record);
+    slot.Subject.next(buildVerifiedFrozenViewState(slot.Item, sceneCheck.Scene, svgMarkup, status));
+  }
+
   private releaseSlot(entry: ScopedSubscriptionEntry, slot: SlotHandleState): void {
+    slot.FrozenVerifySeq++;
+    slot.VerifiedFrozen = null;
     entry.Slots.delete(slot);
     const bucket = entry.SlotsByItemId.Get(slot.Item.ID);
     if (bucket) {
@@ -1326,6 +1728,8 @@ export class WhiteboardArtifactSessionService implements OnDestroy {
       entry.UnsubscribeLive = null;
     }
     for (const slot of Array.from(entry.Slots)) {
+      slot.FrozenVerifySeq++;
+      slot.VerifiedFrozen = null;
       slot.Subject.complete();
     }
     entry.Slots.clear();

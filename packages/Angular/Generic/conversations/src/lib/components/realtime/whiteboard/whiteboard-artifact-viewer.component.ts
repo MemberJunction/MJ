@@ -1,11 +1,10 @@
-import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
-import { Subscription } from 'rxjs';
+import { Component, EventEmitter, inject, Input, OnDestroy, OnInit, Output } from '@angular/core';
 import { DataSnapshot, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
   ArtifactNavigationAnchor,
   BaseArtifactViewerPluginComponent,
-  type DocumentCollaborationService,
+  DocumentCollaborationService,
   type NavigationRequest,
   PrintHtmlInSandboxedIframe,
   SerializeSvgToDataUrl,
@@ -19,7 +18,11 @@ import {
   WhiteboardState,
   type WhiteboardNativeWidgetIntentEvent,
 } from '@memberjunction/ng-whiteboard';
-import type { WhiteboardArtifactExportVisual, WhiteboardArtifactItem } from '@memberjunction/whiteboard-core';
+import {
+  WHITEBOARD_RESTRICTED_CARD_LABEL,
+  type WhiteboardArtifactExportVisual,
+  type WhiteboardArtifactItem,
+} from '@memberjunction/whiteboard-core';
 import {
   WhiteboardArtifactSessionService,
   type WhiteboardArtifactLiveLoader,
@@ -53,11 +56,11 @@ import { WhiteboardDiagramWidgetComponent } from './native/whiteboard-diagram-wi
         [HostArtifactID]="HostWhiteboardArtifactID"
         [ReadOnly]="readOnly"
         [Visible]="visible"
-        [Provider]="Provider"
-        [CurrentUser]="CurrentUser"
+        [Provider]="NativeWidgetProvider"
+        [CurrentUser]="EffectiveCurrentUser"
         [PreVerifiedFrozenSnapshots]="PreVerifiedFrozenSnapshots"
         [LiveLoader]="NativeWidgetLiveLoader"
-        [CollaborationService]="CollaborationService"
+        [CollaborationService]="EffectiveCollaborationService"
         [SessionService]="EffectiveSessionService"
         [RegisterNativeHandler]="register"
         (Intent)="emitIntent($event)"
@@ -220,12 +223,20 @@ export class WhiteboardArtifactViewerComponent
   @Input() NativeWidgetLiveLoader: WhiteboardArtifactLiveLoader | null = null;
   /** Optional `@memberjunction/ng-artifacts` collaboration service for live Diagram/Workflow card updates. */
   @Input() CollaborationService: DocumentCollaborationService | null = null;
-  /** Optional MJ metadata provider scoped to this viewer instance. */
-  @Input() Provider: IMetadataProvider | null = null;
   /** Optional authenticated viewer identity scoped to this viewer instance. */
   @Input() CurrentUser: UserInfo | null = null;
   /** Emitted when a user invokes Open / Open in Studio from an embedded Diagram or Workflow card. */
   @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
+
+  /** Optional DI-injected collaboration service (safely null outside an Angular injection context). */
+  private readonly injectedCollaborationService: DocumentCollaborationService | null = (() => {
+    try {
+      return inject(DocumentCollaborationService, { optional: true });
+    }
+    catch {
+      return null;
+    }
+  })();
 
   /** Memoized parse — keyed by the raw content string so version switches re-parse. */
   private parsedForJson: string | null = null;
@@ -238,6 +249,24 @@ export class WhiteboardArtifactViewerComponent
   private suppressStateChangeTracking = false;
   private suppressSelectionEmit = false;
 
+  /** Effective metadata provider for native widgets and exports; strictly null in guest snapshot mode (H1). */
+  public get NativeWidgetProvider(): IMetadataProvider | null {
+    return this.isGuestSnapshotMode ? null : (this.ProviderToUse ?? null);
+  }
+
+  /** Effective viewer identity for native widgets and exports; strictly null in guest snapshot mode. */
+  public get EffectiveCurrentUser(): UserInfo | null {
+    if (this.isGuestSnapshotMode) {
+      return null;
+    }
+    return this.CurrentUser ?? this.NativeWidgetProvider?.CurrentUser ?? null;
+  }
+
+  /** Effective collaboration service for live updates and server frozen-snapshot verification (H2). */
+  public get EffectiveCollaborationService(): DocumentCollaborationService | null {
+    return this.CollaborationService ?? this.injectedCollaborationService;
+  }
+
   /** Host Whiteboard artifact ID bound into frozen snapshot verification & live subscriptions. */
   public get HostWhiteboardArtifactID(): string {
     return this.artifactVersion?.ArtifactID ?? '';
@@ -249,7 +278,7 @@ export class WhiteboardArtifactViewerComponent
       return this.SessionService;
     }
     if (!this.ownedSessionService) {
-      this.ownedSessionService = new WhiteboardArtifactSessionService();
+      this.ownedSessionService = new WhiteboardArtifactSessionService(this.EffectiveCollaborationService);
     }
     return this.ownedSessionService;
   }
@@ -402,21 +431,22 @@ export class WhiteboardArtifactViewerComponent
   // ────────────────────────────────────────────── export actions (live-board parity)
 
   /** Download the board as one self-contained HTML document. */
-  public OnDownloadHtml(): void {
+  public async OnDownloadHtml(): Promise<void> {
     const state = !this.readonly && this.editableState ? this.editableState : this.BoardState;
     if (!state) {
       return;
     }
-    this.downloadBlob(this.buildExportHtml(state), 'text/html', `whiteboard-${WhiteboardArtifactViewerComponent.exportDateStamp()}.html`);
+    const html = await this.buildExportHtmlAsync(state);
+    this.downloadBlob(html, 'text/html', `whiteboard-${WhiteboardArtifactViewerComponent.exportDateStamp()}.html`);
   }
 
   /** Download the board as a standalone SVG document. */
-  public OnDownloadSvg(): void {
+  public async OnDownloadSvg(): Promise<void> {
     const state = !this.readonly && this.editableState ? this.editableState : this.BoardState;
     if (!state) {
       return;
     }
-    const visuals = this.resolveAuthorizedExportVisuals(state);
+    const visuals = await this.resolveAuthorizedExportVisualsAsync(state);
     this.downloadBlob(
       BuildWhiteboardExportSvg(state, { ArtifactVisuals: visuals }),
       'image/svg+xml',
@@ -429,12 +459,12 @@ export class WhiteboardArtifactViewerComponent
    * invoke the print dialog (same precedent as the live board host's print path). When
    * the popup is blocked this is a logged no-op — nothing breaks, the user can retry.
    */
-  public OnPrint(): void {
+  public async OnPrint(): Promise<void> {
     const state = !this.readonly && this.editableState ? this.editableState : this.BoardState;
     if (!state) {
       return;
     }
-    const exportHtml = this.buildExportHtml(state);
+    const exportHtml = await this.buildExportHtmlAsync(state);
     const styleMatch = exportHtml.match(/<style>([\s\S]*?)<\/style>/i);
     const trustedCss = styleMatch ? styleMatch[1] : undefined;
     PrintHtmlInSandboxedIframe(exportHtml, {
@@ -477,8 +507,8 @@ export class WhiteboardArtifactViewerComponent
     }
   }
 
-  private buildExportHtml(state: WhiteboardState): string {
-    const visuals = this.resolveAuthorizedExportVisuals(state);
+  private async buildExportHtmlAsync(state: WhiteboardState): Promise<string> {
+    const visuals = await this.resolveAuthorizedExportVisualsAsync(state);
     return BuildWhiteboardExportHtml(state, {
       Title: this.getDisplayTitle() ?? 'Whiteboard',
       AgentName: 'Agent',
@@ -487,17 +517,30 @@ export class WhiteboardArtifactViewerComponent
     });
   }
 
-  private resolveAuthorizedExportVisuals(state: WhiteboardState): Record<string, WhiteboardArtifactExportVisual> {
+  private async resolveAuthorizedExportVisualsAsync(
+    state: WhiteboardState,
+  ): Promise<Record<string, WhiteboardArtifactExportVisual>> {
     const artifactItems = state.Items.filter((item): item is WhiteboardArtifactItem => item.Kind === 'artifact');
     if (artifactItems.length === 0) {
       return {};
     }
-    return this.EffectiveSessionService.BuildAuthorizedExportVisuals(artifactItems, {
-      HostArtifactID: this.HostWhiteboardArtifactID,
-      Provider: this.Provider,
-      CurrentUser: this.CurrentUser,
-      PreVerifiedFrozenSnapshots: this.PreVerifiedFrozenSnapshots,
-    });
+    try {
+      return await this.EffectiveSessionService.BuildAuthorizedExportVisualsAsync(artifactItems, {
+        HostArtifactID: this.HostWhiteboardArtifactID,
+        Provider: this.NativeWidgetProvider,
+        CurrentUser: this.EffectiveCurrentUser,
+        PreVerifiedFrozenSnapshots: this.PreVerifiedFrozenSnapshots,
+        LiveLoader: this.NativeWidgetLiveLoader,
+        CollaborationService: this.EffectiveCollaborationService,
+      });
+    }
+    catch {
+      const masked: Record<string, WhiteboardArtifactExportVisual> = {};
+      for (const item of artifactItems) {
+        masked[item.ID] = { Masked: true, StatusLabel: WHITEBOARD_RESTRICTED_CARD_LABEL };
+      }
+      return masked;
+    }
   }
 
   private downloadBlob(content: string, mimeType: string, fileName: string): void {

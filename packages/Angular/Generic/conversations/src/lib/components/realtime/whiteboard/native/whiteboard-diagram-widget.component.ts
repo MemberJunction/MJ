@@ -24,9 +24,9 @@ import {
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import type { Subscription } from 'rxjs';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { SanitizeSvgForSandboxedFrame } from '@memberjunction/artifacts-core/dom';
-import type { DocumentCollaborationService, PreVerifiedFrozenSnapshotMap } from '@memberjunction/ng-artifacts';
+import { DocumentCollaborationService, type PreVerifiedFrozenSnapshotMap } from '@memberjunction/ng-artifacts';
 import {
   WHITEBOARD_RESTRICTED_CARD_LABEL,
   type WhiteboardArtifactItem,
@@ -52,6 +52,26 @@ export interface WhiteboardDiagramWidgetIntent {
   Action: WhiteboardNativeWidgetActionName;
   PageID?: string | null;
   ElementID?: string | null;
+}
+
+function computeWidgetBrokerIdentityKey(item: WhiteboardArtifactItem): string {
+  return JSON.stringify([
+    item.ID.trim(),
+    NormalizeUUID(item.ArtifactID) || item.ArtifactID.trim().toLowerCase(),
+    item.ArtifactType,
+  ]);
+}
+
+function computeWidgetSubscriptionIdentityKey(item: WhiteboardArtifactItem): string {
+  return JSON.stringify({
+    ID: item.ID.trim(),
+    ArtifactID: NormalizeUUID(item.ArtifactID) || item.ArtifactID.trim().toLowerCase(),
+    ArtifactType: item.ArtifactType,
+    Mode: item.Mode,
+    VersionID: item.VersionID ? (NormalizeUUID(item.VersionID) || item.VersionID.trim().toLowerCase()) : null,
+    PageID: typeof item.PageID === 'string' ? item.PageID.trim().toLowerCase() : null,
+    BlockRef: item.BlockRef ?? null,
+  });
 }
 
 @Component({
@@ -248,8 +268,11 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly defaultSessionService = inject(WhiteboardArtifactSessionService);
+  private readonly defaultCollaborationService = inject(DocumentCollaborationService, { optional: true });
 
   private _item!: WhiteboardArtifactItem;
+  private savedBrokerIdentityKey: string | null = null;
+  private savedSubscriptionIdentityKey: string | null = null;
   private _visible = true;
   private _hostArtifactId = '';
   private _hostAccessAllowed = true;
@@ -274,14 +297,13 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
 
   @Input({ required: true })
   set Item(value: WhiteboardArtifactItem) {
-    const identityChanged = !this._item
-      || !UUIDsEqual(this._item.ID, value.ID)
-      || !UUIDsEqual(this._item.ArtifactID, value.ArtifactID);
-    const changed = identityChanged
-      || !UUIDsEqual(this._item.VersionID, value.VersionID)
-      || !UUIDsEqual(this._item.PageID, value.PageID)
-      || this._item.Mode !== value.Mode;
+    const nextBrokerKey = computeWidgetBrokerIdentityKey(value);
+    const nextSubKey = computeWidgetSubscriptionIdentityKey(value);
+    const identityChanged = this.savedBrokerIdentityKey !== nextBrokerKey;
+    const changed = identityChanged || this.savedSubscriptionIdentityKey !== nextSubKey;
     this._item = value;
+    this.savedBrokerIdentityKey = nextBrokerKey;
+    this.savedSubscriptionIdentityKey = nextSubKey;
     if (this.initialized && changed) {
       this.rebindSubscription();
       if (identityChanged) {
@@ -475,7 +497,7 @@ export class WhiteboardDiagramWidgetComponent implements OnInit, OnDestroy {
       PreVerifiedFrozenSnapshots: this._preVerifiedFrozenSnapshots,
       SigningSecret: this.SigningSecret,
       LiveLoader: this._liveLoader,
-      CollaborationService: this._collaborationService,
+      CollaborationService: this._collaborationService ?? this.defaultCollaborationService,
     });
     this.stateSub = this.subscriptionHandle.State$.subscribe((state) => {
       this.ViewState = state;

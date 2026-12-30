@@ -341,4 +341,100 @@ describe('PR3-S01: Native Whiteboard artifact items & shared orthogonal connecto
     expect(svg).not.toContain('evil.example');
     expect(svg).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
   });
+
+  it('replaces artifact items immutably in UpdateItem, rejects invalid patches before beforeMutate, and preserves valid state across save/reload (M6, M7)', () => {
+    const state = new WhiteboardState();
+    const initial = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      VersionID: ICF_VERSION_ID,
+      PageID: 'page-overview',
+      Title: 'ICF Renewal Map',
+      BlockRef: {
+        BlockID: 'slot-m6-1',
+        ArtifactID: ICF_DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Live',
+        VersionID: ICF_VERSION_ID,
+        PageID: 'page-overview',
+      },
+      X: 80,
+      Y: 60,
+      W: 480,
+      H: 320,
+    }, 'user') as WhiteboardArtifactItem;
+
+    const seqBeforeValidUpdate = state.CurrentSeq;
+    const validUpdated = state.UpdateItem(initial.ID, {
+      Mode: 'Frozen',
+      PageID: 'page-summary',
+      BlockRef: {
+        BlockID: 'slot-m6-1',
+        ArtifactID: ICF_DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Frozen',
+        VersionID: ICF_VERSION_ID,
+        PageID: 'page-summary',
+        FrozenSnapshot: {
+          ArtifactContentSnapshot: '{"SceneSchema":1}',
+          ArtifactTypeSnapshot: 'Diagram',
+          SnapshotContentHash: 'hmac-sha256:deadbeef',
+          FrozenAt: '2026-12-29T12:00:00.000Z',
+          FrozenByUserID: 'user-1',
+          FrozenByUserName: 'ICF Owner',
+          SecurityWarningAcknowledged: true,
+          VersionPinnedByFreeze: true,
+          PagePinnedByFreeze: false,
+        },
+      },
+    }, 'user');
+    expect(validUpdated).toBe(true);
+    expect(state.CurrentSeq).toBe(seqBeforeValidUpdate + 1);
+
+    // M6: UpdateItem replaces the artifact item immutably with a brand-new object reference
+    const afterValid = state.GetItem(initial.ID) as WhiteboardArtifactItem;
+    expect(afterValid).not.toBe(initial);
+    expect(initial.Mode).toBe('Live');
+    expect(afterValid.Mode).toBe('Frozen');
+    expect(afterValid.PageID).toBe('page-summary');
+    expect(afterValid.BlockRef?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+    expect(afterValid.BlockRef?.FrozenSnapshot?.PagePinnedByFreeze).toBe(false);
+
+    // M7: Invalid patches fail ValidateWhiteboardArtifactFields BEFORE beforeMutate() (zero undo pollution, zero seq bump, zero mutation)
+    const savedSeq = state.CurrentSeq;
+    const undoBefore = state.CanUndo;
+    expect(state.UpdateItem(initial.ID, { Mode: 'Bogus' as 'Live' }, 'user')).toBe(false);
+    expect(state.UpdateItem(initial.ID, { X: Number.NaN }, 'user')).toBe(false);
+    expect(state.UpdateItem(initial.ID, { W: -50 }, 'user')).toBe(false);
+    expect(state.UpdateItem(initial.ID, { H: 0 }, 'user')).toBe(false);
+    expect(state.UpdateItem(initial.ID, {
+      BlockRef: {
+        BlockID: 'slot-m6-1',
+        ArtifactID: ICF_WORKFLOW_ID, // mismatched ArtifactID
+        ArtifactType: 'Diagram',
+        Mode: 'Frozen',
+      },
+    }, 'user')).toBe(false);
+
+    expect(state.CurrentSeq).toBe(savedSeq);
+    expect(state.CanUndo).toBe(undoBefore);
+    expect(state.GetItem(initial.ID)).toBe(afterValid);
+
+    // Save / reload round-trip keeps the validated artifact item intact (never dropped on FromJSON / LoadFromJSON)
+    const persisted = state.ToJSON();
+    const reloaded = WhiteboardState.FromJSON(persisted);
+    expect(reloaded.GetItem(initial.ID)).toEqual(afterValid);
+
+    const inPlace = new WhiteboardState();
+    expect(inPlace.LoadFromJSON(persisted)).toBe(true);
+    expect(inPlace.GetItem(initial.ID)).toEqual(afterValid);
+
+    // Undo restores the pre-update Live item (proving invalid patches did NOT push spurious undo frames)
+    expect(state.Undo()).toBe(true);
+    const undone = state.GetItem(initial.ID) as WhiteboardArtifactItem;
+    expect(undone.Mode).toBe('Live');
+    expect(undone.PageID).toBe('page-overview');
+  });
 });

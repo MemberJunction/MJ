@@ -1451,31 +1451,26 @@ export class WhiteboardState {
         return false;
       }
     }
+    if (item.Kind === 'artifact') {
+      const merged = WhiteboardState.buildMergedArtifactItem(item, effective);
+      if (!merged) {
+        return false;
+      }
+      this.beforeMutate();
+      this.items.set(id, merged);
+      this.record('update', id, author, `updated ${WhiteboardState.describe(merged)}`);
+      this.itemUpdated.Emit({ Item: merged, Operation: 'update', Author: author });
+      if (isContent) {
+        this.contentChanged.Emit({ Item: merged, Patch: effective, Author: author });
+      }
+      return true;
+    }
     this.beforeMutate();
     const target = item as WhiteboardItemBase & WhiteboardItemPatch;
     for (const [key, value] of Object.entries(effective)) {
       if (value !== undefined) {
-        if (item.Kind === 'artifact' && (key === 'ArtifactID' || key === 'ArtifactType' || key === 'Html' || key === 'Markdown')) {
-          continue;
-        }
-        if (item.Kind === 'artifact' && key === 'BlockRef') {
-          if (value === null) {
-            delete item.BlockRef;
-          }
-          else {
-            const normalizedRef = NormalizeWhiteboardArtifactBlockRef(value, item.ArtifactID, item.ArtifactType, item.ID);
-            if (normalizedRef) {
-              item.BlockRef = normalizedRef;
-            }
-          }
-          continue;
-        }
         (target as Record<string, typeof value>)[key] = value;
       }
-    }
-    if (item.Kind === 'artifact') {
-      item.W = Math.max(MIN_WHITEBOARD_ARTIFACT_WIDTH_PX, item.W);
-      item.H = Math.max(MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX, item.H);
     }
     if (effective.Tag !== undefined) {
       WhiteboardState.normalizeTag(item);
@@ -1486,6 +1481,56 @@ export class WhiteboardState {
       this.contentChanged.Emit({ Item: item, Patch: effective, Author: author });
     }
     return true;
+  }
+
+  /**
+   * Builds a fresh, validated copy of an artifact item with patch fields applied (M6/M7).
+   * Returns `null` when the merged item fails {@link ValidateWhiteboardArtifactFields}.
+   */
+  private static buildMergedArtifactItem(
+    item: WhiteboardArtifactItem,
+    patch: WhiteboardItemPatch,
+  ): WhiteboardArtifactItem | null {
+    const candidate: WhiteboardArtifactItem = {
+      ...item,
+      ...(item.BlockRef ? { BlockRef: { ...item.BlockRef } } : {}),
+    };
+    if (patch.Tag !== undefined) candidate.Tag = patch.Tag;
+    if (patch.X !== undefined) candidate.X = patch.X;
+    if (patch.Y !== undefined) candidate.Y = patch.Y;
+    if (patch.W !== undefined) candidate.W = patch.W;
+    if (patch.H !== undefined) candidate.H = patch.H;
+    if (patch.Title !== undefined) candidate.Title = patch.Title;
+    if (patch.Mode !== undefined) candidate.Mode = patch.Mode;
+    if (patch.VersionID !== undefined) candidate.VersionID = patch.VersionID;
+    if (patch.PageID !== undefined) candidate.PageID = patch.PageID;
+    if (patch.BlockRef === null) {
+      delete candidate.BlockRef;
+    }
+    else if (patch.BlockRef !== undefined) {
+      candidate.BlockRef = patch.BlockRef;
+    }
+    if (!ValidateWhiteboardArtifactFields(candidate as unknown as Record<string, unknown>).Valid) {
+      return null;
+    }
+    if (candidate.BlockRef !== undefined) {
+      const normalizedRef = NormalizeWhiteboardArtifactBlockRef(
+        candidate.BlockRef,
+        candidate.ArtifactID,
+        candidate.ArtifactType,
+        candidate.ID,
+      );
+      if (!normalizedRef) {
+        return null;
+      }
+      candidate.BlockRef = normalizedRef;
+    }
+    candidate.W = Math.max(MIN_WHITEBOARD_ARTIFACT_WIDTH_PX, candidate.W);
+    candidate.H = Math.max(MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX, candidate.H);
+    if (patch.Tag !== undefined) {
+      WhiteboardState.normalizeTag(candidate);
+    }
+    return candidate;
   }
 
   /** Store a blank tag as "no tag" (see {@link NormalizeWhiteboardTag}). */

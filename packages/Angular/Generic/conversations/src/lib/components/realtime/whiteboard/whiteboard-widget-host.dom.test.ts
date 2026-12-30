@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
-import type { UserInfo } from '@memberjunction/core';
+import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import {
+  BuildBlockIdentityBinding,
+  ComputeFrozenSnapshotHash,
+  ProjectDiagramForFreeze,
+  type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
+} from '@memberjunction/artifacts-core';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '@memberjunction/diagram-core';
-import type { NavigationRequest } from '@memberjunction/ng-artifacts';
+import {
+  DocumentCollaborationService,
+  type NavigationRequest,
+} from '@memberjunction/ng-artifacts';
 import { WhiteboardState } from '@memberjunction/ng-whiteboard';
+import { WHITEBOARD_RESTRICTED_CARD_LABEL } from '@memberjunction/whiteboard-core';
 import { WhiteboardArtifactViewerComponent } from './whiteboard-artifact-viewer.component';
 import {
   WhiteboardArtifactSessionService,
@@ -15,6 +26,7 @@ import {
 const HOST_BOARD_ID = '91000000-0000-4000-8000-000000000001';
 const DIAGRAM_ID = 'a1000000-0000-4000-8000-000000000055';
 const VERSION_ID = 'a2000000-0000-4000-8000-000000000066';
+const TEST_FROZEN_SIGNING_SECRET = 'icf-host-dom-test-signing-secret-32-bytes-min!';
 
 function makeDiagramDoc(label: string): DiagramDocument {
   return {
@@ -133,5 +145,319 @@ describe('PR3-S03: WhiteboardArtifactViewerComponent native widget host integrat
     fix.destroy();
     expect(sessionService.ActiveSubscriptionCount).toBe(0);
     sessionService.Dispose();
+  });
+
+  it('H1: resolves and renders live native Diagram cards via Metadata.Provider when neither [Provider] nor [NativeWidgetLiveLoader] is bound, while isolating guest snapshot mode', async () => {
+    const projected = ProjectDiagramForFreeze(makeDiagramDoc('ICF Live Node'), {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAGRAM_ID,
+      SourceVersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Board Embedded Map',
+    });
+    const executeGqlSpy = vi.fn(async () => ({
+      ExecuteDocumentLiveBlock: {
+        Success: true,
+        AccessDenied: false,
+        ResultJSON: JSON.stringify({
+          Success: true,
+          ArtifactName: projected.Title,
+          ArtifactContent: JSON.stringify(projected),
+        }),
+      },
+    }));
+    const stubProvider = {
+      CurrentUser: { ID: '44444444-4444-4444-8444-444444444444', Name: 'ICF Viewer' } as UserInfo,
+      ExecuteGQL: executeGqlSpy,
+    } as unknown as IMetadataProvider;
+
+    const priorProvider = Metadata.Provider;
+    Metadata.Provider = stubProvider;
+    try {
+      const boardState = new WhiteboardState();
+      boardState.AddItem({
+        Kind: 'artifact',
+        ArtifactID: DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Live',
+        VersionID: VERSION_ID,
+        PageID: 'page-1',
+        Title: 'ICF Board Embedded Map',
+        X: 60,
+        Y: 60,
+        W: 480,
+        H: 320,
+      }, 'user');
+
+      const version = {
+        ID: 'v-board-h1',
+        ArtifactID: HOST_BOARD_ID,
+        Name: 'ICF H1 Board',
+        Content: boardState.ToJSON(),
+      } as unknown as MJArtifactVersionEntity;
+
+      // NO [Provider] input and NO [NativeWidgetLiveLoader] input bound
+      const fix = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: version,
+          readonly: true,
+        },
+      });
+      fix.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fix.detectChanges();
+
+      expect(fix.componentInstance.NativeWidgetProvider).toBe(stubProvider);
+      expect(executeGqlSpy).toHaveBeenCalledTimes(1);
+      const widgetHost = fix.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(widgetHost).not.toBeNull();
+      expect(widgetHost!.innerHTML).toContain('ICF Live Node');
+      fix.destroy();
+
+      // Guest snapshot mode MUST NEVER use Metadata.Provider or call ExecuteGQL
+      executeGqlSpy.mockClear();
+      const guestFix = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: version,
+          readonly: true,
+          GuestSnapshotMode: true,
+        },
+      });
+      guestFix.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      guestFix.detectChanges();
+
+      expect(guestFix.componentInstance.NativeWidgetProvider).toBeNull();
+      expect(executeGqlSpy).not.toHaveBeenCalled();
+      const guestWidget = guestFix.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(guestWidget?.textContent).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+      guestFix.destroy();
+    }
+    finally {
+      Metadata.Provider = priorProvider;
+    }
+  });
+
+  it('H2: signed-in viewer with NO SigningSecret verifies Frozen cards via DocumentCollaborationService.VerifyFrozenSnapshotOnServer and stays denied when server returns false', async () => {
+    const projected = ProjectDiagramForFreeze(makeDiagramDoc('ICF Frozen Node'), {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAGRAM_ID,
+      SourceVersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Frozen Architecture',
+    });
+    const baseSpec: DocumentBlockSpec = {
+      BlockID: 'artifact-1',
+      Kind: 'Artifact',
+      ArtifactID: DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      VersionID: VERSION_ID,
+      PageID: 'page-1',
+      Mode: 'Frozen',
+    };
+    const snap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-29T12:00:00.000Z',
+      FrozenByUserID: 'user-owner',
+      FrozenByUserName: 'ICF Owner',
+      Columns: [],
+      Rows: [],
+      TotalRowCount: 0,
+      ArtifactContentSnapshot: JSON.stringify(projected),
+      ArtifactTypeSnapshot: 'Diagram',
+      Binding: BuildBlockIdentityBinding(baseSpec, HOST_BOARD_ID),
+      SecurityWarningAcknowledged: true,
+    };
+    snap.SnapshotContentHash = ComputeFrozenSnapshotHash(snap, TEST_FROZEN_SIGNING_SECRET);
+
+    const boardState = new WhiteboardState();
+    boardState.AddItem({
+      Kind: 'artifact',
+      ArtifactID: DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Frozen',
+      VersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Frozen Architecture',
+      BlockRef: {
+        BlockID: 'artifact-1',
+        ArtifactID: DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Frozen',
+        VersionID: VERSION_ID,
+        PageID: 'page-1',
+        FrozenSnapshot: {
+          ArtifactContentSnapshot: snap.ArtifactContentSnapshot,
+          ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot,
+          SnapshotContentHash: snap.SnapshotContentHash,
+          Binding: snap.Binding,
+          FrozenAt: snap.FrozenAt,
+          FrozenByUserID: snap.FrozenByUserID,
+          FrozenByUserName: snap.FrozenByUserName,
+          SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged,
+        },
+      },
+      X: 40,
+      Y: 40,
+      W: 480,
+      H: 320,
+    }, 'user');
+
+    const version = {
+      ID: 'v-board-h2',
+      ArtifactID: HOST_BOARD_ID,
+      Name: 'ICF Frozen Board',
+      Content: boardState.ToJSON(),
+    } as unknown as MJArtifactVersionEntity;
+    const stubProvider = {
+      CurrentUser: { ID: '44444444-4444-4444-8444-444444444444', Name: 'ICF Viewer' } as UserInfo,
+    } as unknown as IMetadataProvider;
+
+    const priorProvider = Metadata.Provider;
+    Metadata.Provider = stubProvider;
+    try {
+      // 1. Server verifies snapshot -> renders SVG cleanly with NO SigningSecret
+      const verifySpy = vi
+        .spyOn(DocumentCollaborationService.prototype, 'VerifyFrozenSnapshotOnServer')
+        .mockResolvedValue(true);
+
+      const fixOk = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: version,
+          readonly: true,
+        },
+      });
+      fixOk.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fixOk.detectChanges();
+
+      expect(verifySpy).toHaveBeenCalledTimes(1);
+      const okWidget = fixOk.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(okWidget?.innerHTML).toContain('ICF Frozen Node');
+      fixOk.destroy();
+
+      // 2. Server returns false -> card remains strictly denied
+      verifySpy.mockReset();
+      verifySpy.mockResolvedValue(false);
+
+      const fixDenied = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+        inputs: {
+          artifactVersion: version,
+          readonly: true,
+        },
+      });
+      fixDenied.detectChanges();
+      await new Promise<void>((r) => setTimeout(r, 0));
+      fixDenied.detectChanges();
+
+      expect(verifySpy).toHaveBeenCalledTimes(1);
+      const deniedWidget = fixDenied.nativeElement.querySelector('mj-whiteboard-diagram-widget') as HTMLElement | null;
+      expect(deniedWidget?.innerHTML).not.toContain('ICF Frozen Node');
+      expect(deniedWidget?.textContent).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+      fixDenied.destroy();
+    }
+    finally {
+      Metadata.Provider = priorProvider;
+    }
+  });
+
+  it('M5: export and print handlers await live authorization recheck and emit masked visuals (never cached live content) when recheck throws', async () => {
+    const boardState = new WhiteboardState();
+    boardState.AddItem({
+      Kind: 'artifact',
+      ArtifactID: DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      VersionID: VERSION_ID,
+      PageID: 'page-1',
+      Title: 'ICF Live Export Map',
+      X: 40,
+      Y: 40,
+      W: 480,
+      H: 320,
+    }, 'user');
+
+    let shouldThrow = false;
+    const loader: WhiteboardArtifactLiveLoader = {
+      Load: async () => {
+        if (shouldThrow) {
+          throw new Error('Live recheck transport failure');
+        }
+        return {
+          Authorized: true,
+          VersionID: VERSION_ID,
+          DiagramJson: JSON.stringify(makeDiagramDoc('CACHED_LIVE_SECRET')),
+        };
+      },
+    };
+
+    const sessionService = new WhiteboardArtifactSessionService();
+    const user = { ID: '44444444-4444-4444-8444-444444444444', Name: 'ICF Editor' } as UserInfo;
+    const version = {
+      ID: 'v-board-m5',
+      ArtifactID: HOST_BOARD_ID,
+      Name: 'ICF Export Board',
+      Content: boardState.ToJSON(),
+    } as unknown as MJArtifactVersionEntity;
+
+    const fix = renderComponentFixture(WhiteboardArtifactViewerComponent, {
+      inputs: {
+        artifactVersion: version,
+        readonly: true,
+        SessionService: sessionService,
+        NativeWidgetLiveLoader: loader,
+        CurrentUser: user,
+      },
+    });
+    fix.detectChanges();
+    await new Promise<void>((r) => setTimeout(r, 0));
+    fix.detectChanges();
+
+    // Confirm live content is rendered & cached in the session service
+    expect(fix.nativeElement.innerHTML).toContain('CACHED_LIVE_SECRET');
+
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      capturedBlobs.push(blob);
+      return 'blob:mock-export';
+    });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const readBlobAsText = (blob: Blob): Promise<string> =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+        reader.readAsText(blob);
+      });
+
+    try {
+      // Now force live recheck to throw during export/print -> MUST mask, NEVER leak cached live content
+      shouldThrow = true;
+      await fix.componentInstance.OnDownloadSvg();
+      await fix.componentInstance.OnDownloadHtml();
+      await fix.componentInstance.OnPrint();
+
+      expect(capturedBlobs).toHaveLength(2);
+      for (const blob of capturedBlobs) {
+        const content = await readBlobAsText(blob);
+        expect(content).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+        expect(content).not.toContain('CACHED_LIVE_SECRET');
+      }
+      expect(clickSpy).toHaveBeenCalledTimes(2);
+      const printFrame = document.querySelector('iframe[srcdoc]') as HTMLIFrameElement | null;
+      if (printFrame) {
+        expect(printFrame.srcdoc).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+        expect(printFrame.srcdoc).not.toContain('CACHED_LIVE_SECRET');
+      }
+    }
+    finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      fix.destroy();
+      sessionService.Dispose();
+    }
   });
 });
