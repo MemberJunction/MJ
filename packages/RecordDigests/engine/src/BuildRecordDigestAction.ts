@@ -116,8 +116,8 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
                 },
                 context.ContextUser,
                 context.Provider,
-                (context.MaxCostUSD != null || context.Signal)
-                    ? { MaxCostUSD: context.MaxCostUSD, Signal: context.Signal }
+                (context.MaxCostUSD != null || context.Signal || context.ProcessRunID)
+                    ? { MaxCostUSD: context.MaxCostUSD, Signal: context.Signal, ProcessRunID: context.ProcessRunID }
                     : undefined,
             );
             if (output.Status === 'Unchanged') {

@@ -91,6 +91,11 @@ const DEFAULT_MAX_HISTORY_VERSIONS = 25; // Default version history page cap whe
 const ACTIVE_DIGEST_POLL_INTERVAL_MS = 25; // Fast poll interval when awaiting a cross-process active digest build (H8)
 
 /** Typed build error preserving exact owner-attributed expenditure ($0 for coalesced joiners, H21). */
+/** Extends RecordDigestBuildOutput with the charging generation ID used by durable queue settlement (H3). */
+export interface RecordDigestInternalBuildOutput extends RecordDigestBuildOutput {
+    AttemptDigestID?: string;
+}
+
 export class RecordDigestBuildError extends Error {
     public readonly ActualCostUSD: number;
     public readonly RecordDigestID?: string;
@@ -210,14 +215,14 @@ export class DeterministicRecordDigestWriter implements IRecordDigestWriter {
  */
 export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     private writer: IRecordDigestWriter = new DeterministicRecordDigestWriter();
-    private static readonly providerFlights = new WeakMap<object, Map<string, Promise<RecordDigestBuildOutput>>>();
-    private readonly fallbackFlights = new Map<string, Promise<RecordDigestBuildOutput>>();
+    private static readonly providerFlights = new WeakMap<object, Map<string, Promise<RecordDigestInternalBuildOutput>>>();
+    private readonly fallbackFlights = new Map<string, Promise<RecordDigestInternalBuildOutput>>();
 
-    private getFlightMap(provider: IMetadataProvider): Map<string, Promise<RecordDigestBuildOutput>> {
+    private getFlightMap(provider: IMetadataProvider): Map<string, Promise<RecordDigestInternalBuildOutput>> {
         if (provider && typeof provider === 'object') {
             let map = RecordDigestEngine.providerFlights.get(provider);
             if (!map) {
-                map = new Map<string, Promise<RecordDigestBuildOutput>>();
+                map = new Map<string, Promise<RecordDigestInternalBuildOutput>>();
                 RecordDigestEngine.providerFlights.set(provider, map);
             }
             return map;
@@ -281,8 +286,8 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         input: RecordDigestGetOrBuildInput,
         caller: UserInfo,
         provider?: IMetadataProvider,
-        buildOptions?: { MaxCostUSD?: number; Signal?: AbortSignal },
-    ): Promise<RecordDigestBuildOutput> {
+        buildOptions?: { MaxCostUSD?: number; Signal?: AbortSignal; ProcessRunID?: string },
+    ): Promise<RecordDigestInternalBuildOutput> {
         const md = provider ?? Metadata.Provider;
         const systemUser = await this.requireSystemUser(md);
         const entityInfo = this.resolveEntity(input.EntityName, md);
@@ -315,18 +320,32 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (existingReq?.RecordDigestID && existingReq.Status === 'Completed') {
                 const existingDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if (await existingDigest.Load(existingReq.RecordDigestID)) {
-                    const cits = await this.loadCitations(existingDigest.ID, md, systemUser);
-                    return { ...this.toBuildOutput(existingDigest, document, true, cits.length), ActualCostUSD: 0 };
+                    const canonicalId = existingDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : existingDigest.ID;
+                    const canonicalDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                    const targetDigest = (!UUIDsEqual(canonicalId, existingDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : existingDigest;
+                    const cits = await this.loadCitations(targetDigest.ID, md, systemUser);
+                    return {
+                        ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                        AttemptDigestID: existingDigest.ID,
+                        Status: existingDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
+                        ActualCostUSD: 0,
+                    };
                 }
             } else if (existingReq?.RecordDigestID && (existingReq.Status === 'Pending' || existingReq.Status === 'Joined')) {
                 const ownerDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if ((await ownerDigest.Load(existingReq.RecordDigestID)) && (ownerDigest.Status === 'Ready' || ownerDigest.Status === 'Limited' || ownerDigest.Status === 'Unchanged')) {
                     const canonicalId = ownerDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : ownerDigest.ID;
                     const canonicalDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                    const targetDigest = (await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
-                    await this.recordRequestOutcome(input, document.ID, targetDigest.ID, caller, 'Completed', md, systemUser).catch(() => undefined);
+                    const targetDigest = (!UUIDsEqual(canonicalId, ownerDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
+                    // H3: Preserve ownerDigest.ID (the charging generation!) on the request row, NOT canonical prev.ID!
+                    await this.recordRequestOutcome(input, document.ID, ownerDigest.ID, caller, 'Completed', md, systemUser).catch(() => undefined);
                     const cits = await this.loadCitations(targetDigest.ID, md, systemUser);
-                    return { ...this.toBuildOutput(targetDigest, document, true, cits.length), ActualCostUSD: 0 };
+                    return {
+                        ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                        AttemptDigestID: ownerDigest.ID,
+                        Status: ownerDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
+                        ActualCostUSD: 0,
+                    };
                 }
             }
         }
@@ -351,7 +370,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             await this.recordRequestOutcome(input, document.ID, null, caller, 'Joined', md, systemUser).catch(() => undefined);
             try {
                 const shared = await existingFlight;
-                await this.recordRequestOutcome(input, document.ID, shared.RecordDigestID, caller, 'Completed', md, systemUser).catch(() => undefined);
+                await this.recordRequestOutcome(input, document.ID, shared.AttemptDigestID ?? shared.RecordDigestID, caller, 'Completed', md, systemUser).catch(() => undefined);
                 return {
                     ...shared,
                     ReusedExisting: true,
@@ -376,6 +395,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             profile,
             maxCostOverrideUSD: buildOptions?.MaxCostUSD,
             signal: buildOptions?.Signal,
+            processRunId: buildOptions?.ProcessRunID,
         }).finally(() => {
             if (flights.get(flightKey) === runPromise) {
                 flights.delete(flightKey);
@@ -516,33 +536,68 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     const req = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
                     if ((await req.Load(input.RequestID!)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
                         if (req.Status === 'Pending' || req.Status === 'Joined') {
-                            req.Status = 'Cancelled';
-                            req.CompletedAt = new Date();
-                            if (!(await req.Save())) {
-                                throw new Error(`Failed to persist request cancellation: ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                            }
+                            // H20: When linked to a digest generation, claim Cancelled on the digest FIRST so a racing
+                            // Failed/Ready terminal claim can NEVER leave request=Cancelled + digest=Failed!
                             if (req.RecordDigestID) {
                                 const linked = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                                if ((await linked.Load(req.RecordDigestID)) && (linked.Status === 'Queued' || linked.Status === 'Collecting' || linked.Status === 'Writing')) {
-                                    const canCancelLinked = md instanceof DatabaseProviderBase
-                                        ? await this.tryConditionalSqlDigestStatusClaim(linked.ID, 'Cancelled', md, systemUser)
-                                        : true;
-                                    if (canCancelLinked) {
+                                if (await linked.Load(req.RecordDigestID)) {
+                                    const linkedActive = linked.Status === 'Queued' || linked.Status === 'Collecting' || linked.Status === 'Writing';
+                                    if (linkedActive) {
                                         if (md instanceof DatabaseProviderBase) {
-                                            await this.tryConditionalSqlDigestMetadataUpdate({
-                                                activeDigestId: linked.ID,
-                                                expectedStatus: 'Cancelled',
-                                                completedAt: new Date(),
-                                                provider: md,
-                                                systemUser,
-                                            });
+                                            const claimedLinked = await this.tryConditionalSqlDigestStatusClaim(linked.ID, 'Cancelled', md, systemUser);
+                                            if (!claimedLinked) {
+                                                const re = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                                                await re.Load(linked.ID);
+                                                if (re.Status !== 'Cancelled') {
+                                                    return { Cancelled: false, Status: re.Status };
+                                                }
+                                            } else {
+                                                await this.tryConditionalSqlDigestMetadataUpdate({
+                                                    activeDigestId: linked.ID,
+                                                    expectedStatus: 'Cancelled',
+                                                    completedAt: new Date(),
+                                                    provider: md,
+                                                    systemUser,
+                                                });
+                                            }
                                         } else {
                                             linked.Status = 'Cancelled';
                                             linked.CompletedAt = new Date();
-                                            await linked.Save().catch(() => undefined);
+                                            if (!(await linked.Save())) {
+                                                throw new Error(`Failed to persist linked digest cancellation: ${linked.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                                            }
                                         }
+                                    } else if (linked.Status !== 'Cancelled') {
+                                        return { Cancelled: false, Status: linked.Status };
                                     }
                                 }
+                            }
+                            const now = new Date();
+                            if (md instanceof DatabaseProviderBase) {
+                                const reqEntity = md.EntityByName(DIGEST_REQUESTS_ENTITY);
+                                if (reqEntity) {
+                                    const table = md.QuoteSchemaAndView(reqEntity.SchemaName, reqEntity.BaseTable);
+                                    const q = (c: string) => md.QuoteIdentifier(c);
+                                    const p = (i: number) => md.BuildParameterPlaceholder(i);
+                                    const sql = md.PlatformKey === 'postgresql'
+                                        ? `UPDATE ${table} SET ${q('Status')} = 'Cancelled', ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ${p(0)}) WHERE ${q('ID')} = ${p(1)} AND ${q('Status')} IN ('Pending', 'Joined') RETURNING ${q('ID')}`
+                                        : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('Status')} = 'Cancelled', ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ${p(0)}) OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(1)} AND ${q('Status')} IN ('Pending', 'Joined'); SELECT ID FROM @out`;
+                                    const rows = await md.ExecuteSQL<{ ID: string }>(sql, [now, req.ID], { description: 'Conditional RecordDigestRequest cancel' }, systemUser);
+                                    if (!Array.isArray(rows) || rows.length !== 1) {
+                                        const reReq = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
+                                        await reReq.Load(req.ID);
+                                        return { Cancelled: reReq.Status === 'Cancelled', Status: reReq.Status };
+                                    }
+                                }
+                            } else {
+                                req.Status = 'Cancelled';
+                                req.CompletedAt = now;
+                                if (!(await req.Save())) {
+                                    throw new Error(`Failed to persist request cancellation: ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                                }
+                            }
+                            if (req.RecordDigestID) {
+                                await this.cancelLinkedRequestsForDigest(req.RecordDigestID, md, systemUser).catch(() => undefined);
                             }
                             return { Cancelled: true, Status: 'Cancelled' };
                         }
@@ -820,7 +875,8 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         profile: RecordDigestProfileInput;
         maxCostOverrideUSD?: number;
         signal?: AbortSignal;
-    }): Promise<RecordDigestBuildOutput> {
+        processRunId?: string;
+    }): Promise<RecordDigestInternalBuildOutput> {
         const { input, caller, buildUser, systemUser, provider, entityInfo, digestType, document, profile, maxCostOverrideUSD, signal } = params;
         const startedAt = new Date();
         const typeMaxCost = Number(digestType.MaxCostUSD ?? 0.5);
@@ -868,12 +924,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 if (existingActive) {
                     const ageMs = existingActive.StartedAt ? Date.now() - new Date(existingActive.StartedAt).getTime() : 0;
                     if (ageMs > staleThresholdMs) {
-                        existingActive.Status = 'Failed';
-                        existingActive.ErrorMessage = 'Recovered abandoned active Record Digest generation';
-                        existingActive.CompletedAt = new Date();
-                        await existingActive.Save().catch(() => undefined);
-                        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), Number(existingActive.Generation ?? 0));
-                        await document.Save().catch(() => undefined);
+                        await this.tryMarkAbandonedDigestFailed(existingActive, document, provider, systemUser);
                         liveActive = null;
                     }
                 }
@@ -887,29 +938,43 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                         if (existingReq.Status === 'Completed' && existingReq.RecordDigestID) {
                             const existingDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                             if (await existingDigest.Load(existingReq.RecordDigestID)) {
-                                const cits = await this.loadCitations(existingDigest.ID, provider, systemUser);
+                                const canonicalId = existingDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : existingDigest.ID;
+                                const canonicalDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                                const targetDigest = (!UUIDsEqual(canonicalId, existingDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : existingDigest;
+                                const cits = await this.loadCitations(targetDigest.ID, provider, systemUser);
                                 return {
                                     kind: 'cached' as const,
-                                    output: { ...this.toBuildOutput(existingDigest, document, true, cits.length), ActualCostUSD: 0 },
+                                    output: {
+                                        ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                                        AttemptDigestID: existingDigest.ID,
+                                        Status: existingDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
+                                        ActualCostUSD: 0,
+                                    },
                                 };
                             }
                         }
                         if ((existingReq.Status === 'Pending' || existingReq.Status === 'Joined') && existingReq.RecordDigestID) {
                             const ownerDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                             if (await ownerDigest.Load(existingReq.RecordDigestID)) {
-                                // H8: If linked digest ALREADY published/completed before post-commit request bookkeeping finished, reconcile & return it ($0)!
+                                // H8 & H3: If linked digest ALREADY published/completed before post-commit request bookkeeping finished,
+                                // reconcile & return canonical content ($0) while preserving ownerDigest.ID as the charging generation!
                                 if (ownerDigest.Status === 'Ready' || ownerDigest.Status === 'Limited' || ownerDigest.Status === 'Unchanged') {
                                     const canonicalId = ownerDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : ownerDigest.ID;
                                     const canonicalDigest = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                                    const targetDigest = (await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
-                                    existingReq.RecordDigestID = targetDigest.ID;
+                                    const targetDigest = (!UUIDsEqual(canonicalId, ownerDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
+                                    existingReq.RecordDigestID = ownerDigest.ID;
                                     existingReq.Status = 'Completed';
                                     existingReq.CompletedAt = existingReq.CompletedAt ?? new Date();
                                     await existingReq.Save().catch(() => undefined);
                                     const cits = await this.loadCitations(targetDigest.ID, provider, systemUser);
                                     return {
                                         kind: 'cached' as const,
-                                        output: { ...this.toBuildOutput(targetDigest, document, true, cits.length), ActualCostUSD: 0 },
+                                        output: {
+                                            ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                                            AttemptDigestID: ownerDigest.ID,
+                                            Status: ownerDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
+                                            ActualCostUSD: 0,
+                                        },
                                     };
                                 }
                                 const isActiveOwner = ownerDigest.Status === 'Queued' || ownerDigest.Status === 'Collecting' || ownerDigest.Status === 'Writing';
@@ -918,12 +983,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                                     return { kind: 'join' as const, target: ownerDigest };
                                 }
                                 if (isActiveOwner && ownerAgeMs > staleThresholdMs) {
-                                    ownerDigest.Status = 'Failed';
-                                    ownerDigest.ErrorMessage = 'Recovered abandoned active Record Digest generation';
-                                    ownerDigest.CompletedAt = new Date();
-                                    await ownerDigest.Save().catch(() => undefined);
-                                    document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), Number(ownerDigest.Generation ?? 0));
-                                    await document.Save().catch(() => undefined);
+                                    await this.tryMarkAbandonedDigestFailed(ownerDigest, document, provider, systemUser);
                                 }
                             }
                         }
@@ -958,6 +1018,11 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 dig.VersionNumber = 0;
                 dig.RequestedByUserID = caller.ID;
                 dig.BuiltAsUserID = buildUser.ID;
+                dig.ProcessRunID = params.processRunId ?? null;
+                dig.CheckpointJSON = JSON.stringify({
+                    OwnerIdempotencyKey: idemKey ?? null,
+                    OwnerProcessRunID: params.processRunId ?? null,
+                });
                 dig.ArtifactVersionID = null;
                 dig.SourceHash = `pending:${nextGen}`;
                 dig.RecipeHash = recipeHash;
@@ -1254,10 +1319,12 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                             const cancelledDigest = await this.finalizeCancelledBuild(activeDigest, document, reservedGeneration, totalCostUSD, recordsExamined, provider, systemUser);
                             return { ...this.toBuildOutput(cancelledDigest, document, false, 0), Status: 'Cancelled', ActualCostUSD: totalCostUSD };
                         }
-                        await this.recordRequestOutcome(input, document.ID, prev.ID, caller, 'Completed', provider, systemUser).catch(() => undefined);
+                        // H3: Link the request to finalized.ID (the Unchanged generation carrying totalCostUSD) rather than prev.ID!
+                        await this.recordRequestOutcome(input, document.ID, finalized.ID, caller, 'Completed', provider, systemUser).catch(() => undefined);
                         const prevCitations = await this.loadCitations(prev.ID, provider, systemUser);
                         return {
                             RecordDigestID: prev.ID,
+                            AttemptDigestID: finalized.ID,
                             DocumentID: document.ID,
                             ArtifactVersionID: prev.ArtifactVersionID,
                             ArtifactID: document.ArtifactID,
@@ -1717,7 +1784,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         deadlineEpochMs: number,
         provider: IMetadataProvider,
         systemUser: UserInfo,
-    ): Promise<RecordDigestBuildOutput> {
+    ): Promise<RecordDigestInternalBuildOutput> {
         await this.recordRequestOutcome(input, document.ID, activeDigest.ID, caller, 'Joined', provider, systemUser);
         let current = activeDigest;
         while (
@@ -1782,6 +1849,46 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
         }
         return false;
+    }
+
+    /**
+     * H20: Conditionally marks an abandoned active generation as Failed so a concurrent Cancel()
+     * or terminal publication is NEVER overwritten!
+     */
+    private async tryMarkAbandonedDigestFailed(
+        digest: MJRecordDigestEntity,
+        document: MJRecordDigestDocumentEntity,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<boolean> {
+        const now = new Date();
+        let marked = false;
+        if (provider instanceof DatabaseProviderBase) {
+            const claimed = await this.tryConditionalSqlDigestStatusClaim(digest.ID, 'Failed', provider, systemUser);
+            if (claimed) {
+                await this.tryConditionalSqlDigestMetadataUpdate({
+                    activeDigestId: digest.ID,
+                    expectedStatus: 'Failed',
+                    errorMessage: 'Recovered abandoned active Record Digest generation',
+                    completedAt: now,
+                    provider,
+                    systemUser,
+                });
+                marked = true;
+            }
+        } else {
+            const fresh = await provider.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+            const target = (await fresh.Load(digest.ID)) ? fresh : digest;
+            if (target.Status === 'Queued' || target.Status === 'Collecting' || target.Status === 'Writing') {
+                target.Status = 'Failed';
+                target.ErrorMessage = 'Recovered abandoned active Record Digest generation';
+                target.CompletedAt = now;
+                marked = await target.Save().catch(() => false);
+            }
+        }
+        document.CurrentGeneration = Math.max(Number(document.CurrentGeneration ?? 0), Number(digest.Generation ?? 0));
+        await document.Save().catch(() => undefined);
+        return marked;
     }
 
     private async finalizeCancelledBuild(
@@ -2589,7 +2696,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         document: MJRecordDigestDocumentEntity,
         reusedExisting: boolean,
         citationCount: number,
-    ): RecordDigestBuildOutput {
+    ): RecordDigestInternalBuildOutput {
         const pending = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(digest.PendingDisambiguationsJSON ?? '') ?? [];
         return {
             RecordDigestID: digest.ID,

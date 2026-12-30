@@ -435,4 +435,106 @@ describe('Astra R4 Seal Queue Invariants (H2, H3, H24, H25)', () => {
         expect(Number(finalRun.SettledCostUSD)).toBeCloseTo(0.01, 6);
         expect(finalItem.StartedAt).not.toBeNull();
     });
+    it('H24-R8: transient failure in markItemStarted never leaks a heartbeat timer or strands unstarted lease', async () => {
+        const provider = createSharedQueueProvider();
+        const d = new QueueProcessRunDispatcher();
+        const proc = { ID: processId, EntityID: entityId, ScheduleMode: 'Cron', RunCostCapUSD: 0.01 } as never;
+        const enq = await d.EnqueueRun({
+            Process: proc,
+            RecordRefs: [{ EntityID: entityId, RecordID: 'r-h24-r8-hb' }],
+            ContextUser: user,
+            Provider: provider as never,
+            NowUtc: new Date('2026-04-22T10:00:00Z'),
+        });
+        const drain = () =>
+            d.DrainRunItems({
+                ProcessRunID: enq.ProcessRunID,
+                WorkerID: 'w-r8',
+                EstimatedCostPerItemUSD: 0.01,
+                LeaseSeconds: 10,
+                Processor: { async ProcessRecord() { return { Status: 'Succeeded', ResultPayload: { ActualCostUSD: 0.01 } }; } },
+                ProcessorContext: { ContextUser: user, Provider: provider as never },
+                ContextUser: user,
+                Provider: provider as never,
+            });
+
+        const origGet = provider.GetEntityObject.bind(provider);
+        let runLoads = 0;
+        provider.GetEntityObject = async (name: string) => {
+            if (name === 'MJ: Process Runs' && ++runLoads === 2) {
+                throw new Error('transient markItemStarted db error');
+            }
+            return origGet(name);
+        };
+
+        vi.useFakeTimers();
+        try {
+            await expect(drain()).rejects.toThrow('transient markItemStarted db error');
+            // Advance past lease expiry; with zero leaked heartbeat renewals, the unstarted lease expires cleanly and succeeds!
+            await vi.advanceTimersByTimeAsync(15_000);
+            const recovered = await drain();
+            expect(recovered.SucceededCount).toBe(1);
+            expect(recovered.RunStatus).toBe('Completed');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('H21-R8: durable recovery charges $0.00 to coalesced joiner when CheckpointJSON OwnerIdempotencyKey belongs to another item', async () => {
+        const provider = createSharedQueueProvider();
+        provider.tables['MJ: Record Digest Requests'] = new Map();
+        provider.tables['MJ: Record Digests'] = new Map();
+        const d = new QueueProcessRunDispatcher();
+        const proc = { ID: processId, EntityID: entityId, ScheduleMode: 'Cron', RunCostCapUSD: 0.40 } as never;
+        const enq = await d.EnqueueRun({
+            Process: proc,
+            RecordRefs: [{ EntityID: entityId, RecordID: 'r-h21-joiner' }],
+            ContextUser: user,
+            Provider: provider as never,
+            NowUtc: new Date('2026-04-23T10:00:00Z'),
+        });
+        const runRow = provider.tables['MJ: Process Runs'].get(enq.ProcessRunID)!;
+        const item = Array.from(provider.tables['MJ: Process Run Items'].values())[0];
+        runRow.Status = 'Running';
+        runRow.ReservedCostUSD = 0.20;
+        item.Status = 'Leased';
+        item.LeaseToken = 'tok-joiner';
+        item.LeaseExpiresAt = new Date(Date.now() - 1000);
+        item.StartedAt = new Date(Date.now() - 5000);
+        item.ReservedCostUSD = 0.20;
+
+        // Shared failed digest owned by Run A (different OwnerIdempotencyKey + ProcessRunID), joined by Run B!
+        provider.tables['MJ: Record Digests'].set('dig-shared-fail', {
+            ID: 'dig-shared-fail',
+            Status: 'Failed',
+            ActualCostUSD: 0.18,
+            SourceHash: null,
+            ProcessRunID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            CheckpointJSON: JSON.stringify({ OwnerIdempotencyKey: 'run-a-owner-key', OwnerProcessRunID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+        });
+        provider.tables['MJ: Record Digest Requests'].set('req-joiner', {
+            ID: 'req-joiner',
+            IdempotencyKey: String(item.LogicalItemKey),
+            RecordDigestID: 'dig-shared-fail',
+            Status: 'Failed',
+            __mj_UpdatedAt: new Date().toISOString(),
+        });
+
+        // Recover Run B: MUST release $0.20 reservation with $0.00 settled for the joined failed digest!
+        const res = await d.DrainRunItems({
+            ProcessRunID: enq.ProcessRunID,
+            WorkerID: 'w-b-recover',
+            EstimatedCostPerItemUSD: 0.20,
+            Processor: {
+                async ProcessRecord() {
+                    return { Status: 'Succeeded', ResultPayload: { ActualCostUSD: 0.10, RecordDigestID: 'dig-b-own' } };
+                },
+            },
+            ProcessorContext: { ContextUser: user, Provider: provider as never },
+            ContextUser: user,
+            Provider: provider as never,
+        });
+        expect(res.SucceededCount).toBe(1);
+        expect(Number(provider.tables['MJ: Process Runs'].get(enq.ProcessRunID)?.SettledCostUSD)).toBeCloseTo(0.10, 6);
+    });
 });

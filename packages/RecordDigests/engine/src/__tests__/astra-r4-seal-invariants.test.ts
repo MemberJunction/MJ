@@ -277,4 +277,36 @@ describe('Astra R4 Seal RecordDigest Invariants (H9, H13, H21, H22, H23, H25)', 
         expect(out.Status).toBe('Cancelled');
         expect(Number(out.ActualCostUSD)).toBeCloseTo(0.18, 6);
     });
+    it('H20-R8: tryMarkAbandonedDigestFailed never overwrites a committed Cancelled digest', async () => {
+        const engine = new RecordDigestEngine();
+        const storedDigest: Record<string, unknown> = {
+            ID: 'dig-abandoned',
+            Generation: 1,
+            Status: 'Cancelled',
+            ErrorMessage: null,
+            CompletedAt: new Date('2026-04-20T00:00:00Z'),
+        };
+        const storedDoc: Record<string, unknown> = {
+            ID: 'doc-abandoned',
+            CurrentGeneration: 1,
+            async Save() { return true; },
+        };
+        const mockProvider = {
+            async GetEntityObject() {
+                return Object.assign(storedDigest, {
+                    async Load() { return true; },
+                    async Save() { return true; },
+                });
+            },
+        };
+        const abandonFn = (engine as unknown as {
+            tryMarkAbandonedDigestFailed: (d: unknown, doc: unknown, p: unknown, s: unknown) => Promise<boolean>;
+        }).tryMarkAbandonedDigestFailed.bind(engine);
+
+        // Stale snapshot still says Collecting, but persisted row is already Cancelled!
+        const marked = await abandonFn({ ID: 'dig-abandoned', Generation: 1, Status: 'Collecting' }, storedDoc, mockProvider, { ID: 'sys-1' });
+        expect(marked).toBe(false);
+        expect(storedDigest.Status).toBe('Cancelled');
+        expect(storedDigest.ErrorMessage).toBeNull();
+    });
 });
