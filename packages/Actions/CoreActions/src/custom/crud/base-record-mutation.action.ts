@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider, IsConstraintViolation, Metadata, LogError, CompositeKey, UserInfo } from "@memberjunction/core";
+import { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider, IsConstraintViolation, Metadata, LogError, CompositeKey, ProjectEntityValuesForUser, UserInfo } from "@memberjunction/core";
 
 /** Result of extracting one parameter: exactly one of `value` / `error` is set. */
 interface ParamResult<T> {
@@ -187,6 +187,15 @@ export abstract class BaseRecordMutationAction extends BaseAction {
         }
 
         return { entity, entityInfo };
+    }
+
+    /**
+     * A record's values as an action may return them to its caller. An entity object loaded in this
+     * process holds decrypted values, so encrypted fields get the API rule here: one the API may not
+     * decrypt leaves as the masked placeholder.
+     */
+    protected projectForCaller(values: Record<string, unknown>, entityInfo: EntityInfo, params: RunActionParams): Record<string, unknown> {
+        return ProjectEntityValuesForUser(params.Provider ?? new Metadata(), entityInfo, values, params.ContextUser) ?? values;
     }
 
     /**

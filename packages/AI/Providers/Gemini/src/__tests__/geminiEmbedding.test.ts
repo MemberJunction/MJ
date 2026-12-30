@@ -82,10 +82,11 @@ vi.mock('@memberjunction/ai', async (importOriginal) => {
     BaseRealtimeModel: MockBaseRealtimeModel,
     BaseRealtimeSession: class {},
     BaseRealtimeEventProcessor: class {},
-    // GeminiDecision and GeminiSpeechToText (re-exported from ../index) extend these; this suite never calls them.
+    // GeminiDecision, GeminiSpeechToText, and GeminiAudioGenerator (re-exported from ../index) extend these; this suite never calls them.
     BaseDecision: class {},
     BaseHostedSystemOneDecision: class {},
     BaseSpeechToText: class {},
+    BaseTextToSpeech: class {},
     ModelUsage: MockModelUsage,
     ChatResult: class {},
     ChatParams: class {},

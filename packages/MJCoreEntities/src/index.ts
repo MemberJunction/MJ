@@ -110,6 +110,7 @@ export * from './custom/operations/PageArtifactHostingOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
 export * from './custom/operations/WorkSurfaceRemoteOperations';
 export * from './custom/operations/OfficeTransferOperations';
+export * from './custom/operations/MediaStudioTTSOperations';
 export * from './custom/office/OfficeRoundTripTypes';
 export * from './custom/office/OfficeZipUtil';
 export * from './custom/office/DocxOpenXmlAdapter';

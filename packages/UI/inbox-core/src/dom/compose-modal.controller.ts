@@ -9,19 +9,30 @@
  */
 
 import {
+  IsChatConversationModel,
+  ResolveAccountCapabilities,
+  ResolveDefaultComposeAccount,
+  type ResolvedInboxChannelCapabilities,
+} from '../engines/channel-capabilities.engine.js';
+import {
   BuildComposeSubmission,
   BuildSendDraftSubmission,
   CreateNewComposeDraft,
-  FilterRecipientCandidates,
   FindUnbackedAttachments,
   IsAddressExternal,
   IsExternalSendConfirmationError,
   IsPlausibleRecipientAddress,
   NormalizeRecipientClassification,
   ParseRecipientInput,
+  RankAndMergeRecipientCandidates,
   ValidateComposerDraft,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
+import {
+  ExtractSafeClientFileName,
+  FormatAttachmentFileSize,
+  ValidateClientOutboundAttachment,
+} from '../engines/outbound-attachments.engine.js';
 import {
   AfterSendMessageEventArgs,
   BeforeSendMessageEventArgs,
@@ -31,6 +42,7 @@ import type {
   InboxAttachmentModel,
   InboxAudiencePreviewRequest,
   InboxAudiencePreviewResult,
+  InboxChannelTypeModel,
   InboxComposeSubmission,
   InboxEffectiveGovernanceState,
   InboxParticipantModel,
@@ -39,27 +51,46 @@ import type {
   InboxSendResultModel,
 } from '../types/inbox-models.js';
 import {
+  BuildAttachFileControl,
+  BuildComposerDropOverlay,
+  BuildOutboundAttachmentChip,
+  ReadFileToBase64,
+  WireComposerDropZone,
+} from './attachment-dropzone.js';
+import {
   ClearEl,
   CreateBtn,
   CreateEl,
-  FormatFriendlyEntityName,
+  CreateVendorChannelIcon,
   InboxDomListenerBag,
   InboxIdsEqual,
+  ResolveVendorIconKind,
 } from './dom-helpers.js';
 import {
+  BuildInboxFormatToggleButton,
   CreateInboxRichEditor,
   type InboxRichEditorHandle,
 } from './inbox-rich-editor.js';
+import {
+  CreateRecipientAutocompleteState,
+  HandleRecipientAutocompleteKeyDown,
+  RenderRecipientAutocompleteList,
+  ResetRecipientAutocompleteState,
+  type RecipientAutocompleteState,
+} from './recipient-autocomplete.js';
 
 type RecipientRoleKey = 'To' | 'CC' | 'BCC';
-
-/** Maximum per-file attachment size enforced client-side (matches server 3 MiB limit). */
-const MAX_CLIENT_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3 MiB per-file ceiling matching Graph inline attachment limit
 
 /** Configuration passed into {@link MJInboxComposeModalController}. */
 export interface InboxComposeModalControllerOptions {
   IsOpen: boolean;
   Accounts: InboxAccountModel[];
+  /** Channel type metadata driving account capability adaptation (zero hardcoded provider checks). */
+  ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  /** Currently active channel filter in the workspace used to smart-default the From account. */
+  ActiveChannelTypeID?: string | null;
+  /** Explicit preferred default account ID when opening Compose. */
+  DefaultAccountID?: string | null;
   RecipientCandidates: InboxRecipientCandidate[];
   Governance: InboxEffectiveGovernanceState;
   OnClose?: (abandonedSourceDraftMessageID?: string | null) => void;
@@ -69,7 +100,10 @@ export interface InboxComposeModalControllerOptions {
   /** Re-send an existing persisted draft or cancelled message in place (`Inbox.SendDraft`), preserving stored attachments. */
   OnSendDraft?: (payload: InboxSendDraftSubmission) => Promise<InboxSendResultModel>;
   OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
-  OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
+  OnSearchRecipients?: (
+    query: string,
+    accountID?: string | null,
+  ) => Promise<InboxRecipientCandidate[]>;
   /** Internal workspace hook invoked synchronously when a Compose message is queued so Undo can restore it. */
   OnComposeQueuedDraft?: (draft: InboxComposerDraftState, result: InboxSendResultModel) => void;
   /** Internal workspace hook invoked when a restored cancelled Compose draft is superseded by a new message. */
@@ -123,14 +157,22 @@ export class MJInboxComposeModalController {
     CC: [],
     BCC: [],
   };
+  private autocompleteState: Record<RecipientRoleKey, RecipientAutocompleteState> = {
+    To: CreateRecipientAutocompleteState(),
+    CC: CreateRecipientAutocompleteState(),
+    BCC: CreateRecipientAutocompleteState(),
+  };
   private searchSeq: Record<RecipientRoleKey, number> = { To: 0, CC: 0, BCC: 0 };
+  private renderGen = 0;
   private previewSeq = 0;
   private sendSessionSeq = 0;
   private sendingSessionSeq: number | null = null;
   private readonly pendingAttachmentReadsBySession = new Map<number, number>();
   private isPreviewingAudience = false;
   private editorHandle: InboxRichEditorHandle | null = null;
+  private showFormattingToolbar = false;
   private errorMessage: string | null = null;
+  private attachmentErrorMessage: string | null = null;
   private sourceDraftMessageId: string | null = null;
   private sourceDraftAccountId: string | null = null;
   private isDestroyed = false;
@@ -143,15 +185,48 @@ export class MJInboxComposeModalController {
     return (this.pendingAttachmentReadsBySession.get(this.sendSessionSeq) ?? 0) > 0;
   }
 
+  private getSendCapableAccounts(): InboxAccountModel[] {
+    const active = this.options.Accounts.filter((a) => a.IsActive);
+    const base = active.length > 0 ? active : this.options.Accounts;
+    return base.filter(
+      (a) => ResolveAccountCapabilities(a, this.options.ChannelTypes).SupportsNewConversation,
+    );
+  }
+
+  private getSelectedAccount(): InboxAccountModel | null {
+    const candidates = this.getSendCapableAccounts();
+    if (this.draft?.AccountID) {
+      const match = candidates.find((a) => InboxIdsEqual(a.ID, this.draft.AccountID));
+      if (match) return match;
+      const anyMatch = this.options.Accounts.find((a) => InboxIdsEqual(a.ID, this.draft.AccountID));
+      if (anyMatch) return anyMatch;
+    }
+    return candidates[0] ?? null;
+  }
+
+  private getActiveRecipientRoles(caps?: ResolvedInboxChannelCapabilities): ReadonlyArray<RecipientRoleKey> {
+    const effectiveCaps = caps ?? this.getSelectedAccountCapabilities();
+    return IsChatConversationModel(effectiveCaps) ? ['To'] : ['To', 'CC', 'BCC'];
+  }
+
+  private getSelectedAccountCapabilities(): ResolvedInboxChannelCapabilities {
+    return ResolveAccountCapabilities(this.getSelectedAccount(), this.options.ChannelTypes);
+  }
+
   constructor(options: InboxComposeModalControllerOptions) {
     this.options = {
       ...options,
       Accounts: [...options.Accounts],
       RecipientCandidates: [...options.RecipientCandidates],
     };
+    const defaultAcct =
+      ResolveDefaultComposeAccount(options.Accounts, options.ChannelTypes, {
+        PreferredAccountID: options.DefaultAccountID,
+        ActiveChannelTypeID: options.ActiveChannelTypeID,
+      }) ?? options.Accounts[0] ?? null;
     this.draft = CreateNewComposeDraft(
-      options.Accounts[0]?.ID ?? '',
-      options.Accounts[0]?.AddressOrHandle ?? null,
+      defaultAcct?.ID ?? '',
+      defaultAcct?.AddressOrHandle ?? null,
     );
   }
 
@@ -163,6 +238,7 @@ export class MJInboxComposeModalController {
 
   public Update(next: Partial<InboxComposeModalControllerOptions>): void {
     const wasOpen = this.options.IsOpen;
+    const prevCaps = wasOpen ? this.getSelectedAccountCapabilities() : null;
     this.options = {
       ...this.options,
       ...next,
@@ -189,8 +265,22 @@ export class MJInboxComposeModalController {
       };
     }
 
+    const nextCaps = this.options.IsOpen ? this.getSelectedAccountCapabilities() : null;
+    const capabilitiesChanged = Boolean(
+      prevCaps &&
+        nextCaps &&
+        (prevCaps.SupportsRichFormatting !== nextCaps.SupportsRichFormatting ||
+          prevCaps.SupportsOutboundAttachments !== nextCaps.SupportsOutboundAttachments ||
+          prevCaps.SupportsSubjectEditing !== nextCaps.SupportsSubjectEditing ||
+          prevCaps.ConversationModel !== nextCaps.ConversationModel),
+    );
+    if (capabilitiesChanged && nextCaps && !nextCaps.SupportsRichFormatting) {
+      this.showFormattingToolbar = false;
+      this.draft = { ...this.draft, BodyHTML: null };
+    }
+
     // Skip clobbering active text inputs if the modal is already open and caller only updated background data.
-    if (wasOpen && this.options.IsOpen && next.IsOpen === undefined) {
+    if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && !capabilitiesChanged) {
       if (this.container) {
         this.renderGuardrailInPlace(this.container.ownerDocument);
       }
@@ -265,6 +355,9 @@ export class MJInboxComposeModalController {
     const resolvedAccountAddress =
       this.findAccountAddress(resolvedAccountId) ?? draft.AccountAddress ?? null;
     const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
+    const resolvedAccount =
+      this.options.Accounts.find((a) => InboxIdsEqual(a.ID, resolvedAccountId)) ?? null;
+    const restoredCaps = ResolveAccountCapabilities(resolvedAccount, this.options.ChannelTypes);
     this.draft = {
       Mode: 'compose',
       AccountID: resolvedAccountId,
@@ -290,7 +383,7 @@ export class MJInboxComposeModalController {
       ),
       Subject: draft.Subject,
       BodyPlainText: draft.BodyPlainText,
-      BodyHTML: draft.BodyHTML ?? null,
+      BodyHTML: restoredCaps.SupportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       Attachments: draft.Attachments.map((a) => ({ ...a })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
@@ -302,7 +395,15 @@ export class MJInboxComposeModalController {
     this.sourceDraftAccountId = resolvedSourceAccountId;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
+    this.autocompleteState = {
+      To: CreateRecipientAutocompleteState(),
+      CC: CreateRecipientAutocompleteState(),
+      BCC: CreateRecipientAutocompleteState(),
+    };
+    this.attachmentErrorMessage = null;
     this.errorMessage = null;
+    this.showFormattingToolbar = false;
+    this.syncAttachmentValidationErrors();
     this.options.IsOpen = true;
     this.Render();
     if (
@@ -322,6 +423,7 @@ export class MJInboxComposeModalController {
     this.sendSessionSeq++;
     this.sendingSessionSeq = null;
     this.isPreviewingAudience = false;
+    this.showFormattingToolbar = false;
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.(abandonedSourceId);
@@ -337,6 +439,7 @@ export class MJInboxComposeModalController {
 
   public Render(): void {
     if (!this.container) return;
+    this.renderGen++;
     this.clearDynamicHosts();
     ClearEl(this.container);
 
@@ -350,12 +453,25 @@ export class MJInboxComposeModalController {
       return;
     }
 
-    const modal = CreateEl(doc, 'div', 'mj-inbox-modal');
+    const modal = CreateEl(doc, 'div', 'mj-inbox-modal mj-inbox-compose-modal-shell');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Compose new message');
+    const caps = this.getSelectedAccountCapabilities();
+    modal.dataset['conversationModel'] = caps.ConversationModel;
+    modal.dataset['toolbarOpen'] = String(caps.SupportsRichFormatting && this.showFormattingToolbar);
 
-    modal.append(this.buildHeader(doc), this.buildBody(doc), this.buildFooter(doc));
+    modal.append(this.buildHeader(doc), this.buildBody(doc, caps), this.buildFooter(doc, caps, modal));
+    if (caps.SupportsOutboundAttachments) {
+      modal.appendChild(BuildComposerDropOverlay(doc, 'Drop files to attach to message'));
+      WireComposerDropZone(modal, this.listeners, {
+        Enabled: true,
+        IsDisabled: () => this.isSending,
+        OnFilesDropped: (files) => {
+          void this.addSelectedFiles(files);
+        },
+      });
+    }
     backdrop.appendChild(modal);
     this.container.appendChild(backdrop);
   }
@@ -402,16 +518,28 @@ export class MJInboxComposeModalController {
       CC: this.searchSeq.CC + 1,
       BCC: this.searchSeq.BCC + 1,
     };
+    const defaultAcct =
+      ResolveDefaultComposeAccount(this.options.Accounts, this.options.ChannelTypes, {
+        PreferredAccountID: this.options.DefaultAccountID,
+        ActiveChannelTypeID: this.options.ActiveChannelTypeID,
+      }) ?? this.getSendCapableAccounts()[0] ?? null;
     this.draft = CreateNewComposeDraft(
-      this.options.Accounts[0]?.ID ?? '',
-      this.options.Accounts[0]?.AddressOrHandle ?? null,
+      defaultAcct?.ID ?? '',
+      defaultAcct?.AddressOrHandle ?? null,
     );
     this.sourceDraftMessageId = null;
     this.sourceDraftAccountId = null;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
+    this.autocompleteState = {
+      To: CreateRecipientAutocompleteState(),
+      CC: CreateRecipientAutocompleteState(),
+      BCC: CreateRecipientAutocompleteState(),
+    };
     this.errorMessage = null;
+    this.attachmentErrorMessage = null;
     this.isPreviewingAudience = false;
+    this.showFormattingToolbar = false;
   }
 
   private hasUserAuthoredDraftContent(): boolean {
@@ -452,6 +580,7 @@ export class MJInboxComposeModalController {
   private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
     return ValidateComposerDraft(draft, this.options.Governance, {
       RequireExternalConfirmation: this.options.RequireExternalConfirmation,
+      Capabilities: this.getSelectedAccountCapabilities(),
     });
   }
 
@@ -485,93 +614,48 @@ export class MJInboxComposeModalController {
     return header;
   }
 
-  private buildBody(doc: Document): HTMLElement {
+  private buildBody(doc: Document, caps: ResolvedInboxChannelCapabilities): HTMLElement {
     const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
+    const isChatModel = IsChatConversationModel(caps);
 
-    // Account picker
-    const accountField = CreateEl(doc, 'label', 'mj-inbox-field', 'From Account');
-    const select = doc.createElement('select');
-    select.className = 'mj-inbox-select';
-    select.dataset['testid'] = 'inbox-compose-account-select';
-    select.disabled = this.isSending || this.hasPendingAttachmentReads;
-    for (const acct of this.options.Accounts) {
-      const opt = doc.createElement('option');
-      opt.value = acct.ID;
-      opt.textContent = `${acct.DisplayLabel} (${acct.AddressOrHandle})`;
-      opt.selected = InboxIdsEqual(acct.ID, this.draft.AccountID);
-      select.appendChild(opt);
-    }
-    this.listeners.Add(select, 'change', () => {
-      // R5-M10: Prevent account switching while attachment reads are in flight so
-      // pending FileReader operations are never orphaned by advancing sendSessionSeq.
-      if (this.hasPendingAttachmentReads) {
-        select.value = this.draft.AccountID;
-        return;
-      }
-      const wasSending = this.isSending;
-      this.sendSessionSeq++;
-      this.sendingSessionSeq = null;
-      this.previewSeq++;
-      this.isPreviewingAudience = false;
-      const nextAccountAddress = this.findAccountAddress(select.value);
-      const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains;
-      const reclassify = (list: InboxComposerDraftState['To']): InboxComposerDraftState['To'] =>
-        list.map((r) => ({
-          ...r,
-          IsExternal: IsAddressExternal(r.Address, internalDomains, nextAccountAddress),
-        }));
-      this.draft = {
-        ...this.draft,
-        AccountID: select.value,
-        AccountAddress: nextAccountAddress,
-        To: reclassify(this.draft.To),
-        CC: reclassify(this.draft.CC),
-        BCC: reclassify(this.draft.BCC),
-        ServerAudienceHash: null,
-        ExternalAcknowledged: false,
-        ServerRequiresExternalConfirmation: false,
-      };
-      const unbacked = FindUnbackedAttachments(this.draft);
-      if (unbacked.length > 0) {
-        this.errorMessage = this.validateDraft(this.draft).BlockingReason;
-      } else {
-        this.errorMessage = null;
-      }
-      if (wasSending) {
-        this.Render();
-      } else {
-        this.renderErrorInPlace(doc);
-        this.syncAudienceAreaInPlace();
-      }
-      void this.refreshAudiencePreview();
-    });
-    accountField.appendChild(select);
-    body.appendChild(accountField);
+    // Account / Provider selector row
+    body.appendChild(this.buildAccountSelectorSection(doc, caps));
 
-    // To / CC / BCC People & Organization autocomplete
-    body.appendChild(this.buildRecipientSection(doc, 'To', 'To (People / Organizations)'));
-    const ccBccGrid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
-    ccBccGrid.append(
-      this.buildRecipientSection(doc, 'CC', 'CC'),
-      this.buildRecipientSection(doc, 'BCC', 'BCC'),
+    // To / CC / BCC People & Organization smart autocomplete (metadata-driven by ConversationModel)
+    body.appendChild(
+      this.buildRecipientSection(
+        doc,
+        'To',
+        isChatModel ? 'To (Participants / Channel)' : 'To',
+      ),
     );
-    body.appendChild(ccBccGrid);
+    if (!isChatModel) {
+      const ccBccGrid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
+      ccBccGrid.dataset['testid'] = 'inbox-compose-cc-bcc-row';
+      ccBccGrid.append(
+        this.buildRecipientSection(doc, 'CC', 'Cc'),
+        this.buildRecipientSection(doc, 'BCC', 'Bcc'),
+      );
+      body.appendChild(ccBccGrid);
+    }
 
-    // Subject
-    const subjectField = CreateEl(doc, 'label', 'mj-inbox-field', 'Subject');
-    const subjectInput = doc.createElement('input');
-    subjectInput.type = 'text';
-    subjectInput.className = 'mj-inbox-input';
-    subjectInput.dataset['testid'] = 'inbox-compose-subject';
-    subjectInput.placeholder = 'Subject...';
-    subjectInput.value = this.draft.Subject;
-    subjectInput.disabled = this.isSending;
-    this.listeners.Add(subjectInput, 'input', () => {
-      this.draft = { ...this.draft, Subject: subjectInput.value };
-      this.updateSubmitButton();
-    });
-    subjectField.appendChild(subjectInput);
-    body.appendChild(subjectField);
+    // Subject (shown only when provider capabilities declare SupportsSubjectEditing)
+    if (caps.SupportsSubjectEditing) {
+      const subjectField = CreateEl(doc, 'label', 'mj-inbox-field', 'Subject');
+      const subjectInput = doc.createElement('input');
+      subjectInput.type = 'text';
+      subjectInput.className = 'mj-inbox-input';
+      subjectInput.dataset['testid'] = 'inbox-compose-subject';
+      subjectInput.placeholder = 'Subject...';
+      subjectInput.value = this.draft.Subject;
+      subjectInput.disabled = this.isSending;
+      this.listeners.Add(subjectInput, 'input', () => {
+        this.draft = { ...this.draft, Subject: subjectInput.value };
+        this.updateSubmitButton();
+      });
+      subjectField.appendChild(subjectInput);
+      body.appendChild(subjectField);
+    }
 
     // External guardrail host (updated in place by audience preview without rebuilding inputs!)
     const guardrailHost = CreateEl(doc, 'div');
@@ -584,23 +668,27 @@ export class MJInboxComposeModalController {
     bodyField.appendChild(CreateEl(doc, 'span', undefined, 'Message'));
 
     const editorBox = CreateEl(doc, 'div', 'mj-inbox-compose-editor-box');
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showToolbar = supportsRichFormatting && this.showFormattingToolbar;
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
       Host: editorBox,
       Listeners: this.listeners,
       TestId: 'inbox-compose-body',
-      Placeholder: 'Write your message...',
+      Placeholder: isChatModel ? 'Write a message...' : 'Write your message...',
       AriaLabel: 'Message',
       InitialPlainText: this.draft.BodyPlainText,
-      InitialHtml: this.draft.BodyHTML ?? null,
+      InitialHtml: supportsRichFormatting ? (this.draft.BodyHTML ?? null) : null,
       MinHeight: '7.5rem',
       MaxHeight: '18rem',
       Disabled: this.isSending,
+      AllowRichFormatting: supportsRichFormatting,
+      InitialShowToolbar: showToolbar,
       OnBodyChange: (nextPlain, nextHtml) => {
         this.draft = {
           ...this.draft,
           BodyPlainText: nextPlain,
-          BodyHTML: nextHtml,
+          BodyHTML: supportsRichFormatting ? nextHtml : null,
         };
         this.updateSubmitButton();
       },
@@ -611,8 +699,10 @@ export class MJInboxComposeModalController {
     bodyField.appendChild(editorBox);
     body.appendChild(bodyField);
 
-    // Attachments picker + staged list
-    body.appendChild(this.buildAttachmentsSection(doc));
+    // Outbound attachments (shown when SupportsOutboundAttachments === true OR staged attachments need removal)
+    if (caps.SupportsOutboundAttachments || this.draft.Attachments.length > 0) {
+      body.appendChild(this.buildAttachmentsSection(doc, caps));
+    }
 
     const errorHost = CreateEl(doc, 'div');
     this.errorHostEl = errorHost;
@@ -622,68 +712,232 @@ export class MJInboxComposeModalController {
     return body;
   }
 
+  private buildAccountSelectorSection(
+    doc: Document,
+    caps: ResolvedInboxChannelCapabilities,
+  ): HTMLElement {
+    const accountField = CreateEl(doc, 'div', 'mj-inbox-field mj-inbox-from-field');
+    accountField.appendChild(CreateEl(doc, 'label', 'mj-inbox-from-label', 'From'));
+
+    const accounts = this.getSendCapableAccounts();
+    const selectedAcct = this.getSelectedAccount();
+    const selectorRow = CreateEl(doc, 'div', 'mj-inbox-from-selector-row');
+    selectorRow.dataset['testid'] = 'inbox-compose-from-bar';
+
+    const iconBadge = CreateEl(doc, 'span', 'mj-inbox-from-provider-badge');
+    iconBadge.setAttribute('aria-hidden', 'true');
+    const matchedChannel =
+      selectedAcct && this.options.ChannelTypes
+        ? this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, selectedAcct.ChannelTypeID))
+        : undefined;
+    const rawChannelIcon = matchedChannel?.Icon?.trim() ?? '';
+    if (rawChannelIcon) {
+      const faIcon = CreateEl(doc, 'i', rawChannelIcon);
+      faIcon.setAttribute('aria-hidden', 'true');
+      iconBadge.appendChild(faIcon);
+    } else {
+      const fallbackIcon = CreateEl(
+        doc,
+        'i',
+        IsChatConversationModel(caps) ? 'fa-solid fa-comments' : 'fa-solid fa-envelope',
+      );
+      fallbackIcon.setAttribute('aria-hidden', 'true');
+      iconBadge.appendChild(fallbackIcon);
+    }
+
+    const select = doc.createElement('select');
+    select.className = 'mj-inbox-select mj-inbox-from-select';
+    select.setAttribute('aria-label', 'From account');
+    select.dataset['testid'] = 'inbox-compose-account-select';
+    select.disabled = this.isSending || this.hasPendingAttachmentReads;
+    for (const acct of accounts) {
+      const opt = doc.createElement('option');
+      opt.value = acct.ID;
+      const channelLabel = acct.ChannelTypeName?.trim();
+      const baseLabel = acct.DisplayLabel?.trim() || acct.AddressOrHandle;
+      const handleSuffix =
+        acct.AddressOrHandle && !baseLabel.toLowerCase().includes(acct.AddressOrHandle.toLowerCase())
+          ? ` (${acct.AddressOrHandle})`
+          : '';
+      const providerPrefix =
+        channelLabel && !baseLabel.toLowerCase().includes(channelLabel.toLowerCase())
+          ? `[${channelLabel}] `
+          : '';
+      opt.textContent = `${providerPrefix}${baseLabel}${handleSuffix}`;
+      opt.selected = InboxIdsEqual(acct.ID, this.draft.AccountID);
+      select.appendChild(opt);
+    }
+
+    const modeBadge = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-from-mode-pill',
+      IsChatConversationModel(caps) ? 'Chat' : 'Email',
+    );
+    modeBadge.dataset['testid'] = 'inbox-compose-provider-mode';
+    modeBadge.dataset['model'] = caps.ConversationModel;
+
+    this.listeners.Add(select, 'change', () => this.handleAccountSelectionChange(select));
+
+    selectorRow.append(iconBadge, select, modeBadge);
+    accountField.appendChild(selectorRow);
+    return accountField;
+  }
+
+  private handleAccountSelectionChange(select: HTMLSelectElement): void {
+    // R5-M10: Prevent account switching while attachment reads are in flight so
+    // pending FileReader operations are never orphaned by advancing sendSessionSeq.
+    if (this.hasPendingAttachmentReads) {
+      select.value = this.draft.AccountID;
+      return;
+    }
+    this.sendSessionSeq++;
+    this.sendingSessionSeq = null;
+    this.previewSeq++;
+    this.isPreviewingAudience = false;
+    this.searchSeq = {
+      To: this.searchSeq.To + 1,
+      CC: this.searchSeq.CC + 1,
+      BCC: this.searchSeq.BCC + 1,
+    };
+    this.remoteSuggestions = { To: [], CC: [], BCC: [] };
+    this.autocompleteState = {
+      To: CreateRecipientAutocompleteState(),
+      CC: CreateRecipientAutocompleteState(),
+      BCC: CreateRecipientAutocompleteState(),
+    };
+    const nextAccountAddress = this.findAccountAddress(select.value);
+    const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains;
+    const reclassify = (list: InboxComposerDraftState['To']): InboxComposerDraftState['To'] =>
+      list.map((r) => ({
+        ...r,
+        IsExternal: IsAddressExternal(r.Address, internalDomains, nextAccountAddress),
+      }));
+    const nextAccount = this.getSendCapableAccounts().find((a) => InboxIdsEqual(a.ID, select.value)) ?? null;
+    const nextCaps = ResolveAccountCapabilities(nextAccount, this.options.ChannelTypes);
+    const isNextChat = IsChatConversationModel(nextCaps);
+    if (isNextChat) {
+      this.queries.CC = '';
+      this.queries.BCC = '';
+    }
+    this.draft = {
+      ...this.draft,
+      AccountID: select.value,
+      AccountAddress: nextAccountAddress,
+      To: reclassify(this.draft.To),
+      CC: isNextChat ? [] : reclassify(this.draft.CC),
+      BCC: isNextChat ? [] : reclassify(this.draft.BCC),
+      ServerAudienceHash: null,
+      ExternalAcknowledged: false,
+      ServerRequiresExternalConfirmation: false,
+    };
+    this.attachmentErrorMessage = null;
+    this.errorMessage = null;
+    if (!nextCaps.SupportsRichFormatting) {
+      this.showFormattingToolbar = false;
+      this.draft = { ...this.draft, BodyHTML: null };
+    }
+    this.syncAttachmentValidationErrors();
+    // Always re-render so provider icon, dynamic CC/BCC/Subject fields, and attachment controls adapt immediately!
+    this.Render();
+    void this.refreshAudiencePreview();
+  }
+
+  private syncAttachmentValidationErrors(): void {
+    const nextCaps = this.getSelectedAccountCapabilities();
+    if (this.draft.Attachments.length === 0) {
+      this.attachmentErrorMessage = null;
+      return;
+    }
+    const check = this.validateDraft(this.draft);
+    const unbacked = FindUnbackedAttachments(this.draft);
+    if (
+      !nextCaps.SupportsOutboundAttachments ||
+      this.draft.Attachments.length > nextCaps.MaxAttachmentCount ||
+      this.draft.Attachments.some((a) => a.SizeBytes > nextCaps.MaxAttachmentSizeBytes)
+    ) {
+      this.attachmentErrorMessage = check.BlockingReason;
+      this.errorMessage = null;
+    } else if (unbacked.length > 0) {
+      this.attachmentErrorMessage = null;
+      this.errorMessage = check.BlockingReason;
+    }
+  }
+
   private renderErrorInPlace(doc: Document): void {
     const host = this.errorHostEl;
     if (!host) return;
     ClearEl(host);
-    if (!this.errorMessage) return;
+    if (!this.errorMessage || this.errorMessage === this.attachmentErrorMessage) return;
     const errEl = CreateEl(doc, 'div', 'mj-inbox-preflight', this.errorMessage);
     errEl.dataset['testid'] = 'inbox-compose-error';
     host.appendChild(errEl);
   }
 
-  private buildAttachmentsSection(doc: Document): HTMLElement {
-    const wrap = CreateEl(doc, 'div', 'mj-inbox-field');
+  private buildAttachmentsSection(
+    doc: Document,
+    caps: ResolvedInboxChannelCapabilities,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-field mj-inbox-compose-att-section');
     wrap.dataset['testid'] = 'inbox-compose-attachments-section';
 
     const headerRow = CreateEl(doc, 'div', 'mj-inbox-toast-row');
-    headerRow.appendChild(CreateEl(doc, 'span', undefined, 'Attachments'));
+    const titleSpan = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-att-section-label',
+      caps.SupportsOutboundAttachments
+        ? `Attachments (up to ${caps.MaxAttachmentCount}, max ${FormatAttachmentFileSize(caps.MaxAttachmentSizeBytes)} each · drag & drop supported)`
+        : 'Attachments (not supported on this account)',
+    );
+    headerRow.appendChild(titleSpan);
 
-    const fileInput = doc.createElement('input');
-    fileInput.type = 'file';
-    fileInput.multiple = true;
-    fileInput.style.display = 'none';
-    fileInput.dataset['testid'] = 'inbox-compose-attachment-input';
-    this.listeners.Add(fileInput, 'change', () => {
-      if (fileInput.files && fileInput.files.length > 0) {
-        void this.addSelectedFiles(fileInput.files);
-      }
-      fileInput.value = '';
-    });
+    if (caps.SupportsOutboundAttachments) {
+      const attachControl = BuildAttachFileControl(doc, this.listeners, {
+        ButtonTestId: 'inbox-compose-attach-btn',
+        InputTestId: 'inbox-compose-attachment-input',
+        Disabled: this.isSending,
+        Label: 'Attach file',
+        Tooltip: `Attach files (max ${FormatAttachmentFileSize(caps.MaxAttachmentSizeBytes)} each, up to ${caps.MaxAttachmentCount})`,
+        OnFilesSelected: (files) => {
+          void this.addSelectedFiles(files);
+        },
+      });
+      headerRow.appendChild(attachControl.Wrapper);
+    }
 
-    const addBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '+ Attach files', 'inbox-compose-attach-btn');
-    addBtn.disabled = this.isSending;
-    this.listeners.Add(addBtn, 'click', () => {
-      if (this.isSending) return;
-      fileInput.click();
-    });
-
-    headerRow.append(addBtn, fileInput);
     wrap.appendChild(headerRow);
 
+    if (this.hasPendingAttachmentReads) {
+      const progress = CreateEl(doc, 'div', 'mj-inbox-att-progress', 'Reading attachment...');
+      progress.dataset['testid'] = 'inbox-compose-attachment-progress';
+      wrap.appendChild(progress);
+    }
+
+    if (this.attachmentErrorMessage) {
+      const attErr = CreateEl(doc, 'div', 'mj-inbox-att-error', this.attachmentErrorMessage);
+      attErr.dataset['testid'] = 'inbox-compose-attachment-error';
+      attErr.setAttribute('role', 'alert');
+      wrap.appendChild(attErr);
+    }
+
     if (this.draft.Attachments.length > 0) {
-      const list = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
+      const list = CreateEl(doc, 'div', 'mj-inbox-compose-att-list');
       list.dataset['testid'] = 'inbox-compose-attachments';
       for (const att of this.draft.Attachments) {
-        const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
-        const chip = CreateBtn(
-          doc,
-          'mj-inbox-chip mj-inbox-chip-link',
-          `${att.FileName} (${kb} KB) ×`,
-          `inbox-compose-remove-att-${att.ID}`,
-        );
-        chip.setAttribute('aria-label', `Remove attachment ${att.FileName}`);
-        chip.disabled = this.isSending;
-        this.listeners.Add(chip, 'click', () => {
-          if (this.isSending) return;
-          this.draft = {
-            ...this.draft,
-            Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
-          };
-          if (FindUnbackedAttachments(this.draft).length === 0) {
+        const chip = BuildOutboundAttachmentChip(doc, this.listeners, att, {
+          Disabled: this.isSending,
+          RemoveTestId: `inbox-compose-remove-att-${att.ID}`,
+          OnRemove: () => {
+            this.draft = {
+              ...this.draft,
+              Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
+            };
+            this.attachmentErrorMessage = null;
             this.errorMessage = null;
-          }
-          this.Render();
+            this.syncAttachmentValidationErrors();
+            this.Render();
+          },
         });
         list.appendChild(chip);
       }
@@ -695,6 +949,12 @@ export class MJInboxComposeModalController {
 
   private async addSelectedFiles(fileList: FileList): Promise<void> {
     if (this.isSending) return;
+    const caps = this.getSelectedAccountCapabilities();
+    if (!caps.SupportsOutboundAttachments) {
+      this.attachmentErrorMessage = 'The selected account does not support outbound file attachments.';
+      this.Render();
+      return;
+    }
     const sessionSeq = this.sendSessionSeq;
     const files: File[] = [];
     for (let i = 0; i < fileList.length; i++) {
@@ -710,6 +970,7 @@ export class MJInboxComposeModalController {
       sessionSeq,
       (this.pendingAttachmentReadsBySession.get(sessionSeq) ?? 0) + 1,
     );
+    this.attachmentErrorMessage = null;
     this.updateSubmitButton();
 
     try {
@@ -718,20 +979,33 @@ export class MJInboxComposeModalController {
         if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
           return;
         }
-        if (file.size > MAX_CLIENT_ATTACHMENT_BYTES) {
-          this.errorMessage = `Attachment "${file.name}" exceeds the 3 MB per-file limit.`;
+        const safeName = ExtractSafeClientFileName(file.name);
+        const check = ValidateClientOutboundAttachment(
+          {
+            FileName: safeName,
+            ContentType: file.type || 'application/octet-stream',
+            SizeBytes: file.size,
+          },
+          this.draft.Attachments,
+          {
+            MaxAttachmentSizeBytes: caps.MaxAttachmentSizeBytes,
+            MaxAttachmentCount: caps.MaxAttachmentCount,
+          },
+        );
+        if (check.Valid === false) {
+          this.attachmentErrorMessage = check.ErrorMessage;
           this.Render();
           continue;
         }
         try {
-          const base64 = await readFileToBase64(file);
+          const base64 = await ReadFileToBase64(file);
           if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
             return;
           }
           const newAttachment: InboxAttachmentModel = {
             ID: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-            FileName: file.name,
-            ContentType: file.type || 'application/octet-stream',
+            FileName: check.SafeFileName,
+            ContentType: check.SafeContentType,
             SizeBytes: file.size,
             ContentBase64: base64,
           };
@@ -743,7 +1017,9 @@ export class MJInboxComposeModalController {
           if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
             return;
           }
-          this.errorMessage = `Failed to read "${file.name}": ${err instanceof Error ? err.message : String(err)}`;
+          const msg = `Failed to read "${safeName}": ${err instanceof Error ? err.message : String(err)}`;
+          this.attachmentErrorMessage = msg;
+          this.errorMessage = msg;
         }
       }
     } finally {
@@ -791,20 +1067,44 @@ export class MJInboxComposeModalController {
 
     this.listeners.Add(input, 'input', () => {
       this.queries[role] = input.value;
+      this.autocompleteState[role].IsDismissed = false;
+      this.autocompleteState[role].ActiveIndex = 0;
+      this.autocompleteState[role].HasExplicitSelection = false;
+      this.autocompleteState[role].SelectedAddressKey = null;
       if (this.errorMessage) {
         this.errorMessage = null;
         this.renderErrorInPlace(doc);
       }
       this.renderSuggestionsList(doc, role, suggestionsHost);
-      this.triggerRemoteRecipientSearch(doc, role, input.value, suggestionsHost);
+      this.triggerRemoteRecipientSearch(doc, role, input.value);
       this.updateSubmitButton();
     });
 
     this.listeners.Add(input, 'keydown', (evt) => {
       const keyEvt = evt as KeyboardEvent;
-      if (keyEvt.key === 'Enter' && input.value.trim()) {
+      const listboxId = `mj-inbox-compose-listbox-${roleLower}`;
+      const handled = HandleRecipientAutocompleteKeyDown(
+        keyEvt,
+        this.autocompleteState[role],
+        suggestionsHost,
+        input,
+        listboxId,
+        {
+          OnSelect: (candidate) => this.selectAutocompleteCandidate(doc, role, suggestionsHost, candidate),
+          OnDismiss: () => {
+            this.recipientSuggestionListeners[role].Clear();
+            ClearEl(suggestionsHost);
+          },
+        },
+      );
+      if (handled) {
+        return;
+      }
+      if ((keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') && input.value.trim()) {
         keyEvt.preventDefault();
         this.commitTypedRecipients(doc, role, false);
+      } else if (keyEvt.key === 'Backspace' && !input.value && this.draft[role].length > 0 && !this.isSending) {
+        this.updateRecipients(role, this.draft[role].slice(0, -1));
       }
     });
 
@@ -815,6 +1115,15 @@ export class MJInboxComposeModalController {
       }
       if (input.value.trim()) {
         this.commitTypedRecipients(doc, role, true);
+      } else {
+        ResetRecipientAutocompleteState(
+          this.autocompleteState[role],
+          input,
+          `mj-inbox-compose-listbox-${roleLower}`,
+          true,
+        );
+        this.recipientSuggestionListeners[role].Clear();
+        ClearEl(suggestionsHost);
       }
     });
 
@@ -887,6 +1196,12 @@ export class MJInboxComposeModalController {
     this.searchSeq[role]++;
     this.queries[role] = '';
     this.remoteSuggestions[role] = [];
+    ResetRecipientAutocompleteState(
+      this.autocompleteState[role],
+      inputEl,
+      `mj-inbox-compose-listbox-${role.toLowerCase()}`,
+      false,
+    );
     if (inputEl) {
       inputEl.value = '';
     }
@@ -903,25 +1218,67 @@ export class MJInboxComposeModalController {
     doc: Document,
     role: RecipientRoleKey,
     rawQuery: string,
-    suggestionsHost: HTMLElement,
   ): void {
     if (!this.options.OnSearchRecipients) return;
     const trimmed = rawQuery.trim();
     const seq = ++this.searchSeq[role];
+    const originRenderGen = this.renderGen;
+    const targetAccountId = this.draft.AccountID || null;
     if (trimmed.length < 2) {
       this.remoteSuggestions[role] = [];
       return;
     }
     void this.options
-      .OnSearchRecipients(trimmed)
+      .OnSearchRecipients(trimmed, targetAccountId)
       .then((results) => {
-        if (seq !== this.searchSeq[role]) return;
+        if (this.isDestroyed || !this.options.IsOpen) return;
+        if (seq !== this.searchSeq[role] || originRenderGen !== this.renderGen) return;
+        if (targetAccountId && !InboxIdsEqual(this.draft.AccountID, targetAccountId)) return;
+        if (this.queries[role].trim() !== trimmed) return;
+        const liveHost = this.recipientSuggestionHosts[role];
+        if (!liveHost || !liveHost.isConnected) return;
         this.remoteSuggestions[role] = results;
-        this.renderSuggestionsList(doc, role, suggestionsHost);
+        this.renderSuggestionsList(doc, role, liveHost);
       })
       .catch(() => {
         // Non-fatal autocomplete search failure falls back to local candidates.
       });
+  }
+
+  private selectAutocompleteCandidate(
+    doc: Document,
+    role: RecipientRoleKey,
+    host: HTMLElement,
+    candidate: InboxRecipientCandidate,
+  ): void {
+    const addrLower = candidate.Address.trim().toLowerCase();
+    const alreadyPresent = this.draft[role].some(
+      (x) => x.Address.trim().toLowerCase() === addrLower,
+    );
+    this.searchSeq[role]++;
+    this.queries[role] = '';
+    this.remoteSuggestions[role] = [];
+    this.autocompleteState[role] = CreateRecipientAutocompleteState();
+    const inputEl = this.recipientInputs[role];
+    if (inputEl) {
+      inputEl.value = '';
+    }
+    this.recipientSuggestionListeners[role].Clear();
+    ClearEl(host);
+    if (!alreadyPresent) {
+      this.updateRecipients(role, [
+        ...this.draft[role],
+        {
+          Name: candidate.Name,
+          Address: candidate.Address,
+          Role: role,
+          IsExternal: candidate.IsExternal,
+        },
+      ]);
+    }
+    if (inputEl && doc.activeElement !== inputEl) {
+      inputEl.focus();
+    }
   }
 
   private renderSuggestionsList(
@@ -929,78 +1286,39 @@ export class MJInboxComposeModalController {
     role: RecipientRoleKey,
     host: HTMLElement,
   ): void {
-    this.recipientSuggestionListeners[role].Clear();
-    ClearEl(host);
     const query = this.queries[role].trim();
-    if (!query) return;
+    if (!query) {
+      this.autocompleteState[role].VisibleMatches = [];
+      this.autocompleteState[role].ActiveIndex = -1;
+      this.recipientSuggestionListeners[role].Clear();
+      ClearEl(host);
+      return;
+    }
 
-    const combined = mergeCandidateLists(this.options.RecipientCandidates, this.remoteSuggestions[role]);
     const exclude = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC].map((r) => r.Address);
-    const matches = FilterRecipientCandidates(combined, query, exclude);
-    if (matches.length === 0) return;
-
+    const matches = RankAndMergeRecipientCandidates(
+      this.options.RecipientCandidates,
+      this.remoteSuggestions[role],
+      query,
+      exclude,
+    );
     const roleLower = role.toLowerCase();
-    const list = CreateEl(doc, 'div', 'mj-inbox-recipient-suggestions');
-    list.dataset['testid'] =
-      role === 'To' ? 'inbox-compose-suggestions' : `inbox-compose-suggestions-${roleLower}`;
-    for (const candidate of matches) {
-      const friendlyEntity = candidate.EntityName ? FormatFriendlyEntityName(candidate.EntityName) : '';
-      const org = candidate.Organization?.trim() ?? '';
-      const metaParts: string[] = [];
-      if (org) metaParts.push(org);
-      if (friendlyEntity && !org.toLowerCase().includes(friendlyEntity.toLowerCase())) {
-        metaParts.push(friendlyEntity);
-      }
-      const meta = metaParts.join(' · ');
-      const testId =
+    RenderRecipientAutocompleteList({
+      Document: doc,
+      Host: host,
+      InputEl: this.recipientInputs[role],
+      Listeners: this.recipientSuggestionListeners[role],
+      State: this.autocompleteState[role],
+      Matches: matches,
+      ListboxId: `mj-inbox-compose-listbox-${roleLower}`,
+      ListTestId:
+        role === 'To' ? 'inbox-compose-suggestions' : `inbox-compose-suggestions-${roleLower}`,
+      BuildItemTestId: (candidate) =>
         role === 'To'
           ? `inbox-compose-suggest-${candidate.ID}`
-          : `inbox-compose-suggest-${roleLower}-${candidate.ID}`;
-      const btn = CreateBtn(
-        doc,
-        'mj-inbox-suggestion-btn',
-        `${candidate.Name} (${candidate.Address})${meta ? ` · ${meta}` : ''}`,
-        testId,
-      );
-      const selectCandidate = () => {
-        const addrLower = candidate.Address.trim().toLowerCase();
-        const alreadyPresent = this.draft[role].some(
-          (x) => x.Address.trim().toLowerCase() === addrLower,
-        );
-        this.searchSeq[role]++;
-        this.queries[role] = '';
-        this.remoteSuggestions[role] = [];
-        const inputEl = this.recipientInputs[role];
-        if (inputEl) {
-          inputEl.value = '';
-        }
-        this.recipientSuggestionListeners[role].Clear();
-        ClearEl(host);
-        if (!alreadyPresent) {
-          this.updateRecipients(role, [
-            ...this.draft[role],
-            {
-              Name: candidate.Name,
-              Address: candidate.Address,
-              Role: role,
-              IsExternal: candidate.IsExternal,
-            },
-          ]);
-        }
-        if (inputEl && doc.activeElement !== inputEl) {
-          inputEl.focus();
-        }
-      };
-      this.recipientSuggestionListeners[role].Add(btn, 'mousedown', (evt) => {
-        evt.preventDefault();
-        selectCandidate();
-      });
-      this.recipientSuggestionListeners[role].Add(btn, 'click', () => {
-        selectCandidate();
-      });
-      list.appendChild(btn);
-    }
-    host.appendChild(list);
+          : `inbox-compose-suggest-${roleLower}-${candidate.ID}`,
+      OnSelect: (candidate) => this.selectAutocompleteCandidate(doc, role, host, candidate),
+    });
   }
 
   private updateRecipients(role: RecipientRoleKey, nextList: InboxComposerDraftState['To']): void {
@@ -1266,7 +1584,11 @@ export class MJInboxComposeModalController {
     return 'Recipients checked on send';
   }
 
-  private buildFooter(doc: Document): HTMLElement {
+  private buildFooter(
+    doc: Document,
+    caps: ResolvedInboxChannelCapabilities,
+    modal: HTMLElement,
+  ): HTMLElement {
     const validation = this.validateDraft(this.draft);
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
     const undoSec = this.getEffectiveUndoSeconds();
@@ -1294,6 +1616,25 @@ export class MJInboxComposeModalController {
     this.listeners.Add(cancelBtn, 'click', () => this.Close());
 
     actions.append(sendBtn, cancelBtn);
+
+    if (caps.SupportsRichFormatting) {
+      const divider = CreateEl(doc, 'span', 'mj-inbox-footer-divider');
+      divider.setAttribute('aria-hidden', 'true');
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-compose-format-toggle',
+        IsOpen: this.showFormattingToolbar,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: this.isSending,
+        OnToggle: (nextOpen) => {
+          this.showFormattingToolbar = nextOpen;
+          modal.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
+      });
+      actions.append(divider, formatBtn);
+    }
+
     const hashTag = CreateEl(doc, 'span', 'mj-inbox-verified-hint', this.formatAudienceHashLabel(validation));
     hashTag.dataset['testid'] = 'inbox-compose-audience-hash';
     this.audienceHashEl = hashTag;
@@ -1302,7 +1643,7 @@ export class MJInboxComposeModalController {
   }
 
   private hasUncommittedRecipientText(): boolean {
-    const roles: ReadonlyArray<RecipientRoleKey> = ['To', 'CC', 'BCC'];
+    const roles = this.getActiveRecipientRoles();
     for (const role of roles) {
       const inputEl = this.recipientInputs[role];
       const raw = (inputEl ? inputEl.value : this.queries[role]).trim();
@@ -1314,13 +1655,21 @@ export class MJInboxComposeModalController {
   private canAttemptSend(validation: ReturnType<typeof ValidateComposerDraft>): boolean {
     if (this.isSending || this.hasPendingAttachmentReads) return false;
     if (validation.CanSend) return true;
-    const hasCommittedRecipients =
-      this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0;
+    const caps = this.getSelectedAccountCapabilities();
+    if (!caps.SupportsNewConversation) return false;
+    const subjectOk = !caps.SupportsSubjectEditing || this.draft.Subject.trim().length > 0;
+    const attachmentsOk =
+      (caps.SupportsOutboundAttachments || this.draft.Attachments.length === 0) &&
+      this.draft.Attachments.length <= caps.MaxAttachmentCount &&
+      this.draft.Attachments.every((a) => a.SizeBytes <= caps.MaxAttachmentSizeBytes);
+    const activeRoles = this.getActiveRecipientRoles(caps);
+    const hasCommittedRecipients = activeRoles.some((role) => this.draft[role].length > 0);
     return (
       !hasCommittedRecipients &&
       this.hasUncommittedRecipientText() &&
       this.draft.AccountID.trim().length > 0 &&
-      this.draft.Subject.trim().length > 0 &&
+      subjectOk &&
+      attachmentsOk &&
       this.draft.BodyPlainText.trim().length > 0
     );
   }
@@ -1353,7 +1702,7 @@ export class MJInboxComposeModalController {
     UncommittedError: string | null;
   } {
     const doc = this.container?.ownerDocument ?? null;
-    const roles: ReadonlyArray<RecipientRoleKey> = ['To', 'CC', 'BCC'];
+    const roles = this.getActiveRecipientRoles();
     let committedAny = false;
     const uncommitted: Array<{ Role: RecipientRoleKey; Value: string }> = [];
 
@@ -1483,8 +1832,10 @@ export class MJInboxComposeModalController {
         }
       }
 
+      const sendCaps = this.getSelectedAccountCapabilities();
       const capturedDraft: InboxComposerDraftState = {
         ...this.draft,
+        BodyHTML: sendCaps.SupportsRichFormatting ? (this.draft.BodyHTML ?? null) : null,
         To: this.draft.To.map((r) => ({ ...r })),
         CC: this.draft.CC.map((r) => ({ ...r })),
         BCC: this.draft.BCC.map((r) => ({ ...r })),
@@ -1492,7 +1843,7 @@ export class MJInboxComposeModalController {
         SourceDraftMessageID: supersededDraftId,
         SourceDraftAccountID: this.draft.AccountID,
       };
-      const payload = BuildComposeSubmission(this.draft, validation);
+      const payload = BuildComposeSubmission(capturedDraft, validation);
       const before = new BeforeSendMessageEventArgs(payload);
       this.options.OnBeforeSendMessage?.(before);
       if (before.Cancel) return;
@@ -1635,43 +1986,4 @@ function buildCanonicalRecipientFullSignature(
     )
     .sort()
     .join('|');
-}
-
-function mergeCandidateLists(
-  local: ReadonlyArray<InboxRecipientCandidate>,
-  remote: ReadonlyArray<InboxRecipientCandidate>,
-): InboxRecipientCandidate[] {
-  const seen = new Set<string>();
-  const out: InboxRecipientCandidate[] = [];
-  for (const item of [...remote, ...local]) {
-    const key = item.Address.trim().toLowerCase();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-  }
-  return out;
-}
-
-async function readFileToBase64(file: File): Promise<string> {
-  if (typeof file.arrayBuffer === 'function') {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]!);
-    }
-    if (typeof btoa === 'function') {
-      return btoa(binary);
-    }
-  }
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = dataUrl.indexOf(',');
-      resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('Unable to read attachment file.'));
-    reader.readAsDataURL(file);
-  });
 }

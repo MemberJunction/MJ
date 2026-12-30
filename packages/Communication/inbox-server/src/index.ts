@@ -34,6 +34,7 @@ export * from './engine/inbox-triage-workflow-runner.js';
 export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
+export * from './engine/inbox-recipient-search.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './diagnostics/inbox-deployment-preflight.js';
@@ -49,7 +50,10 @@ export * from './ai/semantic-span-decision.js';
 export * from './engine/inbox-semantic-link-service.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
-import { InboxGetViewCountsServerOperation } from './operations/inbox-remote-operations.js';
+import {
+  InboxGetViewCountsServerOperation,
+  InboxSearchRecipientsServerOperation,
+} from './operations/inbox-remote-operations.js';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
@@ -92,6 +96,7 @@ export function LoadInboxServer(): void {
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
   void InboxGetViewCountsServerOperation;
+  void InboxSearchRecipientsServerOperation;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;
   void DraftInboxReplyAction;

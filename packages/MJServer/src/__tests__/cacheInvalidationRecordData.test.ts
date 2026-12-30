@@ -8,8 +8,8 @@ import {
   ReadIsRowFiltered,
   ShapeCacheInvalidationEvent,
 } from '../generic/CacheInvalidationResolver.js';
-import { EntityInfo } from '@memberjunction/core';
-import { EmployeeEntity } from './fieldSecurityFixtures.js';
+import { EntityInfo, IMetadataProvider, Metadata } from '@memberjunction/core';
+import { EMPLOYEES_ENTITY_ID, EmployeeEntity, EncryptedNotesEntityInit, ManagerEntityInit } from './fieldSecurityFixtures.js';
 
 /**
  * The cache-invalidation subscription is delivered to every connected client with no per-user
@@ -104,6 +104,42 @@ describe('MayBroadcastRecordData: entities under field-level security', () => {
   it('REGRESSION: refuses MJ: Record Changes even when named in the allowlist', () => {
     ConfigureRecordDataBroadcast(['MJ: Record Changes']);
     expect(MayBroadcastRecordData('MJ: Record Changes')).toBe(false);
+  });
+});
+
+/**
+ * A row read in this process holds encrypted fields decrypted, and this push has no per-user
+ * projection to mask them, so an entity with a field the API may not decrypt never broadcasts its row.
+ */
+describe('MayBroadcastRecordData: entities with an encrypted field the API may not decrypt', () => {
+  const previous = Metadata.Provider;
+  afterEach(() => {
+    ConfigureRecordDataBroadcast([]);
+    Metadata.Provider = previous;
+  });
+
+  it.each([['*'], ['Employees']])("refuses the entity with '%s' in the allowlist", (allowed) => {
+    ConfigureRecordDataBroadcast([allowed]);
+    expect(MayBroadcastRecordData('Employees', new EntityInfo(EncryptedNotesEntityInit()))).toBe(false);
+  });
+
+  it('refuses an entity that inherits the field, with or without its metadata', () => {
+    const parent = new EntityInfo(EncryptedNotesEntityInit());
+    const child = new EntityInfo(ManagerEntityInit());
+    const provider: Partial<IMetadataProvider> = {
+      Entities: [parent, child],
+      EntityByID: (id: string) => (id === EMPLOYEES_ENTITY_ID ? parent : child),
+      EntityByName: (name: string) => (name === 'Managers' ? child : parent),
+    };
+    Metadata.Provider = provider as IMetadataProvider;
+    ConfigureRecordDataBroadcast(['*']);
+    expect(MayBroadcastRecordData('Managers', child)).toBe(false);
+    expect(MayBroadcastRecordData('Managers')).toBe(false);
+  });
+
+  it('still allows an entity whose encrypted field the API may decrypt', () => {
+    ConfigureRecordDataBroadcast(['Employees']);
+    expect(MayBroadcastRecordData('Employees', new EntityInfo(EncryptedNotesEntityInit(true)))).toBe(true);
   });
 });
 
