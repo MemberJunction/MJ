@@ -1388,10 +1388,36 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     expect(migrated.Sync.WriteCorrelationIdToSource).toBe(false);
     expect(migrated.Triage.SteeringInstructions).toBe('Treat investor updates as Urgent');
 
-    // 2. Unified Inbox/UserSettings takes precedence over legacy keys when present
+    // 2. Unified Inbox/UserSettings takes precedence over legacy keys when present and preserves UI Stream/Calendar preferences
     const unified = SerializeInboxUserSettings({
       ...DEFAULT_INBOX_USER_SETTINGS,
-      Sync: { AutoSyncIntervalSeconds: 60, SyncTagsToSource: true, WriteCorrelationIdToSource: false },
+      Layout: {
+        ...DEFAULT_INBOX_USER_SETTINGS.Layout,
+        Density: 'compact',
+        ListCollapsed: true,
+        ShowMyDayRail: true,
+        CalendarViewMode: 'month',
+      },
+      Stream: {
+        UnreadOnly: true,
+        HasAttachmentsOnly: true,
+        ActiveView: 'starred',
+        ActiveUserViewID: 'view-custom-1',
+        ChannelTypeID: 'ch-outlook',
+      },
+      Calendar: {
+        ViewMode: 'month',
+        ShowMyDayRail: true,
+        HiddenCalendarSourceIDs: ['cal-personal'],
+        SchedulingOpen: true,
+        SchedulingSubView: 'booking',
+      },
+      Sync: {
+        AutoSyncIntervalSeconds: 60,
+        SyncTagsToSource: true,
+        WriteCorrelationIdToSource: false,
+        MirrorSnoozeToFolder: false,
+      },
       Triage: {
         SteeringInstructions: 'Unified steering wins',
         EnableSmartModelOverride: true,
@@ -1410,6 +1436,22 @@ describe('Part 3 — Decision Envelope, Smart Override, Prompt-Injection Hardeni
     expect(loaded.Triage.EnableSmartModelOverride).toBe(true);
     expect(loaded.Triage.PreferredSmartPromptID).toBe(PROMPT_SMART_ID);
     expect(loaded.Sync.WriteCorrelationIdToSource).toBe(false);
+    expect(loaded.Layout.Density).toBe('compact');
+    expect(loaded.Layout.ListCollapsed).toBe(true);
+    expect(loaded.Stream).toEqual({
+      UnreadOnly: true,
+      HasAttachmentsOnly: true,
+      ActiveView: 'starred',
+      ActiveUserViewID: 'view-custom-1',
+      ChannelTypeID: 'ch-outlook',
+    });
+    expect(loaded.Calendar).toEqual({
+      ViewMode: 'month',
+      ShowMyDayRail: true,
+      HiddenCalendarSourceIDs: ['cal-personal'],
+      SchedulingOpen: true,
+      SchedulingSubView: 'booking',
+    });
   });
 
   it('registers all 5 new Remote Operations and 5 new MJ: Actions in MJGlobal ClassFactory', () => {
