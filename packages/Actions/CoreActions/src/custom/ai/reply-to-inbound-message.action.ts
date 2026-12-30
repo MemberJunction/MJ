@@ -37,6 +37,8 @@ import {
     InboundCommsChannel,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    SmsChallengeConfirmService,
+    VerifyApprovedSmsChallengeBinding,
     VerifyInboundLogIngressAttestation,
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
@@ -573,6 +575,53 @@ export class ReplyToInboundMessageAction extends BaseAction {
                         Message: `Outbound ${channel} reply during an unverified external sender turn requires a valid owner-approved request bound to this exact message.`,
                     };
                 }
+                if (channel === 'SMS') {
+                    const challengeRes = await SmsChallengeConfirmService.Instance.CreateChallenge(
+                        {
+                            AgentID: resolvedAgent.ID,
+                            UserID: contextUser.ID,
+                            PhoneNumber: replyToRaw,
+                            PromptText: `Confirm SMS reply to ${replyToRaw}: "${body.slice(0, 120)}"`,
+                            BoundActionName: 'Reply To Inbound Message',
+                            BoundActionParams: {
+                                communicationLogID: expectedBinding.communicationLogID,
+                                recipientNormalized: expectedBinding.recipientNormalized,
+                                bodySha256: expectedBinding.bodySha256,
+                            },
+                            RequestSuffix: `[reply-binding:${computeReplyBindingDigest(expectedBinding)}]`,
+                            Comments: JSON.stringify(expectedBinding),
+                        },
+                        md,
+                        contextUser
+                    );
+                    if (!challengeRes.Success || !challengeRes.RequestID) {
+                        return {
+                            Success: false,
+                            ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                            Message: challengeRes.ErrorMessage ?? 'Failed to create SMS challenge approval request.',
+                        };
+                    }
+                    upsertOutputParam(params, 'ApprovalRequestID', challengeRes.RequestID);
+                    upsertOutputParam(
+                        params,
+                        'ResultJSON',
+                        JSON.stringify({
+                            mode: channelPolicy.Mode,
+                            sent: false,
+                            approvalRequired: true,
+                            approvalRequestID: challengeRes.RequestID,
+                            confirmationPrompt: challengeRes.ConfirmationPrompt,
+                            communicationLogID: inboundLog.ID,
+                            channel,
+                            to: replyToRaw,
+                        })
+                    );
+                    return {
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `SMS confirmation required before sending. ${challengeRes.ConfirmationPrompt ?? ''}`,
+                    };
+                }
                 const pendingRequest = await this.createPendingApprovalRequest(
                     md,
                     resolvedAgent.ID,
@@ -920,6 +969,20 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 : null;
             if (priorResponseData?.consumedByReplyAction === true) {
                 return 'already_consumed';
+            }
+            if (priorResponseData?.['Kind'] === 'sms_challenge_v1') {
+                const challengeValid = VerifyApprovedSmsChallengeBinding(
+                    row.ResponseData,
+                    'Reply To Inbound Message',
+                    {
+                        communicationLogID: expected.communicationLogID,
+                        recipientNormalized: expected.recipientNormalized,
+                        bodySha256: expected.bodySha256,
+                    }
+                );
+                if (!challengeValid) {
+                    return 'not_approved';
+                }
             }
 
             // Verify BOTH the Request-embedded trailing binding digest (frozen at creation) AND Comments JSON.

@@ -97,3 +97,12 @@ export function ClampToolToRoster(current: WhiteboardTool, roster: WhiteboardToo
   }
   return known.includes('select') ? 'select' : known[0];
 }
+
+/**
+ * Whether a host's tool roster permits interactive placement or selection of native embedded
+ * artifact cards (`Kind: 'artifact'`). Keeps the 11-entry {@link WHITEBOARD_TOOLS} catalog
+ * unchanged while allowing hosts to gate card interactions consistently alongside `select`.
+ */
+export function IsNativeArtifactPlacementAllowed(roster: WhiteboardToolRoster): boolean {
+  return roster == null || roster.includes('select');
+}

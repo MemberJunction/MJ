@@ -8,7 +8,7 @@ import {
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
-import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { CommunicationEngine, ResolveNotificationCommunicationSender } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -48,6 +48,14 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    */
   public static EmailProviderName: string | undefined;
 
+  /**
+   * Optional `MJ: Communication Senders` ID used for email notifications.
+   * Order: `params.senderId`, this property (`mj.config.cjs` `notifications.emailSenderId`),
+   * then `NOTIFICATION_SENDER_ID`. When set, the sender's provider, FromEmail, and encrypted
+   * CredentialID are used with `disableEnvironmentFallback: true` (strict fail-closed).
+   */
+  public static EmailSenderID: string | undefined;
+
   /** Communication provider that sends notification SMS. Order: this property, `NOTIFICATION_SMS_PROVIDER`, `Twilio`. */
   public static SMSProviderName: string | undefined;
 
@@ -57,6 +65,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** The email provider name in effect, and the setting it came from (for error messages). */
   public static ResolveEmailProvider(): { name: string; setting: string } {
     return ResolveProviderSetting(NotificationEngine.EmailProviderName, 'notifications.emailProvider', 'NOTIFICATION_EMAIL_PROVIDER', 'SendGrid');
+  }
+
+  /** Resolves the configured `MJ: Communication Senders` ID for email notifications, or null to use legacy env fallback. */
+  public static ResolveEmailSenderID(): string | null {
+    const configured = NotificationEngine.EmailSenderID?.trim() || process.env.NOTIFICATION_SENDER_ID?.trim() || '';
+    return configured.length > 0 ? configured : null;
   }
 
   /** The SMS provider name in effect, and the setting it came from (for error messages). */
@@ -590,21 +604,75 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       await commEngine.Config(false, commContextUser);
     }
     const message = new Message();
-    message.From = process.env.NOTIFICATION_FROM_EMAIL || 'notifications@memberjunction.com';
     message.To = user.Email;
     message.Body = params.message;
     message.HTMLBodyTemplate = templateEntity;
     message.ContextData = params.templateData || {};
     message.Subject = params.title;
 
+    const rawConfiguredSenderId =
+      params.senderId !== undefined
+        ? params.senderId
+        : NotificationEngine.EmailSenderID !== undefined
+          ? NotificationEngine.EmailSenderID
+          : process.env.NOTIFICATION_SENDER_ID;
+    const senderExplicitlyConfigured = rawConfiguredSenderId !== undefined;
+    const configuredSenderId = typeof rawConfiguredSenderId === 'string' ? rawConfiguredSenderId.trim() : '';
+    let providerName: string;
+    let providerCredentials: import('@memberjunction/communication-types').ProviderCredentialsBase | undefined;
+
+    if (senderExplicitlyConfigured) {
+      if (!configuredSenderId) {
+        LogError(
+          `[NotificationEngine] Fail-closed email abort for type '${type.Name}' to ${user.Email}: ` +
+          `notification email sender ID was configured as empty/whitespace; refusing fallback to legacy provider.`
+        );
+        return false;
+      }
+      const resolvedSender = await ResolveNotificationCommunicationSender(
+        configuredSenderId,
+        this.ProviderToUse,
+        commContextUser
+      );
+      if (
+        !resolvedSender.Success ||
+        !resolvedSender.ProviderName ||
+        !resolvedSender.FromEmail ||
+        !resolvedSender.Credentials ||
+        resolvedSender.Credentials.disableEnvironmentFallback !== true
+      ) {
+        LogError(
+          `[NotificationEngine] Fail-closed email abort for type '${type.Name}' to ${user.Email}: ` +
+          `${resolvedSender.ErrorMessage ?? 'Communication Sender resolution failed or lacked fail-closed credentials'}`
+        );
+        return false;
+      }
+      message.From = resolvedSender.FromEmail;
+      if (resolvedSender.FromName) {
+        message.FromName = resolvedSender.FromName;
+      }
+      providerName = resolvedSender.ProviderName;
+      providerCredentials = resolvedSender.Credentials;
+    } else {
+      message.From = process.env.NOTIFICATION_FROM_EMAIL || 'notifications@memberjunction.com';
+      providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveEmailProvider());
+    }
+
     const fromAddress = message.From;
     LogStatus(
       `[NotificationEngine] Dispatching email for '${type.Name}' to ${user.Email} from ${fromAddress} ` +
-      `(template=${templateEntity.Name ?? emailTemplateId})`
+      `(provider=${providerName}, template=${templateEntity.Name ?? emailTemplateId})`
     );
 
-    const provider = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveEmailProvider());
-    const sendResult = await commEngine.SendSingleMessage(provider, 'Email', message, undefined, false, undefined, commContextUser);
+    const sendResult = await commEngine.SendSingleMessage(
+      providerName,
+      'Email',
+      message,
+      undefined,
+      false,
+      providerCredentials,
+      commContextUser
+    );
 
     const success = sendResult?.Success === true;
 

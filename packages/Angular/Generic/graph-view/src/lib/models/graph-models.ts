@@ -274,9 +274,77 @@ export interface GraphViewState {
     ActiveCategoryFilter: string | null;
     SearchQuery: string;
     SelectedNodeId: string | null;
+    SelectedNodeIds?: string[];
+    SelectedEdgeId?: string | null;
     NeighborhoodFocusNodeId: string | null;
     NeighborhoodMaxHops: number | null;
     Viewport: GraphViewportTransform;
+}
+
+/** Selection scope resolved when preparing a subgraph for MJ Diagram handoff (§5.8). */
+export type GraphDiagramScopeKind =
+    | 'multi-selection'
+    | 'selected-edge'
+    | 'single-node-neighborhood'
+    | 'visible-graph';
+
+/**
+ * Strictly allowlisted node DTO sent across the graph-to-diagram boundary (§5.8).
+ * Excludes raw `Data`, source chunks, record links, conflicts, specifications, and hidden provenance.
+ */
+export interface GraphDiagramNodeDto {
+    ID: string;
+    Label: string;
+    Category?: string;
+    ParentID?: string | null;
+    X?: number;
+    Y?: number;
+    Weight?: number;
+}
+
+/**
+ * Strictly allowlisted edge DTO sent across the graph-to-diagram boundary (§5.8).
+ * Excludes raw `Data` and hidden provenance.
+ */
+export interface GraphDiagramEdgeDto {
+    ID: string;
+    SourceID: string;
+    TargetID: string;
+    Label?: string;
+    Directed?: boolean;
+    LineStyle?: GraphEdgeStyle;
+    Weight?: number;
+}
+
+/**
+ * Preview summary presented to the user before creating a Library Diagram artifact from a graph (§5.8).
+ */
+export interface GraphDiagramScopePreview {
+    Scope: GraphDiagramScopeKind;
+    ScopeLabel: string;
+    Title: string;
+    NodeCount: number;
+    EdgeCount: number;
+    ClusterCount: number;
+    OmittedEdgeCount: number;
+    ClusterLabels: string[];
+    Nodes: GraphDiagramNodeDto[];
+    Edges: GraphDiagramEdgeDto[];
+}
+
+/**
+ * Result of converting an allowlisted, authorized graph subset into canonical MJ Diagram JSON (§5.8).
+ */
+export interface GraphDiagramConversionPayload {
+    DocumentJson: string;
+    Scope: GraphDiagramScopeKind;
+    Title: string;
+    NodeCount: number;
+    EdgeCount: number;
+    ClusterCount: number;
+    OmittedEdgeCount: number;
+    RemappedNodeIds: Readonly<Record<string, string>>;
+    RemappedEdgeIds: Readonly<Record<string, string>>;
 }
 
 /**

@@ -426,3 +426,21 @@ export class GraphLayoutEngine {
     return { MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY };
   }
 }
+
+export {
+  DEFAULT_GRAPH_DIAGRAM_NODE_WIDTH_PX,
+  DEFAULT_GRAPH_DIAGRAM_NODE_HEIGHT_PX,
+  MAX_GRAPH_DIAGRAM_LABEL_CHARS,
+  SanitizeAuthorizedGraphNode,
+  SanitizeAuthorizedGraphEdge,
+  ExtractAuthorizedGraphSubset,
+  ConvertGraphSubsetToDiagram,
+  type AuthorizedGraphNodeDto,
+  type AuthorizedGraphEdgeDto,
+  type GraphSubsetScopeKind,
+  type GraphSubsetSelectionInput,
+  type GraphDiagramClusterSummary,
+  type ExtractedGraphSubset,
+  type GraphToDiagramOptions,
+  type GraphToDiagramResult,
+} from './graph-to-diagram.js';

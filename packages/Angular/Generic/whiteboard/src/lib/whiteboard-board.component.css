@@ -854,3 +854,124 @@
   margin: 4px 6px;
   background: var(--mj-border-subtle, var(--mj-border-default));
 }
+
+/* ---------- shared magnetic alignment snap guides ---------- */
+.wb-snap-guide {
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+/* ---------- native embedded Diagram / Workflow artifact card ---------- */
+.artifact-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md, 8px);
+  box-shadow: var(--mj-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.16));
+  overflow: visible;
+}
+.artifact-card:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+.artifact-card--sage {
+  border-color: var(--sage);
+}
+.artifact-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--mj-bg-surface);
+  border-bottom: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+  border-radius: var(--mj-radius-md, 8px) var(--mj-radius-md, 8px) 0 0;
+  cursor: grab;
+  min-height: 34px;
+}
+.artifact-card__glyph {
+  color: var(--mj-brand-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.artifact-card__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-card__badge,
+.artifact-card__mode {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--mj-radius-full, 9999px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.artifact-card--workflow .artifact-card__badge {
+  color: var(--mj-text-violet);
+  border-color: color-mix(in srgb, var(--mj-text-violet) 35%, var(--mj-border-default));
+  background: color-mix(in srgb, var(--mj-text-violet) 10%, var(--mj-bg-surface));
+}
+.artifact-card__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+}
+.artifact-card__btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+.artifact-card__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 0 0 var(--mj-radius-md, 8px) var(--mj-radius-md, 8px);
+  background: var(--mj-bg-surface);
+}
+.artifact-card__placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  text-align: center;
+  color: var(--mj-text-muted);
+  background: var(--mj-bg-surface-sunken);
+}
+.artifact-card__placeholder i {
+  font-size: 20px;
+  color: var(--mj-text-disabled);
+}
+.artifact-card__placeholder-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+.artifact-card__placeholder-note {
+  font-size: 11px;
+  color: var(--mj-text-muted);
+}

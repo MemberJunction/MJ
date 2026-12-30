@@ -91,10 +91,36 @@ describe('InboxServer AttachmentCount batching + HasAttachmentsOnly + Attachment
       svc as unknown as { loadTagsForThreads: () => Promise<unknown> },
       'loadTagsForThreads',
     ).mockResolvedValue({ Get: () => [] });
+    const resolvedProv = {
+      ChannelTypeID: '33333333-3333-4333-8333-333333333333',
+      ChannelDisplayName: 'Outlook',
+      ChannelDriverClass: 'OutlookGraph',
+      ChannelCategory: 'First Party',
+      ChannelShape: 'Mail',
+      AccountAddress: 'claire@icf.example',
+      AccountScope: 'Personal',
+      ChannelResolved: true,
+    };
+    const provMap = {
+      Get: () => resolvedProv,
+      [Symbol.iterator]: function* () {
+        yield [accId, resolvedProv];
+      },
+    };
     vi.spyOn(
       svc as unknown as { loadAccountChannelProvenanceMap: () => Promise<unknown> },
       'loadAccountChannelProvenanceMap',
-    ).mockResolvedValue({ Get: () => undefined });
+    ).mockResolvedValue(provMap);
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: provMap,
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+      Clauses: [],
+      AllCandidateAccountsExcluded: false,
+    });
 
     const runViewSpy = vi.fn(async (params: { EntityName: string; Fields?: string[]; ExtraFilter?: string }) => {
       expect(params.EntityName).toBe('MJ: Inbox Messages');
@@ -188,6 +214,32 @@ describe('InboxServer AttachmentCount batching + HasAttachmentsOnly + Attachment
       svc as unknown as { loadInactiveAccountIds: () => Promise<unknown> },
       'loadInactiveAccountIds',
     ).mockResolvedValue({ Size: 0, Has: () => false, [Symbol.iterator]: function* () {} });
+    const resolvedProv2 = {
+      ChannelTypeID: '33333333-3333-4333-8333-333333333333',
+      ChannelDisplayName: 'Outlook',
+      ChannelDriverClass: 'OutlookGraph',
+      ChannelCategory: 'First Party',
+      ChannelShape: 'Mail',
+      AccountAddress: 'claire@icf.example',
+      AccountScope: 'Personal',
+      ChannelResolved: true,
+    };
+    const provMap2 = {
+      Get: () => resolvedProv2,
+      [Symbol.iterator]: function* () {
+        yield [accId, resolvedProv2];
+      },
+    };
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: provMap2,
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+      Clauses: [],
+      AllCandidateAccountsExcluded: false,
+    });
 
     const capturedClauses: string[][] = [];
     vi.spyOn(
@@ -207,6 +259,7 @@ describe('InboxServer AttachmentCount batching + HasAttachmentsOnly + Attachment
     ).mockResolvedValue([]);
     const viewCountsSpy = vi.spyOn(svc, 'GetViewCounts').mockResolvedValue({
       Inbox: 15,
+      InboxUnread: 4,
       NeedsReply: 3,
       Starred: 2,
       Snoozed: 1,

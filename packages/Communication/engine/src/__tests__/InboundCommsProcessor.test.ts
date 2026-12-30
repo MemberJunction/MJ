@@ -893,4 +893,192 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         expect(selfAndPeer.Success).toBe(true);
         expect(routedTo).toEqual(['agentb@agents.icf-demo.org']);
     });
+
+    it('does NOT intercept bare "yes" as CTIA START when sender is not suppressed, and DOES revoke suppression when opted out', async () => {
+        const savedLogs: Array<Record<string, unknown>> = [];
+        const activeSuppressions: Array<{
+            ID: string;
+            Status: string;
+            RevokedAt: Date | null;
+            RevokedByUserID: string | null;
+            Save: () => Promise<boolean>;
+        }> = [];
+
+        const md = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Communication Logs') {
+                    const match = savedLogs.find((l) => params.ExtraFilter?.includes(`'${String(l.ProviderMessageID)}'`));
+                    return { Success: true, Results: match ? [match] : [] };
+                }
+                if (params.EntityName === 'MJ: Communication Endpoints') return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                if (params.EntityName === 'MJ: Communication Provider Message Types') return { Success: true, Results: [{ ID: PMT_ID }] };
+                if (params.EntityName === 'MJ: Communication Suppressions') {
+                    return { Success: true, Results: activeSuppressions.filter((s) => s.Status === 'Active') };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Communication Suppressions') {
+                    const supp = {
+                        ID: 'supp-yes-1',
+                        Status: 'Active',
+                        RevokedAt: null as Date | null,
+                        RevokedByUserID: null as string | null,
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => {
+                            if (!activeSuppressions.includes(supp)) activeSuppressions.push(supp);
+                            return true;
+                        }),
+                    };
+                    return supp;
+                }
+                const row: Record<string, unknown> = {
+                    ID: `${LOG_ID.slice(0, -1)}${savedLogs.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        if (!savedLogs.includes(row)) savedLogs.push(row);
+                        return true;
+                    }),
+                };
+                return row;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const routerSpy = vi.fn(async () => ({ Routed: true, ReasonCode: 'ROUTED', Message: 'ok' }));
+
+        // 1. Not suppressed: bare "yes" must NOT trigger CTIA resubscribe; routes normally
+        const notSuppressed = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:00:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-YES-1'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'yes' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(notSuppressed.HandledByCompliance).toBe(false);
+        expect(notSuppressed.ComplianceReplyText).toBeNull();
+        expect(routerSpy).toHaveBeenCalledTimes(1);
+
+        // 2. After STOP creates an active suppression, bare "yes" DOES act as CTIA START and revokes it
+        await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:01:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-STOP-1'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'STOP' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(activeSuppressions[0].Status).toBe('Active');
+
+        const suppressedYes = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+            {
+                ProviderKey: 'twilio',
+                CommunicationProviderID: PROVIDER_ID,
+                CredentialID: null,
+                BaseMessageTypeID: SMS_TYPE_ID,
+                Channel: 'SMS',
+                ReceivedAtISO: '2026-12-30T12:02:00Z',
+                Notification: {
+                    Kind: 'message',
+                    ChangeType: 'created',
+                    MessageIDs: ['SM-YES-2'],
+                    Identifier: '+15550001111',
+                    Message: { From: '+15559998888', To: '+15550001111', Body: 'yes' },
+                },
+            },
+            systemUser,
+            { provider: md, router: routerSpy }
+        );
+        expect(suppressedYes.HandledByCompliance).toBe(true);
+        expect(suppressedYes.ComplianceAction).toBe('START');
+        expect(activeSuppressions[0].Status).toBe('Revoked');
+        expect(routerSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores expired or other-sender suppressions for bare "yes" (does not intercept or revoke)', async () => {
+        const otherSenderId = '99999999-9999-4999-8999-999999999999';
+        const expiredSuppression = {
+            ID: 'supp-expired',
+            CommunicationEndpointID: 'ep-1',
+            CommunicationSenderID: null,
+            BaseMessageTypeID: 'sms-type',
+            Reason: 'User Unsubscribe',
+            Status: 'Active',
+            ExpiresAt: new Date(Date.now() - 60_000),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const otherSenderSuppression = {
+            ID: 'supp-other-sender',
+            CommunicationEndpointID: 'ep-1',
+            CommunicationSenderID: otherSenderId,
+            BaseMessageTypeID: 'sms-type',
+            Reason: 'User Unsubscribe',
+            Status: 'Active',
+            ExpiresAt: null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const md = {
+            async RunView(params: { EntityName: string }) {
+                if (params.EntityName === 'MJ: Communication Suppressions') {
+                    return { Success: true, Results: [expiredSuppression, otherSenderSuppression] };
+                }
+                if (params.EntityName === 'MJ: Communication Senders') {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as import('@memberjunction/core').IMetadataProvider;
+        const processor = InboundCommsProcessor.Instance as unknown as {
+            handleSmsComplianceKeyword: (
+                md: unknown,
+                kw: string,
+                bmt: string,
+                ep: unknown,
+                logId: string | null,
+                user: unknown,
+                isYes: boolean,
+                providerId: string | null,
+                dest: string | null
+            ) => Promise<{ Success: boolean; Handled: boolean; ReplyText: string }>;
+        };
+        const res = await processor.handleSmsComplianceKeyword(
+            md,
+            'START',
+            'sms-type',
+            { ID: 'ep-1' },
+            'log-1',
+            { ID: 'user-1' },
+            true,
+            'prov-1',
+            '+15550001111'
+        );
+        expect(res.Success).toBe(true);
+        expect(res.Handled).toBe(false);
+        expect(expiredSuppression.Save).not.toHaveBeenCalled();
+        expect(otherSenderSuppression.Save).not.toHaveBeenCalled();
+    });
 });
