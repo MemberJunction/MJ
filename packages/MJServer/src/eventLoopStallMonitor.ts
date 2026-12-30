@@ -48,6 +48,13 @@ export interface EventLoopSample {
  * The heap size is deliberately NOT here: `/healthcheck` is unauthenticated, and a live heap reading
  * on a public endpoint helps someone tune a memory-pressure attack. It goes in the stall warning instead.
  */
+export type HealthcheckGrantDriftProbeStatus = 'clean' | 'drift_detected' | 'not_checked';
+
+export interface HealthcheckGrantDriftState {
+  readonly DriftDetected: boolean;
+  readonly ProbeStatus: HealthcheckGrantDriftProbeStatus | null;
+}
+
 export interface HealthcheckRLSEnforcementStatus {
   // case-violation-ok-legacy-back-compat: /healthcheck wire format
   status: 'degraded' | 'misconfigured';
@@ -55,6 +62,8 @@ export interface HealthcheckRLSEnforcementStatus {
   mode: 'off' | 'sensitive' | 'all';
   // case-violation-ok-legacy-back-compat: /healthcheck wire format
   grantDriftDetected?: boolean;
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  grantDriftProbeStatus?: HealthcheckGrantDriftProbeStatus;
 }
 
 export interface HealthcheckPayload {
@@ -157,6 +166,33 @@ export class EventLoopStallMonitor {
   }
 }
 
+/** Builds the `/healthcheck` `rlsEnforcement` status block from RLS health, runtime drift count, and grant drift probe state. */
+export function BuildHealthcheckRLSEnforcementStatus(params: {
+  readonly ReportStatus: 'healthy' | 'degraded' | 'misconfigured' | null;
+  readonly ReportMode: 'off' | 'sensitive' | 'all' | null;
+  readonly RolloutMode: 'off' | 'sensitive' | 'all';
+  readonly RuntimeDriftCount: number;
+  readonly GrantDriftState: HealthcheckGrantDriftState;
+}): HealthcheckRLSEnforcementStatus | null {
+  const hasGrantDrift = params.GrantDriftState.DriftDetected;
+  const grantDriftNotChecked = params.GrantDriftState.ProbeStatus === 'not_checked';
+
+  let status: HealthcheckRLSEnforcementStatus | null = null;
+  if (params.ReportStatus && params.ReportStatus !== 'healthy') {
+    status = { status: params.ReportStatus, mode: params.ReportMode ?? params.RolloutMode };
+  } else if (params.RuntimeDriftCount > 0 || hasGrantDrift || grantDriftNotChecked) {
+    status = { status: 'degraded', mode: params.RolloutMode };
+  }
+
+  if (status && hasGrantDrift) {
+    status.grantDriftDetected = true;
+  }
+  if (status && params.GrantDriftState.ProbeStatus) {
+    status.grantDriftProbeStatus = params.GrantDriftState.ProbeStatus;
+  }
+  return status;
+}
+
 /**
  * Builds the `/healthcheck` body. With no sample (monitor disabled, or the first window has not
  * closed) it is exactly the body `/healthcheck` has always returned, so existing probes that match
@@ -179,13 +215,31 @@ export function BuildHealthcheckPayload(
 }
 
 let recordAccessGrantDriftReader: (() => boolean) | null = null;
+let recordAccessGrantDriftStateReader: (() => HealthcheckGrantDriftState) | null = null;
 
 /** Registers a synchronous reader called by `/healthcheck` to report startup/runtime grant drift without pulling heavy entity-server imports into core routing. */
 export function RegisterRecordAccessGrantDriftReader(reader: (() => boolean) | null): void {
   recordAccessGrantDriftReader = reader;
 }
 
+/** Registers a synchronous reader reporting both observed grant drift and whether the startup drift probe succeeded or could not check. */
+export function RegisterRecordAccessGrantDriftStateReader(reader: (() => HealthcheckGrantDriftState) | null): void {
+  recordAccessGrantDriftStateReader = reader;
+}
+
+/** Returns the current grant drift and probe completion state for `/healthcheck`. */
+export function GetRecordAccessGrantDriftState(): HealthcheckGrantDriftState {
+  if (recordAccessGrantDriftStateReader) {
+    return recordAccessGrantDriftStateReader();
+  }
+  const detected = recordAccessGrantDriftReader ? recordAccessGrantDriftReader() : false;
+  return {
+    DriftDetected: detected,
+    ProbeStatus: detected ? 'drift_detected' : null,
+  };
+}
+
 /** Returns `true` when the active RecordAccess grant drift probe reports missing, orphaned, or stale rows. */
 export function HasRecordAccessGrantDrift(): boolean {
-  return recordAccessGrantDriftReader ? recordAccessGrantDriftReader() : false;
+  return GetRecordAccessGrantDriftState().DriftDetected;
 }

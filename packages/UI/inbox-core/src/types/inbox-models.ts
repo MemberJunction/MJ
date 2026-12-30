@@ -94,6 +94,16 @@ export interface InboxChannelCapabilitiesModel {
   /** Whether users may edit the conversation subject line. */
   SupportsSubjectEditing?: boolean;
   SupportsRichHtml: boolean;
+  /** Whether the provider supports rich-text formatting controls (`Aa` toolbar toggle & shortcuts); defaults to `SupportsRichHtml`. */
+  SupportsRichFormatting?: boolean;
+  /** Whether threads from this provider can be archived / reopened (defaults to `true`). */
+  SupportsArchive?: boolean;
+  /** Whether threads from this provider can be snoozed (defaults to `true`). */
+  SupportsSnooze?: boolean;
+  /** Whether threads from this provider can be starred / unstarred (defaults to `true`). */
+  SupportsStar?: boolean;
+  /** Whether threads from this provider support adding/removing tags (defaults to `true`). */
+  SupportsTags?: boolean;
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
   /** Whether the provider accepts outbound file attachments on new messages and replies/forwards. */

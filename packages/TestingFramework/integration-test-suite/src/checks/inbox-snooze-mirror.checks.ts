@@ -93,6 +93,37 @@ async function createIsolatedFixtureOwner(
 
     const cleanup = async (): Promise<void> => {
         const safeUserId = EscapeSQLString(userRec.ID);
+        // Clean up any Inbox Triage agent run / prompt run / action execution log rows triggered during SyncAccount
+        // before removing the disposable fixture User (FK_ActionExecutionLog_User, FK_AIAgentRun_User, FK_AIPromptRun_User).
+        const runSubquery = `SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'AIAgentRun')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`;
+        await ExecDialectSQL(
+            ctx,
+            `UPDATE ${QuoteTable(ctx, 'AIAgentRunStep')} SET ${QuoteIdent(ctx, 'ParentID')} = NULL, ${QuoteIdent(ctx, 'PayloadAtStartSourceStepID')} = NULL, ${QuoteIdent(ctx, 'PayloadAtEndSourceStepID')} = NULL WHERE ${QuoteIdent(ctx, 'AgentRunID')} IN (${runSubquery})`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'AIAgentRunStep')} WHERE ${QuoteIdent(ctx, 'AgentRunID')} IN (${runSubquery})`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `UPDATE ${QuoteTable(ctx, 'AIAgentRun')} SET ${QuoteIdent(ctx, 'ParentRunID')} = NULL, ${QuoteIdent(ctx, 'LastRunID')} = NULL WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'AIAgentRun')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `UPDATE ${QuoteTable(ctx, 'AIPromptRun')} SET ${QuoteIdent(ctx, 'ParentID')} = NULL, ${QuoteIdent(ctx, 'RerunFromPromptRunID')} = NULL, ${QuoteIdent(ctx, 'ChildPromptID')} = NULL WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'AIPromptRun')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,
+        );
         await ExecDialectSQL(
             ctx,
             `DELETE FROM ${QuoteTable(ctx, 'UserSetting')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${safeUserId}'`,

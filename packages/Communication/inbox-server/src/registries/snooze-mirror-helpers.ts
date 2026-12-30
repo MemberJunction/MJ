@@ -1054,7 +1054,11 @@ async function findGraphSnoozeFolderId(
 }
 
 function deriveGraphMailFoldersBaseUrl(messagesBaseUrl: string): string {
-  const trimmed = messagesBaseUrl.replace(/\/+$/, '');
+  let endIndex = messagesBaseUrl.length;
+  while (endIndex > 0 && messagesBaseUrl[endIndex - 1] === '/') {
+    endIndex--;
+  }
+  const trimmed = messagesBaseUrl.slice(0, endIndex);
   if (trimmed.endsWith('/messages')) {
     return `${trimmed.slice(0, -'/messages'.length)}/mailFolders`;
   }
