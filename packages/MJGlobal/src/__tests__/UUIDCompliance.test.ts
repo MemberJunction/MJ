@@ -389,7 +389,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'MJCoreEntitiesServer/src/custom/MJUserRoleEntityServer.server.ts': 2,
     'MJCoreEntitiesServer/src/custom/query-extraction/sync.ts': 5,
     'MJCoreEntitiesServer/src/custom/rubrics/evaluationSubmit.ts': 2,
-    'MJCoreEntitiesServer/src/custom/rubrics/versionPublish.ts': 1,
     'MJServer/src/resolvers/IntegrationDiscoveryResolver.ts': 1,
     'MJServer/src/resolvers/SyncRolesUsersResolver.ts': 1,
     'Rubrics/Base/src/authoring.ts': 2,

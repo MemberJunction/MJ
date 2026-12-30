@@ -17,4 +17,8 @@ Score with a number from {{ Criterion.Scale.Min }} to {{ Criterion.Scale.Max }}{
 Levels, lowest to highest:
 {% for level in Criterion.Levels %}
 - **{{ level.Label | safe }}**{% if level.Anchor %}: {{ level.Anchor | safe }}{% endif %}{% endfor %}
+{% endif %}{% if Criterion.Examples and Criterion.Examples.length > 0 %}
+Graded examples (judge quality and evidence, never answer length):
+{% for ex in Criterion.Examples %}
+- **{% if ex.Label %}{{ ex.Label | safe }}{% else %}{{ ex.NumericValue }}{% endif %}** — Sample answer: "{{ ex.SampleAnswer | safe }}" | Rationale: {{ ex.Rationale | safe }}{% endfor %}
 {% endif %}

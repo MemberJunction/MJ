@@ -393,3 +393,24 @@ describe('comparison scores filter', () => {
         expect(ComparisonScoresFilter([''])).toBe('');
     });
 });
+
+describe('graded examples persistence planning', () => {
+    it('loads examples via NodeFromRow and marks criteria dirty in PlanNodeSave when examples change', () => {
+        const baseNode = NodeFromRow(
+            { ID: '11111111-1111-1111-1111-111111111111', Key: 'depth', Name: 'Depth', NodeType: 'Criterion', ScaleID: '22222222-2222-2222-2222-222222222222', Weight: 1, Sequence: 1 },
+            [],
+            [{ id: 'ex-1', scaleLevelId: '33333333-3333-3333-3333-333333333333', sampleAnswer: 'Short strong', rationale: 'Concrete', sequence: 1 }],
+        );
+        expect(baseNode.examples).toHaveLength(1);
+        expect(baseNode.examples?.[0].sampleAnswer).toBe('Short strong');
+
+        const existing = [{ id: baseNode.id, parentId: null, fields: NodeFields(baseNode), anchors: [], examples: baseNode.examples }];
+        expect(PlanNodeSave(existing, [baseNode]).upserts).toHaveLength(0);
+
+        const edited = {
+            ...baseNode,
+            examples: [{ id: 'ex-1', scaleLevelId: '33333333-3333-3333-3333-333333333333', sampleAnswer: 'Updated strong', rationale: 'Even more concrete', sequence: 1 }],
+        };
+        expect(PlanNodeSave(existing, [edited]).upserts).toHaveLength(1);
+    });
+});
