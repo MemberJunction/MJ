@@ -362,7 +362,7 @@ export class DiagramDocumentStore {
         const editable = EditableDiagramLayers(this.document);
         const retained = new DiagramIdSet();
         for (const { LayerID, Anchor } of this.document.Annotations ?? []) {
-            if (!editable.Has(LayerID) && Anchor && Anchor.Kind !== 'canvas') retained.Add(Anchor.ElementID);
+            if (!editable.Has(LayerID) && Anchor && Anchor.Kind !== 'canvas' && Anchor.Kind !== 'bound-record') retained.Add(Anchor.ElementID);
         }
         for (const edge of this.document.Edges) {
             if (!editable.Has(edge.LayerID) || retained.Has(edge.ID)) retained.Add(edge.SourceNodeID).Add(edge.TargetNodeID);
@@ -381,9 +381,9 @@ export class DiagramDocumentStore {
         this.mutate(
             (doc) => ({
                 ...doc,
-                SemanticModel: filterModel(doc.SemanticModel, id => !removed.Has(id), 'delete'),
+                SemanticModel: FilterDiagramSemanticModel(doc.SemanticModel, id => !removed.Has(id), 'delete'),
                 Annotations: doc.Annotations?.filter(a => !removedNotes.Has(a.ID)).map(a =>
-                    a.Anchor && a.Anchor.Kind !== 'canvas' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
+                    a.Anchor && a.Anchor.Kind !== 'canvas' && a.Anchor.Kind !== 'bound-record' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
                 Nodes: doc.Nodes
                     .filter((n) => !removedNodes.Has(n.ID))
                     .map((n) => (n.GroupID && removedGroups.Has(n.GroupID) ? { ...n, GroupID: null } : n)),
@@ -449,7 +449,7 @@ export class DiagramDocumentStore {
         };
         if (this.document.SemanticModel) {
             const copied = new DiagramIdSet([...nodes, ...edges, ...groups, ...(notes ?? [])].map(item => item.ID));
-            this.clipboard.SemanticModel = filterModel(this.document.SemanticModel, id => copied.Has(id), 'copy');
+            this.clipboard.SemanticModel = FilterDiagramSemanticModel(this.document.SemanticModel, id => copied.Has(id), 'copy');
         }
         const snapshot = CloneDiagramValue(this.clipboard);
         // Only the internal copy uses relative ranks. Preserve the caller's authored z-indices.
@@ -491,6 +491,7 @@ export class DiagramDocumentStore {
         for (const note of notes) {
             const anchor = note.Anchor;
             if (anchor?.Kind === 'canvas') anchor.Point = translate(anchor.Point, offset);
+            else if (anchor?.Kind === 'bound-record') { /* Keep bound-record anchor intact */ }
             else if (anchor && remap.Has(anchor.ElementID)) anchor.ElementID = remap.Get(anchor.ElementID)!;
             else delete note.Anchor;
         }
@@ -622,45 +623,155 @@ function checkedPoint(point: DiagramPoint): DiagramPoint {
     return point;
 }
 
-function filterModel(
-    source: DiagramSemanticModel | undefined,
-    retained: (id: string) => boolean,
-    action: 'copy' | 'delete',
-): DiagramSemanticModel | undefined {
-    if (!source) return;
-    const model = CloneDiagramValue(source);
-    function prune(map: Record<string, object | string>): void {
-        for (const key of Object.keys(map)) if (!retained(key)) delete map[key];
-    }
-    switch (model.Kind) {
-        case 'class':
-            prune(model.Classes);
-            prune(model.Relationships);
-            break;
-        case 'er': prune(model.Entities); break;
-        case 'flowchart': prune(model.Directions); break;
-        case 'sequence': {
-            const references = [...model.Participants, ...model.Events.map(eventReference).filter(id => id !== undefined)];
-            // Unanchored phases and control fragments travel only with a complete sequence.
-            const keepFragments = action === 'delete' || (references.length > 0 && references.every(retained));
-            model.Participants = model.Participants.filter(retained);
-            model.Events = model.Events.filter(event => {
-                const id = eventReference(event);
-                return id ? retained(id) : keepFragments;
-            });
-            break;
-        }
-        case 'state':
-            prune(model.States);
-            for (const state of Object.values(model.States)) if (state.ParentID && !retained(state.ParentID)) delete state.ParentID;
-            model.Transitions = model.Transitions.filter(retained);
-    }
-    return model;
+const UNSAFE_SEMANTIC_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+function isSafeSemanticId(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    const trimmed = value.trim();
+    return trimmed.length > 0 && !UNSAFE_SEMANTIC_KEYS.has(trimmed);
 }
 
-function eventReference(event: DiagramSequenceEvent): string | undefined {
-    if ('EdgeID' in event) return event.EdgeID;
-    if ('AnnotationID' in event) return event.AnnotationID;
+function isPlainSemanticRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function compareOrdinalSemanticKey(left: string, right: string): number {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function pruneSemanticRecord(map: Record<string, unknown>, keep: (id: string) => boolean): void {
+    for (const key of Object.keys(map)) {
+        if (!isSafeSemanticId(key)) continue;
+        if (!keep(key)) delete map[key];
+    }
+}
+
+function repairStateSemanticParents(
+    states: Record<string, { Kind: 'state' | 'start' | 'end' | 'choice' | 'composite'; ParentID?: string }>,
+    keepNode: (id: string) => boolean,
+): void {
+    const byCanonical = new Map<string, { Kind: string; ParentID?: string }>();
+    for (const [key, state] of Object.entries(states)) {
+        if (isSafeSemanticId(key) && isPlainSemanticRecord(state)) {
+            byCanonical.set(CanonicalDiagramKey(key), state as { Kind: string; ParentID?: string });
+        }
+    }
+    for (const state of Object.values(states)) {
+        if (!isPlainSemanticRecord(state)) continue;
+        const parentId = state.ParentID;
+        if (parentId === undefined || !isSafeSemanticId(parentId)) continue;
+        const parentKey = CanonicalDiagramKey(parentId);
+        const parent = Object.prototype.hasOwnProperty.call(states, parentKey) ? states[parentKey] : undefined;
+        if (!keepNode(parentId) || !isPlainSemanticRecord(parent) || parent.Kind !== 'composite') {
+            delete state.ParentID;
+        }
+    }
+    const sortedKeys = Array.from(byCanonical.keys()).sort(compareOrdinalSemanticKey);
+    let foundCycle = true;
+    while (foundCycle) {
+        foundCycle = false;
+        for (const startKey of sortedKeys) {
+            const path: string[] = [];
+            const seen = new Map<string, number>();
+            for (let cursor: string | null = startKey; cursor; ) {
+                const idx = seen.get(cursor);
+                if (idx !== undefined) {
+                    const greatest = path
+                        .slice(idx)
+                        .reduce((best, k) => (compareOrdinalSemanticKey(k, best) > 0 ? k : best));
+                    const victim = byCanonical.get(greatest);
+                    if (victim) delete victim.ParentID;
+                    foundCycle = true;
+                    break;
+                }
+                seen.set(cursor, path.length);
+                path.push(cursor);
+                const parentId: string | undefined = byCanonical.get(cursor)?.ParentID;
+                cursor = isSafeSemanticId(parentId) ? CanonicalDiagramKey(parentId) : null;
+            }
+            if (foundCycle) break;
+        }
+    }
+}
+
+function filterSequenceSemanticModel(
+    model: Extract<DiagramSemanticModel, { Kind: 'sequence' }>,
+    keepNode: (id: string) => boolean,
+    keepEdge: (id: string) => boolean,
+    keepAnnotation: (id: string) => boolean,
+    action: 'copy' | 'delete',
+): void {
+    if (!Array.isArray(model.Participants) || !Array.isArray(model.Events)) return;
+    const keepEventRef = (event: DiagramSequenceEvent): boolean | undefined => {
+        if (!isPlainSemanticRecord(event)) return undefined;
+        if ('EdgeID' in event) return !isSafeSemanticId(event.EdgeID) || keepEdge(event.EdgeID);
+        if ('AnnotationID' in event) return !isSafeSemanticId(event.AnnotationID) || keepAnnotation(event.AnnotationID);
+        return undefined;
+    };
+    const allRefs: boolean[] = [
+        ...model.Participants.filter(isSafeSemanticId).map(keepNode),
+        ...model.Events.map(keepEventRef).filter((v): v is boolean => v !== undefined),
+    ];
+    // Unanchored phases and control fragments travel only with a complete sequence.
+    const keepFragments = action === 'delete' || (allRefs.length > 0 && allRefs.every(Boolean));
+    model.Participants = model.Participants.filter((id) => !isSafeSemanticId(id) || keepNode(id));
+    model.Events = model.Events.filter((event) => {
+        const kept = keepEventRef(event);
+        return kept !== undefined ? kept : keepFragments;
+    });
+}
+
+/** Collection-scoped retention predicates for {@link FilterDiagramSemanticModel}. */
+export interface DiagramSemanticModelFilter {
+    Nodes: (id: string) => boolean;
+    Edges: (id: string) => boolean;
+    Groups: (id: string) => boolean;
+    Annotations: (id: string) => boolean;
+}
+
+/**
+ * Purely clones and prunes a `DiagramSemanticModel` against retained element IDs
+ * (either a single predicate or per-collection predicates), clearing state parents that
+ * are deleted, non-composite, or cyclic (breaking cycles at the greatest canonical key).
+ * Leaves malformed fields intact so downstream schema validation can reject them.
+ */
+export function FilterDiagramSemanticModel(
+    source: DiagramSemanticModel | undefined,
+    retained: ((id: string) => boolean) | DiagramSemanticModelFilter,
+    action: 'copy' | 'delete' = 'delete',
+): DiagramSemanticModel | undefined {
+    if (!source || !isPlainSemanticRecord(source)) return source;
+    const model = CloneDiagramValue(source);
+    const keepNode = typeof retained === 'function' ? retained : retained.Nodes;
+    const keepEdge = typeof retained === 'function' ? retained : retained.Edges;
+    const keepGroup = typeof retained === 'function' ? retained : retained.Groups;
+    const keepAnnotation = typeof retained === 'function' ? retained : retained.Annotations;
+
+    switch (model.Kind) {
+        case 'class':
+            if (isPlainSemanticRecord(model.Classes)) pruneSemanticRecord(model.Classes, keepNode);
+            if (isPlainSemanticRecord(model.Relationships)) pruneSemanticRecord(model.Relationships, keepEdge);
+            break;
+        case 'er':
+            if (isPlainSemanticRecord(model.Entities)) pruneSemanticRecord(model.Entities, keepNode);
+            break;
+        case 'flowchart':
+            if (isPlainSemanticRecord(model.Directions)) pruneSemanticRecord(model.Directions, keepGroup);
+            break;
+        case 'sequence':
+            filterSequenceSemanticModel(model, keepNode, keepEdge, keepAnnotation, action);
+            break;
+        case 'state':
+            if (isPlainSemanticRecord(model.States)) {
+                pruneSemanticRecord(model.States, keepNode);
+                repairStateSemanticParents(model.States, keepNode);
+            }
+            if (Array.isArray(model.Transitions)) {
+                model.Transitions = model.Transitions.filter((id) => !isSafeSemanticId(id) || keepEdge(id));
+            }
+            break;
+    }
+    return model;
 }
 
 function emptySemanticModel(kind: DiagramSemanticModel['Kind']): DiagramSemanticModel {

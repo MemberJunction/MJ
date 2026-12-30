@@ -18,7 +18,7 @@ import { LogError, Metadata } from '@memberjunction/core';
 import { REALTIME_SDP_EXCHANGE_PATH } from '@memberjunction/ai';
 import type { ServerExtensionLoader } from '@memberjunction/server-extensions-core';
 import { configInfo } from './config.js';
-import { ApiRoute } from './apiRoot.js';
+import { ApiRootPath, ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
 import {
     CreateConnectedAccountCorsMiddleware,
@@ -49,7 +49,8 @@ import { GenericDatabaseProvider } from '@memberjunction/generic-database-provid
 import {
     EventLoopStallMonitor,
     BuildHealthcheckPayload,
-    HasRecordAccessGrantDrift,
+    BuildHealthcheckRLSEnforcementStatus,
+    GetRecordAccessGrantDriftState,
     type HealthcheckRLSEnforcementStatus,
 } from './eventLoopStallMonitor.js';
 
@@ -59,6 +60,7 @@ type RouteLog = Pick<StartupLogger, 'LogIf'>;
 export interface CoreAuthenticatedRouters {
     OAuth?: Router;
     OAuthCors?: RequestHandler;
+    OAuthAllowedOrigins?: string[];
     MagicLink?: Router;
     MagicLinkService?: MagicLinkService;
     Widget?: Router;
@@ -75,22 +77,13 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
         return null;
     }
     const report = provider.LastRLSEnforcementHealthReport;
-    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
-    const hasGrantDrift = HasRecordAccessGrantDrift();
-
-    let status: HealthcheckRLSEnforcementStatus | null = null;
-    if (report && report.Status !== 'healthy') {
-        status = { status: report.Status, mode: report.Mode };
-    } else if (runtimeDriftCount > 0) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    } else if (hasGrantDrift) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    }
-
-    if (status && hasGrantDrift) {
-        status.grantDriftDetected = true;
-    }
-    return status;
+    return BuildHealthcheckRLSEnforcementStatus({
+        ReportStatus: report?.Status ?? null,
+        ReportMode: report?.Mode ?? null,
+        RolloutMode: provider.RLSEnforcementRolloutConfig.Mode,
+        RuntimeDriftCount: provider.GetRLSEntitiesNeedingReconciliation().length,
+        GrantDriftState: GetRecordAccessGrantDriftState(),
+    });
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
@@ -112,6 +105,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     const routers: CoreAuthenticatedRouters = {
         OAuth: oAuthMount?.AuthenticatedRouter,
         OAuthCors: oAuthMount?.CorsMiddleware,
+        OAuthAllowedOrigins: oAuthMount?.AllowedOrigins,
     };
 
     app.use(ApiRoute('/esignature'), cors<cors.CorsRequest>(), CreateSignatureWebhookHandler());
@@ -161,6 +155,9 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
 function mountPagesPublic(app: Application, log: RouteLog): void {
     app.use(ApiRoute(PAGES_MOUNT_PATH), CreatePagesEdgeRouter({
         BeaconURL: ApiRoute(`${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`, { absolute: true }),
+        ApiBasePath: ApiRootPath(),
+        PublicPagesBaseURL: ApiRoute(PAGES_MOUNT_PATH, { absolute: true }),
+        ExplorerBaseUrl: configInfo.magicLink?.explorerUrl,
         TrustForwardedHost: process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true',
         ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
     }));
@@ -260,8 +257,11 @@ function mountOAuthCallback(
     app: Application,
     publicUrl: string,
     log: RouteLog
-): { AuthenticatedRouter: Router; CorsMiddleware: RequestHandler } | undefined {
+): { AuthenticatedRouter: Router; CorsMiddleware: RequestHandler; AllowedOrigins: string[] } | undefined {
     if (!publicUrl) {
+        LogError(
+            '[OAuth] Skipping OAuth callback & Connected Accounts route registration because MJAPI publicUrl is empty. Set MJAPI_PUBLIC_URL to enable Microsoft 365 / Google / Slack Connected Accounts.'
+        );
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
@@ -308,6 +308,7 @@ function mountOAuthCallback(
     return {
         AuthenticatedRouter: combinedAuthenticatedRouter,
         CorsMiddleware: oAuthCors,
+        AllowedOrigins: originPolicy.AllowedOrigins,
     };
 }
 

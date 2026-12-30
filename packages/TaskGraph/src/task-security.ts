@@ -12,7 +12,9 @@ import {
     CallerAPIKeyScopeOf,
     MergeTaskSecurityEnvelopes,
     ParseTaskSecurityEnvelope,
+    SerializeTaskSecurityEnvelope,
     TASK_SECURITY_ENVELOPE_VERSION,
+    TenantContextCarryProblem,
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { type IMetadataProvider, type TenantContext, UserInfo } from '@memberjunction/core';
@@ -47,8 +49,8 @@ export function ResolveStoredNodeSecurity(
     const node = ParseTaskSecurityEnvelope(nodeColumn);
     if (node.Status === 'Invalid') return { Refusal: node.Reason };
     const merged = MergeTaskSecurityEnvelopes(
-        parent.Status === 'Valid' ? parent.Envelope : undefined,
-        node.Status === 'Valid' ? node.Envelope : undefined,
+        parent.Status === 'Valid' ? canonicalizeEnvelopeTenant(parent.Envelope) : undefined,
+        node.Status === 'Valid' ? canonicalizeEnvelopeTenant(node.Envelope) : undefined,
     );
     if ('Reason' in merged) {
         return { Refusal: `The task's security envelope cannot be enforced: ${merged.Reason}.` };
@@ -264,6 +266,10 @@ export function EnvelopeWithCallerAPIKeyScope(
     envelope: TaskSecurityEnvelope | undefined,
     submitter: UserInfo | null | undefined,
 ): { Envelope: TaskSecurityEnvelope | undefined } | { Refusal: string } {
+    const invalidEnvelope = validateIncomingEnvelope(envelope);
+    if (invalidEnvelope) {
+        return { Refusal: invalidEnvelope };
+    }
     const scope = CallerAPIKeyScopeOf(submitter);
     if (!scope) return { Envelope: envelope };
     const merged = MergeTaskSecurityEnvelopes(envelope, { Version: TASK_SECURITY_ENVELOPE_VERSION, CallerAPIKeyScope: scope, IsRunTainted: false });
@@ -271,6 +277,143 @@ export function EnvelopeWithCallerAPIKeyScope(
     return 'Reason' in merged
         ? { Refusal: `The submitting request's API-key scope cannot be carried into the graph: ${merged.Reason}.` }
         : { Envelope: merged.Envelope };
+}
+
+/**
+ * The envelope a graph must be stored with when `submitter` submits it under `envelope`: carries the
+ * submitter's request-level `TenantContext` across the durable boundary (where the dispatcher later
+ * reloads the submitter from the process-wide `UserCache` without request state). Refuses when the
+ * supplied envelope is invalid, when the tenant context cannot survive JSON serialization (including
+ * cycles or non-JSON values), or when the supplied envelope already names a DIFFERENT tenant context.
+ */
+export function EnvelopeWithCallerTenantContext(
+    envelope: TaskSecurityEnvelope | undefined,
+    submitter: UserInfo | null | undefined,
+): { Envelope: TaskSecurityEnvelope | undefined } | { Refusal: string } {
+    const invalidEnvelope = validateIncomingEnvelope(envelope);
+    if (invalidEnvelope) {
+        return { Refusal: invalidEnvelope };
+    }
+    const tenant = submitter?.TenantContext;
+    if (!tenant) return { Envelope: envelope };
+    if (hasCircularReference(tenant)) {
+        return { Refusal: "The submitting request's tenant context cannot be carried into the graph: it contains a circular reference." };
+    }
+    const carryProblem = TenantContextCarryProblem(tenant);
+    if (carryProblem) {
+        return { Refusal: `The submitting request's tenant context cannot be carried into the graph: ${carryProblem}.` };
+    }
+    if (envelope?.CallerTenantContext && !AreJsonValuesStructurallyEqual(envelope.CallerTenantContext, tenant)) {
+        return { Refusal: "The submitting request's tenant context cannot be carried into the graph: the envelopes name different caller tenant contexts." };
+    }
+    const canonicalTenant = canonicalizeJsonValue(tenant);
+    const normalizedEnvelope = envelope ? canonicalizeEnvelopeTenant(envelope) : undefined;
+    const merged = MergeTaskSecurityEnvelopes(normalizedEnvelope, {
+        Version: TASK_SECURITY_ENVELOPE_VERSION,
+        CallerTenantContext: canonicalTenant,
+        IsRunTainted: false,
+    });
+    return 'Reason' in merged
+        ? { Refusal: `The submitting request's tenant context cannot be carried into the graph: ${merged.Reason}.` }
+        : { Envelope: merged.Envelope };
+}
+
+/**
+ * Compares two JSON values structurally without depending on object key insertion order.
+ * Arrays are compared positionally; plain objects are compared by key set and recursive values.
+ */
+export function AreJsonValuesStructurallyEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+        return false;
+    }
+    const aIsArray = Array.isArray(a);
+    const bIsArray = Array.isArray(b);
+    if (aIsArray !== bIsArray) return false;
+    if (aIsArray && bIsArray) {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if (!AreJsonValuesStructurallyEqual(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    if (!isPlainObject(a) || !isPlainObject(b)) return false;
+    const aKeys = Object.keys(a).filter((k) => a[k] !== undefined);
+    const bKeys = Object.keys(b).filter((k) => b[k] !== undefined);
+    if (aKeys.length !== bKeys.length) return false;
+    for (const key of aKeys) {
+        if (!Object.prototype.hasOwnProperty.call(b, key) || b[key] === undefined) return false;
+        if (!AreJsonValuesStructurallyEqual(a[key], b[key])) return false;
+    }
+    return true;
+}
+
+/** Validates an incoming envelope before any merge can project it onto v1 fields (M6). */
+function validateIncomingEnvelope(envelope: TaskSecurityEnvelope | undefined): string | null {
+    if (envelope === undefined) return null;
+    if (hasCircularReference(envelope)) {
+        return "The task's security envelope cannot be enforced: it contains a circular reference.";
+    }
+    let serialized: string | null;
+    try {
+        serialized = SerializeTaskSecurityEnvelope(envelope);
+    } catch (e) {
+        return `The task's security envelope cannot be enforced: it cannot be serialized (${e instanceof Error ? e.message : String(e)}).`;
+    }
+    const parsed = ParseTaskSecurityEnvelope(serialized);
+    return parsed.Status === 'Invalid' ? parsed.Reason : null;
+}
+
+/** Detects ancestor-path circular references without flagging non-cyclic shared DAG references. */
+function hasCircularReference(value: unknown, visiting: WeakSet<object> = new WeakSet()): boolean {
+    if (value === null || typeof value !== 'object') return false;
+    if (visiting.has(value)) return true;
+    visiting.add(value);
+    try {
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                if (hasCircularReference(item, visiting)) return true;
+            }
+            return false;
+        }
+        for (const child of Object.values(value)) {
+            if (hasCircularReference(child, visiting)) return true;
+        }
+        return false;
+    } finally {
+        visiting.delete(value);
+    }
+}
+
+/** Produces a deep clone of JSON data with plain-object keys sorted lexicographically for deterministic equality. */
+function canonicalizeJsonValue<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+        return value.map((item) => canonicalizeJsonValue(item)) as unknown as T;
+    }
+    if (!isPlainObject(value)) return value;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+        const entry = value[key];
+        if (entry !== undefined) {
+            sorted[key] = canonicalizeJsonValue(entry);
+        }
+    }
+    return sorted as T;
+}
+
+function canonicalizeEnvelopeTenant(envelope: TaskSecurityEnvelope): TaskSecurityEnvelope {
+    if (!envelope.CallerTenantContext) return envelope;
+    return {
+        ...envelope,
+        CallerTenantContext: canonicalizeJsonValue(envelope.CallerTenantContext),
+    };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
 }
 
 /** A per-task copy of `user` carrying every request-level context it had (see {@link CloneUserWithTenantContext}). */

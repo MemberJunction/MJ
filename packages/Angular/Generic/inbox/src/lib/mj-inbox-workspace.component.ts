@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import {
   AfterAttachToRecordEventArgs,
+  AfterBulkThreadActionEventArgs,
   AfterCancelUndoOutboxEventArgs,
   AfterDraftReplyEventArgs,
   AfterGovernanceSaveEventArgs,
@@ -21,6 +22,7 @@ import {
   AfterThreadActionEventArgs,
   AfterThreadSelectEventArgs,
   BeforeAttachToRecordEventArgs,
+  BeforeBulkThreadActionEventArgs,
   BeforeCancelUndoOutboxEventArgs,
   BeforeDraftReplyEventArgs,
   BeforeGovernanceSaveEventArgs,
@@ -31,9 +33,11 @@ import {
   BeforeThreadActionEventArgs,
   BeforeThreadSelectEventArgs,
   CreateFailClosedGovernancePolicy,
+  InboxMultiSelectChangedEventArgs,
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
+  type InboxEntityLinkModel,
   type InboxStreamFilterState,
   type InboxViewKey,
   type InboxWorkspaceData,
@@ -41,6 +45,7 @@ import {
 } from '@memberjunction/inbox-core';
 import {
   MJInboxWorkspaceController,
+  type InboxAttachmentPreviewItem,
   type InboxWorkspaceControllerCallbacks,
 } from '@memberjunction/inbox-core/dom';
 
@@ -149,6 +154,9 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly AfterThreadSelect = new EventEmitter<AfterThreadSelectEventArgs>();
   @Output() public readonly BeforeThreadAction = new EventEmitter<BeforeThreadActionEventArgs>();
   @Output() public readonly AfterThreadAction = new EventEmitter<AfterThreadActionEventArgs>();
+  @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
+  @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
+  @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
   @Output() public readonly BeforeSendMessage = new EventEmitter<BeforeSendMessageEventArgs>();
   @Output() public readonly AfterSendMessage = new EventEmitter<AfterSendMessageEventArgs>();
   @Output() public readonly BeforeReplySend = new EventEmitter<BeforeReplySendEventArgs>();
@@ -165,9 +173,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly AfterRuleSave = new EventEmitter<AfterRuleSaveEventArgs>();
   @Output() public readonly BeforeGovernanceSave = new EventEmitter<BeforeGovernanceSaveEventArgs>();
   @Output() public readonly AfterGovernanceSave = new EventEmitter<AfterGovernanceSaveEventArgs>();
+  @Output() public readonly SemanticDocumentOpenRequested = new EventEmitter<InboxEntityLinkModel>();
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
+  @Output() public readonly ConnectAccountRequested = new EventEmitter<void>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
 
   public ngAfterViewInit(): void {
@@ -211,8 +221,20 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.controller?.GetStreamState() ?? null;
   }
 
+  public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
+    return this.controller?.GetMultiSelectedThreadIDs() ?? [];
+  }
+
+  public ClearMultiSelection(): void {
+    this.controller?.ClearMultiSelection();
+  }
+
   public OpenComposeModal(): void {
     this.controller?.OpenComposeModal();
+  }
+
+  public OpenDocumentInPreviewPane(item: InboxAttachmentPreviewItem): boolean {
+    return this.controller?.OpenDocumentInPreviewPane(item) ?? false;
   }
 
   public OpenSearchModal(): void {
@@ -251,6 +273,18 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       OnAfterThreadAction: (e) => {
         cb.OnAfterThreadAction?.(e);
         this.AfterThreadAction.emit(e);
+      },
+      OnBeforeBulkThreadAction: (e) => {
+        cb.OnBeforeBulkThreadAction?.(e);
+        this.BeforeBulkThreadAction.emit(e);
+      },
+      OnAfterBulkThreadAction: (e) => {
+        cb.OnAfterBulkThreadAction?.(e);
+        this.AfterBulkThreadAction.emit(e);
+      },
+      OnMultiSelectChanged: (e) => {
+        cb.OnMultiSelectChanged?.(e);
+        this.MultiSelectChanged.emit(e);
       },
       OnBeforeSendMessage: (e) => {
         cb.OnBeforeSendMessage?.(e);
@@ -316,6 +350,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
         cb.OnAfterGovernanceSave?.(e);
         this.AfterGovernanceSave.emit(e);
       },
+      OnOpenSemanticDocumentPreview: (link, card) => {
+        this.SemanticDocumentOpenRequested.emit(link);
+        return cb.OnOpenSemanticDocumentPreview?.(link, card) ?? false;
+      },
       OnRecordOpenRequested: (e) => {
         cb.OnRecordOpenRequested?.(e);
         this.RecordOpenRequested.emit(e);
@@ -324,6 +362,13 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
         cb.OnOpenConnectedAccountsRequested?.(e);
         this.OpenConnectedAccountsRequested.emit(e);
       },
+      OnConnectAccountRequested:
+        cb.OnConnectAccountRequested || this.ConnectAccountRequested.observed
+          ? () => {
+              cb.OnConnectAccountRequested?.();
+              this.ConnectAccountRequested.emit();
+            }
+          : undefined,
       OnViewStateChanged: (e) => {
         cb.OnViewStateChanged?.(e);
         this.ViewStateChanged.emit(e);

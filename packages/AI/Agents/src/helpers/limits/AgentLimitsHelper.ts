@@ -64,6 +64,7 @@ import type {
 } from '../base-agent-types';
 import { AgentCheckpointAndPauseHelper } from './AgentCheckpointAndPauseHelper';
 import { BaseAgentLimitsHelper } from './BaseAgentLimitsHelper';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, SafeBoundedPayloadFingerprint } from './PayloadGuardrailHelper';
 
 /**
  * Default code-only implementation of {@link BaseAgentLimitsHelper}.
@@ -408,35 +409,30 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
     }
 
     public override async CheckExecutionGuardrails<P>(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        nextStep: BaseAgentNextStep<P>,
-        currentPayload: P,
-        agentRun: MJAIAgentRunEntityExtended,
-        currentStep: MJAIAgentRunStepEntityExtended
+        ctx: AgentRunContext, params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>,
+        currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
-        if (nextStep.step === 'Failed' || nextStep.step === 'Chat') {
+        if (nextStep.step === 'Failed') {
             return nextStep;
         }
-        if (nextStep.step === 'Success') {
-            if (this.HasExplicitWorkflowBudgetCaps(ctx, params)) {
-                const wfBudgetCheck = ctx.Hooks.CheckTreeBudgetLimit(params);
-                if (wfBudgetCheck.exceeded) {
-                    ctx.Hooks.LogStatus(`⛔ Workflow budget exceeded: ${wfBudgetCheck.reason}`, false, params);
-                    return {
-                        ...nextStep,
-                        step: 'Failed',
-                        terminate: true,
-                        message: wfBudgetCheck.reason,
-                        errorMessage: wfBudgetCheck.reason,
-                    };
-                }
+
+        if (nextStep.step === 'Chat' || nextStep.step === 'Success') {
+            const pGuard = this.CheckPayloadSizeGuardrail(ctx, params, nextStep.newPayload !== undefined ? nextStep.newPayload : currentPayload);
+            if (pGuard.exceeded) {
+                ctx.Hooks.LogStatus(`⛔ Execution guardrail exceeded: ${pGuard.reason}`, false, params);
+                return BuildPayloadGuardrailFailureStep(nextStep, pGuard.reason);
             }
-            const checked = await this.ApplySelfCheck(ctx, params, nextStep, agentRun, currentPayload);
-            return checked ?? nextStep;
+            if (nextStep.step === 'Chat') return nextStep;
+            const wf = this.HasExplicitWorkflowBudgetCaps(ctx, params) ? ctx.Hooks.CheckTreeBudgetLimit(params) : null;
+            if (wf?.exceeded) {
+                ctx.Hooks.LogStatus(`⛔ Workflow budget exceeded: ${wf.reason}`, false, params);
+                return BuildPayloadGuardrailFailureStep(nextStep, wf.reason);
+            }
+            return (await this.ApplySelfCheck(ctx, params, nextStep, agentRun, currentPayload)) ?? nextStep;
         }
 
-        const guardrailResult = await ctx.Hooks.HasExceededAgentRunGuardrails(params, agentRun);
+        const effectivePayload = nextStep.newPayload !== undefined ? nextStep.newPayload : currentPayload;
+        const guardrailResult = await ctx.Hooks.HasExceededAgentRunGuardrails(params, agentRun, effectivePayload);
 
         if (guardrailResult.exceeded) {
             const routeToPause =
@@ -512,10 +508,12 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
         );
     }
 
+    public override CheckPayloadSizeGuardrail(ctx: AgentRunContext, params: ExecuteAgentParams, currentPayload?: unknown): GuardrailVerdict {
+        return ctx.BudgetTracker.ToLegacyGuardrailVerdict(EvaluateContextPayloadGuardrail(ctx, params, currentPayload));
+    }
+
     public override async HasExceededAgentRunGuardrails(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        agentRun: MJAIAgentRunEntityExtended
+        ctx: AgentRunContext, params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown
     ): Promise<GuardrailVerdict> {
         if (ctx.AgentRun === agentRun) {
             ctx.Hooks.ApplyTokenStatsToRun(agentRun, ctx.Hooks.CalculateTokenStats());
@@ -537,6 +535,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                 params.agent,
                 (id) => (AIEngine.Instance?.Loaded ? AIEngine.Instance.GetAgentByID(id) : undefined)
             ),
+            CurrentPayload: currentPayload,
             PausedIntervals: ctx.ResumedCheckpointContext?.PausedIntervals,
             EnsureTreeBudgetFn: p => ctx.Hooks.EnsureTreeBudget(p),
             CheckTreeBudgetLimitFn: p => ctx.Hooks.CheckTreeBudgetLimit(p),
@@ -619,7 +618,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                 ? await ctx.FastConvergenceJudge.EvaluateIfAmbiguous({
                       DetectorResult: detResult,
                       Iteration: stepCount,
-                      StateSummary: `${detResult.Reason}\nStep=${nextStep.step}\nPayload=${JSON.stringify(inFlightPayload ?? {}).slice(0, 1000)}`,
+                      StateSummary: `${detResult.Reason}\nStep=${nextStep.step}\nPayload=${SafeBoundedPayloadFingerprint(inFlightPayload ?? {}, params.maxPayloadBytes, 1000)}`,
                       Config: limits.ProgressDetector,
                       AgentRun: ctx.AgentRun,
                       AgentID: params.agent.ID,
@@ -713,7 +712,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                 RecordsCreatedOrChanged: this.estimateRecordsChanged(args.LastIterResult),
                 TasksClosed: 0,
                 OutputText: this.extractStepOutputText(args.LastIterResult),
-                PayloadFingerprint: args.WorkingPayload !== undefined ? JSON.stringify(args.WorkingPayload) : undefined,
+                PayloadFingerprint: SafeBoundedPayloadFingerprint(args.WorkingPayload, args.Params.maxPayloadBytes),
                 TokensSpent: Math.max(0, args.TokensDelta ?? 0),
                 ErrorSignature: args.LastIterResult.errorMessage ?? null,
                 HeapUsedBytes:
@@ -731,7 +730,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                         ? await ctx.FastConvergenceJudge.EvaluateIfAmbiguous({
                               DetectorResult: detResult,
                               Iteration: args.NextIndex,
-                              StateSummary: `${detResult.Reason}\nLoop=${args.LoopType}\nIteration=${args.NextIndex}\nPayload=${JSON.stringify(args.WorkingPayload ?? {}).slice(0, 1000)}`,
+                              StateSummary: `${detResult.Reason}\nLoop=${args.LoopType}\nIteration=${args.NextIndex}\nPayload=${SafeBoundedPayloadFingerprint(args.WorkingPayload ?? {}, args.Params.maxPayloadBytes, 1000)}`,
                               Config: limits.ProgressDetector,
                               AgentRun: ctx.AgentRun,
                               AgentID: args.Params.agent.ID,
@@ -791,7 +790,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
         const tasksClosed = Math.max(0, currentCompletedTasks - prevCompletedTasksCount);
         const recordsChanged = this.estimateRecordsChanged(nextStep);
         const outputText = this.extractStepOutputText(nextStep);
-        const payloadFingerprint = inFlightPayload !== undefined ? JSON.stringify(inFlightPayload) : undefined;
+        const payloadFingerprint = SafeBoundedPayloadFingerprint(inFlightPayload, ctx.ExecuteParams?.maxPayloadBytes);
         const heapUsedBytes =
             typeof process !== 'undefined' && typeof process.memoryUsage === 'function'
                 ? process.memoryUsage().heapUsed

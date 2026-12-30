@@ -393,7 +393,8 @@ export class ManagedPromptCanonContradictionJudge implements ICanonContradiction
             RawPayload: runResult.result ?? runResult.rawResult ?? null,
             CostUSD: resolvedCost,
             PromptRunID: promptRunID,
-            ModelID: runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null,
+            // Opus R15-M8: Prefer actual responding promptRun.ModelID over initially selected model after failover.
+            ModelID: runResult.promptRun?.ModelID ?? runResult.modelInfo?.modelId ?? null,
         };
     }
 

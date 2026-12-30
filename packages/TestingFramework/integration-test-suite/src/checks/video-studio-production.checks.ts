@@ -762,6 +762,26 @@ export const VideoStudioProductionChecks: NamedCheck[] = [
             f.VideoGen.Driver.ResetSubmits();
             f.Tts.Driver.CallCount = 0;
 
+            // Clear cached narration stems created by VSP1/VSP2 in this fixture's memory storage
+            // provider so VSP3 exercises a fresh cold TTS synthesis run (FakeTextToSpeech CallCount >= 1).
+            const stemProviderId = f.Storage.Provider?.ID?.trim();
+            if (stemProviderId) {
+                const stemRv = RunView.FromMetadataProvider(ctx.Provider);
+                const stemRes = await stemRv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Files',
+                        ExtraFilter: `ProviderID='${EscapeSQLString(stemProviderId)}' AND Name LIKE 'narration-stem-%'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                const stemIds = (stemRes.Results ?? []).map((r) => r.ID).filter(Boolean);
+                if (stemIds.length > 0) {
+                    await DeleteTrackedFixtureFiles(ctx, stemIds);
+                }
+            }
+
             armScriptFromFiles(f, [
                 '01-root-to-director.json',
                 '02-director-action.json',

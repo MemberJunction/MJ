@@ -29,6 +29,12 @@ export interface WorkspaceJournalEntry {
      * row as its OWN write (which the snapshot already supersedes) rather than another device's.
      */
     InFlightConfiguration?: string | null;
+    /**
+     * {@link WorkspaceConfigurationHash} of every configuration started for save since
+     * {@link BaseUpdatedAt} without a confirmed success response, so a retry save does not erase
+     * proof of an earlier committed write. Absent in entries written without it.
+     */
+    UnconfirmedHashes?: string[];
     /** The configuration itself. */
     Configuration: WorkspaceConfiguration;
 }
@@ -38,6 +44,21 @@ export interface WorkspaceJournalStorage {
     getItem(key: string): string | null;
     setItem(key: string, value: string): void;
     removeItem(key: string): void;
+}
+
+/** A short fingerprint of a serialized configuration (its length and a 53-bit hash), used only to compare for equality. */
+export function WorkspaceConfigurationHash(serialized: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < serialized.length; i++) {
+        const code = serialized.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 2654435761);
+        h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    return `${serialized.length}:${hash.toString(36)}`;
 }
 
 /** Reads a server timestamp that may arrive as a Date or an ISO string; null when absent or unparseable. */
@@ -61,7 +82,8 @@ export function WorkspaceStampToEpoch(value: Date | string | null | undefined): 
  *
  * One exception to "later row wins": the row is this browser's OWN save that landed after the
  * page unloaded (its stamp moved past the base, but the browser never saw the response). The row's
- * configuration then equals the snapshot's {@link WorkspaceJournalEntry.InFlightConfiguration},
+ * configuration then equals the snapshot's {@link WorkspaceJournalEntry.InFlightConfiguration} or
+ * matches one of its {@link WorkspaceJournalEntry.UnconfirmedHashes},
  * and the snapshot, which holds every change made after that save started, still wins.
  *
  * @param entry the journal snapshot, if any.
@@ -97,9 +119,14 @@ export function ShouldUseWorkspaceJournal(
         return true;
     }
     // The row is newer than the base (or there is no base): the snapshot still wins when that row
-    // is exactly the save this browser had in flight — its own write, already superseded.
+    // matches an unconfirmed save started by this browser since the base stamp.
     const inFlight = entry.InFlightConfiguration;
-    return inFlight != null && serverConfiguration != null && inFlight === serverConfiguration;
+    if (inFlight != null && serverConfiguration != null && inFlight === serverConfiguration) {
+        return true;
+    }
+    const unconfirmed = entry.UnconfirmedHashes;
+    return Array.isArray(unconfirmed) && serverConfiguration != null
+        && unconfirmed.includes(WorkspaceConfigurationHash(serverConfiguration));
 }
 
 /**
@@ -113,18 +140,28 @@ export class WorkspaceJournal {
     /**
      * @param getStorage resolves the storage lazily on each call, so a missing or throwing
      *   `localStorage` is handled per call rather than at construction.
+     * @param getScope optional, also resolved on each call: narrows the snapshot to one session of
+     *   the user (see {@link KeyFor}), for a user ID that several people share.
      */
-    constructor(private readonly getStorage: () => WorkspaceJournalStorage | null) {}
+    constructor(
+        private readonly getStorage: () => WorkspaceJournalStorage | null,
+        private readonly getScope: () => string | null = () => null
+    ) {}
 
-    /** The storage key for a user's snapshot. */
-    public static KeyFor(userId: string): string {
-        return `${WorkspaceJournal.keyPrefix}${userId.toLowerCase()}`;
+    /** The storage key for a user's snapshot, narrowed to `scope` when one is given. */
+    public static KeyFor(userId: string, scope: string | null = null): string {
+        const base = `${WorkspaceJournal.keyPrefix}${userId.toLowerCase()}`;
+        return scope ? `${base}.${scope}` : base;
+    }
+
+    private keyFor(userId: string): string {
+        return WorkspaceJournal.KeyFor(userId, this.getScope());
     }
 
     /** Writes (replaces) the user's snapshot. Silently does nothing when storage is unavailable. */
     public Write(entry: WorkspaceJournalEntry): void {
         try {
-            this.getStorage()?.setItem(WorkspaceJournal.KeyFor(entry.UserID), JSON.stringify(entry));
+            this.getStorage()?.setItem(this.keyFor(entry.UserID), JSON.stringify(entry));
         } catch {
             // Quota exceeded / storage blocked: the debounced database save still runs.
         }
@@ -133,7 +170,7 @@ export class WorkspaceJournal {
     /** Reads the user's snapshot, or null when absent, unreadable, or of another format version. */
     public Read(userId: string): WorkspaceJournalEntry | null {
         try {
-            const raw = this.getStorage()?.getItem(WorkspaceJournal.KeyFor(userId));
+            const raw = this.getStorage()?.getItem(this.keyFor(userId));
             if (!raw) {
                 return null;
             }
@@ -153,7 +190,7 @@ export class WorkspaceJournal {
     /** Removes the user's snapshot. */
     public Clear(userId: string): void {
         try {
-            this.getStorage()?.removeItem(WorkspaceJournal.KeyFor(userId));
+            this.getStorage()?.removeItem(this.keyFor(userId));
         } catch {
             // ignore — see Write
         }
@@ -166,5 +203,18 @@ export function BrowserWorkspaceJournalStorage(): WorkspaceJournalStorage | null
         return typeof localStorage !== 'undefined' ? localStorage : null;
     } catch {
         return null; // accessing localStorage throws when site data is blocked
+    }
+}
+
+/**
+ * `window.sessionStorage` when it exists and can be touched, else null. For sessions whose
+ * user ID is shared by several people (anonymous magic-link visitors): the snapshot lives only
+ * as long as the browser tab, so another visitor using the same browser later never sees it.
+ */
+export function BrowserSessionWorkspaceJournalStorage(): WorkspaceJournalStorage | null {
+    try {
+        return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    } catch {
+        return null; // accessing sessionStorage throws when site data is blocked
     }
 }

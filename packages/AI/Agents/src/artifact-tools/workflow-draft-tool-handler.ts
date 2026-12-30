@@ -14,6 +14,7 @@ export interface WorkflowDraftRegistrationHost {
     WorkspaceEnabled: boolean;
     ContextUser?: UserInfo;
     Provider?: IMetadataProvider;
+    AgentId?: string;
     AgentName?: string;
     AgentRunId?: string;
     InheritedTrust: { trustLevel?: ActionOutputTrustLevel; sourceName?: string };
@@ -39,6 +40,7 @@ export async function ExecuteOpenWorkflowDraftTool(
         const result = await WorkflowToolLibrary.OpenDraft(args, {
             contextUser: host.ContextUser,
             provider: host.Provider,
+            agentId: host.AgentId,
             agentName: host.AgentName,
         });
         const { ArtifactID, ArtifactVersionID, Draft, VersionNumber } = result;

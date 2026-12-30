@@ -7,8 +7,18 @@
  * `MJEventArgs` from `@memberjunction/ui-primitives-core/core`.
  */
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/ui-primitives-core/core';
+import type {
+    BoundRecordAnchor,
+    BoundRecordHandle,
+    DynamicDataGroupBinding,
+    ErdEntityBinding,
+    ErdForeignKey,
+    InitialViewport,
+    LayoutPin,
+    LiveEntityRecordBinding,
+} from './erd-live-types.js';
 
-/** Current serialized schema version for `DiagramDocument` JSON payloads. */
+/** Current serialized schema version for `DiagramDocument` JSON payloads (wire format v2). */
 export const DIAGRAM_SCHEMA_VERSION = 2;
 
 /** 2D Cartesian coordinate in canvas units. */
@@ -86,7 +96,7 @@ export interface DiagramPort {
     ID: string;
     Direction: 'input' | 'output' | 'both';
     Side: DiagramSide;
-    /** Normalized offset [0..1] along the port's side (defaults to 0.5 center). */
+    /** Normalized offset [0..1] along the port side (defaults to 0.5 center). */
     OffsetRatio?: number;
     Multiple?: boolean;
     Disabled?: boolean;
@@ -94,6 +104,7 @@ export interface DiagramPort {
     Category?: string;
 }
 
+/** Multi-page canvas descriptor in v2 `DiagramDocument`. */
 export interface DiagramPage {
     ID: string;
     Name: string;
@@ -102,6 +113,8 @@ export interface DiagramPage {
     /** CSS custom property (e.g. '--mj-bg-canvas') or semantic role token name. */
     BackgroundToken?: string;
 }
+
+/** Layer descriptor scoped to a single page in v2 `DiagramDocument`. */
 export interface DiagramLayer {
     ID: string;
     PageID: string;
@@ -110,14 +123,34 @@ export interface DiagramLayer {
     Visible: boolean;
     Locked: boolean;
 }
+
+/** Page/layer placement coordinates shared across nodes, edges, groups, and annotations. */
 export interface DiagramPlacement {
     PageID: string;
     LayerID: string;
     ZIndex?: number;
 }
+
+/** Anchor reference attaching annotations or threads to canvas elements, points, or live records. */
 export type DiagramAnchor =
     | { Kind: 'node' | 'edge' | 'group' | 'annotation'; PageID: string; ElementID: string }
-    | { Kind: 'canvas'; PageID: string; Point: DiagramPoint };
+    | { Kind: 'canvas'; PageID: string; Point: DiagramPoint }
+    | BoundRecordAnchor;
+
+/** Typed data card binding stored on nodes and callouts (reference-only, zero cached values). */
+export type DiagramCard =
+    | { Kind: 'EntityView'; ViewID: string; EntityName: string; ValueField?: string; Display: 'kpi' | 'summary' | 'table' }
+    | {
+          Kind: 'SavedQuery';
+          QueryID: string;
+          Parameters?: Record<string, string | number | boolean>;
+          ValueField?: string;
+          Display: 'kpi' | 'summary' | 'table';
+      }
+    | { Kind: 'Artifact'; ArtifactID: string; VersionID?: string; Display: 'link' | 'preview' }
+    | LiveEntityRecordBinding;
+
+/** Authored sticky note, callout, or label annotation on a diagram page. */
 export interface DiagramAnnotation extends DiagramPlacement {
     ID: string;
     Kind: 'sticky' | 'callout' | 'label';
@@ -129,6 +162,16 @@ export interface DiagramAnnotation extends DiagramPlacement {
     Locked?: boolean;
     Card?: DiagramCard;
 }
+
+/** Theme token overrides resolved for standalone export or Brand Kit binding. */
+export type DiagramThemeTokens = Partial<
+    Record<
+        'Background' | 'Surface' | 'SurfaceCard' | 'Border' | 'BorderStrong' | 'TextPrimary' | 'TextSecondary' | 'Accent' | 'EdgeStroke',
+        string
+    >
+>;
+
+/** Optional Brand Kit or preset theme binding persisted on a v2 document. */
 export interface DiagramThemeBinding {
     BrandKitID?: string;
     BrandKitVersionID?: string;
@@ -136,37 +179,18 @@ export interface DiagramThemeBinding {
     Appearance: 'system' | 'light' | 'dark';
     Tokens?: DiagramThemeTokens;
 }
-export interface DiagramDocumentExtensions {
-    Description?: string;
-    Pages?: DiagramPage[];
-    Layers?: DiagramLayer[];
-    Annotations?: DiagramAnnotation[];
-    Theme?: DiagramThemeBinding;
-    Preset?: 'workflow' | 'lifecycle' | 'sequence' | 'dataflow';
-    SemanticModel?: DiagramSemanticModel;
-}
-export type DiagramCard =
-    | { Kind: 'EntityView'; ViewID: string; EntityName: string; ValueField?: string; Display: 'kpi' | 'summary' | 'table' }
-    | {
-          Kind: 'SavedQuery';
-          QueryID: string;
-          Parameters?: Record<string, string | number | boolean>;
-          ValueField?: string;
-          Display: 'kpi' | 'summary' | 'table';
-      }
-    | { Kind: 'Artifact'; ArtifactID: string; VersionID?: string; Display: 'link' | 'preview' };
 
-export type DiagramThemeTokens = Partial<
-    Record<
-        'Background' | 'Surface' | 'SurfaceCard' | 'Border' | 'BorderStrong' | 'TextPrimary' | 'TextSecondary' | 'Accent' | 'EdgeStroke',
-        string
-    >
->;
+/** Document preset domain hint including `'erd'` for editable custom ERDs. */
+export type DiagramDocumentPreset = 'workflow' | 'lifecycle' | 'sequence' | 'dataflow' | 'erd';
+
+/** ER crow-foot endpoint cardinality marker. */
 export type DiagramCardinality = 'zero-or-one' | 'one' | 'zero-or-many' | 'one-or-many';
+
 export type DiagramSequenceEvent =
     | { Kind: 'call' | 'return'; EdgeID: string }
     | { Kind: 'note'; AnnotationID: string }
     | { Kind: 'phase' | 'loop' | 'alt' | 'else' | 'opt' | 'par' | 'end'; Label?: string };
+
 export interface DiagramClassMember {
     Name: string;
     Type?: string;
@@ -190,6 +214,17 @@ export type DiagramSemanticModel =
           Transitions: string[];
       };
 
+export interface DiagramDocumentExtensions {
+    Description?: string;
+    Pages?: DiagramPage[];
+    Layers?: DiagramLayer[];
+    Annotations?: DiagramAnnotation[];
+    Theme?: DiagramThemeBinding;
+    Preset?: DiagramDocumentPreset;
+    InitialViewport?: InitialViewport;
+    SemanticModel?: DiagramSemanticModel;
+}
+
 /** Node element inside a `DiagramDocument`. */
 export interface DiagramNode extends Partial<DiagramPlacement> {
     ID: string;
@@ -210,10 +245,16 @@ export interface DiagramNode extends Partial<DiagramPlacement> {
     Badges?: DiagramBadge[];
     /** Optional owning group or swimlane ID. */
     GroupID?: string | null;
+    PageID?: string;
+    LayerID?: string;
     Locked?: boolean;
     Collapsed?: boolean;
     TargetPageID?: string;
+    ZIndex?: number;
+    LayoutPin?: LayoutPin;
+    ErdBinding?: ErdEntityBinding;
     Card?: DiagramCard;
+    BoundRecordHandle?: BoundRecordHandle;
     /** Opaque serializable domain data payload. */
     Data?: Record<string, unknown>;
 }
@@ -224,7 +265,7 @@ export type DiagramEdgeRouting = 'orthogonal' | 'curved' | 'straight';
 /** Stroke dash pattern for a diagram edge. */
 export type DiagramEdgeLineStyle = 'solid' | 'dashed' | 'dotted';
 
-/** Start/end arrowhead marker style for a diagram edge. */
+/** Start/end arrowhead or crow-foot marker style for a diagram edge. */
 export type DiagramMarkerKind =
     | 'none'
     | 'arrow'
@@ -236,6 +277,9 @@ export type DiagramMarkerKind =
     | 'open-triangle'
     | 'crow-foot'
     | DiagramCardinality;
+
+/** Edge authorship origin: schema-generated FK edge vs manually authored edge. */
+export type DiagramEdgeOrigin = 'schema' | 'user';
 
 /** Directed or undirected connector edge between two diagram nodes. */
 export interface DiagramEdge extends Partial<DiagramPlacement> {
@@ -259,13 +303,18 @@ export interface DiagramEdge extends Partial<DiagramPlacement> {
     SourceCardinality?: DiagramCardinality;
     TargetCardinality?: DiagramCardinality;
     Waypoints?: DiagramPoint[];
+    PageID?: string;
+    LayerID?: string;
+    Origin?: DiagramEdgeOrigin;
+    ForeignKey?: ErdForeignKey;
+    Hidden?: boolean;
     Data?: Record<string, unknown>;
 }
 
 /** Container visual style: framed group box or swimlane band. */
 export type DiagramGroupKind = 'group' | 'swimlane';
 
-/** Swimlane or group container framing member nodes. */
+/** Swimlane, schema zone, or dynamic live-bound group container framing member nodes. */
 export interface DiagramGroup extends Partial<DiagramPlacement> {
     ID: string;
     Kind: DiagramGroupKind;
@@ -275,11 +324,17 @@ export interface DiagramGroup extends Partial<DiagramPlacement> {
     Size: DiagramSize;
     AccentColor?: string;
     ParentGroupID?: string | null;
+    PageID?: string;
+    LayerID?: string;
+    ZIndex?: number;
     Collapsed?: boolean;
     Locked?: boolean;
     Padding?: number;
     HeaderHeight?: number;
     Orientation?: 'horizontal' | 'vertical';
+    SchemaName?: string;
+    AutoSize?: boolean;
+    Binding?: DynamicDataGroupBinding;
     Data?: Record<string, unknown>;
 }
 
@@ -315,7 +370,7 @@ export interface DiagramSnapGuide {
     End: number;
 }
 
-/** Complete serializable diagram document model. */
+/** Complete serializable v2 diagram document model. */
 export interface DiagramDocument extends DiagramDocumentExtensions {
     SchemaVersion?: number;
     ID: string;
@@ -336,11 +391,16 @@ export interface DiagramValidationIssue {
         | 'invalid-placement'
         | 'invalid-reference'
         | 'invalid-schema-version'
+        | 'future-schema-version'
         | 'duplicate-id'
         | 'dangling-edge-endpoint'
         | 'dangling-group-reference'
         | 'cyclic-group-hierarchy'
-        | 'invalid-geometry';
+        | 'invalid-geometry'
+        | 'invalid-binding'
+        | 'dangling-anchor'
+        | 'invalid-viewport'
+        | 'unsafe-property';
     Path?: string;
     Severity: 'error' | 'warning';
     ElementID?: string;

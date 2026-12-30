@@ -7,6 +7,7 @@ import {
     type MobilePluginSessionContext,
     type MobileTabContribution,
 } from '@/host/BaseMobileModulePlugin';
+import { MobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { MobileInboxScreen } from '@/inbox/MobileInboxScreen';
 
@@ -87,6 +88,7 @@ export class MJInboxMobilePlugin extends BaseMobileModulePlugin {
 
     public override async OnSessionReady(_ctx: MobilePluginSessionContext): Promise<void> {
         await MobileInboxStore.Instance.Refresh();
+        void MobileCalendarStore.Instance.Refresh().catch(() => undefined);
     }
 }
 

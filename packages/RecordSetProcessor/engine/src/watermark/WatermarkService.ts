@@ -6,7 +6,7 @@
  */
 
 import { BaseSingleton, ComputeContentHashAsync, EscapeSQLString } from '@memberjunction/global';
-import { BaseEntity, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import type { MJRecordProcessEntity, MJRecordProcessWatermarkEntity } from '@memberjunction/core-entities';
 import type { IRecordProcessor, RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import { RecordIDs } from '@memberjunction/record-set-processor-base';
@@ -268,7 +268,14 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
         }
 
         if (record.Record && typeof record.Record === 'object') {
-            const copy = { ...(record.Record as Record<string, unknown>) };
+            const rawObj = record.Record as Record<string, unknown>;
+            const sourceObj = this.isKeyOnlyProjection(rawObj, context)
+                ? await this.hydrateRecordForBasisHash(record, context)
+                : rawObj;
+            if (!sourceObj) {
+                return undefined;
+            }
+            const copy = { ...sourceObj };
             if (options?.excludeFields) {
                 for (const ef of options.excludeFields) {
                     delete copy[ef];
@@ -293,6 +300,67 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
     /**
      * Loads existing watermark rows for a set of record IDs in one query.
      */
+
+    /**
+     * Detects when a view/list source returned only primary key column(s) (RSP-4).
+     * Hashing a key-only stub would falsely treat mutated rows as unchanged.
+     */
+    private isKeyOnlyProjection(raw: Record<string, unknown>, context: RecordProcessorContext): boolean {
+        const keys = Object.keys(raw);
+        if (keys.length === 0) {
+            return true;
+        }
+        const entityInfo = context.EntityID ? context.Provider?.EntityByID?.(context.EntityID) : undefined;
+        if (!entityInfo || !entityInfo.PrimaryKeys || entityInfo.PrimaryKeys.length === 0) {
+            // Fail safe (RSP-4 / M4): without PK metadata, treat single-key/ID-only projections as key-only
+            return keys.length === 1 && (keys[0].toLowerCase() === 'id' || keys[0].toLowerCase().endsWith('id'));
+        }
+        const pkNames = new Set(entityInfo.PrimaryKeys.map((pk) => pk.Name.toLowerCase()));
+        return keys.every((k) => pkNames.has(k.toLowerCase()));
+    }
+
+    /**
+     * Hydrates a key-only record projection before computing its content hash (RSP-4).
+     * Fails safe (`undefined`) if the record cannot be hydrated so it is processed rather than skipped.
+     */
+    private async hydrateRecordForBasisHash(
+        record: RecordRef,
+        context: RecordProcessorContext,
+    ): Promise<Record<string, unknown> | undefined> {
+        if (!context.EntityID || !context.Provider?.EntityByID) {
+            return undefined;
+        }
+        const entityInfo = context.Provider.EntityByID(context.EntityID);
+        if (!entityInfo) {
+            return undefined;
+        }
+        try {
+            const key = CompositeKey.FromURLSegment(entityInfo, record.RecordID);
+            const rv = RunView.FromMetadataProvider(context.Provider);
+            const res = await rv.RunView<Record<string, unknown>>(
+                {
+                    EntityName: entityInfo.Name,
+                    ExtraFilter: key.ToWhereClause(),
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                context.ContextUser,
+            );
+            if (!res.Success || !res.Results || res.Results.length === 0) {
+                return undefined;
+            }
+            return res.Results[0];
+        } catch (error) {
+            LogError(
+                `WatermarkService: RSP-4 hydration failed for '${entityInfo.Name}' record '${record.RecordID}': ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return undefined;
+        }
+    }
+
     private async loadExistingWatermarks(
         recordProcessID: string,
         entityID: string,
@@ -333,40 +401,78 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
     }
 
     /**
-     * Upserts a watermark row for a record on success.
+     * Upserts a watermark row for a record on success. On a concurrent insert collision,
+     * re-queries the winning row and retries as an update so the newer basis hash is persisted.
      */
     public async UpdateWatermark(params: UpdateWatermarkParams): Promise<void> {
         const provider = params.Provider;
         let wm = params.ExistingWatermark;
+        let isNewInsert = false;
 
         if (!wm) {
-            const rv = RunView.FromMetadataProvider(provider);
-            const filter = `RecordProcessID = '${EscapeSQLString(params.RecordProcessID)}' AND EntityID = '${EscapeSQLString(params.EntityID)}' AND RecordID = '${EscapeSQLString(params.RecordID)}'`;
-            const res = await rv.RunView<MJRecordProcessWatermarkEntity>(
-                {
-                    EntityName: 'MJ: Record Process Watermarks',
-                    ExtraFilter: filter,
-                    ResultType: 'entity_object',
-                },
-                params.ContextUser
-            );
-            if (res.Success && res.Results && res.Results.length > 0) {
-                wm = res.Results[0];
-            } else {
+            wm = await this.findExistingWatermark(params);
+            if (!wm) {
                 wm = await provider.GetEntityObject<MJRecordProcessWatermarkEntity>('MJ: Record Process Watermarks', params.ContextUser);
                 wm.NewRecord();
                 wm.RecordProcessID = params.RecordProcessID;
                 wm.EntityID = params.EntityID;
                 wm.RecordID = params.RecordID;
+                isNewInsert = true;
             }
         }
 
         wm.Hash = params.BasisHash;
         wm.LastProcessedAt = new Date();
-        const saved = await wm.Save();
+
+        let saved = false;
+        let saveError: unknown;
+        try {
+            saved = await wm.Save();
+        } catch (e) {
+            saveError = e;
+        }
+
+        if (!saved && isNewInsert) {
+            const existing = await this.findExistingWatermark(params, true).catch(() => undefined);
+            if (existing) {
+                existing.Hash = params.BasisHash;
+                existing.LastProcessedAt = new Date();
+                const retrySaved = await existing.Save();
+                if (!retrySaved) {
+                    LogError(`WatermarkService: failed to save watermark on retry for record '${params.RecordID}' on process '${params.RecordProcessID}': ${existing.LatestResult?.CompleteMessage || 'Save returned false'}`);
+                }
+                return;
+            }
+        }
+
+        if (saveError !== undefined) {
+            throw saveError;
+        }
         if (!saved) {
             LogError(`WatermarkService: failed to save watermark for record '${params.RecordID}' on process '${params.RecordProcessID}': ${wm.LatestResult?.CompleteMessage || 'Save returned false'}`);
         }
+    }
+
+    /**
+     * Looks up an existing watermark entity by its unique key `(RecordProcessID, EntityID, RecordID)`.
+     * `bypassCache` reads the database, for a row another process may have just inserted.
+     */
+    private async findExistingWatermark(params: UpdateWatermarkParams, bypassCache = false): Promise<MJRecordProcessWatermarkEntity | undefined> {
+        const rv = RunView.FromMetadataProvider(params.Provider);
+        const filter = `RecordProcessID = '${EscapeSQLString(params.RecordProcessID)}' AND EntityID = '${EscapeSQLString(params.EntityID)}' AND RecordID = '${EscapeSQLString(params.RecordID)}'`;
+        const res = await rv.RunView<MJRecordProcessWatermarkEntity>(
+            {
+                EntityName: 'MJ: Record Process Watermarks',
+                ExtraFilter: filter,
+                ResultType: 'entity_object',
+                BypassCache: bypassCache,
+            },
+            params.ContextUser
+        );
+        if (res.Success && res.Results && res.Results.length > 0) {
+            return res.Results[0];
+        }
+        return undefined;
     }
 
     private extractUpdatedAt(record: RecordRef): Date | string | undefined {

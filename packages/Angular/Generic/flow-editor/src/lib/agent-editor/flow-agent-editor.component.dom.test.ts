@@ -3,6 +3,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { describe, expect, it, vi } from 'vitest';
+import { DiagramCanvasComponent } from '../components/diagram-canvas.component';
 import { FlowAgentEditorComponent } from './flow-agent-editor.component';
 
 @Component({ selector: 'mj-loading', template: '' })
@@ -84,6 +85,7 @@ describe('Flow draft playbook', () => {
     TestBed.configureTestingModule({
       imports: [
         CommonModule,
+        DiagramCanvasComponent,
         StubLoadingComponent,
         StubAlertComponent,
         StubStepListComponent,

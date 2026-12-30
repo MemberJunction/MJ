@@ -1,12 +1,18 @@
 import type { WorkflowDraftPath } from '../types.js';
 import { Button, Element, Field, Input, Select } from './elements.js';
 
+const MAX_CONNECTOR_PILL_LABEL_CHARS = 32; // Concise connector pill cap matching MAX_WORKFLOW_EDGE_PILL_CHARS
+
 export interface WorkflowConditionOptions {
     Path: WorkflowDraftPath;
     Mode: 'simple' | 'pro';
     IsDecision?: boolean;
     ReadOnly?: boolean;
+    /** Current authored visual pill label override (`VisualEdgesByID[pathID].Label`). */
+    VisualLabel?: string;
     OnPathPatch: (patch: Partial<WorkflowDraftPath>) => void;
+    /** Emits a concise connector pill label override (<= 32 chars) or `null` to clear back to the live rule. */
+    OnVisualLabelChange?: (label: string | null) => void;
 }
 
 type Rule = { field: string; operator: string; literal: string };
@@ -83,21 +89,57 @@ function parse(source: string): { rules: Rule[]; join: string } | null {
 export class MJWorkflowConditionBuilderController {
     private raw = false;
     private source: string;
+    private visualLabel: string;
+    private labelInput: HTMLInputElement | null = null;
     private model: ReturnType<typeof parse>;
 
     public constructor(private readonly host: HTMLElement, private readonly options: WorkflowConditionOptions) {
         this.source = options.Path.Condition ?? '';
+        this.visualLabel = options.VisualLabel ?? '';
         this.model = parse(this.source);
         this.render();
     }
 
-    public Destroy(): void { this.host.replaceChildren(); }
+    public Destroy(): void {
+        this.labelInput = null;
+        this.host.replaceChildren();
+    }
+
+    /** Updates the displayed connector label input in place without tearing down DOM or losing editor state. */
+    public SetVisualLabel(label: string | undefined): void {
+        this.visualLabel = label ?? '';
+        if (this.labelInput) {
+            this.labelInput.value = this.visualLabel;
+        }
+    }
 
     private render(): void {
         const panel = Element('fieldset', '', 'mj-workflow-widget');
         panel.disabled = !!this.options.ReadOnly;
         this.host.replaceChildren(panel);
         panel.append(Element('legend', 'Follow this path when'));
+        this.labelInput = null;
+        if (this.options.OnVisualLabelChange || this.options.VisualLabel !== undefined) {
+            const labelInput = Input(this.visualLabel, (value) => {
+                const trimmed = value.trim().slice(0, MAX_CONNECTOR_PILL_LABEL_CHARS);
+                this.visualLabel = trimmed;
+                labelInput.value = trimmed;
+                if (!this.options.ReadOnly) {
+                    this.options.OnVisualLabelChange?.(trimmed ? trimmed : null);
+                }
+            });
+            labelInput.maxLength = MAX_CONNECTOR_PILL_LABEL_CHARS;
+            labelInput.placeholder = 'Auto from condition (max 32 chars)';
+            labelInput.setAttribute('data-ws-path-label', '');
+            this.labelInput = labelInput;
+            panel.append(
+                Field(
+                    'Connector label',
+                    labelInput,
+                    'Short 2-5 word pill text shown on the canvas; clear to derive from the rule.',
+                ),
+            );
+        }
         if (this.options.Mode === 'pro') {
             panel.append(Button(this.raw ? 'Visual rules' : 'Raw expression', () => {
                 this.raw = !this.raw;

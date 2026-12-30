@@ -998,4 +998,47 @@ describe('ClassFactory', () => {
       expect(result.Instance).toBeNull();
     });
   });
+
+  describe('GetRegistration cache key isolation and GetRegistrationAsync race', () => {
+    it('does not collide between null/undefined and empty-string keys in _registrationCache', () => {
+      factory.Register(Animal, Dog, 'alpha', 0, true);
+
+      // Lookup null first, then empty string: empty string must not hit the null cache entry.
+      expect(factory.GetRegistration(Animal, null)?.SubClass).toBe(Dog);
+      expect(factory.GetRegistration(Animal, '')).toBeNull();
+      expect(factory.GetRegistration(Animal, '   ')).toBeNull();
+
+      // Lookup empty string first, then null: cached null miss for '' must not poison null lookup.
+      const freshFactory = new ClassFactory();
+      freshFactory.Register(Animal, Cat, 'beta', 0, true);
+      expect(freshFactory.GetRegistration(Animal, '')).toBeNull();
+      expect(freshFactory.GetRegistration(Animal, null)?.SubClass).toBe(Cat);
+      expect(freshFactory.GetRegistration(Animal, undefined)?.SubClass).toBe(Cat);
+    });
+
+    it('re-checks GetRegistration in GetRegistrationAsync even when a racing lazy loader returns false', async () => {
+      let callCount = 0;
+      factory.RegisterLazyLoader(async (_baseClassName, key) => {
+        callCount++;
+        if (callCount === 1) {
+          // First caller performs the registration and returns true.
+          await Promise.resolve();
+          factory.Register(Animal, Dog, key, 0, true);
+          return true;
+        }
+        // Second concurrent caller sees an already-loaded/coalesced module and returns false.
+        await Promise.resolve();
+        await Promise.resolve();
+        return false;
+      });
+
+      const [first, second] = await Promise.all([
+        factory.GetRegistrationAsync(Animal, 'lazy-dog'),
+        factory.GetRegistrationAsync(Animal, 'lazy-dog'),
+      ]);
+
+      expect(first?.SubClass).toBe(Dog);
+      expect(second?.SubClass).toBe(Dog);
+    });
+  });
 });

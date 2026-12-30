@@ -318,6 +318,7 @@ describe('RealtimeSessionService — OnUsage wiring through wireClientHandlers',
   }
 
   interface WiringInternals {
+    client: FakeWiredClient | null;
     agentSessionId: string | null;
     pendingUsageInput: number;
     pendingUsageOutput: number;
@@ -329,6 +330,7 @@ describe('RealtimeSessionService — OnUsage wiring through wireClientHandlers',
     const seam = service as unknown as WiringInternals;
     seam.agentSessionId = 'sess-1';
     const client = new FakeWiredClient();
+    seam.client = client;
 
     seam.wireClientHandlers(client);
     expect(client.UsageHandler).toBeTypeOf('function');

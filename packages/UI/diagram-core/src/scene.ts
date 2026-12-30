@@ -2,9 +2,11 @@
  * Pure L0 immutable drawing scene builder (`BuildDiagramScene`) for `@memberjunction/diagram-core`.
  *
  * Computes visible groups, clipped paths, ports, markers, wrapped glyph runs, badges,
- * safe card slots, and page bounds once so DOM, SVG, PDF, and browser PNG renderers
- * consume identical concrete geometry without stylesheets or viewer-resolved card data.
+ * safe card slots, ERD field projections, and page bounds once so DOM, SVG, PDF, Draw.io,
+ * frozen snapshots, and browser PNG renderers consume identical concrete geometry without
+ * stylesheets or viewer-resolved card data.
  */
+import { ComputeErdFieldSignatureHash, ResolveVisibleErdFields } from './erd-layout.js';
 import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import { DiagramPaintComparator, NormalizeDiagramDocument } from './model-validation.js';
 import {
@@ -69,6 +71,7 @@ import type {
     DiagramEdgeRouting,
     DiagramGroup,
     DiagramLayoutDirection,
+    DiagramMarkerKind,
     DiagramNode,
     DiagramNodeStatus,
     DiagramPage,
@@ -141,7 +144,7 @@ export interface DiagramSceneCardSlot {
     OwnerKind: 'node' | 'annotation';
     Bounds: DiagramRect;
     CardKind: DiagramCard['Kind'];
-    Display: DiagramCard['Display'];
+    Display: 'kpi' | 'summary' | 'table' | 'link' | 'preview' | 'live-record';
     PlaceholderText: string;
     PlaceholderRuns: readonly DiagramSceneTextRun[];
     Fill: string;
@@ -174,28 +177,48 @@ export interface DiagramScenePort {
     Label?: string;
 }
 
+/** Single immutable ERD field row in a computed `DiagramSceneNode`. */
+export interface DiagramSceneErdField {
+    Name: string;
+    Type: string;
+    PrimaryKey: boolean;
+    Nullable: boolean;
+}
+
 export interface DiagramSceneGroup extends DiagramSceneElementBase {
+    LocalID: string;
+    OriginalID?: string;
     Kind: DiagramGroup['Kind'];
     ParentGroupID?: string;
+    Position: DiagramPoint;
+    Size: DiagramSize;
     HeaderBounds: DiagramRect;
     Collapsed: boolean;
     Label: string;
     Subtitle?: string;
     AccentColor: string;
+    IsDynamicPlaceholder: boolean;
     Paths: readonly DiagramScenePath[];
     TextRuns: readonly DiagramSceneTextRun[];
     TextTruncated: boolean;
 }
 
 export interface DiagramSceneNode extends DiagramSceneElementBase {
+    LocalID: string;
+    OriginalID?: string;
     Kind: DiagramShapeKind;
     GroupID?: string;
+    Position: DiagramPoint;
+    Size: DiagramSize;
     Collapsed: boolean;
     Status: DiagramNodeStatus;
     Label: string;
     Subtitle?: string;
     TargetPageID?: string;
     AccentColor: string;
+    IsMaskedCard: boolean;
+    Pinned: boolean;
+    ErdFields?: readonly DiagramSceneErdField[];
     Paths: readonly DiagramScenePath[];
     TextRuns: readonly DiagramSceneTextRun[];
     SubtitleRuns: readonly DiagramSceneTextRun[];
@@ -210,10 +233,14 @@ export interface DiagramSceneNode extends DiagramSceneElementBase {
 
 export interface DiagramSceneEdge {
     ID: string;
+    LocalID: string;
+    OriginalID?: string;
     LayerID: string;
     ZIndex: number;
     SourceNodeID: string;
     TargetNodeID: string;
+    SourceLocalID: string;
+    TargetLocalID: string;
     /** Set when `SourceNodeID` is hidden inside a collapsed group and the edge re-anchors to that group's header. */
     ReanchoredSourceGroupID?: string;
     /** Set when `TargetNodeID` is hidden inside a collapsed group and the edge re-anchors to that group's header. */
@@ -239,7 +266,10 @@ export interface DiagramSceneEdge {
     Degraded: boolean;
     StartMarker?: DiagramSceneMarker;
     EndMarker?: DiagramSceneMarker;
+    StartMarkerKind: DiagramMarkerKind;
+    EndMarkerKind: DiagramMarkerKind;
     Label?: string;
+    LabelPosition: DiagramPoint;
     LabelBounds?: DiagramRect;
     LabelFill?: string;
     LabelBorder?: string;
@@ -248,7 +278,10 @@ export interface DiagramSceneEdge {
 }
 
 export interface DiagramSceneAnnotation extends DiagramSceneElementBase {
+    LocalID: string;
     Kind: DiagramAnnotation['Kind'];
+    Position: DiagramPoint;
+    Size: DiagramSize;
     Tone: DiagramBadgeTone;
     Text: string;
     AnchorPoint?: DiagramPoint;
@@ -275,6 +308,12 @@ export interface BuildDiagramSceneOptions {
     MeasuredSizes?: DiagramNodeSizeLookup;
     RouteCache?: DiagramRouteCache;
     OmittedSideDefaults?: DiagramOmittedSideDefaults;
+    /** When true, masks all bound cards as `"Restricted card"` and replaces dynamic groups with placeholders. */
+    MaskLiveCards?: boolean;
+    /** When true, omits original document/record IDs and emits anonymous local ordinal IDs only. */
+    AnonymizeIds?: boolean;
+    /** When true, omits arbitrary annotation text (required for shared frozen snapshots). */
+    OmitAnnotations?: boolean;
 }
 
 export interface DiagramScene {
@@ -289,6 +328,7 @@ export interface DiagramScene {
     ClipToPage: boolean;
     ViewBox: DiagramRect;
     ClipRect: DiagramRect;
+    Bounds: DiagramBounds;
     ContentBounds: DiagramBounds;
     Groups: readonly DiagramSceneGroup[];
     Edges: readonly DiagramSceneEdge[];
@@ -380,7 +420,8 @@ function buildCardSlot(
         FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: maxLines, IsMono: bodyIsMono,
     });
     return {
-        OwnerID: ownerID, OwnerKind: ownerKind, Bounds: bounds, CardKind: card.Kind, Display: card.Display,
+        OwnerID: ownerID, OwnerKind: ownerKind, Bounds: bounds, CardKind: card.Kind,
+        Display: card.Kind === 'LiveEntityRecord' ? 'live-record' : card.Display,
         PlaceholderText: RESTRICTED_CARD_PLACEHOLDER_LABEL, PlaceholderRuns: layout.Runs,
         Fill: fill, Border: border, TextColor: textColor, BorderRadius: 6,
     };
@@ -666,14 +707,16 @@ function buildGroupScene(
     const headerBox: DiagramRect = { X: bounds.X + 14, Y: bounds.Y + 2, Width: Math.max(16, bounds.Width - 28), Height: Math.max(16, headerH - 4) };
     const headerText = layoutGroupHeaderText(group.Label, group.Subtitle, headerBox, headerFill, theme, fontMetrics);
     return {
-        ID: group.ID, Kind: group.Kind,
+        ID: group.ID, LocalID: group.ID, OriginalID: group.ID, Kind: group.Kind,
         ...(group.ParentGroupID ? { ParentGroupID: group.ParentGroupID } : {}),
         LayerID: group.LayerID!, ZIndex: group.ZIndex ?? 0,
+        Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
         Bounds: bounds, ClippedBounds: clipped ?? bounds,
         HeaderBounds: { X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: headerH },
         Clipped: !IsRectInsideBounds(bounds, clipRect), Locked: Boolean(group.Locked) || layerLocked,
         Collapsed: collapsed, Label: group.Label, Subtitle: group.Subtitle,
-        AccentColor: accent, Paths: paths, TextRuns: headerText.Runs, TextTruncated: headerText.Truncated,
+        AccentColor: accent, IsDynamicPlaceholder: Boolean(group.Binding),
+        Paths: paths, TextRuns: headerText.Runs, TextTruncated: headerText.Truncated,
     };
 }
 
@@ -976,13 +1019,26 @@ function buildNodeScene(
         ID: pl.Port.ID, Direction: pl.Port.Direction, Side: pl.Side, Ratio: pl.Ratio,
         Point: { X: pl.Point.X, Y: pl.Point.Y }, Disabled: Boolean(pl.Port.Disabled), Label: pl.Port.Label,
     }));
+    const erdFields: DiagramSceneErdField[] | undefined =
+        !node.Card && node.ErdBinding
+            ? ResolveVisibleErdFields(node.ErdBinding).map((f) => ({
+                  Name: f.Name,
+                  Type: f.Type,
+                  PrimaryKey: f.PrimaryKey,
+                  Nullable: f.Nullable,
+              }))
+            : undefined;
     return {
-        ID: node.ID, Kind: node.Kind,
+        ID: node.ID, LocalID: node.ID, OriginalID: node.ID, Kind: node.Kind,
         ...(node.GroupID ? { GroupID: node.GroupID } : {}),
         LayerID: node.LayerID!, ZIndex: node.ZIndex ?? 0,
+        Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
         Bounds: { ...rect }, ClippedBounds: clipped ?? { ...rect }, Clipped: !IsRectInsideBounds(rect, clipRect),
         Locked: Boolean(node.Locked) || layerLocked, Collapsed: Boolean(node.Collapsed), Status: status,
         Label: node.Label, Subtitle: node.Subtitle, TargetPageID: node.TargetPageID, AccentColor: accent,
+        IsMaskedCard: Boolean(node.Card) && node.Label === RESTRICTED_CARD_PLACEHOLDER_LABEL,
+        Pinned: node.LayoutPin === 'user',
+        ...(erdFields ? { ErdFields: erdFields } : {}),
         Paths: paths, TextRuns: titleLayout.Runs, SubtitleRuns: subLayout.Runs, Ports: ports,
         Badges: badgeLayout.Badges, HiddenBadgeCount: badgeLayout.HiddenBadgeCount, BadgesTruncated: badgeLayout.BadgesTruncated,
         CardSlot: cardSlot, CardSlotOmitted: Boolean(node.Card) && !cardSlot,
@@ -1795,12 +1851,14 @@ function buildEdgeScene(
     const edgeMeta = { ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex };
     const startBg = resolvePointBackdrop(startTip, edgeMeta, 1, backdropCtx, entry.ReanchoredSourceGroupID);
     const endBg = resolvePointBackdrop(endTip, edgeMeta, 1, backdropCtx, entry.ReanchoredTargetGroupID);
+    const effectiveStartKind = ResolveEffectiveMarkerKind(edge.StartMarker, 'none', edge.SourceCardinality);
+    const effectiveEndKind = ResolveEffectiveMarkerKind(edge.EndMarker, 'arrow', edge.TargetCardinality);
     const rawStartMarker = BuildDiagramMarkerGeometry(
-        ResolveEffectiveMarkerKind(edge.StartMarker, 'none', edge.SourceCardinality),
+        effectiveStartKind,
         'start', startTip, endpointNeighbor(route.Points, false, route.SecondPoint), color, startBg, sw,
     );
     const rawEndMarker = BuildDiagramMarkerGeometry(
-        ResolveEffectiveMarkerKind(edge.EndMarker, 'arrow', edge.TargetCardinality),
+        effectiveEndKind,
         'end', endTip, endpointNeighbor(route.Points, true, route.PenultimatePoint), color, endBg, sw,
     );
     const startMarker = rawStartMarker && isMarkerVisible(rawStartMarker, clipRect, clipToPage, sw) ? rawStartMarker : undefined;
@@ -1834,8 +1892,9 @@ function buildEdgeScene(
           })
         : null;
     return {
-        ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex ?? 0,
+        ID: edge.ID, LocalID: edge.ID, OriginalID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex ?? 0,
         SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
+        SourceLocalID: edge.SourceNodeID, TargetLocalID: edge.TargetNodeID,
         ...(entry.ReanchoredSourceGroupID ? { ReanchoredSourceGroupID: entry.ReanchoredSourceGroupID } : {}),
         ...(entry.ReanchoredTargetGroupID ? { ReanchoredTargetGroupID: entry.ReanchoredTargetGroupID } : {}),
         SourcePortID: entry.ReanchoredSourceGroupID ? undefined : edge.SourcePortID,
@@ -1848,7 +1907,10 @@ function buildEdgeScene(
         ClippedLineSegments: clippedLineSegments,
         Bounds: { ...edgeBounds }, ClippedBounds: clipped ?? edgeRect,
         Clipped: !IsRectInsideBounds(edgeRect, clipRect), Degraded: route.Degraded,
-        StartMarker: startMarker, EndMarker: endMarker, Label: edge.Label,
+        StartMarker: startMarker, EndMarker: endMarker,
+        StartMarkerKind: effectiveStartKind, EndMarkerKind: effectiveEndKind,
+        Label: edge.Label,
+        LabelPosition: { X: route.LabelPoint.X, Y: route.LabelPoint.Y },
         LabelBounds: labelVisible ? { ...route.LabelRect } : undefined,
         LabelFill: labelVisible ? theme.Surface : undefined,
         LabelBorder: labelBorder,
@@ -1911,7 +1973,8 @@ function buildAnnotationScene(
         : undefined;
     const textDropped = Boolean(ann.Text.trim()) && textLayout.Runs.length === 0;
     return {
-        ID: ann.ID, Kind: ann.Kind, LayerID: ann.LayerID, ZIndex: ann.ZIndex ?? 0,
+        ID: ann.ID, LocalID: ann.ID, Kind: ann.Kind, LayerID: ann.LayerID, ZIndex: ann.ZIndex ?? 0,
+        Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
         Bounds: rect, ClippedBounds: clipped ?? rect, Clipped: !IsRectInsideBounds(rect, clipRect),
         Locked: Boolean(ann.Locked) || layerLocked, Tone: tone, Text: ann.Text, AnchorPoint: anchorPoint,
         Paths: paths, TextRuns: textLayout.Runs, CardSlot: cardSlot,
@@ -1934,7 +1997,7 @@ function resolveAnchor(
     slice: VisiblePageSlice,
 ): DiagramPoint | undefined {
     const a = ann.Anchor;
-    if (!a) return undefined;
+    if (!a || a.Kind === 'bound-record') return undefined;
     if (a.Kind === 'canvas') return { X: a.Point.X, Y: a.Point.Y };
     if (a.Kind === 'node') {
         const r = nodeRects.Get(a.ElementID);
@@ -2016,7 +2079,7 @@ function findOutermostCollapsedGroup(
     return outermost;
 }
 
-function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisiblePageSlice {
+function collectVisiblePageSlice(doc: DiagramDocument, pageID: string, omitAnnotations = false): VisiblePageSlice {
     const visibleLayers = new DiagramIdSet(
         doc.Layers!.filter((l) => l.Visible && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
     );
@@ -2050,7 +2113,7 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
         }
     }
 
-    const layerNodes = doc.Nodes.filter(isVisible);
+    const layerNodes = doc.Nodes.filter((n) => !n.BoundRecordHandle && isVisible(n));
     const layerNodeIDs = new DiagramIdSet(layerNodes.map((n) => n.ID));
     const nodes: DiagramNode[] = [];
     const collapsedOwnerByNodeID = new DiagramIdMap<DiagramGroup>();
@@ -2063,7 +2126,7 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
     const edges: EffectivePageEdge[] = [];
     const hiddenInternalEdgeOwnerByID = new DiagramIdMap<DiagramGroup>();
     for (const e of doc.Edges) {
-        if (!isVisible(e) || !layerNodeIDs.Has(e.SourceNodeID) || !layerNodeIDs.Has(e.TargetNodeID)) continue;
+        if (e.Hidden || !isVisible(e) || !layerNodeIDs.Has(e.SourceNodeID) || !layerNodeIDs.Has(e.TargetNodeID)) continue;
         const srcOwner = collapsedOwnerByNodeID.Get(e.SourceNodeID);
         const tgtOwner = collapsedOwnerByNodeID.Get(e.TargetNodeID);
         if (srcOwner && tgtOwner && DiagramIdsEqual(srcOwner.ID, tgtOwner.ID)) {
@@ -2101,7 +2164,7 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
         HiddenInternalEdgeOwnerByID: hiddenInternalEdgeOwnerByID,
         Nodes: nodes,
         Edges: edges,
-        Annotations: (doc.Annotations ?? []).filter(isVisible),
+        Annotations: omitAnnotations ? [] : (doc.Annotations ?? []).filter(isVisible),
         LockedLayers: lockedLayers,
     };
 }
@@ -2163,7 +2226,26 @@ export function BuildDiagramScene(
     if (!activePage) throw new Error(`Unknown diagram page "${pageID}"`);
     const background = resolvePageBackground(activePage, theme);
 
-    const slice = collectVisiblePageSlice(normalized, activePage.ID);
+    const maskLive = Boolean(options?.MaskLiveCards);
+    const anonymize = Boolean(options?.AnonymizeIds);
+    const omitAnnotations = Boolean(options?.OmitAnnotations);
+
+    const rawSlice = collectVisiblePageSlice(normalized, activePage.ID, omitAnnotations);
+    const slice: VisiblePageSlice = maskLive
+        ? {
+              ...rawSlice,
+              Groups: rawSlice.Groups.map((g) =>
+                  g.Binding ? { ...g, Label: RESTRICTED_CARD_PLACEHOLDER_LABEL, Subtitle: undefined } : g,
+              ),
+              Nodes: rawSlice.Nodes.map((n) =>
+                  n.Card ? { ...n, Label: RESTRICTED_CARD_PLACEHOLDER_LABEL, Subtitle: undefined } : n,
+              ),
+              Annotations: rawSlice.Annotations.map((a) =>
+                  a.Card ? { ...a, Text: RESTRICTED_CARD_PLACEHOLDER_LABEL } : a,
+              ),
+          }
+        : rawSlice;
+
     const flowDir = options?.DefaultDirection ?? normalized.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? normalized.DefaultRouting ?? 'orthogonal';
     const routingNodes = slice.CollapsedGroupProxies.length > 0
@@ -2248,20 +2330,20 @@ export function BuildDiagramScene(
         }
     }
 
-    const groups = slice.Groups
+    const rawGroups = slice.Groups
         .map((g) => groupSceneMap.Get(g.ID))
         .filter((g): g is DiagramSceneGroup => g !== undefined);
-    const nodes = slice.Nodes
+    const rawNodes = slice.Nodes
         .map((n) => builtNodeMap.Get(n.ID))
         .filter((n): n is DiagramSceneNode => n !== undefined);
-    const edges = slice.Edges
+    const rawEdges = slice.Edges
         .map((entry) => {
             const r = routes.Get(entry.Edge.ID);
             const eb = edgeBoundsMap.Get(entry.Edge.ID);
             return r && eb ? buildEdgeScene(entry, r, eb, defaultRouting, ViewBox, ClipToPage, backdropCtx, theme, fontMetrics) : null;
         })
         .filter((e): e is DiagramSceneEdge => e !== null);
-    const annotations = slice.Annotations
+    const rawAnnotations = slice.Annotations
         .map((a) =>
             buildAnnotationScene(
                 a, ViewBox, ClipToPage, slice.LockedLayers.Has(a.LayerID), backdropCtx, theme, fontMetrics,
@@ -2270,22 +2352,238 @@ export function BuildDiagramScene(
         )
         .filter((a): a is DiagramSceneAnnotation => a !== null);
 
+    const groupLocalIds = new DiagramIdMap<string>();
+    const nodeLocalIds = new DiagramIdMap<string>();
+    rawGroups.forEach((g, idx) => groupLocalIds.Set(g.ID, `grp_${idx + 1}`));
+    rawNodes.forEach((n, idx) => nodeLocalIds.Set(n.ID, `node_${idx + 1}`));
+
+    const groups: DiagramSceneGroup[] = rawGroups.map((g, idx) => {
+        const localID = `grp_${idx + 1}`;
+        const parentLocal = g.ParentGroupID ? groupLocalIds.Get(g.ParentGroupID) : undefined;
+        return {
+            ...g,
+            ID: anonymize ? localID : g.ID,
+            LocalID: localID,
+            OriginalID: anonymize ? undefined : g.ID,
+            LayerID: anonymize ? 'layer_anon' : g.LayerID,
+            ...(g.ParentGroupID ? { ParentGroupID: anonymize ? parentLocal : g.ParentGroupID } : {}),
+        };
+    });
+
+    const nodes: DiagramSceneNode[] = rawNodes.map((n, idx) => {
+        const localID = `node_${idx + 1}`;
+        const groupLocal = n.GroupID ? groupLocalIds.Get(n.GroupID) : undefined;
+        return {
+            ...n,
+            ID: anonymize ? localID : n.ID,
+            LocalID: localID,
+            OriginalID: anonymize ? undefined : n.ID,
+            LayerID: anonymize ? 'layer_anon' : n.LayerID,
+            ...(n.GroupID ? { GroupID: anonymize ? groupLocal : n.GroupID } : {}),
+            TargetPageID: anonymize ? undefined : n.TargetPageID,
+            Ports: anonymize ? n.Ports.map((p, pi) => ({ ...p, ID: `${localID}_p_${pi + 1}` })) : n.Ports,
+            CardSlot: n.CardSlot ? { ...n.CardSlot, OwnerID: anonymize ? localID : n.CardSlot.OwnerID } : undefined,
+        };
+    });
+
+    const edges: DiagramSceneEdge[] = rawEdges.map((e, idx) => {
+        const localID = `edge_${idx + 1}`;
+        const srcLocal = nodeLocalIds.Get(e.SourceNodeID) ?? (e.ReanchoredSourceGroupID ? groupLocalIds.Get(e.ReanchoredSourceGroupID) : undefined) ?? `node_src_${idx + 1}`;
+        const tgtLocal = nodeLocalIds.Get(e.TargetNodeID) ?? (e.ReanchoredTargetGroupID ? groupLocalIds.Get(e.ReanchoredTargetGroupID) : undefined) ?? `node_tgt_${idx + 1}`;
+        return {
+            ...e,
+            ID: anonymize ? localID : e.ID,
+            LocalID: localID,
+            OriginalID: anonymize ? undefined : e.ID,
+            LayerID: anonymize ? 'layer_anon' : e.LayerID,
+            SourceNodeID: anonymize ? srcLocal : e.SourceNodeID,
+            TargetNodeID: anonymize ? tgtLocal : e.TargetNodeID,
+            SourceLocalID: srcLocal,
+            TargetLocalID: tgtLocal,
+            SourcePortID: anonymize ? undefined : e.SourcePortID,
+            TargetPortID: anonymize ? undefined : e.TargetPortID,
+            ...(e.ReanchoredSourceGroupID ? { ReanchoredSourceGroupID: anonymize ? groupLocalIds.Get(e.ReanchoredSourceGroupID) : e.ReanchoredSourceGroupID } : {}),
+            ...(e.ReanchoredTargetGroupID ? { ReanchoredTargetGroupID: anonymize ? groupLocalIds.Get(e.ReanchoredTargetGroupID) : e.ReanchoredTargetGroupID } : {}),
+        };
+    });
+
+    const annotations: DiagramSceneAnnotation[] = rawAnnotations.map((a, idx) => {
+        const localID = `ann_${idx + 1}`;
+        return {
+            ...a,
+            ID: anonymize ? localID : a.ID,
+            LocalID: localID,
+            LayerID: anonymize ? 'layer_anon' : a.LayerID,
+            CardSlot: a.CardSlot ? { ...a.CardSlot, OwnerID: anonymize ? localID : a.CardSlot.OwnerID } : undefined,
+        };
+    });
+
     const cardSlots = [...nodes.map((n) => n.CardSlot), ...annotations.map((a) => a.CardSlot)].filter(
         (s): s is DiagramSceneCardSlot => Boolean(s),
     );
     const paint = [
-        ...groups.map((item, Index) => ({ item, rank: 0, entry: { Kind: 'group' as const, ID: item.ID, Index } })),
-        ...edges.map((item, Index) => ({ item, rank: 1, entry: { Kind: 'edge' as const, ID: item.ID, Index } })),
-        ...nodes.map((item, Index) => ({ item, rank: 2, entry: { Kind: 'node' as const, ID: item.ID, Index } })),
-        ...annotations.map((item, Index) => ({ item, rank: 3, entry: { Kind: 'annotation' as const, ID: item.ID, Index } })),
+        ...rawGroups.map((item, Index) => ({ item, rank: 0, entry: { Kind: 'group' as const, ID: groups[Index]!.ID, Index } })),
+        ...rawEdges.map((item, Index) => ({ item, rank: 1, entry: { Kind: 'edge' as const, ID: edges[Index]!.ID, Index } })),
+        ...rawNodes.map((item, Index) => ({ item, rank: 2, entry: { Kind: 'node' as const, ID: nodes[Index]!.ID, Index } })),
+        ...rawAnnotations.map((item, Index) => ({ item, rank: 3, entry: { Kind: 'annotation' as const, ID: annotations[Index]!.ID, Index } })),
     ]
         .sort(paintCmp)
         .map((p) => p.entry);
 
+    const bounds: DiagramBounds = {
+        MinX: ViewBox.X,
+        MinY: ViewBox.Y,
+        MaxX: ViewBox.X + ViewBox.Width,
+        MaxY: ViewBox.Y + ViewBox.Height,
+        Width: ViewBox.Width,
+        Height: ViewBox.Height,
+    };
+
     return deepFreeze({
-        DocumentID: normalized.ID, Title: normalized.Title ?? 'Diagram', PageID: activePage.ID, PageName: activePage.Name,
-        Appearance: theme.Appearance, Theme: theme, Background: background, HasExplicitPageSize, ClipToPage,
-        ViewBox, ClipRect: { ...ViewBox }, ContentBounds, Groups: groups, Edges: edges, Nodes: nodes, Annotations: annotations,
-        CardSlots: cardSlots, PaintOrder: paint,
+        DocumentID: anonymize ? 'doc_anon' : normalized.ID,
+        Title: normalized.Title ?? 'Diagram',
+        PageID: activePage.ID,
+        PageName: activePage.Name,
+        Appearance: theme.Appearance,
+        Theme: theme,
+        Background: background,
+        HasExplicitPageSize,
+        ClipToPage,
+        ViewBox,
+        ClipRect: { ...ViewBox },
+        Bounds: bounds,
+        ContentBounds,
+        Groups: groups,
+        Edges: edges,
+        Nodes: nodes,
+        Annotations: annotations,
+        CardSlots: cardSlots,
+        PaintOrder: paint,
     });
+}
+
+/** Structural envelope persisted for frozen MJ Diagram snapshots (`SceneSchema: 1`). */
+export interface FrozenDiagramSceneEnvelope {
+    SceneSchema: 1;
+    SourceType: 'Diagram' | 'Workflow';
+    SourceArtifactID: string;
+    SourceVersionID: string;
+    PageID: string;
+    Scene: DiagramScene;
+}
+
+/** Type guard distinguishing a frozen `DiagramScene` envelope from a raw `DiagramDocument`. */
+export function IsFrozenDiagramSceneEnvelope(value: unknown): value is FrozenDiagramSceneEnvelope {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const obj = value as Record<string, unknown>;
+    return (
+        obj['SceneSchema'] === 1 &&
+        (obj['SourceType'] === 'Diagram' || obj['SourceType'] === 'Workflow') &&
+        typeof obj['PageID'] === 'string' &&
+        Boolean(obj['Scene'] && typeof obj['Scene'] === 'object')
+    );
+}
+
+/**
+ * Converts an immutable `DiagramScene` (from a verified frozen snapshot) into a read-only
+ * `DiagramDocument` with zero live bindings or entity handles for dedicated frozen canvas rendering.
+ */
+export function BuildDiagramDocumentFromFrozenScene(
+    scene: DiagramScene,
+    title = 'Frozen Diagram Snapshot',
+): DiagramDocument {
+    const pageId = scene.PageID || 'page_frozen';
+    const layerId = 'layer_frozen';
+    return {
+        SchemaVersion: 2,
+        ID: `frozen_${pageId}`,
+        Title: title,
+        Direction: 'vertical',
+        DefaultRouting: 'orthogonal',
+        Pages: [{ ID: pageId, Name: 'Snapshot', Order: 0 }],
+        Layers: [{ ID: layerId, PageID: pageId, Name: 'Frozen Scene', Order: 0, Visible: true, Locked: true }],
+        Groups: scene.Groups.map((g) => ({
+            ID: g.LocalID,
+            Kind: g.Kind,
+            Label: g.Label,
+            Subtitle: g.Subtitle,
+            PageID: pageId,
+            LayerID: layerId,
+            Position: { X: g.Position.X, Y: g.Position.Y },
+            Size: { Width: g.Size.Width, Height: g.Size.Height },
+            AccentColor: g.AccentColor,
+            Locked: true,
+        })),
+        Nodes: scene.Nodes.map((n) => {
+            const frozenErdFields = n.ErdFields?.map((f, idx) => ({
+                FieldID: `${n.LocalID}_f_${idx}`,
+                Name: f.Name,
+                Type: f.Type,
+                Ordinal: idx + 1,
+                Nullable: f.Nullable,
+                PrimaryKey: f.PrimaryKey,
+            }));
+            return {
+                ID: n.LocalID,
+                Kind: n.Kind,
+                Label: n.Label,
+                Subtitle: n.Subtitle,
+                PageID: pageId,
+                LayerID: layerId,
+                Position: { X: n.Position.X, Y: n.Position.Y },
+                Size: { Width: n.Size.Width, Height: n.Size.Height },
+                AccentColor: n.AccentColor,
+                Locked: true,
+                Ports: [
+                    { ID: 'top', Direction: 'both', Side: 'top', OffsetRatio: 0.5 },
+                    { ID: 'right', Direction: 'both', Side: 'right', OffsetRatio: 0.5 },
+                    { ID: 'bottom', Direction: 'both', Side: 'bottom', OffsetRatio: 0.5 },
+                    { ID: 'left', Direction: 'both', Side: 'left', OffsetRatio: 0.5 },
+                ],
+                Badges: n.IsMaskedCard ? [{ Label: 'Restricted', Value: '', Tone: 'warning' }] : undefined,
+                ErdBinding:
+                    frozenErdFields && frozenErdFields.length > 0
+                        ? {
+                              EntityID: n.OriginalID ?? n.LocalID,
+                              EntityName: n.Label,
+                              SchemaName: n.Subtitle ?? 'dbo',
+                              CapturedAt: '1970-01-01T00:00:00.000Z',
+                              FieldSignatureHash: ComputeErdFieldSignatureHash(frozenErdFields),
+                              FieldSelection: 'selected' as const,
+                              VisibleFieldNames: frozenErdFields.map((f) => f.Name),
+                              FieldOverrides: {},
+                              Fields: frozenErdFields,
+                          }
+                        : undefined,
+            };
+        }),
+        Edges: scene.Edges.map((e) => {
+            const rawStart = e.StartMarker as DiagramMarkerKind | { Kind?: DiagramMarkerKind } | undefined;
+            const rawEnd = e.EndMarker as DiagramMarkerKind | { Kind?: DiagramMarkerKind } | undefined;
+            const startMarker = typeof rawStart === 'string' ? rawStart : (rawStart?.Kind ?? e.StartMarkerKind);
+            const endMarker = typeof rawEnd === 'string' ? rawEnd : (rawEnd?.Kind ?? e.EndMarkerKind);
+            return {
+                ID: e.LocalID,
+                SourceNodeID: e.SourceLocalID,
+                TargetNodeID: e.TargetLocalID,
+                Label: e.Label,
+                LineStyle: e.LineStyle,
+                Color: e.Color,
+                StartMarker: startMarker,
+                EndMarker: endMarker,
+                PageID: pageId,
+                LayerID: layerId,
+            };
+        }),
+        Annotations: scene.Annotations.map((a) => ({
+            ID: a.LocalID,
+            Kind: a.Kind,
+            Text: a.Text,
+            PageID: pageId,
+            LayerID: layerId,
+            Position: { X: a.Position.X, Y: a.Position.Y },
+            Size: { Width: a.Size.Width, Height: a.Size.Height },
+        })),
+        Metadata: { FrozenSceneRender: true },
+    };
 }

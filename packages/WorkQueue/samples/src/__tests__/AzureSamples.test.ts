@@ -126,6 +126,18 @@ describe('Azure Service Bus samples suite', () => {
         })), { getRemainingTimeInMillis: () => 60_000 });
 
         expect(delivered).toEqual(['wh-1']);
-        expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'evt-retry' }]);
+        expect(result.batchItemFailures).toEqual([]);
+
+        // The retried event is on the topic once: a scheduled copy that arrives after the backoff.
+        const receiveAgain = () => fake.Receive({
+            TopicName: res.ServiceBusTopicName,
+            SubscriptionName: res.SubscriptionName,
+            RequiresSession: false,
+            MaxMessages: 10,
+            MaxWaitTimeMs: 0,
+        });
+        expect(await receiveAgain()).toEqual([]);
+        fake.Advance(sub.Policy.BackoffMaxSeconds);
+        expect((await receiveAgain()).map((m) => m.MessageId)).toEqual(['evt-retry']);
     });
 });

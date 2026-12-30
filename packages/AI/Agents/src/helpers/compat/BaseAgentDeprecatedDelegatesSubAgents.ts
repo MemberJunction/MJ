@@ -276,8 +276,8 @@ export abstract class BaseAgentDeprecatedDelegatesSubAgents extends BaseAgentDep
     }
 
     /** @deprecated Use `BaseAgentSubAgentHelper.PrepareRelatedSubAgentContextMessage` instead (slated for v7.0 removal). */
-    protected prepareRelatedSubAgentContextMessage(parentPayload: Record<string, unknown>, contextPaths: string[], params?: ExecuteAgentParams): ChatMessage | null {
-        return this.getSubAgentHelper().PrepareRelatedSubAgentContextMessage(this.getRunContext(), parentPayload, contextPaths, params);
+    protected prepareRelatedSubAgentContextMessage(parentPayload: Record<string, unknown>, contextPaths: string[], params?: ExecuteAgentParams, subAgentId?: string): ChatMessage | null {
+        return this.getSubAgentHelper().PrepareRelatedSubAgentContextMessage(this.getRunContext(), parentPayload, contextPaths, params, subAgentId);
     }
 
     /** @deprecated Use `BaseAgentSubAgentHelper.ExecuteTasksStep` instead (slated for v7.0 removal). */

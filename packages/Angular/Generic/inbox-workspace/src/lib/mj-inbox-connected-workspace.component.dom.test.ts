@@ -4,20 +4,26 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RemoteOpResult } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import type { InboxThreadModel } from '@memberjunction/inbox-core';
 import { MJInboxConnectedWorkspaceComponent } from './mj-inbox-connected-workspace.component';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createWorkspaceProvider(): IMetadataProvider {
+function createWorkspaceProvider(
+  routeOperation?: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>,
+): IMetadataProvider {
   return {
     Entities: [],
     EntityByName: () => undefined,
     CurrentUser: { ID: 'u-1', Name: 'Test User', Email: 'test@acme.internal' },
     RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
     RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
-    RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+    RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+      if (routeOperation) {
+        return routeOperation(key, input);
+      }
       if (key === 'Inbox.ListThreads') {
         return {
           Success: true,
@@ -1177,7 +1183,8 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
             failNextList = false;
             return { Success: false, ResultCode: 'ERROR', ErrorMessage: 'Transient list failure' };
           }
-          const effectiveLimit = capListAt50 ? Math.min(limit, 50) : limit;
+          const remaining = Math.max(0, 100 - offset);
+          const effectiveLimit = Math.min(remaining, capListAt50 ? Math.min(limit, 50) : limit);
           const rows = Array.from({ length: effectiveLimit }, (_, i) => makeRow(offset + i + 1, listSuffix));
           return {
             Success: true,
@@ -1262,9 +1269,11 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await flushMicrotasks();
     expect(comp.WorkspaceData.SlotContributions).toHaveLength(0);
 
-    // 3) R7-M1: Load 100 authorized rows (2 pages), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
-    await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
-    await flushMicrotasks();
+    // 3) R7-M1: Load all 100 authorized rows via incremental prefetch batches (50 -> 70 -> 90 -> 100), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
+    while (comp.WorkspaceData.Threads.length < 100) {
+      await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
+      await flushMicrotasks();
+    }
     expect(comp.WorkspaceData.Threads.length).toBe(100);
     comp.ApplyNavigationState({ SelectedThreadID: THR_76 });
     await flushMicrotasks();
@@ -1805,5 +1814,892 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await flushMicrotasks();
     expect(lateLoadedCount).toBe(1);
     fixture2.destroy();
+  });
+
+  it('renders Connected Records first with collapsed field-notes disclosure in right rail, compact center pill, and expands/focuses on click without duplicating cards', async () => {
+    const conflicts = [
+      {
+        FieldKey: 'title_role',
+        Label: 'Title / Role conflict',
+        Summary: 'Title / Role conflict: Users says "Events Director" vs People says "Director of Congress Operations"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-users', EntityName: 'Users', RecordID: 'u-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Events Director' },
+          { EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Director of Congress Operations' },
+        ],
+      },
+      {
+        FieldKey: 'membership',
+        Label: 'Membership conflict',
+        Summary: 'Membership conflict: AMS says "Active" vs Billing says "Grace Period"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-ams', EntityName: 'AMS', RecordID: 'a-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Active' },
+          { EntityID: 'e-billing', EntityName: 'Billing', RecordID: 'b-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Grace Period' },
+        ],
+      },
+    ];
+
+    const prov = createWorkspaceProvider(async (key: string): Promise<RemoteOpResult<unknown>> => {
+      if (key === 'Inbox.ListChannelTypes') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ChannelTypesJSON: '[]' } };
+      }
+      if (key === 'Inbox.ListAccounts') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            AccountsJSON: JSON.stringify([
+              { ID: 'acct-c1', DisplayName: 'Alice', AddressOrHandle: 'alice@meridian.example', IsActive: true },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: 'thr-c1',
+                AccountID: 'acct-c1',
+                Subject: 'Congress Operations',
+                Snippet: 'Checking schedule',
+                Status: 'Open',
+                LastMessageAt: '2026-12-28T12:00:00.000Z',
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: '[]',
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: 'thr-c1',
+              AccountID: 'acct-c1',
+              Subject: 'Congress Operations',
+              Status: 'Open',
+              LastMessageAt: '2026-12-28T12:00:00.000Z',
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: 'msg-c1',
+                ThreadID: 'thr-c1',
+                Direction: 'Inbound',
+                MessageKind: 'Original',
+                SenderName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                BodyPlainText: 'Please confirm congress keynote times.',
+                OutboxState: 'None',
+              },
+            ]),
+            LinksJSON: JSON.stringify([
+              {
+                ID: 'lnk-claire',
+                ThreadID: 'thr-c1',
+                MessageID: 'msg-c1',
+                TargetEntityID: 'e-people',
+                TargetEntity: 'People',
+                TargetRecordID: 'p-1',
+                TargetDisplayName: 'Claire Moreau',
+                TextQuoteAnchorJSON: null,
+                Confidence: 0.99,
+                State: 'Confirmed',
+              },
+            ]),
+            ReanchoredLinksJSON: '[]',
+            FrontDoorContextJSON: JSON.stringify({
+              ThreadID: 'thr-c1',
+              SenderFactStrip: {
+                EntityID: 'e-people',
+                EntityName: 'People',
+                RecordID: 'p-1',
+                DisplayName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                VerificationState: 'Matched',
+                Facts: [],
+                SummaryLine: 'Claire Moreau · People',
+              },
+              SenderDisambiguation: null,
+              Discrepancies: conflicts,
+              VerifiedRecords: [],
+              EvaluatedAt: '2026-12-28T12:00:00.000Z',
+            }),
+          },
+        };
+      }
+      if (key === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: prov, InitialThreadID: 'thr-c1' },
+    });
+    for (let i = 0; i < 6; i++) {
+      await flushMicrotasks();
+    }
+    fixture.detectChanges();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const centerPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    const inspectorPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-inspector"]');
+    expect(centerPane).not.toBeNull();
+    expect(inspectorPane).not.toBeNull();
+
+    // Center header shows compact single-line warning pill and ZERO duplicate multi-line cards
+    expect(centerPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    expect(centerPane?.querySelector('[data-testid="inbox-discrepancy-badges"]')).toBeNull();
+    const pill = centerPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(pill?.textContent).toBe('2 cross-system conflicts');
+
+    // Right rail renders Connected Records cards FIRST, followed by collapsed "2 field notes" disclosure!
+    const recordList = inspectorPane?.querySelector<HTMLElement>('.mj-inbox-record-list');
+    const disclosure = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies-disclosure"]');
+    expect(recordList).not.toBeNull();
+    expect(disclosure).not.toBeNull();
+    expect(Boolean(recordList!.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const railToggle = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    const initialRailPanel = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(railToggle?.textContent).toBe('2 field notes');
+    expect(initialRailPanel).not.toBeNull();
+    expect(initialRailPanel?.hidden).toBe(true);
+    expect(initialRailPanel?.id).toBe(railToggle?.getAttribute('aria-controls'));
+
+    // Expanding the disclosure directly shows both full amber discrepancy cards in-place
+    railToggle!.click();
+    expect(initialRailPanel?.hidden).toBe(false);
+    expect(initialRailPanel?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(initialRailPanel?.textContent).toContain('Director of Congress Operations');
+
+    // Collapse the disclosure and the right rail, then click the compact center pill -> re-opens rail, expands & focuses discrepancies!
+    railToggle!.click();
+    expect(initialRailPanel?.hidden).toBe(true);
+    const collapseBtn = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-inspector"]');
+    expect(collapseBtn).not.toBeNull();
+    collapseBtn!.click();
+    expect(inspectorPane?.hidden).toBe(true);
+    expect(inspectorPane?.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+
+    const livePill = hostEl.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(livePill).not.toBeNull();
+    expect(livePill?.textContent).toBe('2 cross-system conflicts');
+    livePill!.click();
+    expect(inspectorPane?.hidden).toBe(false);
+    const reopenedRailDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(reopenedRailDiscrepancies).not.toBeNull();
+    expect(reopenedRailDiscrepancies?.hidden).toBe(false);
+    expect(reopenedRailDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(document.activeElement).toBe(reopenedRailDiscrepancies);
+    const liveCenterPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    expect(liveCenterPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+
+    fixture.destroy();
+  });
+
+  it('selecting an unread thread invokes Inbox.MarkRead optimistically and prevents racing Inbox.GetThread from flickering unread back on', async () => {
+    const CH_ID = 'ch-read-sync';
+    const ACCT_ID = 'acct-read-sync';
+    const THR_1 = '73000000-0000-4000-8000-000000000001';
+    const THR_2 = '73000000-0000-4000-8000-000000000002';
+    const markReadCalls: Array<{ ThreadID: string; IsRead: boolean }> = [];
+    let resolveMarkRead!: (res: RemoteOpResult<unknown>) => void;
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: '33000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+        if (key === 'Inbox.ListChannels') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([{ ID: CH_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true }]),
+              AccountsJSON: JSON.stringify([{ ID: ACCT_ID, ChannelTypeID: CH_ID, DisplayLabel: 'Claire Teams', AddressOrHandle: 'claire@cheese-federation.org', IsActive: true }]),
+            },
+          };
+        }
+        if (key === 'Inbox.ListThreads') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                { ID: THR_1, AccountID: ACCT_ID, Subject: 'ICF Standards', Snippet: 'First thread', Status: 'Open', IsRead: true, UnreadCount: 0, LastMessageAt: '2026-12-28T11:00:00.000Z', MessageCount: 1 },
+                { ID: THR_2, AccountID: ACCT_ID, Subject: 'ICF Tasting Board', Snippet: 'Unread Teams thread', Status: 'Open', IsRead: false, UnreadCount: 1, LastMessageAt: '2026-12-28T10:00:00.000Z', MessageCount: 1 },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([]),
+              TotalCount: 2,
+            },
+          };
+        }
+        if (key === 'Inbox.GetThread') {
+          const tid = String(input?.['ThreadID'] ?? '');
+          // Simulate stale DB hydration returning IsRead: false while Inbox.MarkRead is still in flight!
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: tid,
+                AccountID: ACCT_ID,
+                Subject: tid === THR_1 ? 'ICF Standards' : 'ICF Tasting Board',
+                Snippet: tid === THR_1 ? 'First thread' : 'Unread Teams thread',
+                Status: 'Open',
+                IsRead: tid === THR_1,
+                UnreadCount: tid === THR_1 ? 0 : 1,
+                LastMessageAt: '2026-12-28T10:00:00.000Z',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                { ID: `m-${tid}`, ThreadID: tid, Direction: 'Inbound', MessageKind: 'Original', SenderName: 'Marco Bellini', SenderAddress: 'marco@cheese-federation.org', BodyPlainText: 'Ready for review.', IsRead: tid === THR_1, OutboxState: 'None' },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'h-read-sync',
+            },
+          };
+        }
+        if (key === 'Inbox.MarkRead') {
+          markReadCalls.push({
+            ThreadID: String(input?.['ThreadID'] ?? ''),
+            IsRead: Boolean(input?.['IsRead']),
+          });
+          return new Promise<RemoteOpResult<unknown>>((res) => {
+            resolveMarkRead = res;
+          });
+        }
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    comp.LayoutPrefs = { ...comp.LayoutPrefs, AutoMarkReadDelaySeconds: 0 };
+    await comp.ngOnInit();
+    fixture.detectChanges();
+    await flushMicrotasks();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const row2 = hostEl.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${THR_2}"]`);
+    expect(row2).not.toBeNull();
+    expect(row2?.dataset['unread']).toBe('true');
+
+    // Click unread thread 2 -> optimistically marked read, Inbox.MarkRead fires, AND racing GetThread does NOT flicker unread back on!
+    row2!.click();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(markReadCalls).toEqual([{ ThreadID: THR_2, IsRead: true }]);
+    const thr2WhilePending = comp.WorkspaceData.Threads.find((t) => t.ID === THR_2);
+    expect(thr2WhilePending?.IsRead).toBe(true);
+    expect(thr2WhilePending?.UnreadCount).toBe(0);
+    expect(hostEl.querySelector<HTMLElement>(`[data-testid="inbox-thread-row-${THR_2}"]`)?.dataset['unread']).toBe('false');
+
+    // Resolve server MarkRead -> remains read cleanly.
+    resolveMarkRead({ Success: true, ResultCode: 'SUCCESS', Output: { Success: true } });
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(comp.WorkspaceData.Threads.find((t) => t.ID === THR_2)?.IsRead).toBe(true);
+
+    fixture.destroy();
+  });
+
+  it('R1-M4: prevents stale Inbox.GetThread resolving AFTER Inbox.MarkRead already settled from flickering thread back to unread', async () => {
+    const CH_ID = 'ch-read-race';
+    const ACCT_ID = 'acct-read-race';
+    const THR_1 = '73000000-0000-4000-8000-000000000011';
+    const THR_2 = '73000000-0000-4000-8000-000000000012';
+    let resolveDelayedGetThread: ((res: RemoteOpResult<unknown>) => void) | null = null;
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: '33000000-0000-4000-8000-000000000011', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+        if (key === 'Inbox.ListChannels') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([{ ID: CH_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true }]),
+              AccountsJSON: JSON.stringify([{ ID: ACCT_ID, ChannelTypeID: CH_ID, DisplayLabel: 'Claire Outlook', AddressOrHandle: 'claire@cheese-federation.org', IsActive: true }]),
+            },
+          };
+        }
+        if (key === 'Inbox.ListThreads') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                { ID: THR_1, AccountID: ACCT_ID, Subject: 'ICF Standards', Snippet: 'First thread', Status: 'Open', IsRead: true, UnreadCount: 0, LastMessageAt: '2026-12-28T11:00:00.000Z', MessageCount: 1 },
+                { ID: THR_2, AccountID: ACCT_ID, Subject: 'ICF Audit', Snippet: 'Unread mail', Status: 'Open', IsRead: false, UnreadCount: 1, LastMessageAt: '2026-12-28T10:00:00.000Z', MessageCount: 1 },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([]),
+              TotalCount: 2,
+            },
+          };
+        }
+        if (key === 'Inbox.GetThread') {
+          const tid = String(input?.['ThreadID'] ?? '');
+          if (tid === THR_2) {
+            // Delayed GetThread that resolves AFTER MarkRead finishes, carrying stale pre-write IsRead=false!
+            return new Promise<RemoteOpResult<unknown>>((res) => {
+              resolveDelayedGetThread = res;
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: tid,
+                AccountID: ACCT_ID,
+                Subject: 'ICF Standards',
+                Snippet: 'First thread',
+                Status: 'Open',
+                IsRead: true,
+                UnreadCount: 0,
+                LastMessageAt: '2026-12-28T11:00:00.000Z',
+                MessageCount: 1,
+              }),
+              MessagesJSON: '[]',
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'h-race',
+            },
+          };
+        }
+        if (key === 'Inbox.MarkRead') {
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        }
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    comp.LayoutPrefs = { ...comp.LayoutPrefs, AutoMarkReadDelaySeconds: 0 };
+    await comp.ngOnInit();
+    fixture.detectChanges();
+    await flushMicrotasks();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const row2 = hostEl.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${THR_2}"]`)!;
+    row2.click();
+    fixture.detectChanges();
+    // MarkRead settles immediately while GetThread is still pending!
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(comp.WorkspaceData.Threads.find((t) => t.ID === THR_2)?.IsRead).toBe(true);
+    expect(resolveDelayedGetThread).not.toBeNull();
+
+    // Now delayed GetThread returns stale IsRead=false, UnreadCount=1 -> guard MUST keep IsRead=true!
+    resolveDelayedGetThread!({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        Found: true,
+        ThreadJSON: JSON.stringify({
+          ID: THR_2,
+          AccountID: ACCT_ID,
+          Subject: 'ICF Audit',
+          Snippet: 'Unread mail',
+          Status: 'Open',
+          IsRead: false,
+          UnreadCount: 1,
+          LastMessageAt: '2026-12-28T10:00:00.000Z',
+          MessageCount: 1,
+        }),
+        MessagesJSON: '[]',
+        LinksJSON: '[]',
+        ReanchoredLinksJSON: '[]',
+        TagsJSON: '[]',
+        AudienceHash: 'h-race-2',
+      },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const finalThr2 = comp.WorkspaceData.Threads.find((t) => t.ID === THR_2);
+    expect(finalThr2?.IsRead).toBe(true);
+    expect(finalThr2?.UnreadCount).toBe(0);
+
+    fixture.destroy();
+  });
+
+  it('Round 5 R5-H12: workspace thread merge carries AudienceRecipients alongside AudienceHash and invalidates both together when summary changes', () => {
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    const verifiedRoster = [
+      { Name: 'Verified Guest', Address: 'guest@outside.io', Role: 'To' as const, IsExternal: true },
+    ];
+    const existingHydrated: InboxThreadModel = {
+      ID: '11111111-0000-4000-8000-000000000055',
+      AccountID: '22222222-0000-4000-8000-000000000055',
+      ChannelTypeID: '33333333-0000-4000-8000-000000000055',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelCategory: 'FirstParty',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'Teams',
+      Subject: 'R5 Merge',
+      Snippet: 'Hello',
+      SenderName: 'Verified Guest',
+      SenderAddress: 'guest@outside.io',
+      Participants: verifiedRoster,
+      AudienceHash: 'hmac-verified-r5',
+      AudienceRecipients: verifiedRoster,
+      LastActivityAt: '2026-12-28T10:00:00.000Z',
+      Status: 'Open',
+      IsRead: true,
+      IsStarred: false,
+      NeedsReply: false,
+      IsExternalAudience: true,
+      HasSentMessage: false,
+      MessageCount: 1,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      Tags: [],
+      Messages: [],
+      EntityLinks: [],
+      RecordLinks: [],
+      EntityReferences: [],
+      IsHydrated: true,
+    };
+    const mergeHelper = comp as unknown as {
+      mergeThreadLists: (
+        existing: ReadonlyArray<InboxThreadModel>,
+        incoming: ReadonlyArray<InboxThreadModel>,
+      ) => InboxThreadModel[];
+      mergeOrderedUserViewThreads: (
+        existing: ReadonlyArray<InboxThreadModel>,
+        incoming: ReadonlyArray<InboxThreadModel>,
+        append: boolean,
+      ) => InboxThreadModel[];
+    };
+
+    const incomingUnchanged: InboxThreadModel = {
+      ...existingHydrated,
+      AudienceHash: null,
+      AudienceRecipients: null,
+      IsHydrated: false,
+    };
+    const mergedSame = mergeHelper.mergeThreadLists([existingHydrated], [incomingUnchanged]);
+    expect(mergedSame[0]?.AudienceHash).toBe('hmac-verified-r5');
+    expect(mergedSame[0]?.AudienceRecipients?.map((r) => r.Address)).toEqual(['guest@outside.io']);
+
+    const mergedUserView = mergeHelper.mergeOrderedUserViewThreads([existingHydrated], [incomingUnchanged], false);
+    expect(mergedUserView[0]?.AudienceHash).toBe('hmac-verified-r5');
+    expect(mergedUserView[0]?.AudienceRecipients?.map((r) => r.Address)).toEqual(['guest@outside.io']);
+
+    const incomingChanged: InboxThreadModel = {
+      ...incomingUnchanged,
+      MessageCount: 2,
+      LastActivityAt: '2026-12-28T10:05:00.000Z',
+    };
+    const mergedChanged = mergeHelper.mergeThreadLists([existingHydrated], [incomingChanged]);
+    expect(mergedChanged[0]?.AudienceHash).toBeNull();
+    expect(mergedChanged[0]?.AudienceRecipients).toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('forwards custom SnoozedUntil timestamp on ApplyThreadAction and preserves inline ContentID attachments', async () => {
+    const routeSpy = vi.fn(async (key: string, params?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
+      if (key === 'Inbox.ArchiveOrSnooze') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true, Received: params } };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: '11111111-0000-4000-8000-000000000099',
+              AccountID: '22222222-0000-4000-8000-000000000099',
+              Subject: 'ICF Inline Logo',
+              Status: 'Open',
+              IsRead: false,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '44444444-0000-4000-8000-000000000099',
+                ThreadID: '11111111-0000-4000-8000-000000000099',
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Elena Rossi',
+                SenderAddress: 'elena@partner-dairy.test',
+                Subject: 'ICF Inline Logo',
+                BodyPlainText: 'Logo attached inline.',
+                BodyHTML: '<p>Hello</p><img src="cid:logo@partner-dairy.test">',
+                AttachmentsJSON: JSON.stringify([
+                  {
+                    ID: 'att-inline-1',
+                    FileName: 'logo.png',
+                    ContentType: 'image/png',
+                    SizeBytes: 120,
+                    IsInline: true,
+                    ContentID: '<logo@partner-dairy.test>',
+                  },
+                  {
+                    ID: 'att-pdf-1',
+                    FileName: 'Agenda.pdf',
+                    ContentType: 'application/pdf',
+                    SizeBytes: 1024,
+                    IsInline: false,
+                  },
+                ]),
+              },
+            ]),
+            EntityLinksJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: { ID: 'u-1', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
+      RouteOperation: routeSpy,
+    } as unknown as IMetadataProvider;
+
+    const { InboxRemoteDataAdapter } = await import('./inbox-remote-adapter');
+    const adapter = new InboxRemoteDataAdapter(provider);
+
+    const customSnooze = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const snoozeOk = await adapter.ApplyThreadAction(
+      '11111111-0000-4000-8000-000000000099',
+      'Snooze',
+      { SnoozedUntil: customSnooze },
+    );
+    expect(snoozeOk).toBe(true);
+    expect(routeSpy).toHaveBeenCalledWith(
+      'Inbox.ArchiveOrSnooze',
+      expect.objectContaining({
+        ThreadID: '11111111-0000-4000-8000-000000000099',
+        Operation: 'Snooze',
+        SnoozedUntil: customSnooze,
+      }),
+      expect.anything(),
+    );
+
+    const hydrated = await adapter.HydrateThread(
+      {
+        ID: '11111111-0000-4000-8000-000000000099',
+        AccountID: '22222222-0000-4000-8000-000000000099',
+        ChannelTypeID: '33333333-0000-4000-8000-000000000099',
+        ChannelDisplayName: 'Outlook',
+        ChannelDriverClass: 'OutlookGraph',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Mail',
+        SourceChannelKind: 'Email',
+        Subject: 'ICF Inline Logo',
+        Snippet: '',
+        SenderName: 'Elena Rossi',
+        SenderAddress: 'elena@partner-dairy.test',
+        Participants: [],
+        LastActivityAt: '2026-12-28T10:00:00.000Z',
+        Status: 'Open',
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: false,
+        IsExternalAudience: true,
+        HasSentMessage: false,
+        MessageCount: 1,
+        MessagesPerHour: 1,
+        MentionsCurrentUser: false,
+        Tags: [],
+        EntityLinks: [],
+        Messages: [],
+      },
+      [],
+      ['cheese-federation.org'],
+    );
+    expect(hydrated.Messages[0]?.Attachments).toHaveLength(2);
+    expect(hydrated.Messages[0]?.Attachments?.[0]).toMatchObject({
+      ID: 'att-inline-1',
+      IsInline: true,
+      ContentID: 'logo@partner-dairy.test',
+    });
+    expect(hydrated.Messages[0]?.Attachments?.[1]).toMatchObject({
+      ID: 'att-pdf-1',
+      IsInline: false,
+    });
+  });
+
+  it('persists AutoMarkReadMode and TrustedImageSenders via UserInfoEngine (never localStorage)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+
+    const savedSettings = new Map<string, string>();
+    const fakeEngine = {
+      Loaded: true,
+      GetSetting: (key: string) => savedSettings.get(key),
+      SetSettingDebounced: (key: string, value: string) => {
+        savedSettings.set(key, value);
+      },
+    };
+    vi.spyOn(comp as unknown as { resolveUserInfoEngine: () => unknown }, 'resolveUserInfoEngine').mockReturnValue(
+      fakeEngine,
+    );
+
+    const saveFn = (comp as unknown as { saveLayoutPrefsToUserSettings: (p: unknown) => void })
+      .saveLayoutPrefsToUserSettings.bind(comp);
+    saveFn({
+      ...comp.LayoutPrefs,
+      AutoMarkReadMode: 'on-selection-change',
+      TrustedImageSenders: ['elena@partner-dairy.test'],
+    });
+
+    const storedRaw = savedSettings.get('Inbox/UserSettings');
+    expect(storedRaw).toBeTruthy();
+    const parsed = JSON.parse(storedRaw!) as {
+      Reading?: { AutoMarkReadMode?: string };
+      Privacy?: { TrustedImageSenders?: string[] };
+    };
+    expect(parsed.Reading?.AutoMarkReadMode).toBe('on-selection-change');
+    expect(parsed.Privacy?.TrustedImageSenders).toEqual(['elena@partner-dairy.test']);
+    fixture.destroy();
+  });
+
+  it('⌘K deep-link ApplyNavigationState fetches an off-page thread, renders it in the list, and scrolls it into view', async () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const provider = createWorkspaceProvider();
+    const deepLinkThreadId = '99999999-9999-4999-8999-999999999999';
+    const baseRoute = (
+      provider as unknown as {
+        RouteOperation: (key: string, input: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
+      }
+    ).RouteOperation;
+    const wrappedRoute = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === 'Inbox.GetThread' && String(input?.['ThreadID'] ?? '').toLowerCase() === deepLinkThreadId) {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: deepLinkThreadId,
+              AccountID: '22222222-2222-2222-2222-222222222222',
+              Subject: 'Deep-Linked ICF Board Charter',
+              Snippet: 'Charter approved unanimously.',
+              LastMessageAt: '2026-12-20T09:00:00.000Z',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: false,
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '99999999-9999-4999-8999-999999999991',
+                ThreadID: deepLinkThreadId,
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Sofia Mendez',
+                SenderAddress: 'sofia.mendez@icf.org',
+                RecipientsJSON: JSON.stringify([{ Name: 'Claire Dupont', Address: 'claire.dupont@icf.org', Role: 'To', IsExternal: false }]),
+                Subject: 'Deep-Linked ICF Board Charter',
+                BodyPlainText: 'Charter approved unanimously.',
+                SentOrReceivedAt: '2026-12-20T09:00:00.000Z',
+                IsExternalAudience: false,
+              },
+            ]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+            AudienceHash: 'hmac-deep',
+          },
+        };
+      }
+      return baseRoute(key, input);
+    });
+    (provider as unknown as { RouteOperation: typeof wrappedRoute }).RouteOperation = wrappedRoute;
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    scrollSpy.mockClear();
+    comp.ApplyNavigationState({ SelectedThreadID: deepLinkThreadId });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const targetRow = el.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${deepLinkThreadId}"]`);
+    expect(targetRow).not.toBeNull();
+    expect(targetRow?.getAttribute('aria-selected')).toBe('true');
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    fixture.destroy();
+  });
+
+  it('opens the shared L2 <mj-connect-account-dialog> directly inside Unified Inbox and syncs newly enabled accounts on save', async () => {
+    const syncCalls: string[] = [];
+    const provider = createWorkspaceProvider(async (key) => {
+      if (key === 'Inbox.SyncAccount') {
+        syncCalls.push(key);
+        return { Success: true, ResultCode: 'SUCCESS', Output: { SyncedCount: 2 } };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { ThreadsJSON: '[]', TotalCount: 0, AccountsJSON: '[]', ChannelTypesJSON: '[]' },
+        };
+      }
+      if (key === 'Inbox.GetGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    const notifications: Array<{ Message: string; Style: string }> = [];
+    comp.Notification.subscribe((n) => notifications.push(n));
+
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('mj-connect-account-dialog')).not.toBeNull();
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+
+    // Click "+ Connect Account" from empty-state onboarding right inside Unified Inbox
+    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-onboarding-connect-cta"]');
+    expect(connectBtn).not.toBeNull();
+    connectBtn?.click();
+    fixture.detectChanges();
+    expect(comp.ConnectAccountDialogVisible).toBe(true);
+
+    // Simulate Step 3 Save & Enable completing with Outlook Email + Microsoft Teams enabled
+    await comp.OnConnectAccountBindingsSaved({
+      Success: true,
+      EnabledInboxAccountIds: ['inbox-acct-1', 'inbox-acct-2'],
+      EnabledChannelNames: ['Outlook Email', 'Microsoft Teams'],
+      UpdatedAgentBindingCount: 1,
+      UpdatedAppBindingCount: 0,
+    });
+    fixture.detectChanges();
+
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+    expect(syncCalls).toHaveLength(2);
+    expect(notifications.some((n) => n.Style === 'success' && n.Message.includes('Outlook Email & Microsoft Teams'))).toBe(true);
+    fixture.destroy();
+  });
+
+  it('routes Inbox.GetAttachmentContent thumbnail & media variants through InboxRemoteAdapter in L3A connected workspace', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const remoteCalls: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    const provider = createWorkspaceProvider(async (key, rawInput) => {
+      const input = rawInput ?? {};
+      remoteCalls.push({ Key: key, Input: input });
+      if (key === 'Inbox.GetAttachmentContent') {
+        if (input['Variant'] === 'thumbnail') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Name: 'teams-image-1.png',
+              ContentType: 'image/png',
+              Base64Content: tinyPng,
+              SizeBytes: 68,
+            },
+          };
+        }
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            Name: 'sommelier-brief.mp3',
+            ContentType: 'audio/mpeg',
+            Base64Content: btoa('ID3-icf-l3a'),
+            SizeBytes: 11,
+          },
+        };
+      }
+      if (key === 'Inbox.GetEffectiveGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      const comp = fixture.componentInstance;
+      comp.Provider = provider;
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const thumbRes = await comp.WorkspaceCallbacks.OnGetAttachmentThumbnail!('msg-l3a-1', 'hosted:hc-1');
+      expect(thumbRes.Success).toBe(true);
+      expect(thumbRes.ContentType).toBe('image/png');
+      expect(thumbRes.Base64Content).toBe(tinyPng);
+
+      const audioRes = await comp.WorkspaceCallbacks.OnGetAttachmentContent!('msg-l3a-1', 'att-aud-1');
+      expect(audioRes.Success).toBe(true);
+      expect(audioRes.ContentType).toBe('audio/mpeg');
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && c.Input['Variant'] === 'thumbnail')).toBe(true);
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && (c.Input['Variant'] === undefined || c.Input['Variant'] === 'full'))).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
   });
 });

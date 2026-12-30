@@ -33,12 +33,14 @@ import {
     FormatPreviewFieldValue,
     IsPreviewFieldQuickEditable,
     IsPreviewFieldWide,
+    type RecordPreviewPresentation,
     ResolvePreviewFieldInputType,
     SelectPreviewCandidateFields
 } from '@memberjunction/record-preview-core';
 import {
     IsPreviewNewTabClick,
     MJRecordPreviewPopoverController,
+    type RecordPreviewFooterAction,
     RecordPreviewPopoverOptions
 } from '@memberjunction/record-preview-core/dom';
 import { CancellableFormEvent } from '../types/form-events';
@@ -63,7 +65,7 @@ export interface RecordPreviewFieldItem {
 /**
  * Cached summary payload for a target entity record in {@link MjRecordPreviewPopoverComponent}.
  */
-export interface RecordPreviewSummary {
+export interface RecordPreviewSummary extends RecordPreviewPresentation {
     EntityName: string;
     EntityDisplayName: string;
     EntityIcon: string;
@@ -75,6 +77,8 @@ export interface RecordPreviewSummary {
     CanEditRecord?: boolean;
     NameFieldName?: string | null;
     NameFieldEditable?: boolean;
+    ImageURL?: string | null;
+    RowIconClass?: string | null;
 }
 
 /**
@@ -296,9 +300,23 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
         this.controller?.Update(this.options());
     }
 
+    protected RefreshPopover(): void {
+        this.refresh();
+    }
+
     private refresh(): void {
         this.controller?.Update(this.options());
         this.cdr.markForCheck();
+    }
+
+    /** Optional footer actions rendered below the preview body when not in Quick Edit mode. */
+    protected GetFooterActions(): ReadonlyArray<RecordPreviewFooterAction> | undefined {
+        return undefined;
+    }
+
+    /** When true, footer actions render left-aligned with the primary action leftmost. */
+    protected GetPrimaryActionFirst(): boolean {
+        return false;
     }
 
     private options(): RecordPreviewPopoverOptions {
@@ -312,6 +330,8 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             IsSavingEdit: this.IsSavingEdit,
             EditDrafts: this.EditDrafts,
             EditErrorMessage: this.EditErrorMessage,
+            FooterActions: this.GetFooterActions(),
+            PrimaryActionFirst: this.GetPrimaryActionFirst(),
             OnMouseEnter: () => this.OnCardMouseEnter(),
             OnMouseLeave: () => this.OnCardMouseLeave(),
             OnNavigate: (event, mouse) => this.OnOpenRecord(event.OpenInNewTab, mouse),

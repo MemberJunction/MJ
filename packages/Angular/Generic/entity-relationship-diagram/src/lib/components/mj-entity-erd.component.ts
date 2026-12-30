@@ -133,13 +133,15 @@ export interface OpenEntityRecordEvent {
       [isRefreshing]="isRefreshing"
       [readOnly]="readOnly"
       [DeniedFieldsByEntityId]="EffectiveDeniedFieldsByEntityId"
+      [ShowSaveAsEditableDiagram]="ShowSaveAsEditableDiagram"
       (nodeClick)="onNodeClick($event)"
       (nodeDoubleClick)="onNodeDoubleClick($event)"
       (nodeSelected)="onNodeSelected($event)"
       (nodeDeselected)="onNodeDeselected()"
       (zoomChange)="onZoomChange($event)"
       (stateChange)="onStateChange($event)"
-      (refreshRequested)="onRefreshRequested()">
+      (refreshRequested)="onRefreshRequested()"
+      (SaveAsEditableDiagramClick)="OnSaveAsEditableDiagramClick()">
     </mj-erd-diagram>
   `,
   styles: [`
@@ -338,6 +340,8 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
    * @default true
    */
   @Input() ShowHeader = true;
+  @Input() ShowSaveAsEditableDiagram = false;
+  @Output() SaveAsEditableDiagramClick = new EventEmitter<void>();
 
   /** @deprecated Use {@link ShowHeader}. */
   @Input() set showHeader(value: MJEntityERDComponent['ShowHeader']) {
@@ -684,6 +688,10 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
     this.RefreshRequested.emit();
   }
 
+  public OnSaveAsEditableDiagramClick(): void {
+    this.SaveAsEditableDiagramClick.emit();
+  }
+
   /** @deprecated Use {@link OnRefreshRequested}. */
   onRefreshRequested(): void {
     return this.OnRefreshRequested();
@@ -756,6 +764,10 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
   /**
    * Get current diagram state for persistence.
    */
+  public GetVisibleNodeIds(): string[] | null {
+    return this.ErdDiagram ? this.ErdDiagram.GetVisibleNodeIds() : null;
+  }
+
   public GetState(): ERDState | null {
     return this.ErdDiagram?.getState() || null;
   }

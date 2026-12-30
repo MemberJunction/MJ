@@ -1,5 +1,8 @@
 <div
   class="mj-embed-frame"
+  [class.mj-embed-frame--content-only]="EffectiveEmbedChrome === 'content-only'"
+  [class.mj-embed-frame--minimal]="EffectiveEmbedChrome === 'minimal'"
+  [attr.aria-label]="HeaderTitle"
   [class.mj-embed-frame--slot]="IsSlideSlot"
   [class.mj-embed-frame--compact]="Compact"
   [class.mj-embed-frame--snapshot]="EffectiveDisplayMode === 'snapshot'"
@@ -8,7 +11,7 @@
   [attr.data-source-kind]="Spec?.SourceKind || ''"
   [attr.data-display-mode]="EffectiveDisplayMode"
 >
-  @if (ShowHeader) {
+  @if (ShowHeader && EffectiveEmbedChrome !== 'content-only') {
     <header class="mj-embed-frame__header" data-testid="embed-frame-header">
       <div class="mj-embed-frame__identity">
         <span class="mj-embed-frame__icon" aria-hidden="true">
@@ -18,26 +21,28 @@
         <span class="mj-embed-frame__type-badge" data-testid="embed-frame-type-badge">
           {{ SourceBadgeLabel }}
         </span>
-        <span
-          class="mj-embed-frame__status-pill"
-          [class.mj-embed-frame__status-pill--live]="StatusPillTone === 'live'"
-          [class.mj-embed-frame__status-pill--pinned]="StatusPillTone === 'pinned'"
-          [class.mj-embed-frame__status-pill--frozen]="StatusPillTone === 'frozen'"
-          [class.mj-embed-frame__status-pill--card]="StatusPillTone === 'card'"
-          data-testid="embed-frame-status-pill"
-        >
-          <span class="mj-embed-frame__status-dot" aria-hidden="true"></span>
-          {{ StatusPillLabel }}
-        </span>
-        @if (IsEntityViewSource) {
-          <span class="mj-embed-frame__fls-pill" title="Viewer-scoped Row &amp; Field Level Security enforced">
-            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> FLS
+        @if (EffectiveEmbedChrome === 'full') {
+          <span
+            class="mj-embed-frame__status-pill"
+            [class.mj-embed-frame__status-pill--live]="StatusPillTone === 'live'"
+            [class.mj-embed-frame__status-pill--pinned]="StatusPillTone === 'pinned'"
+            [class.mj-embed-frame__status-pill--frozen]="StatusPillTone === 'frozen'"
+            [class.mj-embed-frame__status-pill--card]="StatusPillTone === 'card'"
+            data-testid="embed-frame-status-pill"
+          >
+            <span class="mj-embed-frame__status-dot" aria-hidden="true"></span>
+            {{ StatusPillLabel }}
           </span>
+          @if (IsEntityViewSource) {
+            <span class="mj-embed-frame__fls-pill" title="Viewer-scoped Row &amp; Field Level Security enforced">
+              <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> FLS
+            </span>
+          }
         }
       </div>
 
       <div class="mj-embed-frame__actions">
-        @if (Editable && !PresentationMode && IsEntityViewSource) {
+        @if (EffectiveEmbedChrome === 'full' && Editable && !PresentationMode && IsEntityViewSource) {
           <select
             class="mj-embed-frame__select"
             aria-label="Override View Type"
@@ -52,7 +57,13 @@
           </select>
         }
 
-        @if (Editable && !PresentationMode) {
+        @if (EffectiveEmbedChrome === 'full' && Editable && !PresentationMode) {
+          <select class="mj-embed-frame__select" aria-label="Embed chrome" data-testid="embed-chrome"
+                  [ngModel]="EffectiveEmbedChrome" (ngModelChange)="EmbedChromeChanged.emit($event)">
+            <option value="content-only">Content-Only</option>
+            <option value="minimal">Minimal</option>
+            <option value="full">Full</option>
+          </select>
           <div class="mj-embed-frame__mode-group" role="group" aria-label="Embed display mode">
             <button
               type="button"
@@ -87,7 +98,7 @@
           </div>
         }
 
-        @if (!PresentationMode) {
+        @if (EffectiveEmbedChrome === 'full' && !PresentationMode) {
           <button
             type="button"
             mjButton
@@ -115,7 +126,7 @@
           <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
         </button>
 
-        @if (Editable && !PresentationMode) {
+        @if (EffectiveEmbedChrome === 'full' && Editable && !PresentationMode) {
           <button
             type="button"
             mjButton
@@ -165,6 +176,25 @@
           <span>{{ ErrorMessage }}</span>
         </div>
       </div>
+    } @else if (PresentationMedia; as media) {
+      @switch (media.Kind) {
+        @case ('Image') {
+          <img class="mj-embed-frame__media" [src]="media.StreamUrl" [alt]="media.AltText || media.Title || HeaderTitle"
+               (error)="OnPlaybackError()" />
+        }
+        @case ('Video') {
+          <video #preparedPlayer class="mj-embed-frame__media" playsinline [controls]="media.Playback.ShowControls !== false"
+                 [muted]="media.Playback.AutoplayMuted === true" [autoplay]="media.Playback.AutoplayMuted === true"
+                 [loop]="media.Playback.Loop === true" [attr.aria-label]="media.Title || HeaderTitle"
+                 (canplay)="EnsureControls(preparedPlayer)" (error)="OnPlaybackError()" [src]="media.StreamUrl"></video>
+        }
+        @case ('Audio') {
+          <audio #preparedPlayer class="mj-embed-frame__media" [controls]="media.Playback.ShowControls !== false"
+                 [muted]="media.Playback.AutoplayMuted === true" [autoplay]="media.Playback.AutoplayMuted === true"
+                 [loop]="media.Playback.Loop === true" [attr.aria-label]="media.Title || HeaderTitle"
+                 (canplay)="EnsureControls(preparedPlayer)" (error)="OnPlaybackError()" [src]="media.StreamUrl"></audio>
+        }
+      }
     } @else if (EffectiveDisplayMode === 'card') {
       <div class="mj-embed-frame__card" data-testid="embed-card-view">
         <div class="mj-embed-frame__card-meta">
@@ -195,7 +225,7 @@
       </div>
     } @else if (EffectiveDisplayMode === 'snapshot') {
       <div class="mj-embed-frame__snapshot" data-testid="embed-snapshot-view">
-        @if (ShowSnapshotBar) {
+        @if (ShowSnapshotBar && EffectiveEmbedChrome === 'full') {
           <div class="mj-embed-frame__snapshot-bar">
             <span class="mj-embed-frame__snapshot-meta">
               <i class="fa-solid fa-snowflake" aria-hidden="true"></i>
@@ -218,7 +248,7 @@
                 </span>
               }
             </span>
-            @if (!PresentationMode) {
+            @if (EffectiveEmbedChrome === 'full' && !PresentationMode) {
               <button
                 type="button"
                 mjButton
@@ -231,6 +261,11 @@
               </button>
             }
           </div>
+        } @else if (FrozenSnapshot && SnapshotVerified !== true) {
+          <span class="mj-embed-frame__unverified-chip" data-testid="embed-snapshot-unverified" role="status">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            Unverified Snapshot — attribution suppressed
+          </span>
         }
 
         @if (SnapshotProjectionError) {
@@ -295,6 +330,18 @@
               </table>
             </div>
           }
+        } @else if (FrozenDiagramSvgHtml) {
+          <div class="mj-embed-frame__snapshot-diagram" data-testid="embed-snapshot-diagram-svg">
+            <div class="mj-embed-frame__snapshot-diagram-canvas" [innerHTML]="FrozenDiagramSvgHtml"></div>
+            @if (FrozenDiagramScene; as dScene) {
+              <div class="mj-embed-frame__snapshot-diagram-meta" data-testid="embed-snapshot-diagram-meta">
+                <span>{{ dScene.SourceType }} · Page {{ dScene.Primitives.PageName }}</span>
+                @if (dScene.Cards.length > 0) {
+                  <span data-testid="embed-snapshot-card-masks">· {{ dScene.Cards.length }} Restricted card mask{{ dScene.Cards.length === 1 ? '' : 's' }}</span>
+                }
+              </div>
+            }
+          </div>
         } @else if (EffectiveFrozenSnapshot?.ArtifactContentSnapshot) {
           <div class="mj-embed-frame__snapshot-artifact" data-testid="embed-snapshot-artifact">
             <i [class]="SourceIconClass" aria-hidden="true"></i>
@@ -343,7 +390,27 @@
           (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
         ></mj-react-component>
       </div>
-    } @else if (IsArtifactSource && ResolvedArtifactVersion) {
+    } @else if (IsArtifactSource && LiveProjectedDiagramSvgHtml) {
+      <div class="mj-embed-frame__viewer-host mj-embed-frame__snapshot-diagram" [style.height.px]="EffectiveHeightPx" data-testid="embed-live-diagram-svg">
+        @if (IsWorkflowArtifactSource) {
+          <div class="mj-embed-frame__workflow-banner" data-testid="embed-workflow-readonly-banner">
+            <span><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> Read-only Workflow Preview</span>
+            <button type="button" mjButton variant="outline" size="sm" data-testid="embed-workflow-open-studio" (click)="OnOpenInTabClick()">
+              Open in Studio
+            </button>
+          </div>
+        }
+        <div class="mj-embed-frame__snapshot-diagram-canvas" [innerHTML]="LiveProjectedDiagramSvgHtml"></div>
+        @if (LiveProjectedDiagramScene; as liveScene) {
+          <div class="mj-embed-frame__snapshot-diagram-meta" data-testid="embed-live-diagram-meta">
+            <span>{{ liveScene.SourceType }} · Page {{ liveScene.Primitives.PageName }}</span>
+            @if (liveScene.Cards.length > 0) {
+              <span data-testid="embed-live-card-masks">· {{ liveScene.Cards.length }} Restricted card mask{{ liveScene.Cards.length === 1 ? '' : 's' }}</span>
+            }
+          </div>
+        }
+      </div>
+    } @else if (IsArtifactSource && ResolvedArtifactVersion && !IsProtectedDiagramOrWorkflowSource) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-artifact-viewer-host">
         <mj-artifact-type-plugin-viewer
           [Provider]="Provider"
@@ -351,7 +418,7 @@
           [ArtifactTypeName]="ResolvedArtifactTypeName"
           [DriverClass]="DriverClass || undefined"
           [AncestorArtifactIDs]="ChildAncestorArtifactIDs"
-          [readonly]="!Editable"
+          [readonly]="EffectiveArtifactViewerReadOnly"
           (OpenEntityRecord)="OpenEntityRecord.emit($event)"
           (navigationRequest)="NavigationRequested.emit($event)"
           (ContentCommitted)="ContentCommitted.emit($event)"

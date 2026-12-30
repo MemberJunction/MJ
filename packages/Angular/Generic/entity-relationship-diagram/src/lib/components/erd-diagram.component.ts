@@ -246,6 +246,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     @Input() public HeaderTitle = 'Entity Relationship Diagram';
+    @Input() public ShowSaveAsEditableDiagram = false;
 
     /** @deprecated Use {@link HeaderTitle}. */
     @Input() public set headerTitle(value: ERDDiagramComponent['HeaderTitle']) {
@@ -328,6 +329,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     @Output() public LayoutComplete = new EventEmitter<void>();
     /** @deprecated Use {@link LayoutComplete}. */
     @Output() public layoutComplete = this.LayoutComplete;
+    @Output() public SaveAsEditableDiagramClick = new EventEmitter<void>();
 
     @Output() public StateChange = new EventEmitter<ERDState>();
     /** @deprecated Use {@link StateChange}. */
@@ -2084,8 +2086,18 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     /** @deprecated Use {@link Refresh}. */
     public refresh(): void { return this.Refresh(); }
 
+    /** Returns the IDs of all currently visible (post-schema & post-search) rendered ERD nodes (H1). */
+    public GetVisibleNodeIds(): string[] {
+        return (this.Layout?.nodes ?? []).map((ln) => ln.id);
+    }
+
     public GetState(): ERDState {
-        const nodePositions: ERDState['nodePositions'] = {};
+        const nodePositions: NonNullable<ERDState['nodePositions']> = {};
+        for (const ln of this.Layout?.nodes ?? []) {
+            if (Number.isFinite(ln.x) && Number.isFinite(ln.y)) {
+                nodePositions[ln.id] = { x: ln.x, y: ln.y };
+            }
+        }
         for (const [id, pos] of this.customPositions.entries()) {
             nodePositions[id] = { x: pos.x, y: pos.y };
         }
@@ -2168,6 +2180,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     /** @deprecated Use {@link ExportAsSVG}. */
     public exportAsSVG(): string {
         return this.ExportAsSVG();
+    }
+
+    public OnSaveAsEditableDiagramClick(): void {
+        this.SaveAsEditableDiagramClick.emit();
     }
 
     // ─── INTERNAL HELPERS ────────────────────────────────────────────────

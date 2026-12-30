@@ -31,11 +31,13 @@ export interface SlideDeckHostAdapter {
         user: SlideDeckHostUser,
         provider?: SlideDeckHostProvider | null,
     ) => Promise<DocumentBlockExecutionResult>;
-    /** Projects a frozen block snapshot through viewer-scoped FLS. */
+    /** Projects a frozen block snapshot through viewer-scoped FLS (optional `hostArtifactId` required for protected Diagram/Workflow scenes). */
     ProjectFrozenSnapshotForViewer?: (
-        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+            Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
         viewerUser: SlideDeckHostUser | null | undefined,
         provider?: SlideDeckHostProvider | null,
+        hostArtifactId?: string | null,
     ) => FrozenSnapshotViewerProjection;
 }
 
@@ -69,14 +71,16 @@ export function GetDefaultSlideDeckHostAdapter(): SlideDeckHostAdapter | null {
  * host adapter, or the fail-closed L0 default projector.
  */
 export function ProjectSlideFrozenSnapshotForViewer(
-    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+        Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
     viewerUser: SlideDeckHostUser | null | undefined,
     provider: SlideDeckHostProvider | null | undefined,
     adapter?: SlideDeckHostAdapter | null,
+    hostArtifactId?: string | null,
 ): FrozenSnapshotViewerProjection {
     const effective = adapter ?? GetDefaultSlideDeckHostAdapter();
     if (effective?.ProjectFrozenSnapshotForViewer) {
-        return effective.ProjectFrozenSnapshotForViewer(spec, viewerUser, provider);
+        return effective.ProjectFrozenSnapshotForViewer(spec, viewerUser, provider, hostArtifactId);
     }
-    return DefaultProjectFrozenSnapshotForViewer(spec);
+    return DefaultProjectFrozenSnapshotForViewer(spec, viewerUser, provider, hostArtifactId);
 }

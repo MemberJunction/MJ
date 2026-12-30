@@ -5,7 +5,8 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
-import type { DiagramGroup, DiagramLayer, DiagramLayoutDirection, DiagramNode } from '../types.js';
+import { ResolveVisibleErdFields } from '../erd-layout.js';
+import type { DiagramAnnotation, DiagramGroup, DiagramLayer, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement } from './dom-helpers.js';
 import {
     ComputeDiagramCardSignature,
@@ -217,6 +218,7 @@ export function RenderDiagramNodes(
     const activeKeys = new Set<string>();
     const ordered: HTMLElement[] = [];
     for (const { Item: node, ZIndex: paintZIndex } of paintOrdered) {
+        if (node.BoundRecordHandle) continue;
         const key = CanonicalDiagramKey(node.ID);
         activeKeys.add(key);
         const existing = existingByKey.get(key);
@@ -328,6 +330,10 @@ function computeNodeBodySignature(
         node.Size.Width,
         node.Size.Height,
         node.TargetPageID ?? '',
+        node.LayoutPin ?? '',
+        node.Collapsed ?? false,
+        node.ErdBinding?.FieldSignatureHash ?? '',
+        node.ErdBinding?.VisibleFieldNames ?? [],
         ComputeDiagramCardSignature(node.Card, renderCardSlot),
         node.Badges?.map((b) => [b.Label, b.Value, b.Tone ?? '', b.Icon ?? '', b.Color ?? '']) ?? [],
     ]);
@@ -352,6 +358,12 @@ function renderNodeStencilBody(
         if (badgesRow) pill.appendChild(badgesRow);
         if (node.Card) pill.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
         return pill;
+    }
+    if (node.Kind === 'table' && node.ErdBinding) {
+        return renderErdTableCard(doc, node);
+    }
+    if (node.Card?.Kind === 'LiveEntityRecord' || (node.Kind === 'card' && !node.Card && !renderCardSlot)) {
+        return renderLiveEntityCard(doc, node);
     }
     if (node.Kind === 'decision' || node.Kind === 'database' || node.Kind === 'note') {
         return renderSvgBackedStencil(doc, node, renderCardSlot);
@@ -451,4 +463,64 @@ function reconcilePortHandles(
     for (const [key, el] of existingByKey.entries()) {
         if (!activeKeys.has(key)) el.remove();
     }
+}
+
+function renderErdTableCard(doc: Document, node: DiagramNode): HTMLElement {
+    const card = CreateHtmlElement(doc, 'div', 'mj-diagram-erd-card');
+    card.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-erd-accent'));
+    const header = CreateHtmlElement(doc, 'div', 'mj-diagram-erd-header');
+    const titleWrap = CreateHtmlElement(doc, 'div', 'mj-diagram-erd-title-wrap');
+    titleWrap.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-erd-title', node.Label));
+    titleWrap.appendChild(
+        CreateHtmlElement(doc, 'div', 'mj-diagram-erd-schema', node.ErdBinding?.SchemaName ?? node.Subtitle ?? ''),
+    );
+    header.appendChild(titleWrap);
+    if (node.LayoutPin === 'user') {
+        const pinEl = CreateHtmlElement(doc, 'span', 'mj-diagram-pin-badge', 'Pinned');
+        pinEl.dataset['pinToggle'] = node.ID;
+        pinEl.title = 'User-pinned position';
+        header.appendChild(pinEl);
+    }
+    card.appendChild(header);
+    const fieldsEl = CreateHtmlElement(doc, 'div', 'mj-diagram-erd-fields');
+    if (!node.Collapsed && node.ErdBinding) {
+        for (const field of ResolveVisibleErdFields(node.ErdBinding)) {
+            const row = CreateHtmlElement(doc, 'div', 'mj-diagram-erd-row');
+            row.dataset['fieldId'] = field.FieldID;
+            if (field.PrimaryKey) {
+                row.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-erd-tag mj-diagram-erd-tag--pk', 'PK'));
+            }
+            row.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-erd-field-name', field.Name));
+            row.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-erd-field-type', field.Type));
+            fieldsEl.appendChild(row);
+        }
+    }
+    card.appendChild(fieldsEl);
+    return card;
+}
+
+function renderLiveEntityCard(doc: Document, node: DiagramNode): HTMLElement {
+    const card = CreateHtmlElement(doc, 'div', 'mj-diagram-live-card');
+    const header = CreateHtmlElement(doc, 'div', 'mj-diagram-live-header');
+    header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-live-beacon'));
+    const meta = CreateHtmlElement(doc, 'div', 'mj-diagram-live-meta');
+    meta.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-live-title', node.Label));
+    if (node.Subtitle) meta.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-live-subtitle', node.Subtitle));
+    header.appendChild(meta);
+    if (node.LayoutPin === 'user') {
+        const pinEl = CreateHtmlElement(doc, 'span', 'mj-diagram-pin-badge', 'Pinned');
+        pinEl.dataset['pinToggle'] = node.ID;
+        header.appendChild(pinEl);
+    }
+    card.appendChild(header);
+    if (node.Badges && node.Badges.length > 0) {
+        const badgesRow = CreateHtmlElement(doc, 'div', 'mj-diagram-node-badges');
+        for (const badge of node.Badges) {
+            const tone = badge.Tone ? ` mj-diagram-badge--${badge.Tone}` : '';
+            const label = badge.Value ? (badge.Label ? `${badge.Label}: ${badge.Value}` : badge.Value) : badge.Label;
+            badgesRow.appendChild(CreateHtmlElement(doc, 'span', `mj-diagram-badge${tone}`, label));
+        }
+        card.appendChild(badgesRow);
+    }
+    return card;
 }

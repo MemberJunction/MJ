@@ -180,6 +180,9 @@ const geometryPath = /^\$\.(?:GridSize|(?:Nodes|Edges|Groups|Annotations|Pages|L
 export function CopyDiagramData(input: Fields, validateGeometry = false, maxTokens?: number): unknown {
     const version = Object.getOwnPropertyDescriptor(input, 'SchemaVersion')?.value;
     if (version !== undefined && version !== 1 && version !== DIAGRAM_SCHEMA_VERSION) {
+        if (typeof version === 'number' && Number.isInteger(version) && version > DIAGRAM_SCHEMA_VERSION) {
+            FailDiagramValidation('$.SchemaVersion', `unsupported future diagram schema version ${version}`, 'future-schema-version');
+        }
         FailDiagramValidation('$.SchemaVersion', 'unsupported diagram schema version', 'invalid-schema-version');
     }
 

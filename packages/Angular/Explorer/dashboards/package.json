@@ -108,6 +108,10 @@
     "./inbox-dashboards.module": {
       "types": "./dist/inbox-dashboards.module.d.ts",
       "default": "./dist/inbox-dashboards.module.js"
+    },
+    "./record-digests-dashboards.module": {
+      "types": "./dist/record-digests-dashboards.module.d.ts",
+      "default": "./dist/record-digests-dashboards.module.js"
     }
   },
   "files": [
@@ -155,6 +159,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/credentials": "6.3.0-edge.7",
     "@memberjunction/dashboards-core": "6.3.0-edge.7",
+    "@memberjunction/diagram-core": "6.3.0-edge.7",
     "@memberjunction/export-engine": "6.3.0-edge.7",
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
@@ -171,8 +176,6 @@
     "@memberjunction/ng-ai-test-harness": "6.3.0-edge.7",
     "@memberjunction/ng-archive-manager": "6.3.0-edge.7",
     "@memberjunction/ng-artifacts": "6.3.0-edge.7",
-    "@memberjunction/workflow-studio-core": "6.3.0-edge.7",
-    "@memberjunction/ng-workflow-studio": "6.3.0-edge.7",
     "@memberjunction/ng-auth-services": "6.3.0-edge.7",
     "@memberjunction/ng-base-application": "6.3.0-edge.7",
     "@memberjunction/ng-base-forms": "6.3.0-edge.7",
@@ -205,6 +208,7 @@
     "@memberjunction/ng-pages": "6.3.0-edge.7",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.7",
     "@memberjunction/ng-react": "6.3.0-edge.7",
+    "@memberjunction/ng-record-digests": "6.3.0-edge.7",
     "@memberjunction/ng-record-process-studio": "6.3.0-edge.7",
     "@memberjunction/ng-resource-permissions": "6.3.0-edge.7",
     "@memberjunction/ng-rubrics": "6.3.0-edge.7",
@@ -221,8 +225,10 @@
     "@memberjunction/ng-user-routines": "6.3.0-edge.7",
     "@memberjunction/ng-versions": "6.3.0-edge.7",
     "@memberjunction/ng-word-cloud": "6.3.0-edge.7",
+    "@memberjunction/ng-workflow-studio": "6.3.0-edge.7",
     "@memberjunction/predictive-studio-core": "6.3.0-edge.7",
     "@memberjunction/public-pages-core": "6.3.0-edge.7",
+    "@memberjunction/record-digests-core": "6.3.0-edge.7",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/rubrics-base": "6.3.0-edge.7",
     "@memberjunction/tag-engine-base": "6.3.0-edge.7",
@@ -235,6 +241,7 @@
     "@memberjunction/viewing-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-base": "6.3.0-edge.7",
     "@memberjunction/work-queue-core": "6.3.0-edge.7",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.7",
     "ag-grid-angular": "^35.0.1",
     "ag-grid-community": "^35.0.1",
     "angular-split": "^20.0.0",

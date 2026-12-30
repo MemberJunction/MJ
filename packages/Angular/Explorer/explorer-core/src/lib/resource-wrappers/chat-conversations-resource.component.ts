@@ -2,7 +2,7 @@ import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetec
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
 import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine } from '@memberjunction/core-entities';
+import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine, DashboardEngine } from '@memberjunction/core-entities';
 import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
@@ -576,6 +576,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   async ngOnInit() {
     super.ngOnInit();
+    // Runs before the first await, so ngOnDestroy always comes after it
+    this.bridge.NotifyWorkspaceActive(true, this);
     const md = this.ProviderToUse;
     this.CurrentUser = md.CurrentUser;
     if (this.CurrentUser) {
@@ -630,9 +632,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         }
       });
 
-    // Notify the bridge that the workspace is active
-    this.bridge.NotifyWorkspaceActive(true);
-
     // React live when user changes their Default Chat Agent in My Agents (or archives an agent)
     this.subscribeToDefaultChatAgentChanges();
 
@@ -660,7 +659,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   ngOnDestroy() {
     super.ngOnDestroy();
-    this.bridge.NotifyWorkspaceActive(false);
+    this.bridge.NotifyWorkspaceActive(false, this);
 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {
@@ -2181,12 +2180,23 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         this.openMostRecentArtifact();
         return;
       }
-      if (rt === 'report' || rt === 'dashboard') {
+      if (rt === 'dashboard') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          if (request.Handled) {
+            return; // the dashboard tab whose AI pane shows the button opens it
+          }
+          request.Handled = true;
+          void this.openDashboardAfterRefresh(resourceId, resourceCommand.label || 'Dashboard');
+          return;
+        }
         if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
           return;
         }
-        if (rt === 'dashboard' && resourceId && IsValidUUID(resourceId)) {
-          this.navigationService.OpenDashboard(resourceId, resourceCommand.label || 'Dashboard');
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'report') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
           return;
         }
         this.openMostRecentArtifact();
@@ -2248,6 +2258,19 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       // our job is to show the full draft, which lives in the artifact.
       this.openComposeEmailDraft(command, request.DraftCopiedToClipboard === true);
     }
+  }
+
+  /**
+   * Refreshes the client DashboardEngine cache before opening a dashboard referenced by a chat command
+   * so newly created or server-updated dashboards load immediately without a browser reload.
+   */
+  private async openDashboardAfterRefresh(dashboardId: string, label: string): Promise<void> {
+    try {
+      await DashboardEngine.Instance.Config(true, this.currentUser ?? undefined);
+    } catch (error) {
+      console.warn('[ChatConversationsResource] Failed to refresh DashboardEngine before opening dashboard:', error);
+    }
+    this.navigationService.OpenDashboard(dashboardId, label);
   }
 
   /**

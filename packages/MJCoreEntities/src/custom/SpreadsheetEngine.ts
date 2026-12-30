@@ -273,11 +273,12 @@ function createDefaultMJSpreadsheetHostAdapter(): SpreadsheetHostAdapter {
                 contextUser as UserInfo,
                 (provider as IMetadataProvider | null | undefined) ?? Metadata.Provider,
             ),
-        ProjectFrozenSnapshotForViewer: (spec, viewerUser, provider) =>
+        ProjectFrozenSnapshotForViewer: (spec, viewerUser, provider, hostArtifactId) =>
             DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
                 spec,
                 viewerUser as UserInfo | null | undefined,
                 provider as IMetadataProvider | null | undefined,
+                hostArtifactId,
             ),
         ResolveImportRangeArtifact: async ({
             PrimaryTarget,

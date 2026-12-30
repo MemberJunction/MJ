@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (671 classes)
+// @memberjunction/core-entities (681 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -261,6 +261,7 @@ import {
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -572,6 +573,8 @@ import {
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -599,6 +602,13 @@ import {
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -856,18 +866,21 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (20 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
+    MediaStudioViewerComponent,
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
@@ -902,13 +915,19 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (97 classes)
+// @memberjunction/ng-core-entity-forms (104 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
     AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
+    AISkillActionsPanel,
+    AISkillAgentsPanel,
+    AISkillFormPolicy,
+    AISkillInstructionsPanel,
+    AISkillOverviewPanel,
+    AISkillRecordPreviewPopoverComponent,
     ActionCategoryHierarchyPanel,
     AgentCapabilitiesPanel,
     AgentGovernancePanel,
@@ -940,6 +959,7 @@ import {
     MJAIAgentSessionFormComponentExtended,
     MJAIPromptFormComponentExtended,
     MJAIPromptRunFormComponentExtended,
+    MJAISkillFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJBrandKitFormComponentExtended,
@@ -1058,7 +1078,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (175 classes)
+// @memberjunction/ng-dashboards (176 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1187,6 +1207,7 @@ import {
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
+    RecordDigestsDashboardResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -1495,6 +1516,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -1666,11 +1688,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
-    MJExternalDataSourceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
     MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
@@ -1810,6 +1832,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
+    MJProcessRunItemEntity,
+    MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -1837,6 +1861,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
+    MJRecordDigestCitationEntity,
+    MJRecordDigestDocumentEntity,
+    MJRecordDigestEntity,
+    MJRecordDigestEpochEntity,
+    MJRecordDigestRequestEntity,
+    MJRecordDigestTypeEntity,
+    MJRecordDigestTypeSourceEntity,
     MJRecordGeoCodeEntity,
     MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
@@ -1861,6 +1892,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricEntity,
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricScaleEntity,
     MJRubricScaleLevelEntity,
     MJRubricVersionEntity,
@@ -1871,10 +1906,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -2056,12 +2087,19 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
+    MediaStudioViewerComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
@@ -2075,10 +2113,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
     RealtimeCardsChannel,
@@ -2095,6 +2129,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AIAgentCategoryOverviewPanel,
     AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
+    AISkillActionsPanel,
+    AISkillAgentsPanel,
+    AISkillFormPolicy,
+    AISkillInstructionsPanel,
+    AISkillOverviewPanel,
+    AISkillRecordPreviewPopoverComponent,
     ActionCategoryHierarchyPanel,
     AgentCapabilitiesPanel,
     AgentGovernancePanel,
@@ -2126,6 +2166,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentSessionFormComponentExtended,
     MJAIPromptFormComponentExtended,
     MJAIPromptRunFormComponentExtended,
+    MJAISkillFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJBrandKitFormComponentExtended,
@@ -2259,6 +2300,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ChiefOfStaffFollowedSurfacesComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffOverviewComponent,
@@ -2279,10 +2324,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     ConnectorAnalyticsComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
@@ -2349,6 +2390,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
+    RecordDigestsDashboardResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -2426,7 +2468,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1127;
+export const CLASS_REGISTRATIONS_COUNT = 1148;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

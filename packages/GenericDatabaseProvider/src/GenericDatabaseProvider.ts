@@ -3368,7 +3368,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
-        options?: { preserveRestrictedApiCiphertext?: boolean },
+        options?: { preserveRestrictedApiCiphertext?: boolean; preserveAllCiphertext?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
 
@@ -3395,6 +3395,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // Preserve ciphertext-bearing normalized rows for cache storage BEFORE decrypting any fields.
         const ciphertextRowsForCache = processedRows.map(r => ({ ...r }));
+        if (options?.preserveAllCiphertext) {
+            const rawCiphertextRows = processedRows.map(r => ({ ...r }));
+            GenericDatabaseProvider._preDecryptionRowsByResult.set(rawCiphertextRows, ciphertextRowsForCache);
+            return rawCiphertextRows;
+        }
         const decryptedRows = await this.decryptRowsForConsumer(
             processedRows,
             entityInfo,
@@ -6071,6 +6076,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const rows = externalResult.Results as unknown as Record<string, unknown>[];
                     const processed = (await this.PostProcessRows(rows, entityInfo, user, {
                         preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                        preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                     })) as unknown as T[];
                     externalResult.Results = this.projectExternalRowsForCaller(processed, entityInfo, externalParams, user);
                 }
@@ -6578,6 +6584,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (retData.length > 0 && params.ResultType !== 'count_only') {
                 retData = await this.PostProcessRows(retData, entityInfo, user, {
                     preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                    preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                 });
             }
 
@@ -9514,6 +9521,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
     }
 
+    /**
+     * The user a saved query runs as, from `contextUser` or the ambient row-level security session.
+     * A run with neither is refused, as `RunView` refuses: every permission and field-level security
+     * check needs a user, and running unchecked would return rows and columns no caller may read.
+     * Server code running on its own behalf passes the system user explicitly.
+     *
+     * @throws Error when no user resolves
+     */
+    private requireQueryExecutionUser(contextUser?: UserInfo): UserInfo {
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user) {
+            throw new Error('User not found in metadata and no contextUser provided to RunQuery()');
+        }
+        return user;
+    }
+
     private enforceRecordChangesRowCeiling(
         rows: readonly Record<string, unknown>[],
         maxRows: number,
@@ -9852,58 +9875,56 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
-        const user = this.resolveQueryExecutionUser(contextUser);
-        if (user) {
-            if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
-                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+        const user = this.requireQueryExecutionUser(contextUser);
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+            if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
+                this.logQueryRunRefusal(query, user, {
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
-            if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
-                const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
-                if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
-                    this.logQueryRunRefusal(query, user, {
-                        deniedEntities: [],
-                        unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
-                    });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-                const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
-                if (systemOnlyEntities.length > 0) {
-                    this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
-                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
-                if (protectedEntities.length > 0) {
-                    this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
-                const actorUser = user.ImpersonationActorUser;
-                const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
-                if (
-                    !actorUser ||
-                    actorUser.ImpersonationContext ||
-                    Boolean(query.ExternalDataSourceID) ||
-                    /\{\{\s*context\b/i.test(rawSqlForImp)
-                ) {
-                    this.logQueryRunRefusal(query, user, {
-                        deniedEntities: [],
-                        unrecognizedRelationRefusal:
-                            "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
-                    });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-            }
-            const result = query.UserCanRun(user);
-            if (!result.canRun) {
-                // This gate, not the rendered-SQL one, is where a role-list denial lands: it
-                // short-circuits before any SQL is rendered.
-                this.logQueryRunRefusal(query, user, result);
+            const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
+            if (systemOnlyEntities.length > 0) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
+        }
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+            if (protectedEntities.length > 0) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+        }
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorUser = user.ImpersonationActorUser;
+            const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+            if (
+                !actorUser ||
+                actorUser.ImpersonationContext ||
+                Boolean(query.ExternalDataSourceID) ||
+                /\{\{\s*context\b/i.test(rawSqlForImp)
+            ) {
+                this.logQueryRunRefusal(query, user, {
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal:
+                        "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
+                });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+        }
+        const result = query.UserCanRun(user);
+        if (!result.canRun) {
+            // This gate, not the rendered-SQL one, is where a role-list denial lands: it
+            // short-circuits before any SQL is rendered.
+            this.logQueryRunRefusal(query, user, result);
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
         }
 
         if (query.Status !== 'Approved') {
@@ -10003,10 +10024,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         requestedLabel: string = query.ID,
     ): { NeedsColumnFiltering: boolean } {
-        const user = this.resolveQueryExecutionUser(contextUser);
-        if (!user) {
-            return { NeedsColumnFiltering: false };
-        }
+        const user = this.requireQueryExecutionUser(contextUser);
         const result = this.checkRenderedQuery(query, renderedSQL, user);
         if (!result.canRun) {
             throw new Error(this.queryRunRefusalMessage(requestedLabel));
@@ -14906,11 +14924,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * (that would re-enter the mutex).
      */
     public async ResetTransactionState(): Promise<void> {
-        await this.WithTransactionLock(() => this.abandonDoomedTransaction());
-        // The frames are gone, so no settle will ever close this instance's batch. Drop it here or
-        // its entities count as pending forever and every cached read of them misses.
-        this._openBatchLevels = 0;
-        await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+        await this.withBatchAccounting(async (cacheWork) => {
+            await this.abandonDoomedTransaction();
+            this.abandonBatch(cacheWork);
+        });
     }
 
     /**
@@ -14931,15 +14948,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Claimed before the first await (the lock's): see TransactionAffinity.Claim for why.
         const membership = this._affinity.Claim();
         try {
-            await this.WithTransactionLock(() => this.beginTransactionCore(membership));
+            await this.withBatchAccounting(async (cacheWork) => {
+                await this.beginTransactionCore(membership, cacheWork);
+                LocalCacheManager.Instance.BeginEntityEventBatch(this);
+                this._openBatchLevels++;
+            });
         } catch (e) {
             // Every failure path, including a begin refused while doomed. A no-op for a membership
             // already bound (a member's failed nested begin): see TransactionAffinity.Release.
             this._affinity.Release(membership);
             throw e;
         }
-        LocalCacheManager.Instance.BeginEntityEventBatch(this);
-        this._openBatchLevels++;
     }
 
     /**
@@ -14955,50 +14974,77 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private _openBatchLevels = 0;
 
-    /** Closes one batch level, but only if this provider opened one. @internal */
-    private async endBatchLevelIfOpen(succeeded: boolean): Promise<void> {
+    /**
+     * Runs `fn` under the transaction lock, then waits for the cache work it started once the lock is
+     * released. The batch closes together with the depth change, while a slow cache store delays only
+     * this caller and not the other transactions on this provider.
+     */
+    private async withBatchAccounting<T>(fn: (cacheWork: Promise<void>[]) => Promise<T>): Promise<T> {
+        const cacheWork: Promise<void>[] = [];
+        try {
+            return await this.WithTransactionLock(() => fn(cacheWork));
+        } finally {
+            await Promise.all(cacheWork);
+        }
+    }
+
+    /**
+     * Closes one batch level, but only if this provider opened one. The level closes synchronously;
+     * the cache work that follows is added to `cacheWork`. @internal
+     */
+    private endBatchLevelIfOpen(succeeded: boolean, cacheWork: Promise<void>[]): void {
         if (this._openBatchLevels <= 0) {
             return;
         }
         this._openBatchLevels--;
-        await LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded);
+        cacheWork.push(LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded));
+    }
+
+    /** Drops every open batch level synchronously; the invalidation is added to `cacheWork`. @internal */
+    private abandonBatch(cacheWork: Promise<void>[]): void {
+        this._openBatchLevels = 0;
+        cacheWork.push(LocalCacheManager.Instance.AbandonEntityEventBatch(this));
     }
 
     public async CommitTransaction(): Promise<void> {
         // null = not the outermost commit, so nothing drains and the subclass hook does not run.
-        let committedTasks: PostCommitEntry[] | null;
-        try {
-            committedTasks = await this.WithTransactionLock(async (): Promise<PostCommitEntry[] | null> => {
-                const outermost = this._transactionDepth === 1;
-                const tasks = await this.commitTransactionCore();
-                return outermost ? tasks : null;
-            });
-        } catch (e) {
-            // The commit failed: the rows may not be in the database, so the batch settles as a
-            // failure (its slots are invalidated) rather than being left open.
-            await this.endBatchLevelIfOpen(false);
-            throw e;
-        }
-        await this.endBatchLevelIfOpen(true);
+        const committedTasks = await this.withBatchAccounting(async (cacheWork): Promise<PostCommitEntry[] | null> => {
+            const wasDoomed = this._doomed;
+            const outermost = this._transactionDepth === 1;
+            let tasks: PostCommitEntry[];
+            try {
+                tasks = await this.commitTransactionCore();
+            } catch (e) {
+                // The commit failed: settle the batch as a failure so affected slots are invalidated.
+                this.endBatchLevelIfOpen(false, cacheWork);
+                throw e;
+            }
+            this.endBatchLevelIfOpen(!wasDoomed, cacheWork);
+            if (outermost) {
+                this.BumpTransactionEpoch();
+            }
+            return outermost ? tasks : null;
+        });
         if (committedTasks) {
-            this.BumpTransactionEpoch();
             await this.runPostCommitTasks(committedTasks);
             await this.AfterPhysicalCommit();
         }
     }
 
     public async RollbackTransaction(): Promise<void> {
-        try {
-            await this.WithTransactionLock(() => this.rollbackTransactionCore());
-        } finally {
-            if (this._transactionDepth === 0) {
-                this.BumpTransactionEpoch();
+        await this.withBatchAccounting(async (cacheWork) => {
+            try {
+                await this.rollbackTransactionCore();
+            } finally {
+                if (this._transactionDepth === 0) {
+                    this.BumpTransactionEpoch();
+                }
+                this.endBatchLevelIfOpen(false, cacheWork);
             }
-            await this.endBatchLevelIfOpen(false);
-        }
+        });
     }
 
-    private async beginTransactionCore(membership: TransactionMembership): Promise<void> {
+    private async beginTransactionCore(membership: TransactionMembership, cacheWork: Promise<void>[]): Promise<void> {
         if (this._doomed) {
             throw new DoomedTransactionError();
         }
@@ -15031,6 +15077,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.bindJoiningMembership(membership);
         } catch (e) {
             if (this._transactionDepth > 0) {
+                if (this._transactionDepth > 1) {
+                    this.promotePostCommitTasks(this._transactionDepth);
+                }
                 this._transactionDepth--;
                 // The frame never opened, so it undid nothing; any work captured in it belongs to its parent.
                 this._frameTracker.ReleaseFrame();
@@ -15040,6 +15089,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (this._transactionDepth === 0 || !this.HasPhysicalTransaction) {
                 this.clearTransactionState();
+                if (this._openBatchLevels > 0) {
+                    this.abandonBatch(cacheWork);
+                }
                 await this.OnBeginFailedAtDepthZero();
             }
             LogError(e);

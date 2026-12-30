@@ -55,7 +55,7 @@ export interface DiagramCardSlotContext {
     OwnerID: string;
     OwnerKind: 'node' | 'annotation';
     CardKind: DiagramCard['Kind'];
-    Display: DiagramCard['Display'];
+    Display: 'kpi' | 'summary' | 'table' | 'link' | 'preview' | 'live-record';
 }
 
 /** Optional host callback that mounts a safe card display widget into a host-owned DOM slot. */
@@ -222,13 +222,14 @@ export function RenderDiagramCardSlot(
     slot.dataset['cardSlot'] = ownerID;
     slot.dataset['cardOwnerKind'] = ownerKind;
     slot.dataset['cardKind'] = card.Kind;
-    slot.dataset['cardDisplay'] = card.Display;
+    const display = card.Kind === 'LiveEntityRecord' ? 'live-record' : card.Display;
+    slot.dataset['cardDisplay'] = display;
     if (renderCardSlot) {
         renderCardSlot(slot, {
             OwnerID: ownerID,
             OwnerKind: ownerKind,
             CardKind: card.Kind,
-            Display: card.Display,
+            Display: display,
         });
     } else {
         slot.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-card-placeholder', RESTRICTED_CARD_PLACEHOLDER_LABEL));

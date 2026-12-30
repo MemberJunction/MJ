@@ -51,8 +51,12 @@ export class PromptComponentResolver {
     // ── Public template methods ────────────────────────────────────────────────
 
     /** Resolve the included, ordered parts for `promptID` under `scope`. */
-    public Resolve(promptID: string, scope: PromptComponentScope): MJScopedPromptPartEntity[] {
-        const inScope = this.getCandidates(promptID).filter((p) => this.isInScope(p, scope));
+    public Resolve(
+        promptID: string,
+        scope: PromptComponentScope,
+        scopedPromptParts?: ReadonlyArray<MJScopedPromptPartEntity>,
+    ): MJScopedPromptPartEntity[] {
+        const inScope = this.getCandidates(promptID, scopedPromptParts).filter((p) => this.isInScope(p, scope));
         const included = this.selectIncluded(inScope, scope);
         return this.order(included);
     }
@@ -77,8 +81,12 @@ export class PromptComponentResolver {
     // ── Protected hooks (override points) ──────────────────────────────────────
 
     /** Candidate parts for a prompt: same PromptID + resolvable Status. Override to widen/narrow. */
-    protected getCandidates(promptID: string): MJScopedPromptPartEntity[] {
-        return AIEngine.Instance.ScopedPromptParts.filter(
+    protected getCandidates(
+        promptID: string,
+        scopedPromptParts?: ReadonlyArray<MJScopedPromptPartEntity>,
+    ): MJScopedPromptPartEntity[] {
+        const source = scopedPromptParts ?? AIEngine.Instance.ScopedPromptParts ?? [];
+        return source.filter(
             (p) => UUIDsEqual(p.PromptID, promptID) && RESOLVABLE_STATUSES.has(p.Status),
         );
     }
@@ -185,8 +193,9 @@ export function InjectScopedPromptParts(
     promptID: string,
     scope: PromptComponentScope,
     conversationMessages: ChatMessage[],
+    scopedPromptParts?: ReadonlyArray<MJScopedPromptPartEntity>,
 ): MJScopedPromptPartEntity[] {
-    const parts = resolver.Resolve(promptID, scope);
+    const parts = resolver.Resolve(promptID, scope, scopedPromptParts);
     if (parts.length === 0) return [];
     const messages = resolver.AssembleMessages(parts);
     if (messages.length === 0) return [];

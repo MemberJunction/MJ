@@ -251,6 +251,25 @@ describe('UpgradeApp — a failed package install restores the package files (#5
         expect(vi.mocked(ToggleServerDynamicPackages)).toHaveBeenCalled();
     });
 
+    it('does not advance checkpoint past PackagesInstalled when restore fails and npm install failed, so resume retries packages', async () => {
+        const { SetAppStep } = await import('../install/history-recorder.js');
+        const stepCalls: Array<string | null> = [];
+        vi.mocked(SetAppStep).mockImplementation(async (_u, _id, step) => {
+            stepCalls.push(step);
+        });
+        vi.mocked(RunPackageInstallAsync).mockImplementationOnce(async () => {
+            mkdirSync(join(repo, 'package-lock.json', 'x'), { recursive: true });
+            return { Success: false, Added: [], Removed: [], ErrorMessage: 'pnpm install failed (exit code 1).' };
+        });
+        // Simulate crash before UpdateAppRecord finalization
+        vi.mocked(UpdateAppRecord).mockRejectedValueOnce(new Error('process crashed before finalize'));
+
+        await UpgradeApp({ AppName: 'app-x' }, upContext);
+
+        expect(stepCalls).not.toContain('ConfigUpdated');
+        expect(stepCalls).not.toContain('AngularExcludesUpdated');
+    });
+
     it('restores nothing when the package step succeeds', async () => {
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true, Added: [], Removed: [] });
 

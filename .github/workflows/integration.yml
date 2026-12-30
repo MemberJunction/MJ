@@ -691,6 +691,20 @@ jobs:
           CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
         run: node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
 
+      # The policies must be correct from `mj migrate` alone, as they are for an operator, so this
+      # runs before any explicit `mj rls reconcile`. The first migration of a cold database creates
+      # mj_rls_bypass but adds no login to it, so an operator adds the login and migrates again.
+      - name: Verify MJAPI would start after mj migrate (mj rls check)
+        if: steps.db.outputs.needs-sync == 'true'
+        env:
+          MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+        run: |
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' node packages/MJCLI/bin/run.js migrate
+          bash .github/actions/restore-sqlserver-db-snapshot/provision-login.sh mj_api_svc
+          DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' node packages/MJCLI/bin/run.js rls check
+
       - name: Verify no unfiltered non-System grants on transcript/notetaker entities (D5 gate)
         run: |
           UNFILTERED=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
@@ -1558,10 +1572,45 @@ jobs:
           fi
           echo "D5 sensitive transcript/notetaker permission gate PASSED (0 unfiltered non-System grants)."
 
+      # Provision a dedicated non-exempt PostgreSQL service login (NOSUPERUSER, NOBYPASSRLS, NOT in
+      # mj_rls_bypass) so MJAPI enforces native PostgreSQL RLS policies under default mode='sensitive'.
+      - name: Provision non-exempt MJAPI service login (PostgreSQL)
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            CREATE ROLE "mj_api_svc" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'MjApiSvc!Str0ngP@ss1';
+          EXCEPTION WHEN duplicate_object THEN NULL;
+          END $$;
+          GRANT CONNECT, TEMPORARY ON DATABASE test TO "mj_api_svc";
+          GRANT USAGE ON SCHEMA "__mj" TO "mj_api_svc";
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "__mj" TO "mj_api_svc";
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "__mj" TO "mj_api_svc";
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "__mj" TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT EXECUTE ON FUNCTIONS TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT USAGE, SELECT ON SEQUENCES TO "mj_api_svc";
+          GRANT "cdp_UI", "cdp_Developer", "cdp_Integration" TO "mj_api_svc";
+          SQL
+
+      # The policies must be correct from `mj migrate` alone, as they are for an operator, so this
+      # runs before any explicit `mj rls reconcile`.
+      - name: Verify MJAPI would start after mj migrate (mj rls check)
+        env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          PG_USERNAME: mj_api_svc
+          PG_PASSWORD: MjApiSvc!Str0ngP@ss1
+        run: node packages/MJCLI/bin/run.js rls check
+
       - name: Run live PostgreSQL RLS view-regeneration & catalog integrity tests
         env:
           MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
         run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+
+      - name: Run live PostgreSQL CodeGen UUID-literal CAST tests
+        env:
+          MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
+        run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-uuid-lit-cast.integration.test.ts
 
       - name: Sync push — seed the optional integration metadata + RLS fixtures
         run: |
@@ -1586,26 +1635,6 @@ jobs:
           # Signs Communications click links and open pixels; MJAPI and the test process share it (comms-wire.CV2W6).
           echo "MJ_COMMS_HMAC_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
           echo "MJ_MAGIC_LINK_PRIVATE_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 | tr -d '\n')" >> "$GITHUB_ENV"
-
-      # Provision a dedicated non-exempt PostgreSQL service login (NOSUPERUSER, NOBYPASSRLS, NOT in
-      # mj_rls_bypass) so MJAPI enforces native PostgreSQL RLS policies under default mode='sensitive'.
-      - name: Provision non-exempt MJAPI service login (PostgreSQL)
-        run: |
-          psql -v ON_ERROR_STOP=1 <<'SQL'
-          DO $$ BEGIN
-            CREATE ROLE "mj_api_svc" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'MjApiSvc!Str0ngP@ss1';
-          EXCEPTION WHEN duplicate_object THEN NULL;
-          END $$;
-          GRANT CONNECT, TEMPORARY ON DATABASE test TO "mj_api_svc";
-          GRANT USAGE ON SCHEMA "__mj" TO "mj_api_svc";
-          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "__mj" TO "mj_api_svc";
-          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "__mj" TO "mj_api_svc";
-          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "__mj" TO "mj_api_svc";
-          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "mj_api_svc";
-          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT EXECUTE ON FUNCTIONS TO "mj_api_svc";
-          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT USAGE, SELECT ON SEQUENCES TO "mj_api_svc";
-          GRANT "cdp_UI", "cdp_Developer", "cdp_Integration" TO "mj_api_svc";
-          SQL
 
       # PostgreSQL copies a database from a template, so the worker databases cost seconds.
       - name: Clone isolated worker databases for parallel server shards

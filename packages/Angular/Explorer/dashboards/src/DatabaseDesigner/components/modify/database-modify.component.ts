@@ -1,3 +1,4 @@
+import type { DiagramDocument } from '@memberjunction/diagram-core';
 /**
  * @module database-modify.component
  * @description Slide-over view for modifying an existing Database Designer entity.
@@ -52,6 +53,7 @@ export class DatabaseModifyComponent implements OnInit, OnDestroy {
 
     @Output() public readonly EntityModified = new EventEmitter<EntityPipelineResult>();
     @Output() public readonly Cancelled = new EventEmitter<void>();
+    @Output() public readonly SaveAsEditableDiagramRequested = new EventEmitter<DiagramDocument>();
 
     // ─── View state ────────────────────────────────────────────────────────
 
@@ -187,5 +189,9 @@ export class DatabaseModifyComponent implements OnInit, OnDestroy {
             col.DefaultValue !== original[i]?.DefaultValue  ||
             col.Description  !== original[i]?.Description
         );
+    }
+
+    public OnSaveAsEditableDiagram(doc: DiagramDocument): void {
+        this.SaveAsEditableDiagramRequested.emit(doc);
     }
 }

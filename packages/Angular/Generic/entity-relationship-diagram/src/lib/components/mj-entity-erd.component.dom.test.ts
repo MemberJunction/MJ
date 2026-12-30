@@ -21,7 +21,7 @@ class DiagramStub {
   @Input() focusNodeId: string | null = null;
   @Input() focusDepth = 1;
   @Input() config: unknown; @Input() showHeader = true; @Input() headerTitle = '';
-  @Input() isRefreshing = false; @Input() readOnly = false;
+  @Input() isRefreshing = false; @Input() readOnly = false; @Input() ShowSaveAsEditableDiagram = false;
   @Input() DeniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
   @Output() nodeClick = new EventEmitter<unknown>();
   @Output() nodeDoubleClick = new EventEmitter<unknown>();
@@ -29,7 +29,7 @@ class DiagramStub {
   @Output() nodeDeselected = new EventEmitter<void>();
   @Output() zoomChange = new EventEmitter<unknown>();
   @Output() stateChange = new EventEmitter<unknown>();
-  @Output() refreshRequested = new EventEmitter<void>();
+  @Output() refreshRequested = new EventEmitter<void>(); @Output() SaveAsEditableDiagramClick = new EventEmitter<void>();
 }
 
 const entity = (id: string, name: string): EntityInfo =>

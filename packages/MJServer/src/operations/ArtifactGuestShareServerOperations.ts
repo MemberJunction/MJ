@@ -1,3 +1,8 @@
+import { InvalidateGuestMedia, RegisterGuestMediaVerifier } from '../rest/GuestMediaRevocation.js';
+import { RequirePublishedMedia } from '../artifactHosting/PublishedMedia.js';
+import type { AssetBinding } from '../artifactHosting/ArtifactSnapshotSigner.js';
+import { MediaAccessKeyManager, type MediaAccessSessionContext } from '../rest/MediaAccessKeys.js';
+import { ApiRoute } from '../apiRoot.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
     BaseRemotableOperation,
@@ -16,6 +21,7 @@ import {
     ArtifactPermissionEngine,
     BuildBlockIdentityBinding,
     BuildLiveTableIdentityBinding,
+    CheckRestrictedRenditionsForAnonymousRelease,
     type CreateGuestShareLinkInput,
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkOutput,
@@ -31,6 +37,7 @@ import {
     type MJArtifactVersionEntity,
     type MJMagicLinkInviteEntity,
     type ParsedDocumentSegment,
+    RegisterRestrictedRenditionUserResolver,
     type RevokeGuestShareLinkInput,
     RevokeGuestShareLinkOperation,
     type RevokeGuestShareLinkOutput,
@@ -43,10 +50,16 @@ import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, Regi
 import { IsMagicLinkRedirectUrlAllowed, MagicLinkService, RegisterMagicLinkAuthProvider } from '../auth/magicLink/index.js';
 import { IsMagicLinkLocalDevEnvironment, MagicLinkKeyManager } from '../auth/magicLink/MagicLinkKeys.js';
 import { configInfo } from '../config.js';
+import { VerifyProtectedFrozenBlockSpec, type SelectorAwareDocumentBlockSpec } from '../resolvers/diagram-review.js';
 import type { UserPayload } from '../types.js';
 import { WriteArtifactComplianceAudit } from './ArtifactComplianceAuditHelper.js';
 
 const MIN_GUEST_SHARE_HOURS = 1;
+
+RegisterRestrictedRenditionUserResolver({
+    GetSystemUser: () => UserCache.Instance.GetSystemUser() ?? null,
+    UserByID: (userId: string) => UserCache.Instance.UserByID(userId) ?? null,
+});
 const MAX_GUEST_SHARE_HOURS = 720;
 const MAX_LABEL_LENGTH = 200;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -83,6 +96,9 @@ export interface PublicArtifactGuestShareResolution {
     DriverClass?: string;
     VersionID?: string;
     VersionNumber?: number;
+    HasGuestMedia?: boolean;
+    MediaKind?: AssetBinding['Kind'];
+    MimeType?: string;
     Content?: string;
     Configuration?: string;
     FrozenProvenance?: GuestFrozenProvenanceItem[];
@@ -367,6 +383,22 @@ function validateFrozenBlockSpec(
     if (!validation.Valid || !spec.FrozenSnapshot) {
         return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') failed frozen snapshot verification: ${validation.ErrorMessage ?? 'invalid snapshot'}.`;
     }
+    if (spec.FrozenSnapshot?.ArtifactContentSnapshot) {
+        const rawNested = detectRawProtectedDiagramOrWorkflowJson(spec.FrozenSnapshot.ArtifactContentSnapshot);
+        if (rawNested) {
+            return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') contains raw unprojected ${rawNested} content that cannot be shared via external guest links.`;
+        }
+    }
+    if (hostArtifactId && spec.FrozenSnapshot) {
+        const protectedCheck = VerifyProtectedFrozenBlockSpec({
+            Spec: spec as SelectorAwareDocumentBlockSpec,
+            HostArtifactID: hostArtifactId,
+            ExpectedBinding: expectedBinding,
+        });
+        if (!protectedCheck.Valid || !protectedCheck.SnapshotVerified) {
+            return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') failed protected Diagram/Workflow scene verification: ${protectedCheck.ErrorMessage ?? 'invalid protected scene'}.`;
+        }
+    }
     if (provenanceOut) {
         const blockId = spec.BlockID ?? '';
         const targetId = overrideExtra?.SlideID && overrideExtra.RegionID && blockId
@@ -447,6 +479,8 @@ interface ParsedWorkbookLiveTableShape {
 interface ParsedWorkbookEmbeddedShape {
     EmbedID?: string;
     ArtifactID?: string;
+    VersionID?: string;
+    PageID?: string;
     Title?: string;
     Mode?: string;
     FrozenSnapshot?: FrozenBlockSnapshot | null;
@@ -606,6 +640,30 @@ function inspectFrozenGuestShareContentInternal(
                             if (!snapValidation.Valid) {
                                 return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' failed frozen snapshot verification: ${snapValidation.ErrorMessage ?? 'invalid snapshot'}.`;
                             }
+                            if (emb.FrozenSnapshot.ArtifactContentSnapshot) {
+                                const rawNested = detectRawProtectedDiagramOrWorkflowJson(emb.FrozenSnapshot.ArtifactContentSnapshot);
+                                if (rawNested) {
+                                    return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' contains raw unprojected ${rawNested} content that cannot be shared via external guest links.`;
+                                }
+                            }
+                            if (hostArtifactId) {
+                                const protectedEmbCheck = VerifyProtectedFrozenBlockSpec({
+                                    Spec: {
+                                        BlockID: emb.EmbedID ?? emb.ArtifactID ?? 'embed',
+                                        Kind: 'Artifact',
+                                        Mode: 'Frozen',
+                                        ArtifactID: emb.ArtifactID,
+                                        VersionID: emb.VersionID,
+                                        PageID: emb.PageID,
+                                        FrozenSnapshot: emb.FrozenSnapshot,
+                                    },
+                                    HostArtifactID: hostArtifactId,
+                                    ExpectedBinding: embBinding,
+                                });
+                                if (!protectedEmbCheck.Valid || !protectedEmbCheck.SnapshotVerified) {
+                                    return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' failed protected Diagram/Workflow scene verification: ${protectedEmbCheck.ErrorMessage ?? 'invalid protected scene'}.`;
+                                }
+                            }
                             const embedId = emb.EmbedID ?? emb.ArtifactID ?? emb.Title ?? 'embed';
                             provenanceOut.push(
                                 buildVerifiedProvenanceEntry(
@@ -618,6 +676,10 @@ function inspectFrozenGuestShareContentInternal(
                             );
                         }
                         if (emb.InlineContentJSON) {
+                            const rawNestedProtected = detectRawProtectedDiagramOrWorkflowJson(emb.InlineContentJSON);
+                            if (rawNestedProtected) {
+                                return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' contains raw unprojected ${rawNestedProtected} content that cannot be shared via external guest links.`;
+                            }
                             const nestedErr = inspectFrozenGuestShareContentInternal(
                                 emb.InlineContentJSON,
                                 null,
@@ -788,11 +850,36 @@ export function IsGuestShareSupportedArtifactType(
     if (normalizedType === 'component') {
         return "Artifact type 'Component' executes client code and cannot be shared via external guest links.";
     }
+    if (normalizedType === 'diagram' || normalizedType === 'workflow') {
+        return `Artifact type '${artifactTypeName?.trim() || normalizedType}' is closed to external guest sharing.`;
+    }
     const trimmedDriver = driverClass?.trim() ?? '';
     if (!trimmedDriver || !SAFE_GUEST_SHARE_DRIVER_CLASSES.has(trimmedDriver)) {
         return `Artifact viewer '${trimmedDriver || artifactTypeName || 'Unknown'}' is not allowlisted for external Frozen guest sharing.`;
     }
     return null;
+}
+
+function detectRawProtectedDiagramOrWorkflowJson(raw: string): 'Diagram' | 'Workflow' | null {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return null;
+        }
+        if ('StepsByID' in parsed || 'PathsByID' in parsed || parsed['Kind'] === 'Flow') {
+            return 'Workflow';
+        }
+        if (Array.isArray(parsed['Nodes']) && Array.isArray(parsed['Edges']) && !('SceneSchema' in parsed)) {
+            return 'Diagram';
+        }
+        return null;
+    } catch {
+        return null;
+    }
 }
 
 async function resolveArtifactTypeDetails(
@@ -1003,6 +1090,13 @@ export async function ResolveGuestArtifactSnapshotForSession(
     provider: IMetadataProvider,
     clientIp?: string,
 ): Promise<PublicArtifactGuestShareResolution> {
+    return resolveSession(userPayload, provider, clientIp);
+}
+
+type MediaReceiver = (asset: AssetBinding, guest: NonNullable<MediaAccessSessionContext['GuestShare']>, expires: number) => void;
+
+async function resolveSession(userPayload: UserPayload | undefined, provider: IMetadataProvider, clientIp?: string,
+    receive?: MediaReceiver): Promise<PublicArtifactGuestShareResolution> {
     if (!isArtifactGuestSharingEnabled()) {
         return buildFailedPublicResolution(
             'ACCESS_DENIED',
@@ -1052,6 +1146,13 @@ export async function ResolveGuestArtifactSnapshotForSession(
         return buildFailedPublicResolution('RATE_LIMITED', 'Too many guest share resolution requests. Please wait before retrying.');
     }
 
+    return resolveInvite(provider, artifactId, inviteId, receive);
+}
+
+async function resolveInvite(provider: IMetadataProvider, artifactId: string, inviteId: string, receive?: MediaReceiver): Promise<PublicArtifactGuestShareResolution> {
+    if (!isArtifactGuestSharingEnabled() || !IsValidUUID(artifactId) || !IsValidUUID(inviteId)) {
+        return buildFailedPublicResolution('ACCESS_DENIED', 'Guest access unavailable.');
+    }
     let systemUser: UserInfo;
     try {
         systemUser = resolveSystemUser();
@@ -1066,13 +1167,15 @@ export async function ResolveGuestArtifactSnapshotForSession(
                 {
                     EntityName: 'MJ: Magic Link Invites',
                     ExtraFilter: `ID='${EscapeSQLString(inviteId)}'`,
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
                 {
                     EntityName: 'MJ: Artifact Guest Share Links',
                     ExtraFilter: `MagicLinkInviteID='${EscapeSQLString(inviteId)}' AND ArtifactID='${EscapeSQLString(artifactId)}'`,
-                    MaxRows: 1,
+                    BypassCache: true,
+                    MaxRows: 2,
                     ResultType: 'simple',
                 },
             ],
@@ -1118,6 +1221,7 @@ export async function ResolveGuestArtifactSnapshotForSession(
         if (!IsValidUUID(inviterId)) {
             return buildFailedPublicResolution('REVOKED', 'Guest share invite creator metadata is invalid.');
         }
+        await UserCache.Instance.RefreshUsers?.([inviterId]);
         let inviterUser: UserInfo | undefined = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, inviterId));
         if (!inviterUser && UserCache.Instance.Users.length === 0) {
             const inviterRes = await rv.RunView<{ ID?: string; Name?: string; Email?: string; IsActive?: boolean; Type?: string }>(
@@ -1125,6 +1229,7 @@ export async function ResolveGuestArtifactSnapshotForSession(
                     EntityName: 'MJ: Users',
                     ExtraFilter: `ID='${EscapeSQLString(inviterId)}'`,
                     Fields: ['ID', 'Name', 'Email', 'IsActive', 'Type'],
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
@@ -1136,32 +1241,36 @@ export async function ResolveGuestArtifactSnapshotForSession(
                     ID: String(inviterRow.ID),
                     Name: inviterRow.Name ?? undefined,
                     Email: inviterRow.Email ?? undefined,
-                    IsActive: Boolean(inviterRow.IsActive),
+                    IsActive: inviterRow.IsActive === true,
                     Type: inviterRow.Type ?? undefined,
                 });
             }
         }
-        if (!inviterUser || !inviterUser.IsActive) {
+        if (!inviterUser || inviterUser.IsActive !== true || !UUIDsEqual(inviterUser.ID, inviterId)) {
             return buildFailedPublicResolution('REVOKED', 'The user who issued this share link is no longer active.');
         }
 
         const inviterPerms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
             provider,
             artifactId,
-            inviterUser,
+            inviterUser, 0, undefined, undefined, true,
         );
-        if (!inviterPerms.CanShare) {
+        if (!inviterPerms.CanRead || !inviterPerms.CanShare) {
             return buildFailedPublicResolution('REVOKED', 'The creator no longer holds permission to share this artifact.');
         }
 
-        const linkRow = linkRes.Success ? linkRes.Results?.[0] : undefined;
+        if (!(await CheckRestrictedRenditionsForAnonymousRelease(provider, [artifactId], inviterUser, 'anonymous external guest share link')).Allowed) {
+            return buildFailedPublicResolution('ACCESS_DENIED', 'This share is unavailable.');
+        }
+        const linkRow = linkRes.Success && linkRes.Results?.length === 1 ? linkRes.Results[0] : undefined;
         if (!linkRow) {
             return buildFailedPublicResolution('NOT_FOUND', 'Guest share link binding could not be found.');
         }
 
         const linkArtifactId = String(linkRow['ArtifactID'] ?? '');
         const linkVersionId = String(linkRow['ArtifactVersionID'] ?? '');
-        if (!UUIDsEqual(linkArtifactId, artifactId) || !IsValidUUID(linkVersionId)) {
+        if (!UUIDsEqual(String(linkRow['MagicLinkInviteID']), inviteId) || !UUIDsEqual(String(inviteRow['ID']), inviteId) ||
+            !UUIDsEqual(linkArtifactId, artifactId) || !IsValidUUID(linkVersionId)) {
             return buildFailedPublicResolution('INVALID_TOKEN', 'Guest share link metadata is invalid.');
         }
 
@@ -1170,12 +1279,14 @@ export async function ResolveGuestArtifactSnapshotForSession(
                 {
                     EntityName: 'MJ: Artifact Versions',
                     ExtraFilter: `ID='${EscapeSQLString(linkVersionId)}' AND ArtifactID='${EscapeSQLString(artifactId)}'`,
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
                 {
                     EntityName: 'MJ: Artifacts',
                     ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
@@ -1200,6 +1311,21 @@ export async function ResolveGuestArtifactSnapshotForSession(
             (artRow?.['Type'] != null ? String(artRow['Type']) : undefined);
         const driverClass = resolvedType.driverClass;
 
+        if (!artRow || !UUIDsEqual(String(artRow.ID), artifactId) || !UUIDsEqual(String(versionRow.ID), linkVersionId) ||
+            !UUIDsEqual(String(versionRow.ArtifactID), artifactId)) return buildFailedPublicResolution('NOT_FOUND', 'Share binding unavailable.');
+        if (contentMode === 'File') {
+            const linkID = String(linkRow.ID);
+            if (!IsValidUUID(linkID)) return buildFailedPublicResolution('NOT_FOUND', 'Share binding unavailable.');
+            const media = await RequirePublishedMedia(provider, inviterUser, {
+                ID: linkVersionId, ArtifactID: artifactId, ContentMode: 'File', FileID: String(versionRow.FileID),
+                MimeType: String(versionRow.MimeType), ContentSizeBytes: versionRow.ContentSizeBytes == null ? null : Number(versionRow.ContentSizeBytes)
+            }, resolvedType.artifactTypeName);
+            receive?.(media, { InviteID: inviteId, LinkID: linkID, ArtifactVersionID: linkVersionId }, dbExpiresMs);
+            return { Success: true, Valid: true, LinkID: linkID, ArtifactID: artifactId, VersionID: linkVersionId,
+                HasGuestMedia: true, MediaKind: media.Kind, MimeType: media.ContentType, ArtifactTypeName: media.Kind,
+                ShareMode: 'Frozen', ReadOnly: true, ExpiresAt: new Date(dbExpiresMs).toISOString() };
+        }
+        if (receive) return buildFailedPublicResolution('ACCESS_DENIED', 'Published media required.');
         const typeRejection = IsGuestShareSupportedArtifactType(artifactTypeName, driverClass, contentMode);
         if (typeRejection) {
             return buildFailedPublicResolution('FROZEN_REQUIRED', typeRejection);
@@ -1213,17 +1339,19 @@ export async function ResolveGuestArtifactSnapshotForSession(
             );
         }
 
+        const nestedIDs = inspection.FrozenProvenance.flatMap(item => item.ArtifactID ? [item.ArtifactID] : []);
+        if (nestedIDs.length && !(await CheckRestrictedRenditionsForAnonymousRelease(
+            provider, nestedIDs, inviterUser, 'anonymous external guest share link')).Allowed) {
+            return buildFailedPublicResolution('ACCESS_DENIED', 'This share is unavailable.');
+        }
+
         const title =
             (versionRow['Name'] != null && String(versionRow['Name']).trim().length > 0
                 ? String(versionRow['Name'])
                 : undefined) ??
             (artRow?.['Name'] != null ? String(artRow['Name']) : 'Shared Artifact');
 
-        const expiresIso = Number.isFinite(dbExpiresMs)
-            ? new Date(dbExpiresMs).toISOString()
-            : userPayload.tokenExpiresAtMs
-              ? new Date(userPayload.tokenExpiresAtMs).toISOString()
-              : undefined;
+        const expiresIso = new Date(dbExpiresMs).toISOString();
         const label = linkRow['Label'] != null ? String(linkRow['Label']) : undefined;
 
         return {
@@ -1294,9 +1422,9 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
         const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
             provider,
             input.ArtifactID,
-            user,
+            user, 0, undefined, undefined, true,
         );
-        if (!perms.CanShare) {
+        if (!perms.CanRead || !perms.CanShare) {
             throw new RemoteOperationError(
                 'ACCESS_DENIED',
                 'Creating a guest share link requires CanShare permission on the artifact.',
@@ -1325,12 +1453,14 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
                     EntityName: 'MJ: Artifact Versions',
                     ExtraFilter: extraFilter,
                     OrderBy: 'VersionNumber DESC',
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'entity_object',
                 },
                 {
                     EntityName: 'MJ: Artifacts',
                     ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                    BypassCache: true,
                     MaxRows: 1,
                     ResultType: 'entity_object',
                 },
@@ -1352,7 +1482,12 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
             provider,
             systemUser,
         );
-        const typeRejection = IsGuestShareSupportedArtifactType(
+        if (!artifact || !UUIDsEqual(artifact.ID, artifactId) || !UUIDsEqual(version.ArtifactID, artifactId) ||
+            (input.VersionID && !UUIDsEqual(version.ID, input.VersionID))) throw new RemoteOperationError('NOT_FOUND', 'Artifact unavailable.');
+        if (version.ContentMode === 'File') {
+            await RequirePublishedMedia(provider, user, version, artifactTypeName);
+        }
+        const typeRejection = version.ContentMode === 'File' ? null : IsGuestShareSupportedArtifactType(
             artifactTypeName,
             driverClass,
             version.ContentMode,
@@ -1361,17 +1496,28 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
             throw new RemoteOperationError('FROZEN_REQUIRED', typeRejection);
         }
 
-        const unfrozenReason = FindUnfrozenLiveContentReason(
-            version.Content,
-            version.Configuration,
-            version.ContentMode,
-            0,
-            artifactId,
+        const inspection = version.ContentMode === 'File' ? null : InspectFrozenGuestShareContent(
+            version.Content, version.Configuration, version.ContentMode, artifactId
         );
+        const unfrozenReason = inspection?.UnfrozenReason;
         if (unfrozenReason) {
             throw new RemoteOperationError(
                 'FROZEN_REQUIRED',
                 `Guest sharing only supports Frozen snapshots: ${unfrozenReason} Convert live blocks/tables/formulas to Frozen snapshots before creating a guest share link.`,
+            );
+        }
+
+        const restrictedGuard = await CheckRestrictedRenditionsForAnonymousRelease(
+            provider,
+            [artifactId, ...(inspection?.FrozenProvenance.flatMap(item => item.ArtifactID ? [item.ArtifactID] : []) ?? [])],
+            user,
+            'anonymous external guest share link',
+        );
+        if (!restrictedGuard.Allowed) {
+            throw new RemoteOperationError(
+                'ACCESS_DENIED',
+                restrictedGuard.Reason ??
+                    'Caller is not entitled to create an external guest share link on an artifact with restricted rendered output.',
             );
         }
 
@@ -1545,6 +1691,7 @@ export class RevokeGuestShareLinkServerOperation extends RevokeGuestShareLinkOpe
             );
         }
 
+        InvalidateGuestMedia(linkEntity.MagicLinkInviteID);
         await WriteArtifactComplianceAudit(provider, user, {
             AuditLogTypeName: 'Artifact Guest Share Link',
             ArtifactID: input.ArtifactID,
@@ -1565,7 +1712,46 @@ export class RevokeGuestShareLinkServerOperation extends RevokeGuestShareLinkOpe
     }
 }
 
+export async function AuthorizeGuestMedia(provider: IMetadataProvider, session: MediaAccessSessionContext, fileID: string): Promise<AssetBinding | null> {
+    const guest = session.GuestShare;
+    const scope = session.MagicLinkScope;
+    if (!guest || !session.IsMagicLinkAnonymous || scope?.ResourceType !== 'Artifacts' || !scope.ResourceID) return null;
+    let approved: AssetBinding | null = null;
+    const result = await resolveInvite(provider, scope.ResourceID, guest.InviteID, (asset, binding) => {
+        if (UUIDsEqual(binding.LinkID, guest.LinkID) && UUIDsEqual(binding.ArtifactVersionID, guest.ArtifactVersionID) &&
+            UUIDsEqual(asset.FileID, fileID)) approved = asset;
+    });
+    return result.Valid ? approved : null;
+}
+
+export interface GuestMediaToken {
+    Success: boolean;
+    Url?: string;
+    ExpiresAt?: Date;
+    MimeType?: string;
+    ErrorMessage?: string;
+}
+
+export async function MintGuestMediaForSession(payload: UserPayload, provider: IMetadataProvider, clientIp?: string): Promise<GuestMediaToken> {
+    const user: UserInfo = payload?.userRecord;
+    const denied = { Success: false, ErrorMessage: 'Guest media unavailable.' };
+    if (!user || !IsValidUUID(user.ID) || !payload.tokenExpiresAtMs || !Number.isFinite(payload.tokenExpiresAtMs) ||
+        payload.tokenExpiresAtMs <= Date.now()) return denied;
+    let output: GuestMediaToken = denied;
+    const expires = payload.tokenExpiresAtMs;
+    const result = await resolveSession(payload, provider, clientIp, (asset, guest, inviteExpiry) => {
+        const end = Math.min(inviteExpiry, expires, Date.now() + 4 * 60 * 60_000);
+        const grant = MediaAccessKeyManager.Instance.Sign(asset.FileID, user.ID, undefined, {
+            IsMagicLinkAnonymous: true, MagicLinkScope: { ResourceType: 'Artifacts', ResourceID: asset.ArtifactID }, GuestShare: guest
+        }, end);
+        output = { Success: true, Url: ApiRoute('/media/' + asset.FileID, { absolute: true }) + '?token=' + encodeURIComponent(grant.Token),
+            ExpiresAt: grant.ExpiresAt, MimeType: asset.ContentType };
+    });
+    return result.Valid ? output : denied;
+}
+
 export function LoadArtifactGuestShareOperations(): void {
+    RegisterGuestMediaVerifier(AuthorizeGuestMedia);
     void CreateGuestShareLinkServerOperation;
     void RevokeGuestShareLinkServerOperation;
 }

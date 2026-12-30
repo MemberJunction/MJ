@@ -13,7 +13,7 @@
  * @author MemberJunction.com
  */
 
-import { UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { MJAIAgentNoteEntity, MJAIAgentExampleEntity } from '@memberjunction/core-entities';
 import { ChatMessage } from '@memberjunction/ai';
@@ -24,7 +24,7 @@ import { AgentContextInjector } from './agent-context-injector';
 import type { NotesObservabilityOptions } from './agent-context-injector';
 import { AgentPreExecutionRAG, AgentPreExecutionRAGResult } from './agent-pre-execution-rag';
 import { RerankerService } from '@memberjunction/ai-reranker';
-import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { ResolveProviderScopedEffectiveAgentProperties } from './learning/CanonProviderCatalogCache';
 
 /**
  * Verbose-aware status logging callback. Mirrors `BaseAgent.logStatus(message, verboseOnly)`.
@@ -96,9 +96,10 @@ export class AgentMemoryContextBuilder {
         secondaryScopeConfig?: SecondaryScopeConfig | null,
         observability?: AgentMemoryObservability,
         logStatus?: AgentMemoryStatusLogger,
-        sharedOnly?: boolean
+        sharedOnly?: boolean,
+        provider?: IMetadataProvider
     ): Promise<{ notes: MJAIAgentNoteEntity[]; examples: MJAIAgentExampleEntity[] }> {
-        const effectiveMem = SafeResolveEffectiveAgentProperties(agent);
+        const effectiveMem = ResolveProviderScopedEffectiveAgentProperties(agent, provider, contextUser);
         const injectNotes = effectiveMem?.InjectNotes ?? agent.InjectNotes;
         const injectExamples = effectiveMem?.InjectExamples ?? agent.InjectExamples;
 
@@ -128,6 +129,7 @@ export class AgentMemoryContextBuilder {
             secondaryScopes,
             secondaryScopeConfig,
             SharedOnly: sharedOnly,
+            provider,
             // Pass observability context for run step tracking
             observability: rerankObservability()
         });
@@ -147,6 +149,7 @@ export class AgentMemoryContextBuilder {
             secondaryScopes,
             secondaryScopeConfig,
             SharedOnly: sharedOnly,
+            provider,
             // Numbered after the notes rerank's step, when there was one (sequential path)
             observability: rerankObservability()
         });
@@ -246,7 +249,8 @@ export class AgentMemoryContextBuilder {
         logStatus?: AgentMemoryStatusLogger,
         logError?: AgentMemoryErrorLogger,
         activeSkillIDs?: string[],
-        audienceReaders?: UserInfo[]
+        audienceReaders?: UserInfo[],
+        provider?: IMetadataProvider
     ): Promise<AgentPreExecutionRAGResult | null> {
         try {
             if (!contextUser) return null;
@@ -263,7 +267,8 @@ export class AgentMemoryContextBuilder {
                 secondaryScopes,
                 contextUser,
                 activeSkillIDs,
-                audienceReaders
+                audienceReaders,
+                provider
             });
 
             if (!result) return null;

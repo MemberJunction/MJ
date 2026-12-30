@@ -24,6 +24,8 @@
   "dependencies": {
     "@memberjunction/actions": "6.3.0-edge.7",
     "@memberjunction/actions-base": "6.3.0-edge.7",
+    "@memberjunction/ai-agents": "6.3.0-edge.7",
+    "@memberjunction/ai-core-plus": "6.3.0-edge.7",
     "@memberjunction/aiengine": "6.3.0-edge.7",
     "@memberjunction/content-autotagging": "6.3.0-edge.7",
     "@memberjunction/content-pipeline": "6.3.0-edge.7",

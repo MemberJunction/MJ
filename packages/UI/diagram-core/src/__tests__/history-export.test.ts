@@ -10,6 +10,7 @@ import {
     ExportDiagramToJson,
     ExportDiagramToMermaid,
     ExportDiagramToSvg,
+    FilterDiagramSemanticModel,
     ImportDiagramFromJson,
     ValidateDiagramDocument,
     type DiagramDocument,
@@ -423,5 +424,45 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         store.Select({ NodeIDs: ['a'], EdgeIDs: ['e-delim'], GroupIDs: [] });
         store.RemoveElements({ NodeIDs: ['a'], EdgeIDs: ['e-delim'], GroupIDs: [] });
         expect(observedSelections).toEqual([{ Nodes: [], Edges: [] }]);
+    });
+
+    it('FilterDiagramSemanticModel prunes dead references across all five dialects and repairs non-composite/cyclic state parents', () => {
+        const er = FilterDiagramSemanticModel(
+            { Kind: 'er', Entities: { 'n-1': [{ Name: 'ID', Type: 'uuid', PK: true }], 'n-2': [{ Name: 'Score', Type: 'int' }] } },
+            { Nodes: (id) => id === 'n-1', Edges: () => false, Groups: () => false, Annotations: () => false },
+            'delete',
+        );
+        expect(er).toEqual({ Kind: 'er', Entities: { 'n-1': [{ Name: 'ID', Type: 'uuid', PK: true }] } });
+
+        const state = FilterDiagramSemanticModel(
+            {
+                Kind: 'state',
+                States: {
+                    's-alpha': { Kind: 'composite', ParentID: 's-zeta' },
+                    's-zeta': { Kind: 'composite', ParentID: 's-alpha' },
+                    's-leaf': { Kind: 'state', ParentID: 's-plain' },
+                    's-plain': { Kind: 'state' },
+                    's-gone': { Kind: 'state' },
+                },
+                Transitions: ['e-keep', 'e-gone'],
+            },
+            {
+                Nodes: (id) => id !== 's-gone',
+                Edges: (id) => id === 'e-keep',
+                Groups: () => false,
+                Annotations: () => false,
+            },
+            'delete',
+        );
+        expect(state).toEqual({
+            Kind: 'state',
+            States: {
+                's-alpha': { Kind: 'composite', ParentID: 's-zeta' },
+                's-zeta': { Kind: 'composite' },
+                's-leaf': { Kind: 'state' },
+                's-plain': { Kind: 'state' },
+            },
+            Transitions: ['e-keep'],
+        });
     });
 });

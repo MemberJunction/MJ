@@ -1,5 +1,21 @@
 import ExcelJS from 'exceljs';
+import {
+  BuildSafeZipArchive,
+  ExtractSafeZipArchive,
+  IsProtectedDiagramArtifactBlock,
+  type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
+  type ProjectedFrozenDiagramScene,
+  type SpreadsheetEmbeddedArtifactSpec,
+} from '@memberjunction/artifacts-core';
 import { BaseExporter } from './base-exporter.js';
+import {
+  BuildLabeledDiagramStructuralFallback,
+  BuildOoxmlSvgFallbackPng,
+  ResolveProtectedDiagramEmbedForExport,
+  type DiagramEmbedFidelityLoss,
+} from './diagram-embed-export.js';
 import {
   ExportOptions,
   ExportResult,
@@ -1018,4 +1034,338 @@ export class ExcelExporter extends BaseExporter {
     }
     return result;
   }
+}
+
+/** Worksheet embedded Diagram/Workflow descriptor optionally carrying a frozen snapshot payload. */
+export interface ExcelEmbeddedDiagramDescriptor extends SpreadsheetEmbeddedArtifactSpec {
+  /** Optional frozen snapshot bound to the host workbook artifact. */
+  FrozenSnapshot?: FrozenBlockSnapshot;
+}
+
+/** Input sheet definition pairing tabular cells with anchored embedded Diagram/Workflow artifacts. */
+export interface ExcelSheetWithDiagramsInput {
+  Sheet: SheetDefinition;
+  EmbeddedArtifacts?: ReadonlyArray<ExcelEmbeddedDiagramDescriptor>;
+}
+
+/** Options controlling protected Diagram/Workflow verification and fallback policy during `.xlsx` export. */
+export interface ExcelDiagramExportOptions {
+  /** Trusted host spreadsheet artifact ID required to verify frozen Diagram/Workflow snapshots. */
+  HostArtifactID?: string | null;
+  /** Authorized viewer live execution results keyed by `EmbedID`. */
+  LiveResultsByEmbedId?: ReadonlyMap<string, DocumentBlockExecutionResult>;
+  /** Refuse export when a frozen snapshot is unverified or when vector SVG cannot be embedded natively. */
+  Strict?: boolean;
+  /** Permit explicit labeled structural fallback inside `.xlsx` even when `Strict: true`. */
+  AllowLabeledFallback?: boolean;
+  /** Optional workbook file name without extension. */
+  FileName?: string;
+}
+
+/** Result of exporting a workbook containing anchored Diagram/Workflow embeds. */
+export interface ExcelDiagramExportResult {
+  Success: boolean;
+  Bytes: Uint8Array;
+  Warnings: string[];
+  Losses: DiagramEmbedFidelityLoss[];
+  /** Verified standalone vector SVG markup keyed by `EmbedID` for companion or vector-capable consumers. */
+  DiagramSvgsByEmbedId: Record<string, string>;
+}
+
+/**
+ * Exports sheets to an `.xlsx` workbook while verifying protected Diagram/Workflow embeds FIRST,
+ * anchoring an explicit labeled structural summary at each embed's `AnchorCell` (with explicit
+ * fidelity loss diagnostics because ExcelJS natively embeds raster images only), and returning
+ * the verified standalone SVG markup for each authorized embed.
+ */
+export async function ExportWorkbookWithDiagramEmbeds(
+  sheets: ReadonlyArray<ExcelSheetWithDiagramsInput>,
+  options?: ExcelDiagramExportOptions,
+): Promise<ExcelDiagramExportResult> {
+  const warnings: string[] = [];
+  const losses: DiagramEmbedFidelityLoss[] = [];
+  const diagramSvgsByEmbedId: Record<string, string> = {};
+
+  const exporter = new ExcelExporter({
+    fileName: options?.FileName ?? 'workbook',
+    sheets: sheets.map((item) => item.Sheet),
+  });
+  const baseResult = await exporter.export([]);
+  if (!baseResult.success || !baseResult.data) {
+    throw new Error(baseResult.error || 'Failed to build base Excel workbook.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  const baseBuffer = new ArrayBuffer(baseResult.data.byteLength);
+  new Uint8Array(baseBuffer).set(baseResult.data);
+  await workbook.xlsx.load(baseBuffer);
+
+  const verifiedDrawingsBySheetIndex = new Map<
+    number,
+    Array<{
+      Embed: ExcelEmbeddedDiagramDescriptor;
+      Scene: ProjectedFrozenDiagramScene;
+      SvgMarkup: string;
+      Anchor: { Col: number; Row: number };
+    }>
+  >();
+
+  for (let sheetIdx = 0; sheetIdx < sheets.length; sheetIdx++) {
+    const sheetInput = sheets[sheetIdx];
+    const embeds = sheetInput.EmbeddedArtifacts ?? [];
+    if (embeds.length === 0) {
+      continue;
+    }
+    const worksheet = workbook.getWorksheet(sheetInput.Sheet.name);
+    if (!worksheet) {
+      continue;
+    }
+
+    for (const embed of embeds) {
+      const blockSpec: DocumentBlockSpec = {
+        BlockID: embed.EmbedID,
+        Kind: 'Artifact',
+        Mode: embed.FrozenSnapshot ? 'Frozen' : 'Live',
+        Title: embed.Title,
+        ArtifactID: embed.ArtifactID,
+        ArtifactType: embed.ArtifactTypeName,
+        VersionID: embed.VersionID ?? embed.ArtifactVersionID ?? null,
+        PageID: embed.PageID ?? null,
+        EmbedMode: embed.EmbedMode ?? (embed.AllowInlineEdit ? 'Inline' : 'Link'),
+        FrozenSnapshot: embed.FrozenSnapshot,
+      };
+      if (!IsProtectedDiagramArtifactBlock(blockSpec)) {
+        continue;
+      }
+
+      const liveResult = options?.LiveResultsByEmbedId?.get(embed.EmbedID);
+      const resolution = ResolveProtectedDiagramEmbedForExport(blockSpec, liveResult, {
+        HostArtifactID: options?.HostArtifactID,
+        Strict: options?.Strict,
+      });
+      warnings.push(...resolution.Warnings);
+      losses.push(...resolution.Losses);
+
+      const anchor = parseA1AnchorCell(embed.AnchorCell);
+      if (resolution.Status === 'unverified-blocked') {
+        if (options?.Strict) {
+          throw new Error(
+            resolution.BlockedReason ||
+            `Unverified frozen Diagram/Workflow embed "${embed.EmbedID}" blocked in strict Excel export.`,
+          );
+        }
+        worksheet.getCell(anchor.Row, anchor.Col).value = '[Unverified Diagram Snapshot — Access Blocked]';
+        continue;
+      }
+
+      if (resolution.Status === 'restricted' || !resolution.SvgMarkup || !resolution.Scene) {
+        const msg =
+          resolution.BlockedReason || `[Restricted ${embed.ArtifactTypeName} Embed: ${embed.Title || embed.EmbedID}]`;
+        if (options?.Strict) {
+          throw new Error(msg);
+        }
+        worksheet.getCell(anchor.Row, anchor.Col).value = msg;
+        continue;
+      }
+
+      diagramSvgsByEmbedId[embed.EmbedID] = resolution.SvgMarkup;
+      const fallback = BuildLabeledDiagramStructuralFallback(resolution, 'xlsx', blockSpec);
+      warnings.push(fallback.Warning);
+      losses.push(fallback.Loss);
+
+      if (options?.Strict && !options?.AllowLabeledFallback) {
+        throw new Error(
+          `Strict Excel export refused lossy diagram fallback for "${embed.Title}" (${fallback.Loss.Code}).`,
+        );
+      }
+
+      const sheetNum = sheetIdx + 1;
+      const sheetList = verifiedDrawingsBySheetIndex.get(sheetNum) ?? [];
+      sheetList.push({
+        Embed: embed,
+        Scene: resolution.Scene,
+        SvgMarkup: resolution.SvgMarkup,
+        Anchor: anchor,
+      });
+      verifiedDrawingsBySheetIndex.set(sheetNum, sheetList);
+
+      const lines = [
+        fallback.Heading,
+        `Anchor: ${embed.AnchorCell} (${embed.WidthPx}x${embed.HeightPx}px)`,
+        ...fallback.Lines,
+        fallback.Warning,
+      ];
+      lines.forEach((line, idx) => {
+        const cell = worksheet.getCell(anchor.Row + idx, anchor.Col);
+        cell.value = line;
+        if (idx === 0) {
+          cell.font = { bold: true };
+        }
+      });
+    }
+  }
+
+  const outBuffer = await workbook.xlsx.writeBuffer();
+  const baseBytes = new Uint8Array(outBuffer as ArrayBuffer);
+  const finalBytes =
+    verifiedDrawingsBySheetIndex.size > 0
+      ? augmentExcelArchiveWithVectorDrawings(baseBytes, verifiedDrawingsBySheetIndex)
+      : baseBytes;
+  return {
+    Success: true,
+    Bytes: finalBytes,
+    Warnings: warnings,
+    Losses: losses,
+    DiagramSvgsByEmbedId: diagramSvgsByEmbedId,
+  };
+}
+
+function augmentExcelArchiveWithVectorDrawings(
+  xlsxBytes: Uint8Array,
+  drawingsBySheetNum: ReadonlyMap<
+    number,
+    Array<{
+      Embed: ExcelEmbeddedDiagramDescriptor;
+      Scene: ProjectedFrozenDiagramScene;
+      SvgMarkup: string;
+      Anchor: { Col: number; Row: number };
+    }>
+  >,
+): Uint8Array {
+  const entries = ExtractSafeZipArchive(xlsxBytes);
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const escapeXml = (raw: string): string =>
+    raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+  let mediaCounter = 0;
+  let drawingCounter = 0;
+  const newOverrides: string[] = [];
+
+  for (const [sheetNum, items] of drawingsBySheetNum.entries()) {
+    const sheetPath = `xl/worksheets/sheet${sheetNum}.xml`;
+    const sheetRaw = entries.get(sheetPath);
+    if (!sheetRaw || items.length === 0) continue;
+
+    drawingCounter++;
+    const drawingFile = `drawing-diagram-${drawingCounter}.xml`;
+    const drawingPath = `xl/drawings/${drawingFile}`;
+    const drawingRelsPath = `xl/drawings/_rels/${drawingFile}.rels`;
+    const sheetRelsPath = `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`;
+    const drawingRelId = `rIdDiagDrw${drawingCounter}`;
+
+    const drawingRels: string[] = [];
+    const anchors: string[] = [];
+    let relIdx = 1;
+    let shapeId = 500 + sheetNum * 50;
+
+    for (const item of items) {
+      mediaCounter++;
+      const svgFile = `diagram-vector-${mediaCounter}.svg`;
+      const pngFile = `diagram-vector-${mediaCounter}.png`;
+      const pngRelId = `rId${relIdx++}`;
+      const svgRelId = `rId${relIdx++}`;
+
+      entries.set(`xl/media/${svgFile}`, encoder.encode(item.SvgMarkup));
+      entries.set(`xl/media/${pngFile}`, BuildOoxmlSvgFallbackPng(item.Scene));
+      drawingRels.push(
+        `<Relationship Id="${pngRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${pngFile}"/>`,
+        `<Relationship Id="${svgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${svgFile}"/>`,
+      );
+
+      const fromCol = Math.max(0, item.Anchor.Col - 1);
+      const fromRow = Math.max(0, item.Anchor.Row - 1);
+      const toCol = fromCol + Math.max(4, Math.min(24, Math.round((item.Embed.WidthPx || 560) / 64)));
+      const toRow = fromRow + Math.max(8, Math.min(48, Math.round((item.Embed.HeightPx || 380) / 20)));
+      const picName = escapeXml(item.Embed.Title || item.Scene.Title || item.Scene.SourceType);
+      const picDescr = escapeXml(`${item.Scene.SourceType} (${item.Scene.Primitives.PageName || item.Scene.PageID})`);
+      anchors.push(
+        `<xdr:twoCellAnchor>` +
+          `<xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
+          `<xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+          `<xdr:pic>` +
+          `<xdr:nvPicPr><xdr:cNvPr id="${shapeId++}" name="${picName}" descr="${picDescr}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>` +
+          `<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="${pngRelId}">` +
+          `<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${svgRelId}"/></a:ext></a:extLst>` +
+          `</a:blip><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
+          `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
+          `</xdr:pic><xdr:clientData/>` +
+          `</xdr:twoCellAnchor>`,
+      );
+    }
+
+    entries.set(
+      drawingPath,
+      encoder.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+          `${anchors.join('')}</xdr:wsDr>`,
+      ),
+    );
+    entries.set(
+      drawingRelsPath,
+      encoder.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${drawingRels.join('')}</Relationships>`,
+      ),
+    );
+    newOverrides.push(
+      `<Override PartName="/${drawingPath}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`,
+    );
+
+    const existingSheetRels = entries.has(sheetRelsPath)
+      ? decoder.decode(entries.get(sheetRelsPath)!)
+      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
+    const updatedSheetRels = existingSheetRels.replace(
+      '</Relationships>',
+      () =>
+        `<Relationship Id="${drawingRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/${drawingFile}"/></Relationships>`,
+    );
+    entries.set(sheetRelsPath, encoder.encode(updatedSheetRels));
+
+    let sheetXml = decoder.decode(sheetRaw);
+    if (!sheetXml.includes(`r:id="${drawingRelId}"`)) {
+      if (!sheetXml.includes('xmlns:r=')) {
+        sheetXml = sheetXml.replace(
+          '<worksheet ',
+          '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ',
+        );
+      }
+      sheetXml = sheetXml.replace('</worksheet>', () => `<drawing r:id="${drawingRelId}"/></worksheet>`);
+      entries.set(sheetPath, encoder.encode(sheetXml));
+    }
+  }
+
+  const ctPath = '[Content_Types].xml';
+  if (entries.has(ctPath)) {
+    let ctXml = decoder.decode(entries.get(ctPath)!);
+    if (!ctXml.includes('Extension="svg"')) {
+      ctXml = ctXml.replace('</Types>', '<Default Extension="svg" ContentType="image/svg+xml"/></Types>');
+    }
+    if (!ctXml.includes('Extension="png"')) {
+      ctXml = ctXml.replace('</Types>', '<Default Extension="png" ContentType="image/png"/></Types>');
+    }
+    for (const ov of newOverrides) {
+      if (!ctXml.includes(ov)) {
+        ctXml = ctXml.replace('</Types>', () => `${ov}</Types>`);
+      }
+    }
+    entries.set(ctPath, encoder.encode(ctXml));
+  }
+
+  return BuildSafeZipArchive(Array.from(entries, ([Name, Data]) => ({ Name, Data })));
+}
+
+function parseA1AnchorCell(anchorCell: string): { Col: number; Row: number } {
+  const match = /^([A-Za-z]+)(\d+)$/.exec((anchorCell || '').trim());
+  if (!match) {
+    return { Col: 1, Row: 1 };
+  }
+  const letters = match[1].toUpperCase();
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  const row = Math.max(1, parseInt(match[2], 10));
+  return { Col: Math.max(1, col), Row: row };
 }

@@ -1,9 +1,11 @@
 import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { ArtifactMetadataEngine, MJArtifactEntity } from '@memberjunction/core-entities';
+import { IsProtectedDiagramLeafType, ResolveLeafFallbackDriverClass } from '@memberjunction/artifacts-core';
 import { ActionParam } from '@memberjunction/actions-base';
 import { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DelegatedRunArtifact } from './realtime-tool-broker';
+import { ResolveArtifactWorkspaceDefaultDriverClass } from './artifact-workspace-channel-server';
 
 /**
  * Normalized action names whose successful execution can create or mutate a visible governed artifact
@@ -20,13 +22,22 @@ function normalizeActionName(name: string): string {
 }
 
 function resolveDriverClass(typeName?: string, explicitDriverClass?: string): string | undefined {
-    if (explicitDriverClass) {
-        return explicitDriverClass;
+    const trimmedExplicit = explicitDriverClass?.trim();
+    if (trimmedExplicit) {
+        return trimmedExplicit;
     }
     if (!typeName) {
         return undefined;
     }
-    return ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass ?? undefined;
+    const fromMetadata = ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass?.trim();
+    if (fromMetadata) {
+        return fromMetadata;
+    }
+    if (IsProtectedDiagramLeafType(typeName)) {
+        const leafFallback = ResolveLeafFallbackDriverClass(typeName);
+        if (leafFallback) return leafFallback;
+    }
+    return ResolveArtifactWorkspaceDefaultDriverClass(typeName) ?? undefined;
 }
 
 /**

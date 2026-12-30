@@ -470,8 +470,13 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * @param contextUser - The user performing the search
      * @returns Aggregated search result
      */
-    public async Search(params: SearchParams, contextUser: UserInfo): Promise<SearchResult> {
-        return this.searchInternal(params, contextUser);
+    public async Search(
+        params: SearchParams,
+        contextUser: UserInfo,
+        // Server-only policy separate from caller-supplied search parameters.
+        options?: { OmitQueryFromExecutionLog?: boolean },
+    ): Promise<SearchResult> {
+        return this.searchInternal(params, contextUser, undefined, options?.OmitQueryFromExecutionLog);
     }
 
     /**
@@ -484,6 +489,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         params: SearchParams,
         contextUser: UserInfo,
         onProviderResolved?: OnProviderResolved,
+        omitProse = false,
     ): Promise<SearchResult> {
         const startTime = Date.now();
         // Per-invocation tracking for the post-search SearchExecutionLog row (P3.2).
@@ -503,7 +509,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 this.logSearchExecution({
                     Status: 'Failure',
                     FailureReason: 'Query cannot be empty',
-                    Query: typeof params.Query === 'string' ? params.Query : '',
+                    Query: omitProse ? '[omitted]' : typeof params.Query === 'string' ? params.Query : '',
                     ScopeIDs: params.ScopeIDs,
                     StartTime: startTime,
                     ResultCount: 0,
@@ -547,7 +553,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             const { Bundles: resolvedScopes, Unresolved: unresolvedScopeIDs } = this.resolveScopes(params.ScopeIDs);
             if (unresolvedScopeIDs.length > 0) {
                 // Before the cache lookup: a scope deactivated seconds ago must not be served from its old entry.
-                return this.refuseUnresolvableScopes(unresolvedScopeIDs, params, contextUser, startTime);
+                return this.refuseUnresolvableScopes(unresolvedScopeIDs, params, contextUser, startTime, omitProse);
             }
             const isUnconstrained = resolvedScopes.length === 0 || resolvedScopes.some(s => s.Scope.IsGlobal);
 
@@ -558,7 +564,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // includes the user's ID so two users with different RLS scopes never
             // share an entry.
             // ──────────────────────────────────────────────────────────
-            const cacheKey = isPreview ? null : this.buildCacheKey(trimmed, params, contextUser);
+            const cacheKey = isPreview || omitProse ? null : this.buildCacheKey(trimmed, params, contextUser);
             const startGlobalCacheGen = this._globalCacheGeneration;
             // Capture cache generation for BOTH caller and every distinct audience reader (R2-H11)
             // so revocation of any reader in-flight blocks stale cache population.
@@ -726,10 +732,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (results.length > topK) results = results.slice(0, topK);
 
             // Run enrichment (entity icons, entity display names, and optionally batched record names)
-            // on the final topK results.
+            // on the final topK results. Pass audience readers so fallback title/snippet hydration
+            // never re-introduces a field denied by FLS to any reader in the audience.
             this._enricher.Provider = this.ProviderToUse;
             await this._enricher.Enrich(results, contextUser, {
                 SkipNameEnrichment: params.SkipNameEnrichment,
+                AudienceReaders: this.distinctReaders(params.Audience, contextUser),
             });
 
             LogStatus(`SearchEngine: Search complete in ${Date.now() - startTime}ms - ${results.length} result(s)${resolvedScopes.length ? ` across ${resolvedScopes.length} scope(s)` : ''}`);
@@ -737,7 +745,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             this.logSearchExecution({
                 Status: 'Success',
                 FailureReason: null,
-                Query: params.Query,
+                Query: omitProse ? '[omitted]' : params.Query,
                 ScopeIDs: params.ScopeIDs,
                 StartTime: startTime,
                 ResultCount: results.length,
@@ -748,7 +756,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 AIAgentID: params.AIAgentID ?? null,
                 AISkillID: params.AISkillID ?? null,
                 PrimaryScopeRecordID: params.SearchContext?.PrimaryScopeRecordID ?? null,
-                ScopeDecisions: scopeDecisions,
+                ScopeDecisions: omitProse ? undefined : scopeDecisions,
             });
 
             const finalResult: SearchResult = {
@@ -776,12 +784,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             return finalResult;
         } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
+            const msg = omitProse ? 'Sensitive search failed' : error instanceof Error ? error.message : String(error);
             LogError(`SearchEngine: Search failed: ${msg}`);
             this.logSearchExecution({
                 Status: 'Failure',
                 FailureReason: msg,
-                Query: params.Query,
+                Query: omitProse ? '[omitted]' : params.Query,
                 ScopeIDs: params.ScopeIDs,
                 StartTime: startTime,
                 ResultCount: 0,
@@ -2154,16 +2162,18 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         unresolved: string[],
         params: SearchParams,
         contextUser: UserInfo,
-        startTime: number
+        startTime: number,
+        omitProse: boolean,
     ): SearchResult {
         const named = `${unresolved.length === 1 ? 'scope' : 'scopes'} ${unresolved.map(id => `"${id}"`).join(', ')}`;
         const message = `SearchEngine: search refused — ${named} could not be resolved (inactive, expired, or not found). ` +
             'A search naming a scope it cannot resolve is refused, never run without that scope.';
-        LogError(message);
+        const reason = omitProse ? 'Unresolvable search scope' : message;
+        LogError(reason);
         this.logSearchExecution({
             Status: 'Failure',
-            FailureReason: message,
-            Query: params.Query,
+            FailureReason: reason,
+            Query: omitProse ? '[omitted]' : params.Query,
             // The log row's SearchScopeID is a foreign key, so it names a scope row that exists, or none — and it
             // must name a scope that was REFUSED: the first unresolved scope that has a row (inactive or expired),
             // never a valid scope searched beside a missing one, which would attribute the refusal to it.

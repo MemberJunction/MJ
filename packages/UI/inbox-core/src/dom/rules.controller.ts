@@ -8,6 +8,10 @@
  */
 
 import {
+  NormalizeTrustedImageSenders,
+  ValidateAndNormalizeTrustedImageSender,
+} from '../engines/email-html.engine.js';
+import {
   ClampUserGovernancePatch,
   IsGovernanceFieldLocked,
 } from '../engines/governance-settings.engine.js';
@@ -26,6 +30,8 @@ import {
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
 import {
+  DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
+  INBOX_AUTO_MARK_READ_DELAY_PRESETS,
   NormalizeInboxLayoutPrefs,
   type InboxAccountModel,
   type InboxApplyTriagePlanRequest,
@@ -137,6 +143,7 @@ export class MJInboxRulesController {
   private newRuleAction: InboxRuleActionType = 'AddTags';
   private newRuleActionValue = '';
   private ruleError: string | null = null;
+  private trustedSenderError: string | null = null;
 
   // Governance draft edits (baseline + dirty field tracking prevent untouched inherited fields from being written as user overrides)
   private govBaseline: InboxGovernancePolicyModel;
@@ -430,6 +437,104 @@ export class MJInboxRulesController {
       ]),
     );
 
+    const defaultReplyMode = prefs.DefaultEmailReplyMode ?? 'reply';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Default Email Reply Mode',
+        'Pre-select Reply or Reply All when responding to multi-recipient email threads.',
+        [
+          {
+            Label: 'Reply',
+            Active: defaultReplyMode === 'reply',
+            TestId: 'inbox-pref-default-reply-reply',
+            OnClick: () => this.options.OnLayoutChange?.({ DefaultEmailReplyMode: 'reply' }),
+          },
+          {
+            Label: 'Reply All',
+            Active: defaultReplyMode === 'reply-all',
+            TestId: 'inbox-pref-default-reply-all',
+            OnClick: () => this.options.OnLayoutChange?.({ DefaultEmailReplyMode: 'reply-all' }),
+          },
+        ],
+      ),
+    );
+
+    const alwaysShowEmailComposer = Boolean(prefs.AlwaysShowEmailComposer);
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Email Reply Composer',
+        'Show a compact bottom action bar until you click Reply, or keep the full email composer open.',
+        [
+          {
+            Label: 'Compact Action Bar',
+            Active: !alwaysShowEmailComposer,
+            TestId: 'inbox-pref-email-composer-collapsed',
+            OnClick: () => this.options.OnLayoutChange?.({ AlwaysShowEmailComposer: false }),
+          },
+          {
+            Label: 'Always Expanded',
+            Active: alwaysShowEmailComposer,
+            TestId: 'inbox-pref-email-composer-always',
+            OnClick: () => this.options.OnLayoutChange?.({ AlwaysShowEmailComposer: true }),
+          },
+        ],
+      ),
+    );
+
+    const readingPaneWidth = prefs.ReadingPaneWidth ?? 'full';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Reading Pane Width',
+        'Use full available width with balanced padding (default), or center conversations in a focused 860px column.',
+        [
+          {
+            Label: 'Full Width',
+            Active: readingPaneWidth === 'full',
+            TestId: 'inbox-pref-reading-width-full',
+            OnClick: () => this.options.OnLayoutChange?.({ ReadingPaneWidth: 'full' }),
+          },
+          {
+            Label: 'Focused (860px)',
+            Active: readingPaneWidth === 'focused',
+            TestId: 'inbox-pref-reading-width-focused',
+            OnClick: () => this.options.OnLayoutChange?.({ ReadingPaneWidth: 'focused' }),
+          },
+        ],
+      ),
+    );
+
+    const bumpOnOwnReply = prefs.BumpOnOwnReply ?? 'chat-only';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Bump Thread on My Reply',
+        'Move conversations to the top when you reply — chats only (default), all channels, or never.',
+        [
+          {
+            Label: 'Chats Only',
+            Active: bumpOnOwnReply === 'chat-only',
+            TestId: 'inbox-pref-bump-reply-chat-only',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'chat-only' }),
+          },
+          {
+            Label: 'Always',
+            Active: bumpOnOwnReply === 'always',
+            TestId: 'inbox-pref-bump-reply-always',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'always' }),
+          },
+          {
+            Label: 'Never',
+            Active: bumpOnOwnReply === 'never',
+            TestId: 'inbox-pref-bump-reply-never',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'never' }),
+          },
+        ],
+      ),
+    );
+
     const extLocked = IsGovernanceFieldLocked(this.options.Governance, 'RequireExternalSendConfirm');
     const reqExt = extLocked
       ? true
@@ -466,6 +571,55 @@ export class MJInboxRulesController {
         ],
       ),
     );
+
+    const autoMarkReadMode = prefs.AutoMarkReadMode ?? 'on-open';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Mark messages as read',
+        'Choose when opening or navigating past unread conversations marks them read.',
+        [
+          {
+            Label: 'Automatically when opened',
+            Active: autoMarkReadMode === 'on-open',
+            TestId: 'inbox-pref-auto-mark-read-on-open',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'on-open' }),
+          },
+          {
+            Label: 'When moving to another message',
+            Active: autoMarkReadMode === 'on-selection-change',
+            TestId: 'inbox-pref-auto-mark-read-on-selection-change',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'on-selection-change' }),
+          },
+          {
+            Label: 'Manually only',
+            Active: autoMarkReadMode === 'manual',
+            TestId: 'inbox-pref-auto-mark-read-manual',
+            OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadMode: 'manual' }),
+          },
+        ],
+      ),
+    );
+
+    if (autoMarkReadMode === 'on-open') {
+      const currentDelaySec =
+        prefs.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
+      const delayRow = this.buildSegmentedPrefRow(
+        doc,
+        'Wait before marking read',
+        'Wait this many seconds after opening an unread conversation before marking it read. Switching away earlier keeps it unread.',
+        INBOX_AUTO_MARK_READ_DELAY_PRESETS.map((sec) => ({
+          Label: sec === 0 ? 'Instant' : `${sec}s`,
+          Active: currentDelaySec === sec,
+          TestId: `inbox-pref-auto-mark-read-delay-${sec}`,
+          OnClick: () => this.options.OnLayoutChange?.({ AutoMarkReadDelaySeconds: sec }),
+        })),
+      );
+      delayRow.dataset['testid'] = 'inbox-pref-auto-mark-read-delay-row';
+      list.appendChild(delayRow);
+    }
+
+    list.appendChild(this.buildTrustedImageSendersRow(doc, prefs.TrustedImageSenders ?? []));
 
     body.appendChild(list);
 
@@ -630,6 +784,105 @@ export class MJInboxRulesController {
 
     controls.append(group, customWrap);
     row.append(info, controls);
+    return row;
+  }
+
+  private buildTrustedImageSendersRow(
+    doc: Document,
+    trustedSenders: ReadonlyArray<string>,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row mj-inbox-trusted-senders-row');
+    row.dataset['testid'] = 'inbox-trusted-senders-section';
+
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    info.append(
+      CreateEl(doc, 'strong', undefined, 'Trusted Image Senders'),
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'External images auto-load for your organization domain and senders listed here (never auto-loaded on forwarded messages).',
+      ),
+    );
+    row.appendChild(info);
+
+    const listWrap = CreateEl(doc, 'div', 'mj-inbox-trusted-senders-list');
+    listWrap.dataset['testid'] = 'inbox-trusted-senders-list';
+    const normalizedEntries = NormalizeTrustedImageSenders(trustedSenders);
+    if (normalizedEntries.length === 0) {
+      listWrap.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'No external senders trusted yet.'),
+      );
+    } else {
+      normalizedEntries.forEach((entry, idx) => {
+        const chip = CreateEl(doc, 'span', 'mj-inbox-trusted-sender-chip');
+        chip.dataset['testid'] = `inbox-trusted-sender-chip-${idx}`;
+        chip.appendChild(CreateEl(doc, 'span', undefined, entry));
+        const removeBtn = CreateBtn(
+          doc,
+          'mj-inbox-recipient-chip-remove',
+          '×',
+          `inbox-trusted-sender-remove-${idx}`,
+        );
+        removeBtn.setAttribute('aria-label', `Remove trusted sender ${entry}`);
+        this.listeners.Add(removeBtn, 'click', () => {
+          this.trustedSenderError = null;
+          const liveList = NormalizeTrustedImageSenders(this.options.LayoutPrefs?.TrustedImageSenders);
+          const next = liveList.filter((s) => s !== entry);
+          this.options.OnLayoutChange?.({ TrustedImageSenders: next });
+        });
+        chip.appendChild(removeBtn);
+        listWrap.appendChild(chip);
+      });
+    }
+    row.appendChild(listWrap);
+
+    const addForm = CreateEl(doc, 'form', 'mj-inbox-trusted-sender-add-form');
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'mj-inbox-input mj-inbox-trusted-sender-input';
+    input.placeholder = 'sender@partner.org or partner.org';
+    input.dataset['testid'] = 'inbox-trusted-sender-add-input';
+    input.setAttribute('aria-label', 'Add trusted image sender or domain');
+
+    const addBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-secondary',
+      'Add',
+      'inbox-trusted-sender-add-btn',
+    );
+    const submitAdd = (): void => {
+      const normalized = ValidateAndNormalizeTrustedImageSender(input.value);
+      if (!normalized) {
+        this.trustedSenderError = 'Enter a valid email address (user@domain.com) or domain (domain.com).';
+        this.Render();
+        return;
+      }
+      this.trustedSenderError = null;
+      const liveList = NormalizeTrustedImageSenders(this.options.LayoutPrefs?.TrustedImageSenders);
+      if (liveList.includes(normalized)) {
+        input.value = '';
+        this.Render();
+        return;
+      }
+      input.value = '';
+      this.options.OnLayoutChange?.({ TrustedImageSenders: [...liveList, normalized] });
+    };
+    this.listeners.Add(addForm, 'submit', (evt) => {
+      evt.preventDefault();
+      submitAdd();
+    });
+    this.listeners.Add(addBtn, 'click', () => submitAdd());
+    addForm.append(input, addBtn);
+    row.appendChild(addForm);
+
+    if (this.trustedSenderError) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-trusted-sender-error', this.trustedSenderError);
+      errEl.setAttribute('role', 'alert');
+      errEl.dataset['testid'] = 'inbox-trusted-sender-error';
+      row.appendChild(errEl);
+    }
+
     return row;
   }
 
@@ -923,15 +1176,21 @@ export class MJInboxRulesController {
   private getActiveSourceSyncAccounts(): {
     TagCapable: InboxAccountModel[];
     CorrCapable: InboxAccountModel[];
+    SnoozeMirrorCapable: InboxAccountModel[];
   } {
     const activeAccounts = (this.options.Accounts ?? []).filter((acct) => acct.IsActive !== false);
     const tagCapable: InboxAccountModel[] = [];
     const corrCapable: InboxAccountModel[] = [];
+    const snoozeMirrorCapable: InboxAccountModel[] = [];
     for (const acct of activeAccounts) {
       const ch = this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, acct.ChannelTypeID));
       const fallbackCapable =
         acct.DriverClass === 'OutlookGraph' ||
         acct.DriverClass === 'SharedMailbox' ||
+        acct.DriverClass === 'LocalJsonMultiSource';
+      const fallbackSnoozeMirrorCapable =
+        acct.DriverClass === 'OutlookGraph' ||
+        acct.DriverClass === 'GmailOAuth' ||
         acct.DriverClass === 'LocalJsonMultiSource';
       if (ch?.Capabilities.SupportsSourceTags ?? fallbackCapable) {
         tagCapable.push(acct);
@@ -939,13 +1198,16 @@ export class MJInboxRulesController {
       if (ch?.Capabilities.SupportsSourceCorrelationMetadata ?? fallbackCapable) {
         corrCapable.push(acct);
       }
+      if (ch?.Capabilities.SupportsSnoozeFolderMirror ?? fallbackSnoozeMirrorCapable) {
+        snoozeMirrorCapable.push(acct);
+      }
     }
-    return { TagCapable: tagCapable, CorrCapable: corrCapable };
+    return { TagCapable: tagCapable, CorrCapable: corrCapable, SnoozeMirrorCapable: snoozeMirrorCapable };
   }
 
   private buildSourceSyncSection(doc: Document): HTMLElement | null {
-    const { TagCapable, CorrCapable } = this.getActiveSourceSyncAccounts();
-    if (TagCapable.length === 0 && CorrCapable.length === 0) {
+    const { TagCapable, CorrCapable, SnoozeMirrorCapable } = this.getActiveSourceSyncAccounts();
+    if (TagCapable.length === 0 && CorrCapable.length === 0 && SnoozeMirrorCapable.length === 0) {
       return null;
     }
 
@@ -1002,6 +1264,23 @@ export class MJInboxRulesController {
           'inbox-pref-write-corr',
           (nextVal) => {
             void this.handleUpdateGlobalSourceSyncFlag({ WriteCorrelationIdToSource: nextVal });
+          },
+        ),
+      );
+    }
+
+    if (SnoozeMirrorCapable.length > 0) {
+      const mirrorEnabled = Boolean(prefs.MirrorSnoozeToFolder);
+      list.appendChild(
+        this.buildSourceSyncToggleRow(
+          doc,
+          'Mirror snooze to MJ Snoozed',
+          'Opt-in: move snoozed mail to MJ Snoozed (Outlook/Gmail) and restore on wake.',
+          mirrorEnabled,
+          this.isSavingGlobalSourceSync || !this.options.OnLayoutChange,
+          'inbox-pref-mirror-snooze',
+          (nextVal) => {
+            this.options.OnLayoutChange?.({ MirrorSnoozeToFolder: nextVal });
           },
         ),
       );

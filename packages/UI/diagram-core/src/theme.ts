@@ -68,6 +68,9 @@ export interface DiagramResolvedTheme extends Required<DiagramThemeTokens> {
     SurfaceSunken: string;
     TextMuted: string;
     Primary: string;
+    NoteFill: string;
+    NoteBorder: string;
+    NoteText: string;
     HeadingFont: string;
     BodyFont: string;
     MonoFont: string;
@@ -76,6 +79,9 @@ export interface DiagramResolvedTheme extends Required<DiagramThemeTokens> {
     FontSubstitutions: readonly string[];
     CssTokens: Readonly<Record<string, string>>;
 }
+
+/** Alias preserving compatibility with `ResolvedDiagramExportTheme` consumers. */
+export type ResolvedDiagramExportTheme = DiagramResolvedTheme;
 
 /** Minimum WCAG 2.1 AA contrast ratio for ordinary text (§5.1). */
 export const MIN_TEXT_CONTRAST_RATIO = 4.5;
@@ -1261,8 +1267,40 @@ function assertConcreteCssTokenValue(value: string, path: string): string {
     return ValidateDiagramFontStack(trimmed, {}, path).Stack;
 }
 
+const STRICT_EXPORT_LITERAL_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
+
+function assertStrictExportLiteralTokens(tokens: DiagramThemeTokens | undefined): DiagramThemeTokens | undefined {
+    if (!tokens) return undefined;
+    const out: DiagramThemeTokens = {};
+    for (const [key, raw] of Object.entries(tokens) as Array<[keyof DiagramThemeTokens, string | undefined]>) {
+        if (raw === undefined) continue;
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        if (/var\s*\(|currentColor|url\s*\(/i.test(trimmed)) {
+            throw new Error(`Unresolved CSS color "${raw}" is forbidden in standalone diagram export.`);
+        }
+        if (!STRICT_EXPORT_LITERAL_COLOR_RE.test(trimmed)) {
+            throw new Error(`Unsupported export color "${raw}"; expected literal hex or rgb/rgba color.`);
+        }
+        out[key] = trimmed;
+    }
+    return out;
+}
+
 /** Resolves a stylesheet-free concrete theme from appearance, Brand Kit, computed tokens, and overrides. */
-export function ResolveDiagramExportTheme(options: DiagramThemeResolutionOptions = {}): DiagramResolvedTheme {
+export function ResolveDiagramExportTheme(options?: DiagramThemeResolutionOptions): DiagramResolvedTheme;
+export function ResolveDiagramExportTheme(appearance: DiagramAppearance, tokens?: DiagramThemeTokens): DiagramResolvedTheme;
+export function ResolveDiagramExportTheme(
+    optionsOrAppearance: DiagramThemeResolutionOptions | DiagramAppearance = {},
+    tokensArg?: DiagramThemeTokens,
+): DiagramResolvedTheme {
+    const options: DiagramThemeResolutionOptions =
+        typeof optionsOrAppearance === 'string'
+            ? {
+                  Appearance: optionsOrAppearance,
+                  TokenOverrides: assertStrictExportLiteralTokens(tokensArg),
+              }
+            : optionsOrAppearance;
     const rawApp = options.Appearance ?? options.ThemeBinding?.Appearance ?? 'light';
     const appearance: DiagramAppearance = rawApp === 'system' ? (options.SystemAppearance ?? 'light') : rawApp;
     const tokens = BuildDiagramCssTokenTable(appearance, options.ComputedTokens);
@@ -1321,6 +1359,9 @@ export function ResolveDiagramExportTheme(options: DiagramThemeResolutionOptions
         Appearance: appearance,
         Background, Surface, SurfaceCard, SurfaceSunken, Border, BorderStrong,
         TextPrimary, TextSecondary, TextMuted, Primary, Accent, EdgeStroke,
+        NoteFill: Tones.warning.Fill,
+        NoteBorder: Tones.warning.Border,
+        NoteText: Tones.warning.Text,
         HeadingFont: heading.Stack, BodyFont: body.Stack, MonoFont: mono.Stack,
         Tones, Statuses, FontSubstitutions, CssTokens,
     };
@@ -1400,6 +1441,9 @@ export function CloneResolvedDiagramTheme(theme: DiagramResolvedTheme): DiagramR
         Primary: AssertConcreteCssColor(theme.Primary, 'Theme.Primary'),
         Accent: AssertConcreteCssColor(theme.Accent, 'Theme.Accent'),
         EdgeStroke: AssertConcreteCssColor(theme.EdgeStroke, 'Theme.EdgeStroke'),
+        NoteFill: AssertConcreteCssColor(theme.NoteFill ?? tones.warning.Fill, 'Theme.NoteFill'),
+        NoteBorder: AssertConcreteCssColor(theme.NoteBorder ?? tones.warning.Border, 'Theme.NoteBorder'),
+        NoteText: AssertConcreteCssColor(theme.NoteText ?? tones.warning.Text, 'Theme.NoteText'),
         HeadingFont: ValidateDiagramFontStack(theme.HeadingFont, {}, 'Theme.HeadingFont').Stack,
         BodyFont: ValidateDiagramFontStack(theme.BodyFont, {}, 'Theme.BodyFont').Stack,
         MonoFont: ValidateDiagramFontStack(theme.MonoFont, {}, 'Theme.MonoFont').Stack,

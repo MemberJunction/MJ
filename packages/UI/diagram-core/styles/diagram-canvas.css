@@ -1170,3 +1170,214 @@
         transition: none;
     }
 }
+
+
+/* ── Editable ERD Table Cards, Live Data Entity Cards & Annotations ───────── */
+
+.mj-diagram-annotations-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.mj-diagram-erd-card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    overflow: hidden;
+    box-shadow: var(--mj-shadow-sm);
+}
+
+.mj-diagram-erd-accent {
+    height: 4px;
+    width: 100%;
+    background: var(--mj-diagram-accent, var(--mj-brand-primary));
+    flex: none;
+}
+
+.mj-diagram-erd-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    border-bottom: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface-card);
+}
+
+.mj-diagram-erd-title-wrap {
+    min-width: 0;
+    flex: 1;
+}
+
+.mj-diagram-erd-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-erd-schema {
+    font-size: 10.5px;
+    color: var(--mj-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-erd-fields {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+    overflow: hidden;
+}
+
+.mj-diagram-erd-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    color: var(--mj-text-primary);
+}
+
+.mj-diagram-erd-field-name {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-erd-field-type {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--mj-text-muted);
+    flex: none;
+}
+
+.mj-diagram-erd-tag {
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    flex: none;
+}
+
+.mj-diagram-erd-tag--pk {
+    background: color-mix(in srgb, var(--mj-status-warning) 16%, transparent);
+    color: var(--mj-status-warning-text);
+}
+
+.mj-diagram-erd-tag--fk {
+    background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    color: var(--mj-brand-primary);
+}
+
+.mj-diagram-erd-tag--fls {
+    background: color-mix(in srgb, var(--mj-text-violet) 16%, transparent);
+    color: var(--mj-text-violet);
+}
+
+.mj-diagram-live-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    padding: 10px 12px;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-top: 3px solid var(--mj-diagram-accent, var(--mj-brand-primary));
+    border-radius: var(--mj-radius-md);
+    box-shadow: var(--mj-shadow-sm);
+}
+
+.mj-diagram-live-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.mj-diagram-live-beacon {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--mj-status-success);
+    flex: none;
+}
+
+.mj-diagram-live-meta {
+    flex: 1;
+    min-width: 0;
+}
+
+.mj-diagram-live-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-live-subtitle {
+    font-size: 11px;
+    color: var(--mj-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-pin-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+    color: var(--mj-brand-primary);
+    border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+    flex: none;
+}
+
+.mj-diagram-annotation {
+    position: absolute;
+    padding: 10px 12px;
+    border-radius: var(--mj-radius-md);
+    font-size: 12px;
+    line-height: 1.4;
+    box-shadow: var(--mj-shadow-sm);
+    pointer-events: auto;
+}
+
+/* Vector-backed sticky/callout annotations draw their own SVG silhouette; remove outer box padding/border
+   so positioned text runs stay strictly inside the SVG border with zero double-box or right-edge overflow
+   across Diagrams Studio, Workflow Studio, and FlowAgentFormSection. */
+.mj-diagram-annotation--sticky {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--mj-status-warning-text);
+}
+
+.mj-diagram-annotation--callout {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--mj-text-primary);
+}
+
+.mj-diagram-annotation-content--positioned {
+    box-sizing: border-box;
+    overflow: hidden;
+}

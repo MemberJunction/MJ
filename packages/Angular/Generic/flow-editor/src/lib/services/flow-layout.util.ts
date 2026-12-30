@@ -44,12 +44,16 @@ export function EstimateEdgeLabelSize(label: string | undefined | null): { Width
 export function ComputeLabelAwareFlowLayout(
   nodes: readonly FlowNode[],
   connections: readonly FlowConnection[],
-  direction: FlowLayoutDirection = 'horizontal',
+  direction: FlowLayoutDirection = 'vertical',
   measuredSizes?: FlowNodeSizeMap,
+  spacingOverrides?: { NodeSeparation?: number; VerticalRankGutter?: number; HorizontalRankGutter?: number },
 ): FlowLayoutResult {
   const laidOut = ComputeHierarchicalLayout(nodes, connections, {
     Direction: direction,
     MeasuredSizes: measuredSizes,
+    NodeSeparation: spacingOverrides?.NodeSeparation ?? DEFAULT_FLOW_NODE_SEPARATION,
+    VerticalRankGutter: spacingOverrides?.VerticalRankGutter ?? DEFAULT_VERTICAL_RANK_GUTTER,
+    HorizontalRankGutter: spacingOverrides?.HorizontalRankGutter ?? DEFAULT_HORIZONTAL_RANK_GUTTER,
     MinNodeWidth: FLOW_MIN_NODE_WIDTH_PX,
     MinNodeHeight: FLOW_MIN_NODE_HEIGHT_PX,
     DefaultNodeWidth: DEFAULT_FLOW_NODE_WIDTH,

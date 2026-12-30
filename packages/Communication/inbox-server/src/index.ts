@@ -2,6 +2,8 @@
 // ZERO agent coupling: no imports of Chief of Staff or any specific agent.
 
 export * from './crypto/inbox-crypto.js';
+export * from './parsers/ics-parser.js';
+export * from './parsers/outlook-meeting-parser.js';
 export * from './governance/governance-policy-engine.js';
 export * from './rules/deterministic-rule-engine.js';
 export * from './promotion/promotion-service.js';
@@ -11,8 +13,11 @@ export * from './registries/base-message-action.js';
 export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
+export * from './registries/snooze-mirror-helpers.js';
 export * from './registries/base-channel-provider.js';
+export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
+export * from './registries/slack-channel-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
 export * from './entities/inbox-agent-binding-entity-guard.js';
@@ -21,25 +26,98 @@ export * from './entities/MJInboxRuleEntityServer.server.js';
 export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
 export * from './entities/MJInboxThreadEntityServer.server.js';
+export * from './ai/inbox-decision-service.js';
 export * from './ai/inbox-ai-service.js';
 export * from './engine/inbox-agent-binding-gate.js';
 export * from './engine/inbox-triage-workflow-helpers.js';
+export * from './engine/inbox-triage-workflow-types.js';
+export * from './engine/inbox-triage-workflow-runner.js';
 export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
+export * from './engine/inbox-recipient-search.js';
 export * from './engine/inbox-service.js';
+export * from './engine/inbox-calendar-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
+export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
+export * from './operations/calendar-remote-operations.js';
 export * from './actions/inbox-actions.js';
+export * from './actions/triage-workflow-actions.js';
+export * from './graph/inbox-graph-contributor.js';
+export * from './registries/semantic-span-types.js';
+export * from './registries/semantic-span-entity-resolver.js';
+export * from './registries/semantic-mention-recall.js';
+export * from './ai/semantic-span-extraction.js';
+export * from './ai/semantic-span-decision.js';
+export * from './engine/inbox-semantic-link-service.js';
 
+import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { LoadInboxCalendarOperations } from './operations/calendar-remote-operations.js';
+import {
+  InboxGetViewCountsServerOperation,
+  InboxSearchRecipientsServerOperation,
+} from './operations/inbox-remote-operations.js';
+
+import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+import { InboxGraphContributor, RegisterInboxGraphContributor } from './graph/inbox-graph-contributor.js';
+import {
+  ApplyInboxTriagePlanAction,
+  AttachInboxMessageToRecordAction,
+  CategorizeAndTagInboxThreadAction,
+  DraftInboxReplyAction,
+  ExecuteInboxProviderActionAction,
+  ExplainInboxThreadTriageAction,
+  GetInboxThreadAction,
+  RollbackInboxTriagePlanAction,
+  SearchInboxMessagesAction,
+  SendInboxMessageAction,
+  SimulateInboxTriagePlanAction,
+  SnoozeOrArchiveInboxThreadAction,
+} from './actions/inbox-actions.js';
+import {
+  InboxAIClassifyThreadAction,
+  InboxApplyTriageOutcomesAction,
+  InboxEvaluateDeterministicRulesAction,
+  InboxFastDecisionTriageAction,
+  InboxHandleUrgentEscalationAction,
+  InboxLoadTriageContextAction,
+} from './actions/triage-workflow-actions.js';
 
-// Register Entity-Layer Agent Inbox Binding Guard hooks at module load so RunView/RunViews,
-// GraphQL single-record resolvers, and BaseEntity Load/Save/Delete enforce per-user bindings
-// unconditionally on every server runtime that loads @memberjunction/inbox-server.
+// Register Entity-Layer Agent Inbox Binding Guard and Zero-Bypass Inbox RLS hooks at module load
+// so RunView/RunViews, SearchEngine, GraphQL single-record resolvers, and BaseEntity Load/Save/Delete
+// enforce per-user bindings and strict owner isolation unconditionally on every server runtime.
 RegisterInboxAgentBindingEntityGuard();
+RegisterInboxZeroBypassRlsGuard();
+RegisterInboxGraphContributor();
 
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
+  RegisterInboxZeroBypassRlsGuard();
+  RegisterInboxGraphContributor();
+  void InboxGraphContributor;
+  void SemanticSpanEntityResolver;
+  LoadInboxCalendarOperations();
+  void InboxGetViewCountsServerOperation;
+  void InboxSearchRecipientsServerOperation;
+  void SearchInboxMessagesAction;
+  void GetInboxThreadAction;
+  void DraftInboxReplyAction;
+  void SendInboxMessageAction;
+  void CategorizeAndTagInboxThreadAction;
+  void AttachInboxMessageToRecordAction;
+  void SnoozeOrArchiveInboxThreadAction;
+  void SimulateInboxTriagePlanAction;
+  void ApplyInboxTriagePlanAction;
+  void RollbackInboxTriagePlanAction;
+  void ExplainInboxThreadTriageAction;
+  void ExecuteInboxProviderActionAction;
+  void InboxLoadTriageContextAction;
+  void InboxEvaluateDeterministicRulesAction;
+  void InboxFastDecisionTriageAction;
+  void InboxAIClassifyThreadAction;
+  void InboxApplyTriageOutcomesAction;
+  void InboxHandleUrgentEscalationAction;
 }

@@ -1,13 +1,17 @@
-import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView, type RunViewParams } from '@memberjunction/core';
 import {
     ValidateAllowedScopes,
     type BatchCommitResult,
     type BindingChangeOperation,
+    type InboxAccountLite,
+    type InboxChannelTypeLite,
 } from '@memberjunction/connected-accounts-core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJAIAgentActionEntity,
     MJAIAgentSkillEntity,
+    type MJInboxAccountEntity,
+    type MJInboxChannelTypeEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
@@ -437,6 +441,8 @@ export interface LoadedConnectedAccountsDashboardData {
     ApplicationTargets: ConnectedAccountBindingTargetOption[];
     WorkSurfaceTypes: MJWorkSurfaceTypeEntity[];
     WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[];
+    InboxChannelTypes: InboxChannelTypeLite[];
+    InboxAccounts: InboxAccountLite[];
     ProviderCatalogError?: string | null;
 }
 
@@ -446,54 +452,80 @@ export async function LoadConnectedAccountsDashboardData(
 ): Promise<LoadedConnectedAccountsDashboardData> {
     const currentUserId = md.CurrentUser?.ID?.trim() ?? null;
     const ownerFilter = currentUserId ? `UserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
+    const inboxOwnerFilter = currentUserId ? `OwnerUserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
     const aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
     const applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
+    const hasInboxChannelTypes = Boolean(md.EntityByName('MJ: Inbox Channel Types'));
+    const hasInboxAccounts = Boolean(md.EntityByName('MJ: Inbox Accounts'));
     const rv = RunView.FromMetadataProvider(md);
 
+    const viewQueries: RunViewParams[] = [
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
+            ExtraFilter: `Status='Active'`,
+            OrderBy: 'Category ASC, Name ASC',
+            ResultType: 'entity_object',
+        },
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+            ExtraFilter: ownerFilter,
+            OrderBy: 'Type ASC, Label ASC',
+            ResultType: 'entity_object',
+        },
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            ExtraFilter: ownerFilter,
+            ResultType: 'entity_object',
+        },
+        {
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `Status='Active'`,
+            OrderBy: 'Name ASC',
+            Fields: ['ID', 'Name', 'Description', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
+            ResultType: 'simple',
+        },
+        {
+            EntityName: 'MJ: Applications',
+            OrderBy: 'Name ASC',
+            Fields: ['ID', 'Name', 'Description', 'Icon'],
+            ResultType: 'simple',
+        },
+        {
+            EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
+            ExtraFilter: 'IsActive = 1 AND IsEnabledForOrg = 1',
+            OrderBy: 'Category ASC, Name ASC',
+            ResultType: 'entity_object',
+        },
+        {
+            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+            ExtraFilter: ownerFilter,
+            ResultType: 'entity_object',
+        },
+    ];
+
+    const inboxChannelTypesIndex = hasInboxChannelTypes ? viewQueries.length : -1;
+    if (hasInboxChannelTypes) {
+        viewQueries.push({
+            EntityName: 'MJ: Inbox Channel Types',
+            ExtraFilter: 'IsActive = 1',
+            OrderBy: 'DisplayName ASC',
+            Fields: ['ID', 'Name', 'DisplayName', 'DriverClass', 'Description', 'Icon', 'UserConnectedAccountTypeID', 'IsActive'],
+            ResultType: 'simple',
+        });
+    }
+    const inboxAccountsIndex = hasInboxAccounts ? viewQueries.length : -1;
+    if (hasInboxAccounts) {
+        viewQueries.push({
+            EntityName: 'MJ: Inbox Accounts',
+            ExtraFilter: inboxOwnerFilter,
+            Fields: ['ID', 'ChannelTypeID', 'UserConnectedAccountID', 'DisplayLabel', 'AddressOrHandle', 'IsActive'],
+            ResultType: 'simple',
+        });
+    }
+
+    const viewResults = await rv.RunViews(viewQueries);
     const [typesRes, accountsRes, bindingsRes, agentsRes, appsRes, surfaceTypesRes, surfacePrefsRes] =
-        await rv.RunViews([
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
-                ExtraFilter: `Status='Active'`,
-                OrderBy: 'Category ASC, Name ASC',
-                ResultType: 'entity_object',
-            },
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: ownerFilter,
-                OrderBy: 'Type ASC, Label ASC',
-                ResultType: 'entity_object',
-            },
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
-                ExtraFilter: ownerFilter,
-                ResultType: 'entity_object',
-            },
-            {
-                EntityName: 'MJ: AI Agents',
-                ExtraFilter: `Status='Active'`,
-                OrderBy: 'Name ASC',
-                Fields: ['ID', 'Name', 'Description', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
-                ResultType: 'simple',
-            },
-            {
-                EntityName: 'MJ: Applications',
-                OrderBy: 'Name ASC',
-                Fields: ['ID', 'Name', 'Description', 'Icon'],
-                ResultType: 'simple',
-            },
-            {
-                EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
-                ExtraFilter: 'IsActive = 1 AND IsEnabledForOrg = 1',
-                OrderBy: 'Category ASC, Name ASC',
-                ResultType: 'entity_object',
-            },
-            {
-                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-                ExtraFilter: ownerFilter,
-                ResultType: 'entity_object',
-            },
-        ]);
+        viewResults;
 
     const typeEntities = typesRes.Success ? (typesRes.Results as MJUserConnectedAccountTypeEntity[]) : [];
     const connectedAccounts = accountsRes.Success
@@ -516,6 +548,44 @@ export async function LoadConnectedAccountsDashboardData(
     }
     const workSurfaceTypes = (surfaceTypesRes.Results ?? []) as MJWorkSurfaceTypeEntity[];
     const workSurfacePreferences = (surfacePrefsRes.Results ?? []) as MJUserWorkSurfacePreferenceEntity[];
+    const inboxChannelTypes: InboxChannelTypeLite[] =
+        inboxChannelTypesIndex >= 0 && viewResults[inboxChannelTypesIndex]?.Success
+            ? (
+                  viewResults[inboxChannelTypesIndex]!.Results as Array<
+                      Pick<
+                          MJInboxChannelTypeEntity,
+                          'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Description' | 'Icon' | 'UserConnectedAccountTypeID' | 'IsActive'
+                      >
+                  >
+              ).map((ct) => ({
+                  ID: ct.ID,
+                  Name: ct.Name,
+                  DisplayName: ct.DisplayName || ct.Name,
+                  DriverClass: ct.DriverClass,
+                  Description: ct.Description ?? null,
+                  Icon: ct.Icon ?? null,
+                  UserConnectedAccountTypeID: ct.UserConnectedAccountTypeID ?? null,
+                  IsActive: Boolean(ct.IsActive),
+              }))
+            : [];
+    const inboxAccounts: InboxAccountLite[] =
+        inboxAccountsIndex >= 0 && viewResults[inboxAccountsIndex]?.Success
+            ? (
+                  viewResults[inboxAccountsIndex]!.Results as Array<
+                      Pick<
+                          MJInboxAccountEntity,
+                          'ID' | 'ChannelTypeID' | 'UserConnectedAccountID' | 'DisplayLabel' | 'AddressOrHandle' | 'IsActive'
+                      >
+                  >
+              ).map((acc) => ({
+                  ID: acc.ID,
+                  ChannelTypeID: acc.ChannelTypeID,
+                  UserConnectedAccountID: acc.UserConnectedAccountID ?? null,
+                  DisplayLabel: acc.DisplayLabel,
+                  AddressOrHandle: acc.AddressOrHandle ?? null,
+                  IsActive: Boolean(acc.IsActive),
+              }))
+            : [];
     const { AgentActionsByAgentId, AgentSkillsByAgentId } = collectCachedAgentCapabilities();
     const targets = BuildBindingTargetOptions({
         Agents: agents,
@@ -544,6 +614,8 @@ export async function LoadConnectedAccountsDashboardData(
         ApplicationTargets: targets.ApplicationTargets,
         WorkSurfaceTypes: workSurfaceTypes,
         WorkSurfacePreferences: workSurfacePreferences,
+        InboxChannelTypes: inboxChannelTypes,
+        InboxAccounts: inboxAccounts,
         ProviderCatalogError: providerCatalogError,
     };
 }

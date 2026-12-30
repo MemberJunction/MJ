@@ -12,6 +12,8 @@ const {
     mockRunViews,
     mockRunQueries,
     mockStorageState,
+    mockStorageEvaluator,
+    mockWellKnownUserSource,
     mockDriverGetObject,
     mockLogError,
     defaultStubEntities,
@@ -23,8 +25,19 @@ const {
     mockStorageState: {
         Config: vi.fn().mockResolvedValue(undefined),
         HasStorageAccounts: true,
+        ResolveStorageAccount: vi.fn((accountId?: string) => ({
+            account: { ID: accountId ?? 'acc-default', Name: 'Default' },
+            provider: { ID: 'prov-1', Name: 'Local', IsActive: true },
+        })),
+        RefreshAfterMiss: vi.fn().mockResolvedValue(undefined),
         UploadFile: vi.fn(),
         ResolveFileObject: vi.fn(),
+    },
+    mockStorageEvaluator: {
+        UserCanAccessAccount: vi.fn().mockResolvedValue(true),
+    },
+    mockWellKnownUserSource: {
+        GetSystemUser: vi.fn(),
     },
     mockLogError: vi.fn(),
     defaultStubEntities: [
@@ -63,7 +76,22 @@ const {
             Status: 'Active',
             Fields: [{ Name: 'Label' }, { Name: 'Val' }],
         },
+        {
+            ID: 'F48D2341-8667-40BB-BCA8-87D7F80E16CD',
+            Name: 'MJ: Artifacts',
+            Status: 'Active',
+            Fields: [{ Name: 'ID' }],
+            GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+        },
     ],
+}));
+
+vi.mock('@memberjunction/ai-agents', () => ({
+    ActiveAgentRunTreeRegistry: {
+        Instance: {
+            Find: () => undefined,
+        },
+    },
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -97,6 +125,11 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         RunView: MockRunView,
         RunQuery: MockRunQuery,
         LogError: mockLogError,
+        WellKnownUserSource: {
+            get Instance() {
+                return mockWellKnownUserSource;
+            },
+        },
     };
 });
 
@@ -104,6 +137,11 @@ vi.mock('@memberjunction/storage', () => ({
     FileStorageEngine: {
         get Instance() {
             return mockStorageState;
+        },
+    },
+    StorageAccessEvaluator: {
+        get Instance() {
+            return mockStorageEvaluator;
         },
     },
 }));
@@ -640,6 +678,13 @@ describe('VS-DAT-1: CaptureDataSnapshot & LoadDataSnapshotValues', () => {
         }));
 
         // Case A: 500 rows + small inline limit + storage succeeds -> FileID and no Inline
+        mockWellKnownUserSource.GetSystemUser.mockResolvedValue(contextUser);
+        mockStorageEvaluator.UserCanAccessAccount.mockResolvedValue(true);
+        mockStorageState.HasStorageAccounts = true;
+        mockStorageState.ResolveStorageAccount.mockImplementation((accountId?: string) => ({
+            account: { ID: accountId ?? 'acc-default', Name: 'Default' },
+            provider: { ID: 'prov-1', Name: 'Local', IsActive: true },
+        }));
         mockRunViews.mockResolvedValueOnce([{ Success: true, Results: fiveHundredRows }]);
         mockStorageState.UploadFile.mockResolvedValueOnce({ FileID: FILE_ID_1 });
 
@@ -675,9 +720,30 @@ describe('VS-DAT-1: CaptureDataSnapshot & LoadDataSnapshotValues', () => {
             }),
         );
 
-        // Case B: over the limit, storage fails -> keeps Inline + emits SnapshotStoredInline warning
+        // Case B: over the limit, storage upload fails -> emits Error SnapshotStoreFailed (not swallowed!)
         mockRunViews.mockResolvedValueOnce([{ Success: true, Results: fiveHundredRows }]);
         mockStorageState.UploadFile.mockRejectedValueOnce(new Error('S3 bucket unreachable'));
+
+        const resUploadError = await CaptureDataSnapshot([binding], undefined, {
+            ContextUser: contextUser,
+            InlineMaxBytes: 256,
+        });
+
+        expect(resUploadError.Snapshot?.FileID).toBeUndefined();
+        expect(resUploadError.Issues).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    Severity: 'Error',
+                    Code: 'SnapshotStoreFailed',
+                    Message: expect.stringContaining('S3 bucket unreachable'),
+                }),
+            ]),
+        );
+
+        // Case C: over the limit, no storage accounts configured -> keeps Inline + emits SnapshotStoredInline warning
+        mockStorageState.HasStorageAccounts = false;
+        mockStorageState.ResolveStorageAccount.mockReturnValue(null);
+        mockRunViews.mockResolvedValueOnce([{ Success: true, Results: fiveHundredRows }]);
 
         const resFallback = await CaptureDataSnapshot([binding], undefined, {
             ContextUser: contextUser,

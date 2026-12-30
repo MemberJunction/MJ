@@ -10,6 +10,7 @@ import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validat
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
+import { IsSchemaExcludedByConfig } from './exclude-tables';
 import { ManageMetadataBase, ViewRegenEntry } from './manage-metadata';
 
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -38,8 +39,7 @@ export function EntitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
     entities: T[],
     excludeSchemas: string[],
 ): T[] {
-    const exclude = new Set(excludeSchemas.map((s) => s.toLowerCase()));
-    return entities.filter((e) => !exclude.has(e.SchemaName.toLowerCase()));
+    return entities.filter((e) => !IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas));
 }
 
 /** @deprecated Use {@link EntitiesNotInExcludedSchemas}. */
@@ -362,14 +362,13 @@ export function FindOutOfScopeISAChildDrift(
     excludeSchemas: string[],
     liveColumns: Map<string, Set<string>>,
 ): OutOfScopeISAChildDrift[] {
-    const excluded = new Set(excludeSchemas.map(s => s.trim().toLowerCase()));
     const drift: OutOfScopeISAChildDrift[] = [];
     for (const child of OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas)) {
         const viewName = child.GeneratedViewName;
         const live = liveColumns.get(`${child.SchemaName.trim()}.${viewName.trim()}`.toLowerCase());
         if (!live) continue;
         const missing = InheritedParentColumns(child)
-            .filter(c => !excluded.has(c.Parent.SchemaName.trim().toLowerCase()))
+            .filter(c => !IsSchemaExcludedByConfig(c.Parent.SchemaName, excludeSchemas))
             .map(c => c.Field.Name)
             .filter(name => !live.has(name.trim().toLowerCase()));
         if (missing.length > 0) {
@@ -381,13 +380,12 @@ export function FindOutOfScopeISAChildDrift(
 
 /** IS-A children in an excluded schema with at least one parent in this run's scope. */
 export function OutOfScopeISAChildrenWithInScopeParent(entities: EntityInfo[], excludeSchemas: string[]): EntityInfo[] {
-    const excluded = new Set(excludeSchemas.map(s => s.trim().toLowerCase()));
     return entities.filter(e =>
         e.IsChildType &&
         !e.VirtualEntity &&
         !e.ExternalDataSourceID &&
-        excluded.has(e.SchemaName.trim().toLowerCase()) &&
-        e.ParentChain.some(p => !excluded.has(p.SchemaName.trim().toLowerCase()))
+        IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas) &&
+        e.ParentChain.some(p => !IsSchemaExcludedByConfig(p.SchemaName, excludeSchemas))
     );
 }
 
@@ -1056,17 +1054,20 @@ export class SQLCodeGenBase {
             // column with no EntityField and unions those in, so recovery is a normal run.
             // Layered entities whose inner view was rebuilt this run are added as well: STEP 2(f) just
             // refreshed their outer view, which can now expose columns that need EntityField rows.
-            const driftEntities = configInfo.forceRegeneration?.enabled
-                ? []
-                : await manageMD.FindVirtualFieldDriftEntities(pool, configInfo.excludeSchemas);
-            const pass2EntityFilter: string[] | undefined = configInfo.forceRegeneration?.enabled
-                ? undefined
-                : [...new Set([
-                    ...ManageMetadataBase.newEntityList,
-                    ...ManageMetadataBase.modifiedEntityList,
-                    ...driftEntities,
-                    ...this.layeredEntitiesWithLoggedInnerView,
-                ])];
+            const driftProbe = configInfo.forceRegeneration?.enabled
+                ? { entities: [], probeFailed: false }
+                : await manageMD.FindPass2DriftEntities(pool, configInfo.excludeSchemas);
+            // When the drift probe fails (e.g. unavailable catalog access), fall back to an unscoped
+            // Pass 2 (`undefined`) rather than pretending zero entities drifted.
+            const pass2EntityFilter: string[] | undefined =
+                configInfo.forceRegeneration?.enabled || driftProbe.probeFailed
+                    ? undefined
+                    : [...new Set([
+                        ...ManageMetadataBase.newEntityList,
+                        ...ManageMetadataBase.modifiedEntityList,
+                        ...driftProbe.entities,
+                        ...this.layeredEntitiesWithLoggedInnerView,
+                    ])];
             StartSpinner('Managing entity fields metadata...');
             if (! await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter)) {
                 FailSpinner('Failed to manage entity fields');
@@ -1944,6 +1945,11 @@ export class SQLCodeGenBase {
         if (ManageMetadataBase.newEntityList.includes(entity.Name) ||
             ManageMetadataBase.modifiedEntityList.includes(entity.Name)) {
             return false;
+        }
+
+        if (SQLUtilityBase.RepairedBaseViewEntityNames.has(entity.Name)) {
+            logStatus(`  Base view for ${entity.Name} was repaired during view refresh — logging view SQL`);
+            return true;
         }
 
         try {
@@ -3601,14 +3607,22 @@ export class SQLCodeGenBase {
      * Note: Subclasses should override {@link GenerateBaseViewPieces} instead of this method
      * so phased execution can run view creation and permissions in separate phases.
      */
-    async GenerateBaseView(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
-        const { viewSQL, viewPermSQL } = await this.GenerateBaseViewPieces(pool, entity);
+    async GenerateBaseView(
+        pool: CodeGenConnection,
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
+    ): Promise<string> {
+        const { viewSQL, viewPermSQL } = await this.GenerateBaseViewPieces(pool, entity, extraBaseTableColumns);
         return viewSQL + viewPermSQL;
     }
 
     /** @deprecated Use {@link GenerateBaseView}. */
-    async generateBaseView(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
-      return this.GenerateBaseView(pool, entity);
+    async generateBaseView(
+        pool: CodeGenConnection,
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
+    ): Promise<string> {
+      return this.GenerateBaseView(pool, entity, extraBaseTableColumns);
     }
 
     /**
@@ -3621,7 +3635,8 @@ export class SQLCodeGenBase {
      */
     async GenerateBaseViewPieces(
         pool: CodeGenConnection,
-        entity: EntityInfo
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
     ): Promise<{ viewSQL: string; viewPermSQL: string }> {
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
         let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity.Fields);
@@ -3679,6 +3694,7 @@ export class SQLCodeGenBase {
             parentJoins: parentJoinsString,
             rootFieldsSelect: rootFields,
             rootJoins: rootJoins,
+            extraBaseTableColumns,
         };
         let viewSQL = this._dbProvider.generateBaseView(context);
         if (!entity.HasLayeredBaseView && this._dbProvider.NeedsViewRefresh) {
@@ -3842,11 +3858,10 @@ export class SQLCodeGenBase {
      */
     public async WarnOnOutOfScopeISAChildDrift(pool: CodeGenConnection, entities: EntityInfo[], excludeSchemas: string[]): Promise<OutOfScopeISAChildDrift[]> {
         const children = OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas);
-        const excludeSet = new Set(excludeSchemas.map(s => s.toLowerCase()));
         const customViewSoftChildren = entities.filter(e =>
             e.IsChildType &&
             !e.BaseViewGenerated &&
-            !excludeSet.has((e.SchemaName ?? '').toLowerCase()) &&
+            !IsSchemaExcludedByConfig(e.SchemaName ?? '', excludeSchemas) &&
             e.ParentChain.some(p => p.DeleteType === 'Soft')
         );
         if (children.length === 0) {

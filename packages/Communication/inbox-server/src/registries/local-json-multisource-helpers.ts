@@ -11,8 +11,18 @@ import {
   type LocalJsonStoredTeamsChat,
   type LocalJsonStoredTeamsMessage,
 } from '@memberjunction/communication-engine';
+import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  DetectMeetingJoinProvider,
+  InferAttachmentMimeType,
+  ExtractMeetingJoinUrlFromText,
+  ValidateSafeMeetingJoinUrl,
+  type InboxMeetingInviteModel,
+  type InboxMeetingResponseStatus,
+} from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
-import type { InboxChannelCapabilities, InboxComposeTarget } from './base-channel-provider.js';
+import type { InboxChannelCapabilities, InboxComposeTarget, PersistedInboxAttachmentMetadata } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
 /** Virtual source kinds supported by {@link LocalJsonMultiSourceInboxProvider}. */
@@ -38,6 +48,7 @@ export interface LocalJsonNormalizedItem {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string | null;
+  Attachments?: PersistedInboxAttachmentMetadata[];
   SentAt?: Date | null;
   ReceivedAt?: Date | null;
   IsRead: boolean;
@@ -120,11 +131,19 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
     case 'Slack':
       return {
         Shape: 'Conversation',
+        ConversationModel: 'channel-threaded',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsReactions: true,
+        ReactionPalette: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
+        SupportsQuoteReply: true,
         SupportsRichHtml: false,
         SupportsThreads: true,
         ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
         SupportsDraftSync: false,
         SupportsAttachments: true,
+        SupportsOutboundAttachments: false,
         SupportsCalendar: false,
         SupportsSharedMailbox: true,
         EditableMessages: true,
@@ -134,15 +153,24 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Teams':
       return {
         Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsReactions: true,
+        ReactionPalette: ['👍', '❤️', '😂', '😮', '😢', '😡'],
+        SupportsQuoteReply: true,
         SupportsRichHtml: true,
         SupportsThreads: true,
         ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
         SupportsDraftSync: false,
         SupportsAttachments: true,
+        SupportsOutboundAttachments: false,
         SupportsCalendar: false,
         SupportsSharedMailbox: false,
         EditableMessages: true,
@@ -152,15 +180,24 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Calendar':
       return {
         Shape: 'Mail',
+        ConversationModel: 'email-threaded',
+        SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+        SupportsRecipientEditing: true,
+        SupportsSubjectEditing: true,
+        SupportsReactions: false,
+        ReactionPalette: [],
+        SupportsQuoteReply: true,
         SupportsRichHtml: false,
         SupportsThreads: false,
         ReadState: { Granularity: 'Message', Bidirectional: true },
         SupportsDraftSync: false,
         SupportsAttachments: false,
+        SupportsOutboundAttachments: false,
         SupportsCalendar: true,
         SupportsSharedMailbox: true,
         EditableMessages: true,
@@ -170,16 +207,27 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         DeletionSemantics: 'NativeSoftDelete',
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
+        SupportsSnoozeFolderMirror: false,
       };
     case 'Email':
     default:
       return {
         Shape: 'Mail',
+        ConversationModel: 'email-threaded',
+        SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+        SupportsRecipientEditing: true,
+        SupportsSubjectEditing: true,
+        SupportsReactions: false,
+        ReactionPalette: [],
+        SupportsQuoteReply: true,
         SupportsRichHtml: true,
         SupportsThreads: true,
         ReadState: { Granularity: 'Message', Bidirectional: true },
         SupportsDraftSync: true,
         SupportsAttachments: true,
+        SupportsOutboundAttachments: true,
+        MaxAttachmentSizeBytes: DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+        MaxAttachmentCount: DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
         SupportsCalendar: true,
         SupportsSharedMailbox: true,
         EditableMessages: true,
@@ -191,6 +239,7 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsProviderSearch: true,
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
+        SupportsSnoozeFolderMirror: true,
       };
   }
 }
@@ -278,6 +327,18 @@ function mapEmailMessages(
       Subject: m.Subject || '(No Subject)',
       BodyPlainText: m.Body ?? '',
       BodyHTML: m.HTMLBody ?? null,
+      ...(m.Attachments && m.Attachments.length > 0
+        ? {
+            Attachments: m.Attachments.map((a) => ({
+              ID: a.ID,
+              FileName: a.FileName,
+              ContentType: InferAttachmentMimeType(a.FileName, a.ContentType),
+              SizeBytes: a.SizeBytes,
+              IsInline: false,
+              AttachmentKind: 'File' as const,
+            })),
+          }
+        : {}),
       SentAt: m.SentAt ? new Date(m.SentAt) : null,
       ReceivedAt: eventDate,
       IsRead: m.Direction === 'Outbound' ? true : Boolean(m.IsRead),
@@ -285,6 +346,7 @@ function mapEmailMessages(
       ExtraMetadata: {
         source: 'Email',
         folder: m.Folder,
+        ...(m.Folder?.trim() ? { sourceFolderId: m.Folder.trim() } : {}),
         isStarred: Boolean(m.IsStarred),
         attachments: (m.Attachments ?? []).map((a) => ({
           id: a.ID,
@@ -449,6 +511,57 @@ function mapCalendarEvents(
     const locationLine = evt.Location ? `\nLocation: ${evt.Location}` : '';
     const bodyText = `Calendar Event: ${timeRange}${locationLine}${conflictNote}\n\n${evt.Body ?? ''}`.trim();
 
+    const explicitJoinUrl = ValidateSafeMeetingJoinUrl(evt.OnlineMeetingUrl);
+    const joinMatch =
+      !explicitJoinUrl
+        ? (ExtractMeetingJoinUrlFromText(evt.Location) ?? ExtractMeetingJoinUrlFromText(evt.Body))
+        : null;
+    const resolvedJoinUrl = explicitJoinUrl ?? joinMatch?.JoinUrl;
+    const mapLocalRsvpStatus = (raw: string | undefined): InboxMeetingResponseStatus => {
+      switch ((raw ?? '').trim().toLowerCase()) {
+        case 'accepted':
+          return 'Accepted';
+        case 'tentative':
+        case 'tentativelyaccepted':
+          return 'Tentative';
+        case 'declined':
+          return 'Declined';
+        default:
+          return 'NotResponded';
+      }
+    };
+    const selfAttendee = evt.Attendees.find(
+      (a) => a.Email.trim().toLowerCase() === normalizedMailbox,
+    );
+    const myStatus: InboxMeetingResponseStatus = isOutbound
+      ? 'Organizer'
+      : mapLocalRsvpStatus(selfAttendee?.Response);
+    const meetingInvite: InboxMeetingInviteModel = {
+      EventID: evt.ID,
+      ...(evt.ICalUID ? { UID: evt.ICalUID } : {}),
+      Title: evt.Subject || '(Calendar Event)',
+      StartISO: evt.StartTime,
+      EndISO: evt.EndTime,
+      ...(evt.TimeZone ? { TimeZone: evt.TimeZone } : {}),
+      ...(evt.IsAllDay ? { IsAllDay: true } : {}),
+      ...(evt.Location ? { Location: evt.Location } : {}),
+      ...(resolvedJoinUrl
+        ? { JoinUrl: resolvedJoinUrl, JoinProvider: DetectMeetingJoinProvider(resolvedJoinUrl) }
+        : {}),
+      Organizer: { Email: evt.Organizer },
+      Attendees: evt.Attendees
+        .filter((a) => a.Email.trim().length > 0)
+        .map((a) => ({
+          ...(a.Name ? { Name: a.Name } : {}),
+          Email: a.Email.trim(),
+          Type: a.Required ? ('Required' as const) : ('Optional' as const),
+          ResponseStatus: mapLocalRsvpStatus(a.Response),
+        })),
+      MyResponseStatus: myStatus,
+      MeetingMessageType: 'Request',
+      CanRespond: !isOutbound,
+    };
+
     out.push({
       ProviderThreadID: `cal-${evt.ID}`,
       ProviderMessageID: `cal-${evt.ID}`,
@@ -473,6 +586,7 @@ function mapCalendarEvents(
         location: evt.Location,
         showAs: evt.ShowAs,
         conflictsWithEventIds: evt.ConflictsWithEventIDs ?? [],
+        meetingInvite,
       },
       CursorTimestampMs: Number.isFinite(ms) ? ms : null,
     });

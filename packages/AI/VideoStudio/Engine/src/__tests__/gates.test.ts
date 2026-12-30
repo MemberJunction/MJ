@@ -362,6 +362,39 @@ describe('VideoStudio gates', () => {
             delete missingMeta.Output!.RenderMetadata;
             expect(getGate(EvaluateGates(missingMeta, standardCtx), 'G6').Status).toBe('Failed');
         });
+
+        it('rejects non-UUID / arbitrary placeholder AudioFileID and CaptionsFileID in G6 (Round 10 M7)', () => {
+            const nonUuidCaptions = CreateDeliveredSpecFixture();
+            nonUuidCaptions.Audio.Captions = 'Sidecar';
+            nonUuidCaptions.Output!.CaptionsFileID = 'inline:pending';
+            expect(getGate(EvaluateGates(nonUuidCaptions, standardCtx), 'G6').Status).toBe('Failed');
+
+            const nonUuidAudio = CreateDeliveredSpecFixture();
+            nonUuidAudio.Audio.Narration!.Script[0].AudioFileID = 'inline:pending';
+            expect(getGate(EvaluateGates(nonUuidAudio, standardCtx), 'G6').Status).toBe('Failed');
+        });
+
+        it('passes G1 when an oversized mixed Inline/View DataSnapshot was uploaded to DataSnapshot.FileID with Inline:<key> recorded in Sources (Round 10 M10)', () => {
+            const spec = CreateDeliveredSpecFixture();
+            spec.DataBindings = [
+                { Key: 'arr_total', Source: { Kind: 'Inline' }, Shape: 'Scalar' },
+                {
+                    Key: 'deals',
+                    Source: { Kind: 'View', EntityName: 'Deals', Fields: ['Name', 'Amount'] },
+                    Shape: 'Table',
+                },
+            ];
+            spec.DataSnapshot = {
+                FileID: '12345678-1234-4123-8123-123456789abc',
+                AsOf: '2026-10-17T00:00:00.000Z',
+                Sources: ['Inline:arr_total', 'View:Deals'],
+            };
+            expect(getGate(EvaluateGates(spec, standardCtx), 'G1').Status).toBe('Passed');
+
+            // Missing Inline:<key> in Sources still blocks G1 even when DataSnapshot.FileID is present.
+            spec.DataSnapshot.Sources = ['View:Deals'];
+            expect(getGate(EvaluateGates(spec, standardCtx), 'G1').Status).toBe('Blocked');
+        });
     });
 
     describe('DeriveStatus', () => {
@@ -748,6 +781,51 @@ describe('VideoStudio gates', () => {
                     'Reject cut\n@form:{{unclosed}\n@form:{"decision":"approve","meta":{"nested":true}}',
                 ),
             ).toBe('Approve');
+        });
+
+        it('keeps G3 and G6 Passed when re-evaluating a finalized zero-storage inline Delivered spec (Round 12 M12)', () => {
+            const spec = CreateDeliveredSpecFixture();
+            spec.Status = 'Delivered';
+            spec.Audio = {
+                ...spec.Audio,
+                Narration: spec.Audio.Narration
+                    ? { ...spec.Audio.Narration, Enabled: false, Script: [] }
+                    : undefined,
+                Captions: 'None',
+            };
+            spec.Deliverables = { ...spec.Deliverables, Formats: ['16:9'], Poster: true };
+            spec.Output = {
+                ...spec.Output,
+                Videos: {
+                    '16:9': {
+                        Format: '16:9',
+                        Width: 1920,
+                        Height: 1080,
+                        DurationSeconds: 15,
+                        FileSizeBytes: 16,
+                        InlineBase64: Buffer.from('mp4-inline-bytes').toString('base64'),
+                        MimeType: 'video/mp4',
+                    },
+                },
+                PosterFileID: undefined,
+                ContactSheetFileIDs: undefined,
+                RenderMetadata: {
+                    ...spec.Output.RenderMetadata,
+                    RenderedAt: '2026-10-17T00:01:00.000Z',
+                },
+                // Finalized inline delivery intentionally strips ephemeral `inline:` PosterFileID & ContactSheetFileIDs.
+            };
+            const gates = EvaluateGates(spec, standardCtx);
+            const g3 = gates.find((g) => g.Gate === 'G3');
+            const g6 = gates.find((g) => g.Gate === 'G6');
+            expect(g3?.Status).toBe('Passed');
+            expect(g6?.Status).toBe('Passed');
+
+            // Before delivery (Status !== 'Delivered'), missing PosterFileID still fails G6!
+            const preDelivery = structuredClone(spec);
+            preDelivery.Status = 'Reviewed';
+            const preGates = EvaluateGates(preDelivery, standardCtx);
+            expect(preGates.find((g) => g.Gate === 'G6')?.Status).toBe('Failed');
         });
     });
 });

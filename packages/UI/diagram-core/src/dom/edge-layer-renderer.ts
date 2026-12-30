@@ -73,6 +73,7 @@ export function RenderDiagramEdges(
     const orderedLabels: HTMLElement[] = [];
 
     for (const edge of edges) {
+        if (edge.Hidden) continue;
         const route = routes.Get(edge.ID);
         if (!route) continue;
         const key = CanonicalDiagramKey(edge.ID);

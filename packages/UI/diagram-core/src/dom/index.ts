@@ -15,3 +15,4 @@ export * from './interaction-manager.js';
 export * from './diagram-canvas-controller.js';
 export * from './diagram-png.js';
 export * from './diagram-worker-client.js';
+export { ExportDiagramDocumentPng } from './png-export.js';

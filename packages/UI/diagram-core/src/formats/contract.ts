@@ -146,7 +146,7 @@ export function WrapDiagramModelError(
     let code = 'DIAGRAM_MODEL_INVALID';
     if (format === 'json' && error.message.includes('duplicate JSON key')) code = 'JSON_DUPLICATE_KEY';
     else if (format === 'json' && error.message.includes('Invalid diagram JSON')) code = 'JSON_SYNTAX_ERROR';
-    else if (error.Code === 'invalid-schema-version') code = 'INVALID_SCHEMA_VERSION';
+    else if (error.Code === 'invalid-schema-version' || error.Code === 'future-schema-version') code = 'INVALID_SCHEMA_VERSION';
     return new DiagramFormatError(code, error.message, mergedLoc, format);
 }
 

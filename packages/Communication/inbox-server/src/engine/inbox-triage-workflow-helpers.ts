@@ -1,6 +1,12 @@
-import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { ActionEngineBase, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
+import {
+  EnsureProviderScopedActionCatalog,
+  GetProviderScopedActions,
+  IsEngineBoundToProvider,
+} from '@memberjunction/ai-agents';
 import type { MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { LockedByTierMap } from '../governance/governance-policy-engine.js';
 import type { InboxAgentBindingDenial } from './inbox-agent-binding-gate.js';
@@ -13,7 +19,13 @@ import type {
   ProviderActionParamValue,
   ProviderActionSemanticAlias,
 } from '../registries/base-channel-provider.js';
-import type { InboxRuleRecord } from '../rules/deterministic-rule-engine.js';
+import type {
+  InboxRuleEvaluationResult,
+  InboxRuleRecord,
+  MatchedRuleActionTrigger,
+  MatchedRuleAgentTrigger,
+  MatchedRuleProviderAction,
+} from '../rules/deterministic-rule-engine.js';
 
 /** `MJ: User Settings` key storing unified personal Inbox preferences (layout, sending, sync, triage). */
 export const INBOX_USER_SETTINGS_KEY = 'Inbox/UserSettings';
@@ -48,6 +60,7 @@ export interface InboxUserSettings {
     AutoSyncIntervalSeconds: number;
     SyncTagsToSource: boolean;
     WriteCorrelationIdToSource: boolean;
+    MirrorSnoozeToFolder: boolean;
   };
   Triage: {
     SteeringInstructions: string;
@@ -87,6 +100,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     AutoSyncIntervalSeconds: DEFAULT_USER_SETTINGS_AUTO_SYNC_SECONDS,
     SyncTagsToSource: true,
     WriteCorrelationIdToSource: true,
+    MirrorSnoozeToFolder: false,
   }),
   Triage: Object.freeze({
     SteeringInstructions: '',
@@ -102,6 +116,7 @@ export function ParseInboxUserSettings(
   raw: string | null | undefined,
   legacyLayoutRaw?: string | null,
   legacySteeringRaw?: string | null,
+  standaloneMirrorSnoozeRaw?: string | null,
 ): InboxUserSettings {
   const base: InboxUserSettings = {
     Version: 1,
@@ -168,6 +183,17 @@ export function ParseInboxUserSettings(
           if (typeof sync['WriteCorrelationIdToSource'] === 'boolean') {
             base.Sync.WriteCorrelationIdToSource = sync['WriteCorrelationIdToSource'];
           }
+          if (typeof sync['MirrorSnoozeToFolder'] === 'boolean') {
+            base.Sync.MirrorSnoozeToFolder = sync['MirrorSnoozeToFolder'];
+          } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+            const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+            if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+            else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
+          }
+        } else if (typeof standaloneMirrorSnoozeRaw === 'string') {
+          const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+          if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+          else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
         }
         const triage = parsed['Triage'] as Record<string, unknown> | undefined;
         if (triage && typeof triage === 'object') {
@@ -256,6 +282,10 @@ export function ParseInboxUserSettings(
         if (typeof writeCorr === 'boolean') {
           base.Sync.WriteCorrelationIdToSource = writeCorr;
         }
+        const mirrorSnooze = leg['MirrorSnoozeToFolder'] ?? leg['mirrorSnoozeToFolder'];
+        if (typeof mirrorSnooze === 'boolean') {
+          base.Sync.MirrorSnoozeToFolder = mirrorSnooze;
+        }
       }
     } catch {
       // Keep defaults on malformed legacy layout JSON.
@@ -264,6 +294,12 @@ export function ParseInboxUserSettings(
 
   if (typeof legacySteeringRaw === 'string' && legacySteeringRaw.trim()) {
     base.Triage.SteeringInstructions = legacySteeringRaw.trim().slice(0, MAX_USER_SETTINGS_STEERING_CHARS);
+  }
+
+  if (typeof standaloneMirrorSnoozeRaw === 'string') {
+    const parsedFlag = standaloneMirrorSnoozeRaw.trim().toLowerCase();
+    if (parsedFlag === 'true' || parsedFlag === '1') base.Sync.MirrorSnoozeToFolder = true;
+    else if (parsedFlag === 'false' || parsedFlag === '0') base.Sync.MirrorSnoozeToFolder = false;
   }
 
   return base;
@@ -298,8 +334,9 @@ export interface InboxWorkflowExecutor {
     ThreadID: string;
     MessageID: string;
     AccountID: string;
-    Subject: string;
-  }): Promise<{ Success: boolean; ErrorMessage?: string }>;
+    Subject?: string;
+    AbortSignal?: AbortSignal;
+  }): Promise<{ Success: boolean; ErrorMessage?: string; PreEffectFailure?: boolean; TransientPreEffectFailure?: boolean }>;
   RunAgent(params: {
     Provider: IMetadataProvider;
     User: UserInfo;
@@ -307,9 +344,10 @@ export interface InboxWorkflowExecutor {
     ThreadID: string;
     MessageID: string;
     AccountID: string;
-    Subject: string;
-    SenderAddress: string;
-  }): Promise<{ Success: boolean; ErrorMessage?: string }>;
+    Subject?: string;
+    SenderAddress?: string;
+    AbortSignal?: AbortSignal;
+  }): Promise<{ Success: boolean; ErrorMessage?: string; PreEffectFailure?: boolean; TransientPreEffectFailure?: boolean }>;
 }
 
 /** Proposed rule definition supplied to `SimulateTriagePlan` or `ApplyTriagePlan`. */
@@ -400,6 +438,8 @@ export interface InboxApplyTriagePlanInput {
   ReplaceUserRules?: boolean;
   ProposedSteeringText?: string | null;
   Summary?: string;
+  /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
+  TrustedAgentID?: string | null;
 }
 
 /** Result returned by `InboxService.ApplyTriagePlan`. */
@@ -409,7 +449,9 @@ export interface InboxApplyTriagePlanResult {
   CreatedRuleIDs: string[];
   UpdatedRuleIDs: string[];
   UpdatedSteering: boolean;
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Result returned by `InboxService.RollbackTriagePlan`. */
@@ -419,7 +461,9 @@ export interface InboxRollbackTriagePlanResult {
   DeactivatedRuleIDs: string[];
   RestoredRuleIDs: string[];
   RestoredSteering: boolean;
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Governance-annotated provider action exposed by `InboxService.ExplainThreadTriage`. */
@@ -471,7 +515,24 @@ export interface InboxExecuteProviderActionServiceResult {
 /**
  * Default server workflow executor invoking `MJ: Actions` and `Execute Agent`
  * through `ActionEngineServer` strictly under the calling principal (`ContextUser`).
+ *
+ * Privacy invariant (Astra R5-H16): forwards ONLY opaque record IDs (`ThreadID`, `MessageID`,
+ * `AccountID`) — NEVER raw `Subject` or `SenderAddress` — so triggered actions/agents load message
+ * content under their own principal/binding guards without writing email metadata into unguarded
+ * `MJ: Action Execution Logs` or `MJ: AI Agent Runs`.
  */
+async function loadProviderScopedInboxActions(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<MJActionEntityExtended[]> {
+  if (IsEngineBoundToProvider(ActionEngineBase.Instance, provider)) {
+    await ActionEngineServer.Instance.Config(false, user, provider);
+  } else {
+    await EnsureProviderScopedActionCatalog(provider, user);
+  }
+  return GetProviderScopedActions(provider, user);
+}
+
 export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
   public async RunAction(params: {
     Provider: IMetadataProvider;
@@ -480,29 +541,75 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
     ThreadID: string;
     MessageID: string;
     AccountID: string;
-    Subject: string;
-  }): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    Subject?: string;
+    AbortSignal?: AbortSignal;
+  }): Promise<{ Success: boolean; ErrorMessage?: string; PreEffectFailure?: boolean; TransientPreEffectFailure?: boolean }> {
+    if (params.AbortSignal?.aborted) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: `MJ Action '${params.ActionID}' cancelled before dispatch.`,
+      };
+    }
+    let scopedActions: MJActionEntityExtended[];
     try {
-      await ActionEngineServer.Instance.Config(false, params.User);
-      const action = ActionEngineServer.Instance.Actions.find((a) =>
-        UUIDsEqual(a.ID, params.ActionID),
-      );
-      if (!action) {
-        return { Success: false, ErrorMessage: `MJ Action '${params.ActionID}' not found.` };
-      }
+      scopedActions = await loadProviderScopedInboxActions(params.Provider, params.User);
+    } catch (err) {
+      // Astra R10-M6 / R11-M12 / Opus R10-L3: Transient catalog outage happens strictly before dispatch -> release reservation & schedule bounded retry.
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const action = scopedActions.find((a) => UUIDsEqual(a.ID, params.ActionID));
+    if (!action) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        ErrorMessage: `MJ Action '${params.ActionID}' not found.`,
+      };
+    }
+    // Astra R11-H7 / R13-M14: Require strict Status === 'Active' (refusing missing, null, or empty status).
+    if (action.Status !== 'Active') {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        ErrorMessage: `MJ Action '${action.Name}' (${action.ID}) is not Active (Status='${action.Status ?? 'missing'}').`,
+      };
+    }
+    if (params.AbortSignal?.aborted) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: `MJ Action '${action.Name}' (${action.ID}) cancelled before dispatch.`,
+      };
+    }
+    try {
       const res = await ActionEngineServer.Instance.RunAction({
         Action: action,
         ContextUser: params.User,
+        Provider: params.Provider,
         Filters: [],
+        ...(params.AbortSignal ? { AbortSignal: params.AbortSignal } : {}),
         Params: [
           { Name: 'ThreadID', Type: 'Input', Value: params.ThreadID },
           { Name: 'MessageID', Type: 'Input', Value: params.MessageID },
           { Name: 'AccountID', Type: 'Input', Value: params.AccountID },
-          { Name: 'Subject', Type: 'Input', Value: params.Subject },
         ],
       });
+      // Astra R13-H11: Only mark PreEffectFailure when ActionEngineServer confirms dispatch never started.
+      const resultCode = (res.ResultCode ?? '').trim();
+      const preEffectFailure = !res.Success && res.PreDispatchAborted === true;
+      const transientPreEffectFailure =
+        preEffectFailure && (resultCode === 'ABORTED' || resultCode === 'TIMEOUT');
       return {
         Success: Boolean(res.Success),
+        ...(preEffectFailure ? { PreEffectFailure: true } : {}),
+        ...(transientPreEffectFailure ? { TransientPreEffectFailure: true } : {}),
         ...(res.Success ? {} : { ErrorMessage: res.Message || 'Triggered MJ Action failed.' }),
       };
     } catch (err) {
@@ -517,23 +624,106 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
     ThreadID: string;
     MessageID: string;
     AccountID: string;
-    Subject: string;
-    SenderAddress: string;
-  }): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    Subject?: string;
+    SenderAddress?: string;
+    AbortSignal?: AbortSignal;
+  }): Promise<{ Success: boolean; ErrorMessage?: string; PreEffectFailure?: boolean; TransientPreEffectFailure?: boolean }> {
+    if (params.AbortSignal?.aborted) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: `AI Agent '${params.AgentID}' cancelled before dispatch.`,
+      };
+    }
+    let scopedActions: MJActionEntityExtended[];
     try {
-      await ActionEngineServer.Instance.Config(false, params.User);
-      const execAgentAction = ActionEngineServer.Instance.Actions.find(
-        (a) =>
-          (a.DriverClass ?? '').trim().toLowerCase() === 'execute agent' ||
-          a.Name.trim().toLowerCase() === 'execute agent',
-      );
-      if (!execAgentAction) {
-        return { Success: false, ErrorMessage: "Core 'Execute Agent' action is not registered." };
+      scopedActions = await loadProviderScopedInboxActions(params.Provider, params.User);
+    } catch (err) {
+      // Astra R10-M6 / R11-M12 / Opus R10-L3: Transient catalog outage happens strictly before dispatch -> release reservation & schedule bounded retry.
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const execAgentAction = scopedActions.find(
+      (a) =>
+        (a.DriverClass ?? '').trim().toLowerCase() === 'execute agent' ||
+        a.Name.trim().toLowerCase() === 'execute agent',
+    );
+    if (!execAgentAction) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        ErrorMessage: "Core 'Execute Agent' action is not registered.",
+      };
+    }
+    // Astra R11-H7 / R13-M14: Require strict Status === 'Active' on both Execute Agent and the target AI Agent.
+    if (execAgentAction.Status !== 'Active') {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        ErrorMessage: `Core 'Execute Agent' action is not Active (Status='${execAgentAction.Status ?? 'missing'}').`,
+      };
+    }
+    if (params.Provider.EntityByName?.('MJ: AI Agents')) {
+      try {
+        const rv = RunView.FromMetadataProvider(params.Provider);
+        const agentRes = await rv.RunView<{ ID?: string; Name?: string; Status?: string }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'Name', 'Status'],
+            ExtraFilter: `ID = '${EscapeSQLString(params.AgentID)}'`,
+            MaxRows: 1,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          params.User,
+        );
+        if (!agentRes.Success) {
+          return {
+            Success: false,
+            PreEffectFailure: true,
+            TransientPreEffectFailure: true,
+            ErrorMessage: agentRes.ErrorMessage || `Failed verifying status of AI Agent '${params.AgentID}'.`,
+          };
+        }
+        const targetAgent = agentRes.Results?.[0];
+        if (!targetAgent || targetAgent.Status !== 'Active') {
+          return {
+            Success: false,
+            PreEffectFailure: true,
+            ErrorMessage: targetAgent
+              ? `AI Agent '${targetAgent.Name ?? params.AgentID}' is not Active (Status='${targetAgent.Status ?? 'missing'}').`
+              : `AI Agent '${params.AgentID}' not found.`,
+          };
+        }
+      } catch (err) {
+        return {
+          Success: false,
+          PreEffectFailure: true,
+          TransientPreEffectFailure: true,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
       }
+    }
+    if (params.AbortSignal?.aborted) {
+      return {
+        Success: false,
+        PreEffectFailure: true,
+        TransientPreEffectFailure: true,
+        ErrorMessage: `AI Agent '${params.AgentID}' cancelled before dispatch.`,
+      };
+    }
+    try {
       const res = await ActionEngineServer.Instance.RunAction({
         Action: execAgentAction,
         ContextUser: params.User,
+        Provider: params.Provider,
         Filters: [],
+        ...(params.AbortSignal ? { AbortSignal: params.AbortSignal } : {}),
         Params: [
           { Name: 'AgentID', Type: 'Input', Value: params.AgentID },
           {
@@ -542,7 +732,7 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
             Value: [
               {
                 role: 'user',
-                content: `Triggered by Unified Inbox workflow for thread '${params.ThreadID}' (${params.Subject || 'No subject'}).`,
+                content: `Triggered by Unified Inbox workflow for thread '${params.ThreadID}' (message '${params.MessageID}').`,
               },
             ],
           },
@@ -553,20 +743,90 @@ export class DefaultInboxWorkflowExecutor implements InboxWorkflowExecutor {
               ThreadID: params.ThreadID,
               MessageID: params.MessageID,
               AccountID: params.AccountID,
-              Subject: params.Subject,
-              SenderAddress: params.SenderAddress,
             },
           },
         ],
       });
+      const preDispatchRefusalCodes = new Set([
+        'MISSING_AGENT_IDENTIFIER',
+        'AGENT_NOT_FOUND',
+        'AGENT_NOT_ACTIVE',
+        'AGENT_IS_SUB_AGENT',
+        'AGENT_NOT_EXPOSED',
+      ]);
+      const resultCode = (res.ResultCode ?? '').trim();
+      const preEffectFailure =
+        !res.Success &&
+        (res.PreDispatchAborted === true ||
+          resultCode === 'PRE_LAUNCH_ABORTED' ||
+          preDispatchRefusalCodes.has(resultCode));
+      const transientPreEffectFailure =
+        !res.Success &&
+        (resultCode === 'PRE_LAUNCH_ABORTED' ||
+          (res.PreDispatchAborted === true && (resultCode === 'ABORTED' || resultCode === 'TIMEOUT')));
       return {
         Success: Boolean(res.Success),
+        ...(preEffectFailure ? { PreEffectFailure: true } : {}),
+        ...(transientPreEffectFailure ? { TransientPreEffectFailure: true } : {}),
         ...(res.Success ? {} : { ErrorMessage: res.Message || 'Triggered workflow agent failed.' }),
       };
     } catch (err) {
       return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
     }
   }
+}
+
+/**
+ * Revalidates committed post-core rule automations against live active rules (Astra R13-H12):
+ * preserves committed classification & historical rule provenance (`MatchedRuleIDs`,
+ * `MatchedRuleNames`, `Priority`, `CategoryName`, `TagsToAdd`, etc.) while keeping ONLY
+ * executable automations (`ProviderActions`, `TriggerActions`, `TriggerAgents`) that STILL match
+ * under the current live rule definitions and bindings (using live binding parameters).
+ */
+export function IntersectCommittedRuleAutomationsWithLiveRules(
+  committed: InboxRuleEvaluationResult,
+  live: InboxRuleEvaluationResult,
+): InboxRuleEvaluationResult {
+  const providerActionMatchKey = (item: MatchedRuleProviderAction): string =>
+    `${item.RuleID.trim().toLowerCase()}|${(item.ActionKey ?? '').trim().toLowerCase()}|${(item.SemanticAlias ?? '').trim().toLowerCase()}`;
+  const liveProviderByKey = new Map<string, MatchedRuleProviderAction>();
+  for (const item of live.ProviderActions) {
+    liveProviderByKey.set(providerActionMatchKey(item), item);
+  }
+  const liveActionByKey = new Map<string, MatchedRuleActionTrigger>();
+  for (const item of live.TriggerActions) {
+    liveActionByKey.set(
+      `${item.RuleID.trim().toLowerCase()}|${item.ActionID.trim().toLowerCase()}`,
+      item,
+    );
+  }
+  const liveAgentByKey = new Map<string, MatchedRuleAgentTrigger>();
+  for (const item of live.TriggerAgents) {
+    liveAgentByKey.set(
+      `${item.RuleID.trim().toLowerCase()}|${item.AgentID.trim().toLowerCase()}`,
+      item,
+    );
+  }
+
+  return {
+    ...committed,
+    ProviderActions: committed.ProviderActions.flatMap((item) => {
+      const match = liveProviderByKey.get(providerActionMatchKey(item));
+      return match ? [match] : [];
+    }),
+    TriggerActions: committed.TriggerActions.flatMap((item) => {
+      const match = liveActionByKey.get(
+        `${item.RuleID.trim().toLowerCase()}|${item.ActionID.trim().toLowerCase()}`,
+      );
+      return match ? [match] : [];
+    }),
+    TriggerAgents: committed.TriggerAgents.flatMap((item) => {
+      const match = liveAgentByKey.get(
+        `${item.RuleID.trim().toLowerCase()}|${item.AgentID.trim().toLowerCase()}`,
+      );
+      return match ? [match] : [];
+    }),
+  };
 }
 
 /** Build the deterministic loop-prevention & idempotency key for a compiled workflow step. */
@@ -591,6 +851,99 @@ export function ExtractExecutedAutomationKeys(metadataJson: string | null | unde
   } catch {
     return [];
   }
+}
+
+/**
+ * Read confirmed completed automation idempotency keys from `MJ: Inbox Messages.MetadataJSON`
+ * (Opus R15-M17). Distinct from `executedAutomationKeys` (which records reservation BEFORE dispatch)
+ * so a concurrent worker skipping an in-flight reservation cannot clear `triagePendingReason`
+ * before the owning worker finishes or releases the key.
+ */
+export function ExtractCompletedAutomationKeys(metadataJson: string | null | undefined): string[] {
+  if (!metadataJson || !metadataJson.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const raw = (parsed as { completedAutomationKeys?: unknown }).completedAutomationKeys;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Duration after which an uncompleted automation reservation (`executedAutomationReservedAt`) is
+ * treated as stale ("outcome unknown, do NOT rerun, do NOT block tags/provenance forever")
+ * so a crashed worker or double-failed persistence save cannot starve tag application (Opus R16-M2).
+ */
+export const AUTOMATION_RESERVATION_STALE_MS = 5 * 60_000;
+
+/**
+ * Read per-key ISO reservation timestamps from `MJ: Inbox Messages.MetadataJSON.executedAutomationReservedAt`
+ * (Opus R16-M2), keyed by lowercased automation idempotency key.
+ */
+export function ExtractExecutedAutomationReservedAt(metadataJson: string | null | undefined): Record<string, string> {
+  if (!metadataJson || !metadataJson.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const raw = (parsed as { executedAutomationReservedAt?: unknown }).executedAutomationReservedAt;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof key === 'string' && key.trim().length > 0 && typeof value === 'string' && value.trim().length > 0) {
+        out[key.trim().toLowerCase()] = value.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Read confirmed pre-effect automation keys awaiting durable release reconciliation (Astra R12-M12 / Opus R12-L8). */
+export function ExtractPendingReleaseAutomationKeys(metadataJson: string | null | undefined): string[] {
+  if (!metadataJson || !metadataJson.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const raw = (parsed as { pendingReleaseAutomationKeys?: unknown }).pendingReleaseAutomationKeys;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function extractStringRecordField(metadataJson: string | null | undefined, fieldName: string): Record<string, string> {
+  if (!metadataJson || !metadataJson.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const raw = (parsed as Record<string, unknown>)[fieldName];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const normKey = k.trim().toLowerCase();
+      if (normKey && typeof v === 'string' && v.trim().length > 0) {
+        out[normKey] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Read per-reservation fencing tokens for `executedAutomationKeys` (Astra R14-H9). */
+export function ExtractExecutedAutomationTokens(metadataJson: string | null | undefined): Record<string, string> {
+  return extractStringRecordField(metadataJson, 'executedAutomationTokens');
+}
+
+/** Read per-reservation fencing tokens for `pendingReleaseAutomationKeys` (Astra R14-H9). */
+export function ExtractPendingReleaseAutomationTokens(metadataJson: string | null | undefined): Record<string, string> {
+  return extractStringRecordField(metadataJson, 'pendingReleaseAutomationTokens');
 }
 
 /** Read persisted {@link InboxTriageProvenance} from `MJ: Inbox Messages.MetadataJSON`. */
@@ -643,19 +996,28 @@ export function ExtractRecipientAddressStrings(recipientsJson: string | null | u
   }
 }
 
-/** Return true when `AttachmentsJSON` contains at least one non-inline attachment entry. */
-export function HasNonEmptyAttachments(attachmentsJson: string | null | undefined): boolean {
-  if (!attachmentsJson || !attachmentsJson.trim()) return false;
+/** Count non-inline attachment entries stored in a message's `AttachmentsJSON` column. */
+export function CountNonEmptyAttachments(attachmentsJson: string | null | undefined): number {
+  if (!attachmentsJson || !attachmentsJson.trim()) return 0;
   try {
     const parsed: unknown = JSON.parse(attachmentsJson);
-    if (!Array.isArray(parsed) || parsed.length === 0) return false;
-    return parsed.some((item) => {
-      if (!item || typeof item !== 'object') return false;
-      return (item as { IsInline?: unknown }).IsInline !== true;
-    });
+    if (!Array.isArray(parsed) || parsed.length === 0) return 0;
+    let count = 0;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as { IsInline?: unknown; isInline?: unknown };
+      if (rec.IsInline === true || rec.isInline === true) continue;
+      count++;
+    }
+    return count;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+/** Return true when `AttachmentsJSON` contains at least one non-inline attachment entry. */
+export function HasNonEmptyAttachments(attachmentsJson: string | null | undefined): boolean {
+  return CountNonEmptyAttachments(attachmentsJson) > 0;
 }
 
 /** Clamp requested simulation sample size cleanly into `[1, 50]`. */

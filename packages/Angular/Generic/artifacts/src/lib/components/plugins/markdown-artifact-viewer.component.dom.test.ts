@@ -28,9 +28,25 @@ import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agen
 import { DocumentCollaborationService, DocumentCollaborationSession } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
 import {
-  StubArtifactEmbedFrameComponent,
+  StubArtifactEmbedFrameComponent as BaseStubArtifactEmbedFrameComponent,
   StubUniversalEmbedPickerComponent,
 } from '../artifact-embed-frame/embed-test-stubs';
+
+@Component({
+  standalone: true,
+  selector: 'mj-artifact-embed-frame',
+  template: `<div
+    class="stub-artifact-embed-frame"
+    data-testid="stub-artifact-embed-frame"
+    [attr.data-source-kind]="Spec?.SourceKind || ''"
+    [attr.data-display-mode]="PresentationMode ? 'snapshot' : Spec?.DisplayMode || ''"
+    [attr.data-presentation-mode]="PresentationMode"
+  ></div>`,
+})
+class StubArtifactEmbedFrameComponent extends BaseStubArtifactEmbedFrameComponent {
+  @Input() HostArtifactID: string | null = null;
+  @Input() PageID: string | null = null;
+}
 
 @Component({
   standalone: true,
@@ -1445,6 +1461,30 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(roRoot.querySelector('[data-testid="save-doc-version-btn"]')).toBeNull();
   });
 
+  it('persists a new minimal embed and lets the author restore full controls from content-only', async () => {
+    const f = await renderDocsViewer('# Board review');
+    const viewer = f.componentInstance;
+    viewer.OnUniversalEmbedSelected({
+      Spec: { SourceKind: 'entity_records', TargetId: 'MJ: Projects', DisplayMode: 'live' },
+      Label: 'Review', EntityName: 'MJ: Projects',
+    });
+    f.detectChanges();
+    const root: HTMLElement = f.nativeElement;
+    const picker = root.querySelector<HTMLSelectElement>('[aria-label="Embed chrome"]')!;
+    expect(viewer.MarkdownContent).toMatch(/"EmbedChrome"\s*:\s*"minimal"/);
+    expect(root.querySelector('.mj-docs-minimal-header')).toBeTruthy();
+    picker.value = 'content-only';
+    picker.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(viewer.MarkdownContent).toMatch(/"EmbedChrome"\s*:\s*"content-only"/);
+    expect(root.querySelector('.mj-docs-live-block__header, .mj-docs-minimal-header')).toBeNull();
+    const restore = root.querySelector<HTMLSelectElement>('[aria-label="Embed chrome"]')!;
+    restore.value = 'full';
+    restore.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(root.querySelector('.mj-docs-live-block__header')).toBeTruthy();
+  });
+
   it('renders Unverified Snapshot warning without attribution when SnapshotContentHash is missing/tampered (Blocker 3) and wires dispatchAgentCommentMention modes', async () => {
     const unverifiedFrozenDoc = [
       '# Governance Report',
@@ -1452,6 +1492,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       ':::mj-block',
       JSON.stringify({
         BlockID: 'blk-tampered-1',
+        EmbedChrome: 'content-only',
         Kind: 'EntityView',
         Mode: 'Frozen',
         EntityName: 'MJ: Projects',

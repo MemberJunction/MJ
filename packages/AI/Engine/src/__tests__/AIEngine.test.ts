@@ -2248,6 +2248,63 @@ describe('AIEngine', () => {
         });
     });
 
+    describe('Config partial-load retry when AIEngineBase fails to mark Loaded', () => {
+        it('retries AIEngineBase.Config on subsequent Config(false) and EnsureLoaded() calls when the base engine stayed unloaded', async () => {
+            const engine2 = TestableAIEngine.CreateForTest();
+            const originalLoaded = mockBaseInstance.Loaded;
+            let baseConfigCalls = 0;
+            mockBaseInstance.Config.mockImplementation(async () => {
+                baseConfigCalls++;
+                // First call simulates a transient SQL timeout where AIEngineBase catches the error
+                // and leaves Loaded=false; second call succeeds.
+                mockBaseInstance.Loaded = baseConfigCalls >= 2;
+            });
+
+            try {
+                mockBaseInstance.Loaded = false;
+                await engine2.Config(false);
+                expect(baseConfigCalls).toBe(1);
+                expect(engine2.Loaded).toBe(false);
+
+                // Subsequent Config(false) must NOT short-circuit when base stayed unloaded
+                await engine2.Config(false);
+                expect(baseConfigCalls).toBe(2);
+                expect(engine2.Loaded).toBe(true);
+
+                // Once loaded, EnsureLoaded() is idempotent
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(2);
+            } finally {
+                mockBaseInstance.Loaded = originalLoaded;
+                mockBaseInstance.Config.mockResolvedValue(undefined);
+            }
+        });
+
+        it('retries via EnsureLoaded() after a partial base load failure', async () => {
+            const engine2 = TestableAIEngine.CreateForTest();
+            const originalLoaded = mockBaseInstance.Loaded;
+            let baseConfigCalls = 0;
+            mockBaseInstance.Config.mockImplementation(async () => {
+                baseConfigCalls++;
+                mockBaseInstance.Loaded = baseConfigCalls >= 2;
+            });
+
+            try {
+                mockBaseInstance.Loaded = false;
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(1);
+                expect(engine2.Loaded).toBe(false);
+
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(2);
+                expect(engine2.Loaded).toBe(true);
+            } finally {
+                mockBaseInstance.Loaded = originalLoaded;
+                mockBaseInstance.Config.mockResolvedValue(undefined);
+            }
+        });
+    });
+
     describe('Startup Registration', () => {
         it('should be registered with StartupManager as a deferred engine with a 15s delay', () => {
             const registrations = mockStartupManagerInstance.GetRegistrations();

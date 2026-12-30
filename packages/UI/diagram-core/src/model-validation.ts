@@ -300,10 +300,104 @@ const parameters: Check = (v, p) => {
             fail(path);
     }
 };
+const parameterLiteral: Check = (v, p) => {
+    if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return;
+    if (typeof v !== 'string' || v.length > 4096 || /[\x00-\x1f\x7f]/.test(v)) fail(p);
+};
+const refreshMode = tagged({
+    manual: shape({ Kind: text }),
+    'on-open': shape({ Kind: text }),
+    interval: shape({ Kind: text, Seconds: positive }),
+});
+const cardTemplateSpec = shape(
+    { TitleField: nonEmpty },
+    { SubtitleField: text, AvatarField: text, StatusField: text, KpiFields: list(nonEmpty) },
+);
+const erdFieldDescriptor = shape({
+    FieldID: id,
+    Name: nonEmpty,
+    Type: text,
+    Ordinal: finite,
+    Nullable: bool,
+    PrimaryKey: bool,
+});
+const erdFieldOverride = shape({}, { Alias: text, Visible: bool, Order: finite });
+const erdEntityBinding = shape({
+    EntityID: id,
+    EntityName: nonEmpty,
+    SchemaName: nonEmpty,
+    CapturedAt: text,
+    FieldSignatureHash: text,
+    FieldSelection: one('all', 'selected'),
+    VisibleFieldNames: list(text),
+    FieldOverrides: dictionary(erdFieldOverride),
+    Fields: list(erdFieldDescriptor),
+});
+const erdForeignKey = shape(
+    {
+        RelationshipID: id,
+        ChildEntityID: id,
+        ParentEntityID: id,
+        Pairs: list(shape({ ChildFieldID: id, ParentFieldID: id })),
+        Optional: bool,
+        Unique: bool,
+    },
+    { Name: text },
+);
+const boundRecordHandle = shape(
+    { PageID: id, OwnerID: id, BindingKey: nonEmpty },
+    { Badges: list(text) },
+);
+const bindingFilterClause = shape({
+    Field: nonEmpty,
+    Operator: one('eq', 'ne', 'lt', 'gt'),
+    Value: parameterLiteral,
+});
+const bindingOrderClause = shape({
+    Field: nonEmpty,
+    Direction: one('ASC', 'DESC'),
+});
+const bindingSource = tagged({
+    RunView: shape(
+        { Kind: text, EntityName: nonEmpty },
+        { ViewID: id, ExtraFilter: list(bindingFilterClause), OrderBy: list(bindingOrderClause) },
+    ),
+    Query: shape(
+        { Kind: text, QueryID: id },
+        { Parameters: dictionary(parameterLiteral) },
+    ),
+});
+const relationRule = tagged({
+    SelfForeignKey: shape({ Kind: text, Field: nonEmpty }),
+    CrossEntityForeignKey: shape({
+        Kind: text,
+        Field: nonEmpty,
+        ParentEntityName: nonEmpty,
+        ParentTemplate: cardTemplateSpec,
+    }),
+    GroupByCluster: shape({ Kind: text, Field: nonEmpty }),
+});
+const dynamicDataGroupBinding = shape({
+    Kind: one('DynamicDataGroup'),
+    Source: bindingSource,
+    RelationRule: relationRule,
+    LayoutMode: one('org-tree', 'account-map', 'deal-tree', 'radial', 'grid'),
+    TemplateSpec: cardTemplateSpec,
+    RefreshMode: refreshMode,
+});
+const initialViewportShape = shape({ PageID: id, Center: point, Zoom: positive });
+
 const card = tagged({
     EntityView: shape({ Kind: text, ViewID: reference, EntityName: displayName, Display: display }, { ValueField: displayName }),
     SavedQuery: shape({ Kind: text, QueryID: reference, Display: display }, { ValueField: displayName, Parameters: parameters }),
     Artifact: shape({ Kind: text, ArtifactID: reference, Display: one('link', 'preview') }, { VersionID: reference }),
+    LiveEntityRecord: shape({
+        Kind: text,
+        EntityName: nonEmpty,
+        RecordID: nonEmpty,
+        TemplateSpec: cardTemplateSpec,
+        RefreshMode: refreshMode,
+    }),
 });
 const port = shape(
     { ID: id, Direction: one('input', 'output', 'both'), Side: side },
@@ -352,6 +446,9 @@ const node = shape(
         Badges: list(shape({ Label: nonEmpty, Value: text }, { Tone: tone, Icon: text, Color: CheckDiagramColor })),
         Card: card,
         TargetPageID: id,
+        LayoutPin: one('auto', 'user'),
+        ErdBinding: erdEntityBinding,
+        BoundRecordHandle: boundRecordHandle,
     },
 );
 const edge = shape(
@@ -374,6 +471,9 @@ const edge = shape(
         SourceCardinality: one(...cardinalities),
         TargetCardinality: one(...cardinalities),
         Waypoints: list(point),
+        Origin: one('schema', 'user'),
+        ForeignKey: erdForeignKey,
+        Hidden: bool,
         Data: opaque,
     },
 );
@@ -386,12 +486,17 @@ const group = shape(
         Orientation: direction,
         Padding: finite,
         HeaderHeight: finite,
+        SchemaName: text,
+        AutoSize: bool,
+        Binding: dynamicDataGroupBinding,
     },
 );
 const anchor: Check = (v, p, context) =>
     record(v) && v.Kind === 'canvas'
         ? shape({ Kind: text, Point: point, PageID: id })(v, p, context)
-        : shape({ Kind: one('node', 'edge', 'group', 'annotation'), PageID: id, ElementID: id })(v, p);
+        : record(v) && v.Kind === 'bound-record'
+          ? shape({ Kind: text, PageID: id, OwnerID: id, BindingKey: nonEmpty })(v, p, context)
+          : shape({ Kind: one('node', 'edge', 'group', 'annotation'), PageID: id, ElementID: id })(v, p);
 const annotation = shape(
     { ...box, PageID: id, LayerID: id, Kind: one('sticky', 'callout', 'label'), Text: text },
     { ZIndex: finite, Tone: tone, Locked: bool, Anchor: anchor, Card: card },
@@ -451,7 +556,8 @@ const documentShape = shape(
         Description: text,
         Theme: theme,
         SemanticModel: semantic,
-        Preset: one('workflow', 'lifecycle', 'sequence', 'dataflow'),
+        Preset: one('workflow', 'lifecycle', 'sequence', 'dataflow', 'erd'),
+        InitialViewport: initialViewportShape,
         Annotations: list(annotation),
         Pages: list(shape({ ID: id, Name: text, Order: finite }, { Size: size, BackgroundToken: backgroundToken })),
         Layers: list(shape({ ID: id, Name: text, PageID: id, Order: finite, Visible: bool, Locked: bool })),
@@ -664,7 +770,14 @@ function place(
         if (n.Kind === 'page-reference' ? !pages.Has(n.TargetPageID) : n.TargetPageID !== undefined)
             report(`$.Nodes[${i}].TargetPageID`);
         if (n.Kind === 'page-reference' && DiagramIdsEqual(n.TargetPageID, n.PageID)) report(`$.Nodes[${i}].TargetPageID`);
-        if (n.Kind === 'card' && !n.Card) report(`$.Nodes[${i}].Card`);
+        if (
+            n.Kind === 'card' &&
+            !n.Card &&
+            !n.BoundRecordHandle &&
+            n.Type !== 'LiveEntity' &&
+            !doc.Metadata?.['FrozenSceneRender']
+        )
+            report(`$.Nodes[${i}].Card`);
     });
     doc.Annotations?.forEach((a, i) => bind(a, `$.Annotations[${i}]`));
     doc.Edges.forEach((e, i) => {
@@ -720,7 +833,9 @@ function validateGraph(doc: DiagramDocument, report: Report): void {
         if (
             ref &&
             (!DiagramIdsEqual(ref.PageID, a.PageID) ||
-                (ref.Kind !== 'canvas' && !DiagramIdsEqual(targets[ref.Kind].Get(ref.ElementID)?.PageID, a.PageID)))
+                (ref.Kind !== 'canvas' &&
+                    ref.Kind !== 'bound-record' &&
+                    !DiagramIdsEqual(targets[ref.Kind].Get(ref.ElementID)?.PageID, a.PageID)))
         ) {
             report(`$.Annotations[${i}].Anchor`, 'missing anchor or different page', 'invalid-reference');
         }

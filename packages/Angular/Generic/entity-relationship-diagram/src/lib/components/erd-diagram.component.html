@@ -80,6 +80,20 @@
         </button>
       </div>
 
+      @if (ShowSaveAsEditableDiagram) {
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          class="erd-save-editable-btn"
+          (click)="OnSaveAsEditableDiagramClick()"
+          title="Save current ERD as an independent Editable Diagram in Library">
+          <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+          <span>Save as Editable Diagram</span>
+        </button>
+      }
+
       <div class="erd-toolbar" role="group" aria-label="Zoom and view controls">
         <button type="button" (click)="ZoomBy(1.2)" title="Zoom in" aria-label="Zoom in">
           <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i>

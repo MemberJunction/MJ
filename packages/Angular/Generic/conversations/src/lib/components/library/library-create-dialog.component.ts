@@ -11,12 +11,18 @@ import { RunView, UserInfo } from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
   ArtifactSynthesisTargetKind,
+  BrandKitEngine,
   MJArtifactTypeEntity,
   MJArtifactVersionEntity,
+  MJBrandKitEntity,
+  MJVideoArchetypeEntity,
   UserInfoEngine,
+  VideoStudioEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
+import type { MediaTTSSettings } from '@memberjunction/artifacts-core';
+import type { StarterMediaBriefOptions } from '@memberjunction/ng-artifacts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   CreatedLibraryArtifactResult,
@@ -98,12 +104,44 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     DefaultName: 'Untitled Presentation',
   },
   {
+    Kind: 'diagram',
+    Title: 'MJ Diagram',
+    Subtitle: 'Multi-page stencils, connectors, Brand Kits & live data cards',
+    Icon: 'fa-solid fa-shapes',
+    AccentClass: 'accent-diagram',
+    DefaultName: 'Untitled Diagram',
+  },
+  {
     Kind: 'query',
     Title: 'Data Query (SQL)',
     Subtitle: 'Versioned SQL script with side-by-side Git diff',
     Icon: 'fa-solid fa-database',
     AccentClass: 'accent-query',
     DefaultName: 'Untitled Data Query',
+  },
+  {
+    Kind: 'image_production',
+    Title: 'Image Production',
+    Subtitle: 'Frontier image variants, brand kits & region pins',
+    Icon: 'fa-solid fa-wand-magic-sparkles',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Image Production',
+  },
+  {
+    Kind: 'video_production',
+    Title: 'Video Production',
+    Subtitle: 'Slotted beats, captions & 1-click governed cuts',
+    Icon: 'fa-solid fa-clapperboard',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Video Production',
+  },
+  {
+    Kind: 'audio_production',
+    Title: 'Audio Production',
+    Subtitle: 'Executive audio briefings, waveform & transcript',
+    Icon: 'fa-solid fa-microphone-lines',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Audio Production',
   },
 ];
 
@@ -213,6 +251,200 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
                 placeholder="Short summary for collaborators..."
               />
             </div>
+
+            @if (IsMediaStarterSelected) {
+              <div class="media-brief-section" data-testid="library-create-media-brief-section">
+                <div class="media-brief-header">
+                  <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
+                  <span>Creative Brief &amp; Production Defaults</span>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="lib-create-media-prompt">
+                    What do you want to make? (Creative Brief / Prompt)
+                  </label>
+                  <textarea
+                    id="lib-create-media-prompt"
+                    class="field-textarea field-textarea-prose"
+                    rows="3"
+                    [(ngModel)]="MediaPrompt"
+                    [placeholder]="MediaPromptPlaceholder"
+                    data-testid="library-create-media-prompt-input"
+                  ></textarea>
+                </div>
+
+                <div class="field-row">
+                  <div class="field-group flex-1">
+                    <label class="field-label" for="lib-create-media-audience">Target Audience</label>
+                    <input
+                      id="lib-create-media-audience"
+                      type="text"
+                      class="field-input"
+                      [(ngModel)]="MediaAudience"
+                      placeholder="e.g., Executive Leadership, Customers..."
+                      data-testid="library-create-media-audience-input"
+                    />
+                  </div>
+
+                  <div class="field-group flex-1">
+                    <label class="field-label" for="lib-create-media-brand-kit">Brand Kit</label>
+                    <select
+                      id="lib-create-media-brand-kit"
+                      class="field-select"
+                      [(ngModel)]="MediaBrandKitId"
+                      data-testid="library-create-media-brand-kit-select"
+                    >
+                      <option value="">Default / Choose later</option>
+                      @for (kit of AvailableBrandKits; track kit.ID) {
+                        <option [value]="kit.ID">{{ kit.Name }}</option>
+                      }
+                    </select>
+                  </div>
+                </div>
+
+                @if (SelectedKind === 'video_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-video-format">Aspect Ratio</label>
+                      <select
+                        id="lib-create-video-format"
+                        class="field-select"
+                        [(ngModel)]="MediaVideoFormat"
+                        data-testid="library-create-video-format-select"
+                      >
+                        <option value="16:9">16:9 Landscape</option>
+                        <option value="9:16">9:16 Vertical</option>
+                        <option value="1:1">1:1 Square</option>
+                      </select>
+                    </div>
+
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-video-duration">Duration (seconds)</label>
+                      <input
+                        id="lib-create-video-duration"
+                        type="number"
+                        class="field-input"
+                        min="5"
+                        max="300"
+                        [(ngModel)]="MediaVideoDurationSeconds"
+                        data-testid="library-create-video-duration-input"
+                      />
+                    </div>
+
+                    @if (AvailableVideoArchetypes.length > 0) {
+                      <div class="field-group flex-1">
+                        <label class="field-label" for="lib-create-video-archetype">Archetype (optional)</label>
+                        <select
+                          id="lib-create-video-archetype"
+                          class="field-select"
+                          [(ngModel)]="MediaVideoArchetypeId"
+                          data-testid="library-create-video-archetype-select"
+                        >
+                          <option value="">Auto / Choose in Media Studio</option>
+                          @for (arch of AvailableVideoArchetypes; track arch.ID) {
+                            <option [value]="arch.ID">{{ arch.Name }}</option>
+                          }
+                        </select>
+                      </div>
+                    }
+                  </div>
+                } @else if (SelectedKind === 'audio_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-audio-style">Format Style</label>
+                      <select
+                        id="lib-create-audio-style"
+                        class="field-select"
+                        [(ngModel)]="MediaAudioFormatStyle"
+                        data-testid="library-create-audio-style-select"
+                      >
+                        <option value="briefing">Executive Briefing</option>
+                        <option value="executive-summary">Executive Summary</option>
+                        <option value="podcast">Podcast</option>
+                        <option value="narration">Narration</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-audio-format">Output Format</label>
+                      <select
+                        id="lib-create-audio-format"
+                        class="field-select"
+                        [(ngModel)]="MediaAudioOutputFormat"
+                        data-testid="library-create-audio-format-select"
+                      >
+                        <option value="mp3">MP3</option>
+                        <option value="wav">WAV</option>
+                      </select>
+                    </div>
+                  </div>
+                } @else if (SelectedKind === 'image_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-style">Style Preset</label>
+                      <select
+                        id="lib-create-image-style"
+                        class="field-select"
+                        [(ngModel)]="MediaImageStylePreset"
+                        data-testid="library-create-image-style-select"
+                      >
+                        <option value="editorial">Editorial</option>
+                        <option value="photorealistic">Photorealistic</option>
+                        <option value="illustration">Illustration</option>
+                        <option value="isometric">Isometric</option>
+                        <option value="product-hero">Product Hero</option>
+                        <option value="diagram-visual">Diagram Visual</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-ratio">Aspect Ratio</label>
+                      <select
+                        id="lib-create-image-ratio"
+                        class="field-select"
+                        [(ngModel)]="MediaImageAspectRatio"
+                        data-testid="library-create-image-ratio-select"
+                      >
+                        <option value="16:9">16:9</option>
+                        <option value="1:1">1:1</option>
+                        <option value="4:5">4:5</option>
+                        <option value="9:16">9:16</option>
+                        <option value="3:2">3:2</option>
+                        <option value="21:9">21:9</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-format">Format</label>
+                      <select
+                        id="lib-create-image-format"
+                        class="field-select"
+                        [(ngModel)]="MediaImageOutputFormat"
+                        data-testid="library-create-image-format-select"
+                      >
+                        <option value="png">PNG</option>
+                        <option value="webp">WebP</option>
+                        <option value="svg">SVG</option>
+                      </select>
+                    </div>
+                  </div>
+                }
+                @if (SelectedKind === 'video_production' || SelectedKind === 'audio_production') {
+                  <div class="media-tts-create-section" data-testid="library-create-tts-section">
+                    <div class="media-tts-create-header">
+                      <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
+                      <span>Voice &amp; TTS Model (Optional)</span>
+                    </div>
+                    <mj-media-tts-settings
+                      [Provider]="ProviderToUse"
+                      [Value]="MediaNarrationSettings"
+                      [Compact]="true"
+                      [HideTitle]="true"
+                      (ValueChange)="MediaNarrationSettings = $event"
+                    ></mj-media-tts-settings>
+                  </div>
+                }
+              </div>
+            }
           }
 
           @if (ActiveTab === 'upload') {
@@ -238,7 +470,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               } @else {
                 <div class="drop-primary">Drop a file here or click to browse</div>
                 <div class="drop-secondary">
-                  Supports .docx, .xlsx, .csv, .md, .pdf, images, audio/video, SQL, and JSON
+                  Supports .docx, .xlsx, .csv, .md, .vsdx, .drawio, .lucid, .mmd, .svg, .pdf, images, audio/video, SQL, and JSON
                 </div>
               }
             </label>
@@ -495,6 +727,19 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               {{ SubmitButtonLabel }}
             }
           </button>
+          @if (ActiveTab === 'blank' && IsMediaStarterSelected) {
+            <button
+              type="button"
+              mjButton
+              variant="secondary"
+              [disabled]="!CanSubmit || IsSubmitting"
+              (click)="Submit(true)"
+              data-testid="library-create-open-video-studio-btn"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles"></i>
+              Create &amp; Produce in Media Studio
+            </button>
+          }
           <button type="button" mjButton [disabled]="IsSubmitting" (click)="Cancel()">
             Cancel
           </button>
@@ -508,7 +753,49 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-4);
-        padding: var(--mj-space-2) 0;
+        padding: var(--mj-space-2) 4px var(--mj-space-2) 0;
+        max-height: 70vh;
+        overflow-y: auto;
+      }
+
+      .media-brief-section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-3);
+        padding: var(--mj-space-3);
+        border-radius: var(--mj-radius-md);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-brand-primary) 4%, var(--mj-bg-surface-card));
+      }
+
+      .media-brief-header {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        font-size: var(--mj-text-sm);
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+      }
+
+      .media-tts-create-section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+        padding-top: var(--mj-space-2);
+        border-top: 1px solid var(--mj-border-subtle);
+      }
+
+      .media-tts-create-header {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        font-size: var(--mj-text-xs);
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+      }
+
+      .field-textarea-prose {
+        font-family: inherit;
       }
 
       .import-progress-banner {
@@ -607,6 +894,16 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-diagram {
+        color: var(--mj-text-violet);
+        background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-media {
+        color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
       }
 
       .starter-title {
@@ -944,6 +1241,22 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   public SelectedCustomTypeId = '';
   public CustomContent = '';
 
+  // Media Production Brief state (Video / Audio / Image starters)
+  public MediaPrompt = '';
+  public MediaAudience = '';
+  public MediaBrandKitId = '';
+  public MediaVideoFormat: NonNullable<StarterMediaBriefOptions['VideoFormat']> = '16:9';
+  public MediaVideoDurationSeconds = 30;
+  public MediaVideoArchetypeId = '';
+  public MediaAudioFormatStyle: NonNullable<StarterMediaBriefOptions['AudioFormatStyle']> = 'briefing';
+  public MediaAudioOutputFormat: NonNullable<StarterMediaBriefOptions['AudioOutputFormat']> = 'mp3';
+  public MediaImageStylePreset: NonNullable<StarterMediaBriefOptions['ImageStylePreset']> = 'editorial';
+  public MediaImageAspectRatio: NonNullable<StarterMediaBriefOptions['ImageAspectRatio']> = '16:9';
+  public MediaImageOutputFormat: NonNullable<StarterMediaBriefOptions['ImageOutputFormat']> = 'png';
+  public MediaNarrationSettings: MediaTTSSettings | null = null;
+  public AvailableBrandKits: MJBrandKitEntity[] = [];
+  public AvailableVideoArchetypes: MJVideoArchetypeEntity[] = [];
+
   public IsSubmitting = false;
   public SynthesisProgressMessage = '';
   public ErrorMessage = '';
@@ -963,6 +1276,18 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
             ? 'Synthesized Executive Brief'
             : starter.DefaultName;
       this.Description = '';
+      this.MediaPrompt = '';
+      this.MediaAudience = '';
+      this.MediaBrandKitId = '';
+      this.MediaVideoFormat = '16:9';
+      this.MediaVideoDurationSeconds = 30;
+      this.MediaVideoArchetypeId = '';
+      this.MediaAudioFormatStyle = 'briefing';
+      this.MediaAudioOutputFormat = 'mp3';
+      this.MediaImageStylePreset = 'editorial';
+      this.MediaImageAspectRatio = '16:9';
+      this.MediaImageOutputFormat = 'png';
+      this.MediaNarrationSettings = null;
       this.SelectedFile = null;
       this.ConvertToEditable = true;
       this.CustomContent = '';
@@ -973,6 +1298,25 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
       this.SelectedSourceIds = new Set(this.DefaultSelectedArtifactIds ?? []);
       this.restoreSynthesisTargetPreference();
       void this.ensureArtifactTypesLoaded();
+      void this.ensureMediaOptionsLoaded();
+  }
+
+  public get IsMediaStarterSelected(): boolean {
+    return (
+      this.SelectedKind === 'video_production' ||
+      this.SelectedKind === 'audio_production' ||
+      this.SelectedKind === 'image_production'
+    );
+  }
+
+  public get MediaPromptPlaceholder(): string {
+    if (this.SelectedKind === 'image_production') {
+      return 'Describe the scene, subject, composition, lighting, and visual mood...';
+    }
+    if (this.SelectedKind === 'audio_production') {
+      return 'Describe the briefing topic, tone, and key talking points to narrate...';
+    }
+    return 'Describe the story, key message, visuals, or metrics you want produced...';
   }
 
   public get DialogTitle(): string {
@@ -1116,7 +1460,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
     }
   }
 
-  public async Submit(): Promise<void> {
+  public async Submit(openInVideoStudio = false): Promise<void> {
     if (!this.CanSubmit || this.IsSubmitting) return;
     this.IsSubmitting = true;
     this.SynthesisProgressMessage = '';
@@ -1159,11 +1503,15 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
           Kind: this.SelectedKind,
           Title: this.Title,
           Description: this.Description,
+          MediaBrief: this.IsMediaStarterSelected ? this.buildMediaBriefOptions() : undefined,
           CollectionID: collectionId,
           EnvironmentID: this.EnvironmentId,
           CurrentUser: this.CurrentUser,
           Provider: this.ProviderToUse,
         });
+        if (openInVideoStudio && this.IsMediaStarterSelected) {
+          created = { ...created, OpenInVideoStudio: true };
+        }
       } else if (this.ActiveTab === 'upload' && this.SelectedFile) {
         created = await this.creationService.ImportLocalFileToLibrary({
           File: this.SelectedFile,
@@ -1188,7 +1536,19 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
         });
       }
 
-      this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      const lossCount = created.Losses?.length ?? 0;
+      const warnCount = created.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (created.Losses?.[0] ?? created.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Created "${created.Artifact.Name}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      }
       this.Created.emit(created);
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to create item.';
@@ -1211,11 +1571,75 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
   private applySelectedFile(file: File): void {
     this.SelectedFile = file;
-    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name);
+    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name) && !file.name.trim().toLowerCase().endsWith('.svg');
     if (!this.Title.trim()) {
       const dot = file.name.lastIndexOf('.');
       this.Title = dot > 0 ? file.name.slice(0, dot) : file.name;
     }
+  }
+
+  private buildMediaBriefOptions(): StarterMediaBriefOptions {
+    const selectedArch = this.MediaVideoArchetypeId
+      ? this.AvailableVideoArchetypes.find((a) => UUIDsEqual(a.ID, this.MediaVideoArchetypeId))
+      : undefined;
+    const prompt = this.MediaPrompt.trim();
+    const audience = this.MediaAudience.trim();
+    const brandKitId = this.MediaBrandKitId.trim();
+
+    return {
+      ...(prompt ? { Prompt: prompt } : {}),
+      ...(audience ? { Audience: audience } : {}),
+      ...(brandKitId ? { BrandKitID: brandKitId } : {}),
+      ...(selectedArch ? { ArchetypeID: selectedArch.ID, ArchetypeName: selectedArch.Name } : {}),
+      VideoFormat: this.MediaVideoFormat,
+      VideoDurationSeconds: this.MediaVideoDurationSeconds,
+      AudioFormatStyle: this.MediaAudioFormatStyle,
+      AudioOutputFormat: this.MediaAudioOutputFormat,
+      ImageStylePreset: this.MediaImageStylePreset,
+      ImageAspectRatio: this.MediaImageAspectRatio,
+      ImageOutputFormat: this.MediaImageOutputFormat,
+      ...(this.MediaNarrationSettings ? { NarrationSettings: structuredClone(this.MediaNarrationSettings) } : {}),
+    };
+  }
+
+  private async ensureMediaOptionsLoaded(): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = this.CurrentUser ?? provider?.CurrentUser;
+    if (!provider) {
+      return;
+    }
+
+    try {
+      const bkEngine = BrandKitEngine.GetProviderInstance<BrandKitEngine>(
+        provider,
+        BrandKitEngine,
+      ) as BrandKitEngine | undefined;
+      if (bkEngine) {
+        await bkEngine.Config(false, user, provider);
+        this.AvailableBrandKits = (bkEngine.BrandKits ?? []).filter(
+          (k) => k.Status === 'Active' || !k.Status,
+        );
+      }
+    } catch {
+      // Non-fatal in standalone test doubles without BrandKitEngine metadata
+    }
+
+    try {
+      const vsEngine = VideoStudioEngine.GetProviderInstance<VideoStudioEngine>(
+        provider,
+        VideoStudioEngine,
+      ) as VideoStudioEngine | undefined;
+      if (vsEngine) {
+        await vsEngine.Config(false, user, provider);
+        this.AvailableVideoArchetypes = (vsEngine.Archetypes ?? []).filter(
+          (a) => a.Status === 'Active' || !a.Status,
+        );
+      }
+    } catch {
+      // Non-fatal in standalone test doubles without VideoStudioEngine metadata
+    }
+
+    this.cdr.detectChanges();
   }
 
   private async ensureArtifactTypesLoaded(): Promise<void> {
@@ -1513,11 +1937,23 @@ export class LibraryExportDriveDialogComponent extends BaseAngularComponent {
       });
 
       this.PendingOverwritePath = null;
-      this.notifications.CreateSimpleNotification(
-        `Published "${published.ObjectPath}" to Connected Drive`,
-        'success',
-        3500,
-      );
+      const lossCount = published.Losses?.length ?? 0;
+      const warnCount = published.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (published.Losses?.[0] ?? published.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" to Connected Drive`,
+          'success',
+          3500,
+        );
+      }
       this.Published.emit({
         AccountId: this.SelectedAccountId,
         ObjectPath: published.ObjectPath,

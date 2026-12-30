@@ -30,7 +30,7 @@ class ChildInputs {
   @Input() entities: unknown; @Input() fieldsSectionExpanded = false; @Input() filteredEntities: unknown;
   @Input() filters: unknown; @Input() focusEntityId: unknown; @Input() includeIncoming = true;
   @Input() includeOutgoing = true; @Input() isRefreshing = false; @Input() relationshipsSectionExpanded = false;
-  @Input() selectedEntityId: unknown; @Input() selectedEntity: unknown; @Input() showHeader = true;
+  @Input() selectedEntityId: unknown; @Input() selectedEntity: unknown; @Input() showHeader = true; @Input() ShowSaveAsEditableDiagram = false;
 }
 @Component({ standalone: true, selector: 'mj-entity-filter-panel', template: '' })
 class FilterPanelStub extends ChildInputs {
@@ -40,7 +40,7 @@ class FilterPanelStub extends ChildInputs {
 @Component({ standalone: true, selector: 'mj-entity-erd', template: '<div class="erd-stub"></div>' })
 class ErdStub extends ChildInputs {
   @Output() entitySelected = new EventEmitter<unknown>(); @Output() entityDeselected = new EventEmitter<void>();
-  @Output() openRecord = new EventEmitter<unknown>(); @Output() stateChange = new EventEmitter<unknown>();
+  @Output() openRecord = new EventEmitter<unknown>(); @Output() stateChange = new EventEmitter<unknown>(); @Output() SaveAsEditableDiagramClick = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-entity-details', template: '' })
 class DetailsStub extends ChildInputs {

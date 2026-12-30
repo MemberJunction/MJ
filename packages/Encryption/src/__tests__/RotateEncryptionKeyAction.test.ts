@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
         IsEncrypted: vi.fn(),
         Decrypt: vi.fn(),
         EncryptWithLookup: vi.fn(),
+        ParseEncryptedValue: vi.fn(),
+        GetRegisteredEncryptedStores: vi.fn(),
+        GetVersionedEnvelopeWriteMode: vi.fn(),
+        IsKeyAlgorithmAEAD: vi.fn(),
+        ValidateHistoricalKeyAccess: vi.fn(),
         ClearCaches: vi.fn(),
         ClearAllCaches: vi.fn(),
     },
@@ -175,6 +180,18 @@ describe('RotateEncryptionKeyAction', () => {
         );
         mocks.engine.Decrypt.mockResolvedValue('decrypted');
         mocks.engine.EncryptWithLookup.mockResolvedValue(`${ENCRYPTION_MARKER}re-encrypted`);
+        mocks.engine.ParseEncryptedValue.mockReturnValue({
+            marker: ENCRYPTION_MARKER,
+            keyId: KEY_ID,
+            algorithm: 'AES-256-GCM',
+            iv: 'aXY=',
+            ciphertext: 'Y3Q=',
+            authTag: 'dGFn',
+        });
+        mocks.engine.GetRegisteredEncryptedStores.mockReturnValue([]);
+        mocks.engine.GetVersionedEnvelopeWriteMode.mockReturnValue('always');
+        mocks.engine.IsKeyAlgorithmAEAD.mockResolvedValue(true);
+        mocks.engine.ValidateHistoricalKeyAccess.mockResolvedValue(undefined);
         mocks.engine.ClearCaches.mockResolvedValue(undefined);
         mocks.engine.ClearAllCaches.mockResolvedValue(undefined);
 
@@ -219,7 +236,8 @@ describe('RotateEncryptionKeyAction', () => {
             expect(record.Save).toHaveBeenCalledTimes(1);
         }
         expect(result.Params?.find((param) => param.Name === 'RecordsProcessed')?.Value).toBe(5);
-        expect(mocks.provider.CommitTransaction).toHaveBeenCalledTimes(3);
+        expect(mocks.provider.BeginTransaction).toHaveBeenCalledTimes(1);
+        expect(mocks.provider.CommitTransaction).toHaveBeenCalledTimes(1);
         expect(mocks.provider.RollbackTransaction).not.toHaveBeenCalled();
     });
 

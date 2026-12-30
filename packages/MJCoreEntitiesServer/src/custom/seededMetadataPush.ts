@@ -9,7 +9,8 @@
  * The push is identified by this operation frame, never by the acting user. The check reads only the
  * effective authority frames, so a client CRUD boundary entered inside the push masks it.
  */
-import { ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseEntity, ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseSingleton } from '@memberjunction/global';
 
 /** Operation key of the frame {@link RunAsMetadataPush} enters. No entity policy allows it, so it grants no write authority. */
 export const METADATA_PUSH_OPERATION_KEY = 'MetadataSync.Push';
@@ -25,4 +26,38 @@ export function RunAsMetadataPush<T>(fn: () => T): T {
 /** True when the code running now is inside {@link RunAsMetadataPush} and not inside a client CRUD boundary entered since. */
 export function IsMetadataPushInProgress(): boolean {
     return ServerOperationScopeManager.Instance.GetEffectiveAuthorityFrames().some((frame) => frame.operationKey === METADATA_PUSH_OPERATION_KEY);
+}
+
+/** The fields each record's metadata file states, held per entity object for the save push makes of it. */
+class MetadataPushStatedFields extends BaseSingleton<MetadataPushStatedFields> {
+    private readonly fieldsByEntity = new WeakMap<BaseEntity, ReadonlySet<string>>();
+
+    protected constructor() {
+        super();
+    }
+
+    public static get Instance(): MetadataPushStatedFields {
+        return super.getInstance<MetadataPushStatedFields>();
+    }
+
+    public Set(entity: BaseEntity, fieldNames: Iterable<string>): void {
+        this.fieldsByEntity.set(entity, new Set(Array.from(fieldNames, (name) => name.trim().toLowerCase())));
+    }
+
+    public Get(entity: BaseEntity): ReadonlySet<string> | undefined {
+        return this.fieldsByEntity.get(entity);
+    }
+}
+
+/**
+ * Records which fields the metadata file states for `entity`, before push saves it. `EntityField.Dirty`
+ * cannot tell a field the file states with its stored value from a field the file leaves out.
+ */
+export function SetMetadataPushStatedFields(entity: BaseEntity, fieldNames: Iterable<string>): void {
+    MetadataPushStatedFields.Instance.Set(entity, fieldNames);
+}
+
+/** True when a metadata push is saving `entity` now and its file states `fieldName` (matched without case). */
+export function IsStatedByMetadataPush(entity: BaseEntity, fieldName: string): boolean {
+    return IsMetadataPushInProgress() && MetadataPushStatedFields.Instance.Get(entity)?.has(fieldName.trim().toLowerCase()) === true;
 }

@@ -23,13 +23,62 @@ export type InboxPriority = 'Urgent' | 'High' | 'Normal' | 'Low';
 export type InboxDataSourceMode = 'inbox' | 'notifications';
 
 /** Top-level inbox filter chips. */
-export type InboxFilter = 'all' | 'unread' | 'shared' | 'external';
+export type InboxFilter = 'all' | 'unread' | 'outlook' | 'teams' | 'slack' | 'shared' | 'external';
 
-/** Entity record linked to an inbox thread (renders as a tappable pill). */
+/** Semantic link category driving Option A's 3-color pill system. */
+export type InboxSemanticLinkKind = 'entity' | 'document' | 'commitment';
+
+/** Entity record, policy/document, or commitment linked to an inbox thread. */
 export interface InboxLinkedEntity {
+    /** Optional `MJ: Inbox Entity Links.ID` for server-backed Confirm/Dismiss feedback. */
+    readonly LinkID?: string;
     readonly EntityName: string;
     readonly RecordID: string;
     readonly Label: string;
+    /** Optional 3-color semantic category (`'entity'` blue, `'document'` violet, `'commitment'` amber). */
+    readonly SemanticKind?: InboxSemanticLinkKind;
+    /** Optional authority/origin subtitle (e.g., `'Dropbox · /ICF-Governance/ColdChain_Policy_v4.2.pdf'`). */
+    readonly SourcePath?: string;
+    /** Optional concise explanation of why MJ linked this record/policy. */
+    readonly Rationale?: string;
+    /** Optional confidence percentage (0-100). */
+    readonly Confidence?: number;
+    /** Optional key-value metadata rows displayed in the Option A Connected Records sheet. */
+    readonly MetadataRows?: ReadonlyArray<{ readonly Label: string; readonly Value: string }>;
+    /** True once the user taps Confirm Link. */
+    readonly Confirmed?: boolean;
+    /** True once the user taps Dismiss. */
+    readonly Dismissed?: boolean;
+}
+
+/** Lightweight attachment preview card rendered inside MobileInboxThreadDetail. */
+export interface InboxAttachmentPreviewItem {
+    readonly ID: string;
+    readonly FileName: string;
+    readonly MimeType: string;
+    readonly SizeLabel: string;
+    readonly PreviewSummary?: string;
+}
+
+/** Lightweight meeting-invite card payload attached to an inbox thread/message. */
+export interface InboxThreadMeetingInvite {
+    readonly MessageID: string;
+    readonly AccountID?: string | null;
+    readonly CalendarID?: string | null;
+    readonly ExternalEventID?: string | null;
+    readonly Title: string;
+    readonly StartIso: string;
+    readonly EndIso: string;
+    readonly TimeBadgeLabel?: string;
+    readonly Location?: string | null;
+    readonly AttendeeCount?: number;
+    readonly JoinUrl?: string | null;
+    readonly JoinProviderLabel?: string | null;
+    readonly MyResponseStatus?: 'None' | 'Accepted' | 'Tentative' | 'Declined';
+    /** True when the event was cancelled (hides Join & RSVP controls). */
+    readonly IsCancelled?: boolean;
+    /** False when the user cannot respond (e.g. organizer copy, response notice, or cancellation). */
+    readonly CanRespond?: boolean;
 }
 
 /** One triageable inbox thread item (backed by `MJ: Inbox Threads` or `MJ: User Notifications`). */
@@ -62,6 +111,10 @@ export interface InboxThreadItem {
     readonly TriageSummary?: string | null;
     /** Optional triage category name when populated on the thread row. */
     readonly TriageCategory?: string | null;
+    /** Optional meeting invite attached to this thread (powers inline Option A RSVP + conflict bar). */
+    readonly MeetingInvite?: InboxThreadMeetingInvite | null;
+    /** Optional attachment preview items surfaced in the thread reader. */
+    readonly Attachments?: readonly InboxAttachmentPreviewItem[];
 }
 
 /** One message inside an `MJ: Inbox Threads` conversation (`MJ: Inbox Messages`). */
@@ -195,6 +248,12 @@ export function FilterInboxThreads(
             return threads.filter((t) => t.IsUnread);
         case 'shared':
             return threads.filter((t) => t.IsShared);
+        case 'outlook':
+            return threads.filter((t) => t.Channel === 'outlook' || t.Channel === 'email');
+        case 'teams':
+            return threads.filter((t) => t.Channel === 'teams');
+        case 'slack':
+            return threads.filter((t) => t.Channel === 'slack');
         case 'external':
             return threads.filter((t) => t.IsExternal);
         case 'all':
@@ -203,21 +262,85 @@ export function FilterInboxThreads(
     }
 }
 
+/** Filters threads by both active chip filter and free-text search query (subject, sender, preview, linked labels). */
+export function FilterInboxThreadsWithQuery(
+    threads: readonly InboxThreadItem[],
+    filter: InboxFilter,
+    query: string,
+): InboxThreadItem[] {
+    const byChip = FilterInboxThreads(threads, filter);
+    const q = query.trim().toLowerCase();
+    if (!q) return byChip;
+    return byChip.filter(
+        (t) =>
+            t.Subject.toLowerCase().includes(q) ||
+            t.SenderName.toLowerCase().includes(q) ||
+            t.Preview.toLowerCase().includes(q) ||
+            t.LinkedEntities.some((l) => !l.Dismissed && l.Label.toLowerCase().includes(q)),
+    );
+}
+
+/** Toggles starred state on one thread (used by Option A left-swipe Star action). */
+export function ToggleInboxThreadStarred(
+    state: InboxTriageState,
+    threadKey: string,
+): InboxTriageState {
+    let changed = false;
+    const nextThreads = state.Threads.map((t) => {
+        if (t.ThreadKey !== threadKey) return t;
+        changed = true;
+        return { ...t, IsStarred: !t.IsStarred };
+    });
+    return changed ? { ...state, Threads: nextThreads, LastError: null } : state;
+}
+
+/** Marks a linked record Confirmed or Dismissed inside a thread (used by Option A Connected Records sheet). */
+export function UpdateInboxEntityLinkStatus(
+    state: InboxTriageState,
+    threadKey: string,
+    entityName: string,
+    recordId: string,
+    action: 'confirm' | 'dismiss',
+): InboxTriageState {
+    let changed = false;
+    const nextThreads = state.Threads.map((t) => {
+        if (t.ThreadKey !== threadKey) return t;
+        const nextLinks = t.LinkedEntities.map((link) => {
+            if (link.EntityName !== entityName || link.RecordID !== recordId) return link;
+            changed = true;
+            return action === 'confirm'
+                ? { ...link, Confirmed: true, Dismissed: false }
+                : { ...link, Dismissed: true, Confirmed: false };
+        });
+        return { ...t, LinkedEntities: nextLinks };
+    });
+    return changed ? { ...state, Threads: nextThreads, LastError: null } : state;
+}
+
 /** Computes counts for every filter chip in one pass. */
 export function ComputeInboxFilterCounts(
     threads: readonly InboxThreadItem[],
 ): Readonly<Record<InboxFilter, number>> {
     let unread = 0;
+    let outlook = 0;
+    let teams = 0;
+    let slack = 0;
     let shared = 0;
     let external = 0;
     for (const thread of threads) {
         if (thread.IsUnread) unread += 1;
+        if (thread.Channel === 'outlook' || thread.Channel === 'email') outlook += 1;
+        if (thread.Channel === 'teams') teams += 1;
+        if (thread.Channel === 'slack') slack += 1;
         if (thread.IsShared) shared += 1;
         if (thread.IsExternal) external += 1;
     }
     return {
         all: threads.length,
         unread,
+        outlook,
+        teams,
+        slack,
         shared,
         external,
     };

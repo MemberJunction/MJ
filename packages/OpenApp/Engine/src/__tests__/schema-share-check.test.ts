@@ -76,4 +76,12 @@ describe('CheckSchemaSharedByOtherApps', () => {
         await CheckSchemaSharedByOtherApps(user, 'app_schema', 'app-1');
         expect(lastExtraFilter).toContain("ID <> 'app-1'");
     });
+
+    it('counts a Removing co-tenant only while its database cleanup is not done, including a row without a checkpoint', async () => {
+        await CheckSchemaSharedByOtherApps(user, 'app_schema', 'app-1');
+        expect(lastExtraFilter).toContain("Status <> 'Removed'");
+        expect(lastExtraFilter).toContain(
+            "(Status <> 'Removing' OR LastCompletedStep IS NULL OR LastCompletedStep NOT IN ('DbCleanupDone','FilesRemoved'))",
+        );
+    });
 });

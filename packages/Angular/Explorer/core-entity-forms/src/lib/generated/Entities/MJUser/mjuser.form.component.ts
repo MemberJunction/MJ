@@ -208,7 +208,14 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInboxRules', sectionName: 'Inbox Rules', isExpanded: false },
             { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
             { sectionKey: 'mJInboxMessagesOwnerUserID', sectionName: 'Inbox Messages (Owner User ID)', isExpanded: false },
-            { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false }
+            { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false },
+            { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsRequestedByUserID', sectionName: 'Record Digests (Requested By User ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsBuiltAsUserID', sectionName: 'Record Digests (Built As User ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestRequests', sectionName: 'Record Digest Requests', isExpanded: false },
+            { sectionKey: 'mJRecordDigestEpoches', sectionName: 'Record Digest Epoches', isExpanded: false },
+            { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false }
         ]);
     }
 }

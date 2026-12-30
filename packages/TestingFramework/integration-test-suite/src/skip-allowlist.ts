@@ -34,6 +34,17 @@ import { IntegrationCheckRegistry, type AllowedSkip } from '@memberjunction/test
 
 export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     {
+        CheckId: 'docs-slides-sheets-library-client.DSLC16',
+        Gate: 'fixture',
+        Transport: 'client',
+        Reason: 'The stock test database has no streaming storage account or dedicated published output for MJ_IT_GUEST_MEDIA_VERSION_ID.'
+    },
+    {
+        CheckId: 'graphql-fls-sqli-xss-pen-it.FS5',
+        Gate: 'credentials',
+        Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
+    },
+    {
         CheckId: 'runquery-rendering-client.RRC3',
         Gate: 'credentials',
         Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
@@ -147,6 +158,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         CheckId: 'calendar-event-links.CL1',
         Gate: 'credentials',
         Reason: 'Connects a UI reader over the wire: needs MJ_API_KEY for a running MJAPI.'
+    },
+    {
+        CheckId: 'inbox-semantic-mentions.SM2',
+        Gate: 'credentials',
+        Reason: 'Memory storage accounts require a fixture credential and an encryption key when none is seeded.'
     },
     {
         CheckId: 'storage.ST8',

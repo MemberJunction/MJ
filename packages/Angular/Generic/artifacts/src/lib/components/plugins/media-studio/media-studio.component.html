@@ -1,0 +1,41 @@
+<div #studioHost class="ms-studio-host"></div>
+
+@if (Spec) {
+  <!-- MJ-connected Modals (L3A) -->
+  <mj-media-brand-kit-picker-modal
+    [Visible]="ShowBrandKitPickerModal"
+    [Candidates]="ActiveBrandKitsOverride ?? ActiveBrandKits"
+    [SelectedBrandKitID]="Spec.BrandKitID ?? null"
+    [PromptReason]="BrandKitPickerReason"
+    (BrandKitSelected)="OnBrandKitSelected($event)"
+    (Cancelled)="OnBrandKitPickerCancelled()"
+  ></mj-media-brand-kit-picker-modal>
+
+  <mj-media-publish-modal
+    [Provider]="ProviderToUse"
+    [PageRetry]="!!CompletedCut"
+    [PageResult]="PageResult"
+    [Visible]="ShowPublishModal"
+    [Metadata]="PublishMetadata"
+    [IsPublishing]="IsPublishing"
+    [IsLoadingGovernance]="IsLoadingPublishGovernance"
+    [GovernanceVerified]="IsPublishGovernanceVerified"
+    [AllowAudioCutToggle]="MediaKind === 'video'"
+    [ErrorMessage]="PublishError"
+    (TargetKindChanged)="OnPublishTargetKindChanged($event)"
+    (RetryGovernance)="OnRetryPublishGovernance()"
+    (Confirmed)="OnPublishConfirmed($event)"
+    (Cancelled)="OnPublishCancelled()"
+  ></mj-media-publish-modal>
+
+  <mj-universal-embed-picker
+    [Provider]="ProviderToUse"
+    [Visible]="ShowSourcePicker"
+    [AllowedTabs]="['artifacts', 'queries_sheets', 'user_views', 'components']"
+    InitialTab="artifacts"
+    [ExcludeArtifactIDs]="ExcludeEmbedArtifactIds"
+    Title="Pull Source into Media Scene"
+    (EmbedSelected)="OnSourceSelected($event)"
+    (Cancelled)="ShowSourcePicker = false"
+  ></mj-universal-embed-picker>
+}

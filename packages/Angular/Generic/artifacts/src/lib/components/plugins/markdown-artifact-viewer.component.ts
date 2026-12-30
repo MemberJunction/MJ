@@ -40,9 +40,16 @@ import {
   QueryEngine,
 } from '@memberjunction/core-entities';
 import {
+  CompareDiagramFrozenScenes,
   CompareSnapshotRows,
   ComposeDocumentSegments,
   EditDocumentFence,
+  IsMediaArtifactTypeName,
+  IsProtectedDiagramArtifactBlock,
+  IsValidEmbedChrome,
+  NormalizeProtectedDiagramLeafType,
+  ValidateProjectedFrozenDiagramScene,
+  type EmbedChrome,
   type SnapshotComparison,
 } from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -55,7 +62,7 @@ import {
   IArtifactVersionDiffViewer,
   type ArtifactExportOption,
   type PreVerifiedFrozenSnapshotEntry,
-} from '../base-artifact-viewer.component';
+  type NavigationRequest } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
   ApplyThreadResolvedState,
@@ -1536,6 +1543,30 @@ interface DocsInlineToken {
                     </div>
 
                     <div class="mj-docs-segment__body">
+                      @let chrome = seg.Descriptor?.EmbedChrome ?? 'full';
+                      @if (seg.Descriptor; as embed) {
+                        @if (CanEditSegment(seg)) {
+                          <select class="mj-input mj-docs-chrome-select" aria-label="Embed chrome"
+                                  [attr.data-testid]="'docs-embed-chrome-' + embed.BlockID"
+                                  [ngModel]="chrome" (ngModelChange)="OnBlockChromeChanged(embed, $event)">
+                            <option value="content-only">Content-Only</option>
+                            <option value="minimal">Minimal</option>
+                            <option value="full">Full</option>
+                          </select>
+                        }
+                        @if (chrome === 'minimal') {
+                          <div class="mj-docs-minimal-header">
+                            <strong>{{ embed.Title || embed.EntityName || embed.QueryName || embed.Kind }}</strong>
+                            <span class="mj-docs-badge">{{ embed.ArtifactType || embed.Kind }}</span>
+                            @if (!isGuestSnapshotMode && embed.Kind !== 'DashboardPart' && embed.Kind !== 'InteractiveComponent') {
+                              <button type="button" mjButton variant="icon" size="sm" aria-label="Open in Tab"
+                                      title="Open in Tab" (click)="OpenEmbeddedSource(embed)">
+                                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                              </button>
+                            }
+                          </div>
+                        }
+                      }
                       @if (seg.Kind === 'markdown') {
                         @let svg = IsSvgSegment(seg);
                         @if (svg && (!IsInteractiveCanvasMode || EditingSvgSegmentID !== seg.SegmentID || !CanEditSegment(seg))) {
@@ -1940,11 +1971,13 @@ interface DocsInlineToken {
                         <!-- Embedded Artifact Block (Whiteboard, Child Document, etc. per § 3.4.1 / D12) -->
                         <div
                           class="mj-docs-ole-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-ole-block--editing]="IsInlineEditingBlock(seg.Descriptor.BlockID)"
                           [class.mj-docs-ole-block--expanded]="ExpandedOleBlockID === seg.Descriptor.BlockID"
                           [class.mj-docs-ole-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'ole-artifact-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-ole-block__header">
                             <div class="mj-docs-ole-block__title">
                               <button
@@ -1961,15 +1994,13 @@ interface DocsInlineToken {
                               </button>
                               <i
                                 class="fa-solid"
-                                [ngClass]="
-                                  seg.Descriptor.ArtifactType === 'Whiteboard' ? 'fa-chalkboard' : 'fa-cube'
-                                "
+                                [ngClass]="GetEmbeddedArtifactIcon(seg.Descriptor)"
                               ></i>
                               <strong>{{
-                                seg.Descriptor.Title || seg.Descriptor.ArtifactType || 'Embedded Artifact'
+                                seg.Descriptor.Title || GetEmbeddedArtifactTypeName(seg.Descriptor) || 'Embedded Artifact'
                               }}</strong>
                               <span class="mj-docs-badge mj-docs-badge--brand">
-                                Embedded · {{ seg.Descriptor.ArtifactType || 'Artifact' }}
+                                {{ IsMediaEmbeddedArtifact(seg.Descriptor) ? 'Playable Media' : 'Embedded' }} · {{ GetEmbeddedArtifactTypeName(seg.Descriptor) }}
                               </span>
                               @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embHeaderVer) {
                                 <span class="mj-docs-badge">
@@ -2071,12 +2102,15 @@ interface DocsInlineToken {
                               </button>
                             </div>
                           </div>
+                          }
 
                           <div
                             class="mj-docs-ole-block__viewport"
-                            [hidden]="IsBlockCollapsed(seg.Descriptor)"
+                            [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)"
                             [style.height.px]="
-                              ExpandedOleBlockID === seg.Descriptor.BlockID ? 680 : seg.Descriptor.HeightPx || 420
+                              ExpandedOleBlockID === seg.Descriptor.BlockID
+                                ? 680
+                                : GetEmbeddedArtifactViewportHeight(seg.Descriptor)
                             "
                           >
                             @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embeddedVer) {
@@ -2087,6 +2121,8 @@ interface DocsInlineToken {
                                 [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                 [readonly]="!CanEditSegment(seg) || !IsInlineEditingBlock(seg.Descriptor.BlockID)"
                                 (ContentCommitted)="OnEmbeddedArtifactContentCommitted(seg.Descriptor, $event)"
+                                (navigationRequest)="navigationRequest.emit($event)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               ></mj-artifact-type-plugin-viewer>
                             } @else {
                               <div
@@ -2106,10 +2142,12 @@ interface DocsInlineToken {
                         <!-- Live MJ Data Block (EntityView, SavedQuery, DashboardPart, InteractiveComponent) -->
                         <div
                           class="mj-docs-live-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-live-block--frozen]="seg.Descriptor.Mode === 'Frozen'"
                           [class.mj-docs-live-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'live-mj-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-live-block__header">
                             <div class="mj-docs-live-block__title">
                               <button
@@ -2196,6 +2234,7 @@ interface DocsInlineToken {
                               }
                             </div>
                           </div>
+                          }
 
                           @if (seg.Descriptor.Mode === 'Frozen' && seg.Descriptor.FrozenSnapshot) {
                             @if (OpenDriftPanelBlockID === seg.Descriptor.BlockID) {
@@ -2288,7 +2327,7 @@ interface DocsInlineToken {
                               </div>
                             }
 
-                            <div class="mj-docs-live-block__body" [hidden]="IsBlockCollapsed(seg.Descriptor)">
+                            <div class="mj-docs-live-block__body" [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)">
                               @if (!execResult.Success) {
                                 <div class="mj-docs-live-block__error">
                                   <i class="fa-solid fa-triangle-exclamation"></i>
@@ -2303,6 +2342,9 @@ interface DocsInlineToken {
                                   [RefreshTrigger]="RefreshGeneration(execResult)"
                                   (LiveDataCompleted)="OnViewerCompleted(execResult, $event)"
                                   [Provider]="Provider"
+                                  [HostArtifactID]="artifactVersion.ArtifactID || null"
+                                  [PageID]="seg.Descriptor.PageID || null"
+                                  [ArtifactTypeName]="seg.Descriptor.ArtifactType || execResult.ArtifactType || null"
                                   [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
                                   [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
                                   [ExtraFilter]="seg.Descriptor.ExtraFilter || null"
@@ -2311,6 +2353,8 @@ interface DocsInlineToken {
                                   [SnapshotVerified]="IsSnapshotVerified(seg.Descriptor)"
                                   [Editable]="CanUserEdit && CanEditSegment(seg)"
                                   [ShowHeader]="false"
+                                  [EmbedChrome]="chrome"
+                                  (EmbedChromeChanged)="OnBlockChromeChanged(seg.Descriptor, $event)"
                                   [Compact]="true"
                                   [ShowSnapshotBar]="false"
                                   [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
@@ -2319,12 +2363,13 @@ interface DocsInlineToken {
                                   (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
                                   (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
                                   (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
                                 ></mj-artifact-embed-frame>
                               }
                             </div>
                             @if (seg.Descriptor.Mode === 'Live') {
                               @let refreshed = LiveRefreshLabel(execResult);
+                              @if (chrome === 'full' || LiveRefreshError(execResult)) {
                               <footer class="mj-docs-live-block__provenance" data-testid="live-provenance-banner">
                                 <span>
                                   Source: {{ seg.Descriptor.EntityName || execResult.EntityName || seg.Descriptor.QueryName || seg.Descriptor.Kind }}
@@ -2340,7 +2385,9 @@ interface DocsInlineToken {
                                   <span class="mj-docs-badge mj-docs-badge--live"><i class="fa-solid fa-shield-halved"></i> FLS Verified</span>
                                 }
                               </footer>
+                              }
                             } @else if (execResult.FrozenMetadata?.SnapshotVerified) {
+                              @if (chrome === 'full') {
                               @let metadata = execResult.FrozenMetadata;
                               <footer class="mj-docs-live-block__provenance" data-testid="frozen-provenance-banner">
                                 <span>
@@ -2355,6 +2402,7 @@ interface DocsInlineToken {
                                   {{ HasZeroDrift(seg.Descriptor.BlockID) ? '0 Drift' : 'Verified' }}
                                 </span>
                               </footer>
+                              }
                             } @else {
                               <footer class="mj-docs-live-block__provenance mj-docs-live-block__provenance--warning"
                                 data-testid="unverified-snapshot-banner" [attr.data-block-id]="seg.Descriptor.BlockID">
@@ -5433,6 +5481,37 @@ interface DocsInlineToken {
         overflow-x: auto;
       }
 
+      .mj-docs-live-block.mj-docs-clean-embed,
+      .mj-docs-ole-block.mj-docs-clean-embed,
+      .mj-docs-clean-embed .mj-docs-live-block__body {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .mj-docs-minimal-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--mj-text-secondary);
+        font-size: 13px;
+      }
+      .mj-docs-segment__body:has(.mj-docs-chrome-select) { position: relative; }
+      .mj-docs-chrome-select {
+        position: absolute;
+        top: 0;
+        right: 0;
+        z-index: 1;
+        width: auto;
+        pointer-events: none;
+        font-size: 12px;
+        opacity: 0;
+      }
+      .mj-docs-segment:is(:hover,:focus-within) .mj-docs-chrome-select { opacity: 1; pointer-events: auto; }
+      @media (hover: none) {
+        .mj-docs-chrome-select { position: static; opacity: 1; pointer-events: auto; }
+      }
+
       .mj-docs-ole-block__viewport {
         width: 100%;
         min-height: 320px;
@@ -7341,6 +7420,7 @@ export class MarkdownArtifactViewerComponent
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
    * Picked up by `ArtifactTypePluginViewerComponent` and bubbled up to MJ Explorer to open the target entity record.
    */
+  @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() public ToolbarPinChanged = new EventEmitter<{ Key: DocsToolbarItemKey; Pinned: boolean }>();
   @Output() public DraftContentChanged = new EventEmitter<string>();
@@ -14563,6 +14643,7 @@ export class MarkdownArtifactViewerComponent
       return;
     }
 
+    descriptor.EmbedChrome ??= 'minimal';
     const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(descriptor);
     this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
     this.StatusBannerMessage = `Inserted ${descriptor.Title} block into document.`;
@@ -14581,8 +14662,98 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void | Promise<void> {
     this.ShowUniversalEmbedPicker = false;
+    const spec = event.Spec;
+    const isDiagram = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'diagram';
+    if (spec.SourceKind === 'artifact' && isDiagram && event.EmbedMode === 'Inline') {
+      return this.insertInlineDelegatedDiagramBlock(event);
+    }
+    this.commitDocumentUniversalEmbedSelection(event, spec.TargetId, spec.VersionId ?? null, event.EmbedMode);
+  }
+
+  private async insertInlineDelegatedDiagramBlock(event: UniversalEmbedSelectionEvent): Promise<void> {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const gqlProvider = provider as (IMetadataProvider & {
+      ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+        CreateInlineDelegatedArtifact?: {
+          Success: boolean;
+          ErrorMessage?: string;
+          ArtifactID?: string;
+          VersionID?: string;
+        } | null;
+      }>;
+    }) | null;
+    if (!hostArtifactId || !provider || !user || typeof gqlProvider?.ExecuteGQL !== 'function') {
+      this.notifyError('Inline delegated diagram copies require a saved host document with server GraphQL access.');
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const sourceId = event.Spec.TargetId;
+      const versionFilter = event.Spec.VersionId
+        ? `ArtifactID='${EscapeSQLString(sourceId)}' AND ID='${EscapeSQLString(event.Spec.VersionId)}'`
+        : `ArtifactID='${EscapeSQLString(sourceId)}'`;
+      const verRes = await rv.RunView<{ ID: string; Content?: string | null }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID', 'Content'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      const initialContent = verRes.Success ? (verRes.Results?.[0]?.Content ?? '') : '';
+      if (!initialContent.trim()) {
+        this.notifyError('Could not load source diagram content to create an inline delegated copy.');
+        return;
+      }
+      const gqlRes = await gqlProvider.ExecuteGQL(
+        `mutation CreateInlineDelegatedArtifact(
+          $hostArtifactId: String!
+          $name: String!
+          $artifactTypeName: String!
+          $initialContent: String!
+        ) {
+          CreateInlineDelegatedArtifact(
+            hostArtifactId: $hostArtifactId
+            name: $name
+            artifactTypeName: $artifactTypeName
+            initialContent: $initialContent
+          ) {
+            Success ErrorMessage ArtifactID VersionID
+          }
+        }`,
+        {
+          hostArtifactId,
+          name: event.Label || 'Embedded Diagram',
+          artifactTypeName: 'Diagram',
+          initialContent,
+        },
+      );
+      if (this.isComponentDestroyed) return;
+      const created = gqlRes?.CreateInlineDelegatedArtifact;
+      if (!created?.Success || !created.ArtifactID) {
+        this.notifyError(created?.ErrorMessage || 'Failed to create inline delegated diagram copy.');
+        return;
+      }
+      this.commitDocumentUniversalEmbedSelection(event, created.ArtifactID, null, 'Inline');
+    } catch (err) {
+      LogError(err);
+      this.notifyError(err instanceof Error ? err.message : 'Failed to create inline delegated diagram copy.');
+    }
+  }
+
+  private commitDocumentUniversalEmbedSelection(
+    event: UniversalEmbedSelectionEvent,
+    resolvedArtifactId: string,
+    resolvedVersionId: string | null,
+    resolvedEmbedMode?: 'Link' | 'Inline',
+  ): void {
     const spec = event.Spec;
     const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
     const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
@@ -14634,21 +14805,27 @@ export class MarkdownArtifactViewerComponent
         EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'artifact') {
+      const isWorkflow = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
       descriptor = {
         BlockID: blockId,
         Kind: 'Artifact',
         Title: event.Label,
         Mode: 'Live',
-        ArtifactID: spec.TargetId,
+        ArtifactID: resolvedArtifactId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
-        VersionID: spec.VersionId ?? null,
-        EmbedMode: 'Link',
+        VersionID: resolvedVersionId,
+        ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
+        EmbedMode: isWorkflow ? 'Link' : (resolvedEmbedMode ?? 'Link'),
         EmbedDisplayMode: targetDisplayMode,
       };
     } else {
       const exhaustive: never = spec.SourceKind;
       throw new Error(`Unsupported embed source ${exhaustive}`);
     }
+
+    descriptor.EmbedChrome = spec.EmbedChrome ?? 'minimal';
+    descriptor.MediaPlayback = spec.MediaPlayback;
+    descriptor.RenditionID = spec.RenditionID;
 
     // P1 #5: Never write an unsigned/empty Mode:'Frozen' descriptor from the embed picker.
     // Route snapshot insertion through the acknowledged server freeze workflow first.
@@ -14696,7 +14873,7 @@ export class MarkdownArtifactViewerComponent
             : sourceKind === 'component_spec'
               ? desc.ComponentID || desc.ComponentName || ''
               : sourceKind === 'dashboard_part' ? desc.DashboardID || desc.DashboardName || '' : desc.ArtifactID || '';
-    const cacheKey = `${sourceKind}|${targetId}|${desc.DashboardPartID ?? ''}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}`;
+    const cacheKey = `${sourceKind}|${targetId}|${desc.DashboardPartID ?? ''}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}|${desc.EmbedChrome ?? ''}`;
     const existing = this.embedSpecCache.get(desc.BlockID);
     if (existing && existing.key === cacheKey) {
       return existing.spec;
@@ -14706,6 +14883,7 @@ export class MarkdownArtifactViewerComponent
       TargetId: targetId,
       ...(sourceKind === 'dashboard_part' ? { DashboardID: desc.DashboardID, DashboardPartID: desc.DashboardPartID } : {}),
       VersionId: desc.VersionID ?? null,
+      EmbedChrome: desc.EmbedChrome,
       DisplayMode: displayMode,
       ViewTypeOverride: viewTypeOverride,
       TitleOverride: desc.Title ?? null,
@@ -14740,6 +14918,105 @@ export class MarkdownArtifactViewerComponent
         ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
       };
     }
+    const snap = block.FrozenSnapshot;
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+
+    if (IsProtectedDiagramArtifactBlock(block)) {
+      if (this.isGuestSnapshotMode) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram and Workflow embeds are closed in guest snapshot mode.',
+        };
+      }
+      const verified = this.IsSnapshotVerified(block);
+      const protectedKey = UserScopedCacheKey(user?.ID, JSON.stringify([
+        'protected-diagram',
+        hostArtifactId,
+        block.BlockID,
+        block.Mode,
+        block.Kind,
+        block.ArtifactID,
+        block.ArtifactType,
+        block.VersionID,
+        block.PageID,
+        verified,
+        snap.FrozenAt,
+        snap.SnapshotContentHash,
+        snap.ArtifactTypeSnapshot,
+      ]));
+      const cachedProtected = this.frozenProjections.get(block.BlockID);
+      if (
+        protectedKey &&
+        cachedProtected?.provider === provider &&
+        cachedProtected.key === protectedKey &&
+        (cachedProtected.source === snap || JSON.stringify(cachedProtected.source) === JSON.stringify(snap))
+      ) {
+        cachedProtected.source = snap;
+        return cachedProtected.projection;
+      }
+
+      const failProtected = (ErrorMessage: string) => {
+        this.frozenProjections.delete(block.BlockID);
+        return { Allowed: false, Snapshot: null, Columns: [], Rows: [], ErrorMessage };
+      };
+      if (!hostArtifactId) {
+        return failProtected('Host artifact ID is required to render a frozen Diagram or Workflow snapshot.');
+      }
+      if (!verified) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires host-bound server verification.');
+      }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, hostArtifactId)) {
+        return failProtected('Frozen Diagram/Workflow snapshot host binding mismatch.');
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        return failProtected('Frozen Diagram/Workflow snapshot carries unexpected tabular data.');
+      }
+      const snapLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot);
+      const outerLeaf = block.ArtifactType ? NormalizeProtectedDiagramLeafType(block.ArtifactType) : snapLeaf;
+      if (!snapLeaf || outerLeaf !== snapLeaf) {
+        return failProtected('Frozen Diagram/Workflow snapshot type metadata mismatch.');
+      }
+      if (!block.ArtifactID?.trim() || typeof block.VersionID !== 'string' || !block.VersionID.trim() || typeof block.PageID !== 'string' || !block.PageID.trim()) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires pinned ArtifactID, VersionID, and PageID.');
+      }
+      const sceneCheck = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snapLeaf,
+        SourceArtifactID: block.ArtifactID,
+        SourceVersionID: block.VersionID,
+        PageID: block.PageID,
+      });
+      if (!sceneCheck.Valid || !sceneCheck.Scene) {
+        return failProtected(sceneCheck.ErrorMessage ?? 'Frozen Diagram/Workflow scene validation failed.');
+      }
+      const projectedResult = {
+        Allowed: true,
+        Snapshot: {
+          ...snap,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContentSnapshot: JSON.stringify(sceneCheck.Scene),
+          ArtifactTypeSnapshot: sceneCheck.Scene.SourceType,
+        },
+        Columns: [],
+        Rows: [],
+      };
+      if (protectedKey) {
+        this.frozenProjections.set(block.BlockID, {
+          source: snap,
+          key: protectedKey,
+          provider,
+          projection: projectedResult,
+        });
+      }
+      return projectedResult;
+    }
+
     if (this.isGuestSnapshotMode) {
       return {
         Allowed: true,
@@ -14748,14 +15025,12 @@ export class MarkdownArtifactViewerComponent
         Rows: block.FrozenSnapshot.Rows,
       };
     }
-    const snap = block.FrozenSnapshot;
-    const provider = this.getSafeProvider();
-    const user = this.getSafeCurrentUser();
     const entityName = snap.EntityName || block.EntityName;
     const entity = entityName ? provider?.EntityByName?.(entityName) : undefined;
     const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
     const key = UserScopedCacheKey(user?.ID, JSON.stringify([
-      block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride, block.DisplayState,
+      hostArtifactId, block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride,
+      block.VersionID, block.PageID, block.DisplayState,
       snap.FrozenAt, snap.SnapshotContentHash, snap.DisplayState, snap.EntityName, snap.ViewID,
       snap.ViewTypeID, snap.ViewTypeName, snap.ViewTypeOverride, snap.TotalRowCount,
       entity?.Name, denied,
@@ -14767,7 +15042,12 @@ export class MarkdownArtifactViewerComponent
       return cached.projection;
     }
 
-    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(block, user, provider);
+    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      user,
+      provider,
+      hostArtifactId || undefined,
+    );
     if (key && projection.Allowed) this.frozenProjections.set(block.BlockID, { source: snap, key, provider, projection });
     else this.frozenProjections.delete(block.BlockID);
     return projection;
@@ -14801,6 +15081,22 @@ export class MarkdownArtifactViewerComponent
       };
     }
     return null;
+  }
+
+  public OnBlockChromeChanged(desc: DocumentBlockSpec, chrome: EmbedChrome): void {
+    const segment = this.findSegmentForBlockId(desc.BlockID);
+    if (!IsValidEmbedChrome(chrome) || !segment?.Descriptor || !this.CanEditSegment(segment)) return;
+    const updated = { ...segment.Descriptor, EmbedChrome: chrome };
+    const result = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(this.MarkdownContent, desc.BlockID, updated);
+    if (result.Found) this.OnMarkdownChanged(result.Markdown);
+  }
+
+  public OpenEmbeddedSource(desc: DocumentBlockSpec): void {
+    if (this.isGuestSnapshotMode) return;
+    const spec = this.GetEmbedSpecForBlock(desc, this.GetBlockExecutionResult(desc));
+    if (spec.TargetId) this.OnDocsEmbedOpenInTab({
+      SourceKind: spec.SourceKind, TargetId: spec.TargetId, EntityName: desc.EntityName, ArtifactTypeName: desc.ArtifactType,
+    });
   }
 
   public OnBlockEmbedDisplayModeChanged(desc: DocumentBlockSpec, mode: EmbedDisplayMode): void {
@@ -15144,6 +15440,39 @@ export class MarkdownArtifactViewerComponent
       }
     }
     return 'Whiteboard';
+  }
+
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetEmbeddedArtifactIcon(block: DocumentBlockSpec | null | undefined): string {
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
+  }
+
+  public GetEmbeddedArtifactViewportHeight(block: DocumentBlockSpec | null | undefined): number {
+    if (block?.HeightPx && block.HeightPx > 0) {
+      return block.HeightPx;
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'audio' || lower === 'audio production') {
+      return 340;
+    }
+    if (IsMediaArtifactTypeName(lower) || lower === 'video' || lower === 'image') {
+      return 480;
+    }
+    return 420;
   }
 
   private renderDocumentPrintableHtml(
@@ -15999,33 +16328,40 @@ export class MarkdownArtifactViewerComponent
     await this.FreezeLiveBlock(target);
   }
 
-  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<void> {
+  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<boolean> {
     const isNewInsert = this.pendingFreezeInsertNewBlock;
     this.pendingFreezeInsertNewBlock = false;
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
-      return;
+      return false;
     }
     const currentUser = this.getSafeCurrentUser();
     const provider = this.getSafeProvider();
     if (!currentUser || !provider) {
       this.notifyError('Cannot freeze block: metadata provider or user context unavailable.');
-      return;
+      return false;
     }
+
+    // Strip any stale FrozenSnapshot (and restore an unpinned VersionID only when it was pinned
+    // by freezing rather than deliberately pinned by the author, §2.7.3) before freezing.
+    const isRefreeze = block.Mode === 'Frozen' || Boolean(block.FrozenSnapshot);
+    const freezeRequestSpec: DocumentBlockSpec = isRefreeze
+      ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(block)
+      : { ...block, Mode: 'Live', FrozenSnapshot: undefined };
 
     try {
       const freezeRes = await this.collabService.FreezeLiveBlockOnServer(
-        block,
+        freezeRequestSpec,
         true,
         this.artifactVersion?.ArtifactID,
         provider,
       );
       if (this.isComponentDestroyed) {
-        return;
+        return false;
       }
       if (!freezeRes.Success || !freezeRes.UpdatedSpec || !freezeRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(freezeRes.ErrorMessage || 'Failed to freeze live block.');
-        return;
+        return false;
       }
 
       const frozenBlock = freezeRes.UpdatedSpec;
@@ -16034,7 +16370,7 @@ export class MarkdownArtifactViewerComponent
         this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
         this.StatusBannerMessage = `Embedded signed snapshot "${frozenBlock.Title || frozenBlock.BlockID}" into document.`;
         this.cdr.markForCheck();
-        return;
+        return true;
       }
       const updatedRes = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(
         this.MarkdownContent,
@@ -16045,9 +16381,11 @@ export class MarkdownArtifactViewerComponent
       this.frozenBlockDriftMap.delete(frozenBlock.BlockID);
       this.OnMarkdownChanged(updatedRes.Markdown);
       this.StatusBannerMessage = `Block "${frozenBlock.Title || frozenBlock.BlockID}" frozen into document snapshot.`;
+      return true;
     } catch (err) {
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to freeze live block.');
+      return false;
     }
   }
 
@@ -16123,6 +16461,7 @@ export class MarkdownArtifactViewerComponent
    */
   public async RefreezeAllFrozenBlocks(): Promise<void> {
     let updatedCount = 0;
+    let failedCount = 0;
     let skippedLocked = 0;
     for (const block of this.FrozenBlocksInDocument) {
       const seg = this.findSegmentForBlockId(block.BlockID);
@@ -16130,14 +16469,22 @@ export class MarkdownArtifactViewerComponent
         skippedLocked++;
         continue;
       }
-      await this.FreezeLiveBlock(block);
-      if (this.OpenDriftPanelBlockID === block.BlockID) {
-        this.OpenDriftPanelBlockID = null;
+      const succeeded = await this.FreezeLiveBlock(block);
+      if (succeeded) {
+        if (this.OpenDriftPanelBlockID === block.BlockID) {
+          this.OpenDriftPanelBlockID = null;
+        }
+        updatedCount++;
+      } else {
+        failedCount++;
       }
-      updatedCount++;
     }
-    if (skippedLocked > 0 && updatedCount === 0) {
+    if (skippedLocked > 0 && updatedCount === 0 && failedCount === 0) {
       this.StatusBannerMessage = 'Cannot re-freeze: all frozen blocks are in locked sections.';
+    } else if (failedCount > 0 && updatedCount === 0) {
+      this.StatusBannerMessage = `Failed to re-freeze ${failedCount} frozen block(s).`;
+    } else if (failedCount > 0) {
+      this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${failedCount} failed${skippedLocked > 0 ? `, ${skippedLocked} locked skipped` : ''}.`;
     } else if (skippedLocked > 0) {
       this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${skippedLocked} locked block(s) skipped.`;
     } else if (updatedCount > 0) {
@@ -16254,20 +16601,129 @@ export class MarkdownArtifactViewerComponent
       const currentUser = this.getSafeCurrentUser();
       const provider = this.getSafeProvider();
       if (!currentUser || !provider) throw new Error('User context unavailable for comparison.');
-      const projected = this.projectFrozenBlockForViewer(block);
-      if (!projected.Allowed || !projected.Snapshot) {
-        throw new Error(projected.ErrorMessage || 'Frozen snapshot unavailable for comparison.');
+      if (IsProtectedDiagramArtifactBlock(block)) {
+        if (!this.IsSnapshotVerified(block)) {
+          throw new Error('Frozen diagram or workflow snapshot must be verified before comparing with live.');
+        }
+        const leaf =
+          NormalizeProtectedDiagramLeafType(block.FrozenSnapshot?.ArtifactTypeSnapshot ?? block.ArtifactType) ??
+          'Diagram';
+        const frozenSceneCheck = ValidateProjectedFrozenDiagramScene(
+          block.FrozenSnapshot?.ArtifactContentSnapshot,
+          {
+            SourceType: leaf,
+            SourceArtifactID: block.ArtifactID || undefined,
+            SourceVersionID: block.VersionID ?? undefined,
+            PageID: block.PageID ?? undefined,
+          },
+        );
+        if (!frozenSceneCheck.Valid || !frozenSceneCheck.Scene) {
+          throw new Error(frozenSceneCheck.ErrorMessage || 'Frozen projected scene is invalid for comparison.');
+        }
+        const liveSpec = DocumentLiveBlockEngine.Instance.UnfreezeBlock(block);
+        const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
+        const gqlProvider = provider as IMetadataProvider & {
+          ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+            ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+          }>;
+        };
+        let live: DocumentBlockExecutionResult;
+        if (typeof gqlProvider.ExecuteGQL === 'function') {
+          const gqlRes = await gqlProvider.ExecuteGQL(
+            `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+              ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+                Success AccessDenied ErrorMessage ResultJSON
+              }
+            }`,
+            { specJson: JSON.stringify(liveSpec), hostArtifactId },
+          );
+          const payload = gqlRes?.ExecuteDocumentLiveBlock;
+          const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+          live = parsed ?? {
+            BlockID: liveSpec.BlockID,
+            Kind: liveSpec.Kind,
+            Mode: 'Live',
+            Success: Boolean(payload?.Success),
+            AccessDenied: Boolean(payload?.AccessDenied),
+            ErrorMessage: payload?.ErrorMessage,
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+          };
+        } else {
+          live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            liveSpec,
+            currentUser,
+            provider,
+            undefined,
+            hostArtifactId,
+          );
+        }
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied || !live.ArtifactContent) {
+          throw new Error(live.ErrorMessage || 'Live projected scene unavailable for comparison.');
+        }
+        const liveSceneCheck = ValidateProjectedFrozenDiagramScene(live.ArtifactContent, {
+          SourceType: leaf,
+          SourceArtifactID: block.ArtifactID || undefined,
+          PageID: block.PageID ?? undefined,
+        });
+        if (!liveSceneCheck.Valid || !liveSceneCheck.Scene) {
+          throw new Error(liveSceneCheck.ErrorMessage || 'Live projected scene failed validation.');
+        }
+        const cmp = CompareDiagramFrozenScenes(frozenSceneCheck.Scene, liveSceneCheck.Scene);
+        if (!cmp.Valid) {
+          throw new Error(cmp.ErrorMessage || 'Failed to compare frozen and live projected scenes.');
+        }
+        const sampleDiffs: SnapshotComparison['SampleDiffs'] = [];
+        if (cmp.AddedNodes > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Nodes', Summary: `+${cmp.AddedNodes} node(s)` });
+        if (cmp.RemovedNodes > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Nodes', Summary: `-${cmp.RemovedNodes} node(s)` });
+        if (cmp.ModifiedNodes > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Nodes', Summary: `${cmp.ModifiedNodes} node(s) changed` });
+        if (cmp.AddedEdges > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Connectors', Summary: `+${cmp.AddedEdges} connector(s)` });
+        if (cmp.RemovedEdges > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Connectors', Summary: `-${cmp.RemovedEdges} connector(s)` });
+        if (cmp.ModifiedEdges > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Connectors', Summary: `${cmp.ModifiedEdges} connector(s) changed` });
+        if (cmp.AddedGroups > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Groups', Summary: `+${cmp.AddedGroups} group(s)` });
+        if (cmp.RemovedGroups > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Groups', Summary: `-${cmp.RemovedGroups} group(s)` });
+        if (cmp.ModifiedGroups > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Groups', Summary: `${cmp.ModifiedGroups} group(s) changed` });
+        if (cmp.VersionChanged && sampleDiffs.length === 0) {
+          sampleDiffs.push({ Kind: 'modified', RowLabel: 'Version', Summary: 'Source version updated' });
+        }
+        const addedCount = cmp.AddedNodes + cmp.AddedEdges + cmp.AddedGroups;
+        const removedCount = cmp.RemovedNodes + cmp.RemovedEdges + cmp.RemovedGroups;
+        const structuralModified = cmp.ModifiedNodes + cmp.ModifiedEdges + cmp.ModifiedGroups + Math.abs(cmp.CardMaskDelta);
+        const modifiedCount =
+          structuralModified +
+          (cmp.VersionChanged && addedCount === 0 && removedCount === 0 && structuralModified === 0 ? 1 : 0);
+        this.frozenBlockDriftMap.set(block.BlockID, {
+          ...pending,
+          Loading: false,
+          Complete: true,
+          SchemaChanged: cmp.SourceTypeChanged || cmp.PageChanged,
+          AddedRows: addedCount,
+          RemovedRows: removedCount,
+          ModifiedCells: modifiedCount,
+          UnchangedRows: Math.max(0, frozenSceneCheck.Scene.Nodes.length - cmp.RemovedNodes - cmp.ModifiedNodes),
+          FrozenRowCount: frozenSceneCheck.Scene.Nodes.length,
+          LiveRowCount: liveSceneCheck.Scene.Nodes.length,
+          SampleDiffs: sampleDiffs,
+          CheckedAt: new Date().toLocaleTimeString(),
+        });
+      } else {
+        const projected = this.projectFrozenBlockForViewer(block);
+        if (!projected.Allowed || !projected.Snapshot) {
+          throw new Error(projected.ErrorMessage || 'Frozen snapshot unavailable for comparison.');
+        }
+        const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined });
+        const live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
+        this.frozenBlockDriftMap.set(block.BlockID, {
+          ...pending, ...CompareSnapshotRows(
+            projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
+          ),
+          Loading: false, CheckedAt: new Date().toLocaleTimeString(),
+        });
       }
-      const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined });
-      const live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
-      if (!isCurrent()) return;
-      if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
-      this.frozenBlockDriftMap.set(block.BlockID, {
-        ...pending, ...CompareSnapshotRows(
-          projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
-        ),
-        Loading: false, CheckedAt: new Date().toLocaleTimeString(),
-      });
     } catch (err) {
       if (!isCurrent()) return;
       this.frozenBlockDriftMap.set(block.BlockID, {
@@ -16365,7 +16821,42 @@ export class MarkdownArtifactViewerComponent
     const sessionGeneration = this.sessionInitGeneration;
     let result: DocumentBlockExecutionResult;
     try {
-      result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(structuredClone(block), user, provider);
+      const gqlProvider = provider as IMetadataProvider & {
+        ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+          ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+        }>;
+      };
+      if (IsProtectedDiagramArtifactBlock(block) && typeof gqlProvider.ExecuteGQL === 'function') {
+        const gqlRes = await gqlProvider.ExecuteGQL(
+          `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+            ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+              Success AccessDenied ErrorMessage ResultJSON
+            }
+          }`,
+          { specJson: JSON.stringify(block), hostArtifactId: this.artifactVersion?.ArtifactID ?? '' },
+        );
+        const payload = gqlRes?.ExecuteDocumentLiveBlock;
+        const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+        result = parsed ?? {
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: block.Mode,
+          Success: Boolean(payload?.Success),
+          AccessDenied: Boolean(payload?.AccessDenied),
+          ErrorMessage: payload?.ErrorMessage,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+        };
+      } else {
+        result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          structuredClone(block),
+          user,
+          provider,
+          undefined,
+          this.artifactVersion?.ArtifactID,
+        );
+      }
     } catch (err) {
       if (this.isComponentDestroyed || sessionGeneration !== this.sessionInitGeneration || this.blockResults.get(block.BlockID) !== request) {
         return;
@@ -16447,6 +16938,10 @@ export class MarkdownArtifactViewerComponent
         Columns: projected.Columns,
         Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
+        ...(projected.Snapshot?.ArtifactContentSnapshot ? { ArtifactContent: projected.Snapshot.ArtifactContentSnapshot } : {}),
+        ...(projected.Snapshot?.ArtifactTypeSnapshot || block.ArtifactType
+          ? { ArtifactType: projected.Snapshot?.ArtifactTypeSnapshot ?? block.ArtifactType }
+          : {}),
         FrozenMetadata: {
           FrozenAt: frozenAt,
           FrozenByUserID: frozenByUserId,
@@ -17955,7 +18450,18 @@ export class MarkdownArtifactViewerComponent
         ? serverMention.UpdatedContent
         : undefined;
     if (!serverMention.Success || (!replyMessage && !updatedContent)) {
+      if (replyMessage && serverMention.HandledByServer) {
+        thread.Messages.push({
+          DetailID: this.nextUniqueId('msg-agent'),
+          UserName: `@${firstHandle}`,
+          Role: 'Agent',
+          Message: replyMessage,
+          CreatedAt: new Date().toISOString(),
+          Mentions: [],
+        });
+      }
       const errStatus =
+        serverMention.SuggestionError ||
         serverMention.ErrorMessage ||
         (!serverMention.HandledByServer
           ? `Cannot dispatch @${firstHandle}: live server agent runtime is unavailable.`
@@ -18932,7 +19438,9 @@ export class MarkdownArtifactViewerComponent
       if (block.Mode === 'Frozen') {
         void this.verifyFrozenBlockOnServer(block);
       } else if (block.Kind === 'Artifact') {
-        this.GetEmbeddedArtifactVersion(block);
+        if (!IsProtectedDiagramArtifactBlock(block)) {
+          this.GetEmbeddedArtifactVersion(block);
+        }
       } else if (!this.blockResults.has(block.BlockID)) {
         void this.RefreshLiveBlock(block);
       }
@@ -19736,6 +20244,7 @@ export class MarkdownArtifactViewerComponent
         quote: thread.QuotedText,
         agentMode: thread.AgentMode,
         status: thread.Status,
+        ...(thread.AnchorKey && thread.AnchorKey !== 'doc-root' ? { segmentId: thread.AnchorKey } : {}),
       });
       const convSaved = await conv.Save();
       if (!convSaved || !conv.ID) {

@@ -9,6 +9,8 @@
  * @module @memberjunction/ng-pages
  */
 
+import type { PageArtifactCapture } from './page-artifact-capture';
+
 /**
  * Base for cancelable MJ Pages events. A listener sets `Cancel = true` (optionally with a
  * `CancelReason`) to halt the default behavior; the follow-up event will NOT fire.
@@ -40,6 +42,8 @@ export class PagePublishedEventArgs {
         public readonly PageID: string,
         public readonly PageVersionID: string,
         public readonly VersionNumber: number,
+        /** Present only after all artifact occurrences in the reviewed draft were captured. */
+        public readonly ArtifactCapture?: PageArtifactCapture,
     ) {}
 }
 

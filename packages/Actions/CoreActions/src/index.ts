@@ -85,6 +85,11 @@ export * from './custom/data/run-canon-workflow-health.action';
 export * from './custom/data/propose-canon-retrospectives.action';
 export * from './custom/data/run-canon-dreaming-cycle.action';
 export * from './custom/data/run-canon-harness-refiner.action';
+export * from './custom/data/agent-learning-sync-memory.action';
+export * from './custom/data/agent-learning-cycle-workflow.actions';
+export * from './custom/data/duplicate-review-workflow.actions';
+export * from './custom/data/governance-artifact-approval-workflow.actions';
+export * from './custom/security/connected-account-health-workflow.actions';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
@@ -190,6 +195,7 @@ export * from './custom/lists';
 
 // Visualization Actions
 export * from './custom/visualization/create-svg-chart.action';
+export * from './custom/visualization/create-interactive-chart.action';
 export * from './custom/visualization/create-svg-diagram.action';
 export * from './custom/visualization/create-svg-word-cloud.action';
 export * from './custom/visualization/create-svg-network.action';
@@ -229,8 +235,14 @@ export * from './custom/meetings';
 // User View Actions
 export * from './custom/views';
 
+// Dashboard Actions
+export * from './custom/dashboards';
+
 // Saved Query Actions
 export * from './custom/queries';
+
+// User Onboarding Workflow Actions (C4)
+export * from './custom/user-management/user-onboarding-workflow.actions';
 
 
 

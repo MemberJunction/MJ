@@ -15,6 +15,7 @@ vi.mock('@memberjunction/open-app-engine', () => ({
     InstallApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     InstallAppPackages: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     UpgradeApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
+    UpgradeAppPackages: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     RemoveApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
     EnableApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
     DisableApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),

@@ -94,8 +94,31 @@ export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspacePa
 export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
 // Install handlers
-export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
-export type { SchemaOperationResult, SchemaNameValidation, SchemaNameRule, CreateAppSchemaOptions } from './install/schema-manager.js';
+export {
+    AcquirePostgreSQLRlsBypassSchemaCreate,
+    CheckCanMigrateAppSchema,
+    CreateAppSchema,
+    DropAppSchema,
+    EnsurePostgreSQLAppSchemaPrivileges,
+    ReleasePostgreSQLRlsBypassSchemaCreate,
+    RunWithTemporaryGrantSignalCleanup,
+    SchemaExists,
+    ValidateSchemaName,
+    WithPostgreSQLAppSchemaRlsBypassCreate,
+    EscapeSqlString,
+} from './install/schema-manager.js';
+export type {
+    AcquireRlsBypassSchemaCreateResult,
+    PostgreSQLSchemaQueryExecutor,
+    ProcessSignalHooks,
+    ReleaseRlsBypassSchemaCreateResult,
+    SchemaOperationResult,
+    SchemaNameValidation,
+    SchemaNameRule,
+    CreateAppSchemaOptions,
+    TemporaryRlsBypassSchemaCreateOptions,
+    WithPostgreSQLAppSchemaRlsBypassCreateOptions,
+} from './install/schema-manager.js';
 
 export { RunAppMigrations } from './install/migration-runner.js';
 export {
@@ -109,8 +132,8 @@ export {
 export type { RefreshDatabaseConfig } from './install/open-app-metadata-refresh.js';
 export type { MigrationRunOptions, MigrationRunResult, FlywayDatabaseConfig, SkywayDatabaseConfig } from './install/migration-runner.js';
 
-export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, RunPackageInstallAsync, EnsurePnpmHoistNpmrc, ResolvePackageInstallTimeoutMs, IsDefaultNpmRegistry, DEFAULT_PACKAGE_INSTALL_TIMEOUT_MS, PACKAGE_INSTALL_TIMEOUT_ENV_VAR, BumpPrefixedDependencies, DetectPackageManager, detectPackageManager, HasPnpmCatalog, hasPnpmCatalog } from './install/package-manager.js';
-export type { PackageManagerOptions, AppPackageGroups, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget } from './install/package-manager.js';
+export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, RunPackageInstallAsync, EnsurePnpmHoistNpmrc, DetectHostMjVersion, EnsureHostMjOverrides, ResolvePackageInstallTimeoutMs, IsDefaultNpmRegistry, DEFAULT_PACKAGE_INSTALL_TIMEOUT_MS, PACKAGE_INSTALL_TIMEOUT_ENV_VAR, BumpPrefixedDependencies, DetectPackageManager, detectPackageManager, HasPnpmCatalog, hasPnpmCatalog } from './install/package-manager.js';
+export type { PackageManagerOptions, AppPackageGroups, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget, HostMjOverridesOptions, HostMjOverridesResult } from './install/package-manager.js';
 
 export {
     AddServerDynamicPackages,
@@ -145,6 +168,7 @@ export {
     InstallApp,
     InstallAppPackages,
     UpgradeApp,
+    UpgradeAppPackages,
     RemoveApp,
     DisableApp,
     EnableApp,

@@ -1,0 +1,350 @@
+[
+  {
+    "fields": {
+      "Name": "Governance: Query and Action Code Approval Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
+      "Description": "First-class MJ Flow workflow orchestrating pending MJ: Queries and generated/runtime MJ: Actions approval review. Verifies Pending state and authoritative author identity, runs static/AI security and performance pre-review without logging SQL or source code, enforces non-author approval routing, and notifies requesters while keeping MJQueryEntityServer and MJActionEntityServer approval state machines and anti-self-approval guards strictly compiled.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-file-shield",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "477fd00b-79b0-4d21-914d-8a1baa8caf79": {
+              "Position": {
+                "X": 160,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 92
+              },
+              "GroupID": "verify-pending",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "a7e818c6-a6d2-429a-bb6b-8535286d6930": {
+              "Position": {
+                "X": 160,
+                "Y": 372
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 96
+              },
+              "GroupID": "security-prereview",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "b514780d-0b82-42b7-9e05-9bcc798e10e1": {
+              "Position": {
+                "X": 160,
+                "Y": 644
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 96
+              },
+              "GroupID": "approval-and-notify",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "c87ffc25-71fe-4393-b36b-65d1dd719fba": {
+              "Position": {
+                "X": 160,
+                "Y": 868
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 92
+              },
+              "GroupID": "approval-and-notify",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "c2be9269-e7f6-4ecf-9c52-62278d205712": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Pending Verified"
+            },
+            "550d0868-1d32-44e2-aeac-5f33b34ed5d1": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Pre-Review OK"
+            },
+            "400bda3e-255f-4e06-85fc-ee65a28a8d3c": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Non-Author Routed"
+            }
+          },
+          "GroupsByID": {
+            "verify-pending": {
+              "ID": "verify-pending",
+              "Kind": "group",
+              "Label": "1. Pending Verification",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 408,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "security-prereview": {
+              "ID": "security-prereview",
+              "Kind": "group",
+              "Label": "2. Security & Perf Pre-Review",
+              "Position": {
+                "X": 96,
+                "Y": 316
+              },
+              "Size": {
+                "Width": 408,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "approval-and-notify": {
+              "ID": "approval-and-notify",
+              "Kind": "group",
+              "Label": "3. Non-Author Approval & Notify",
+              "Position": {
+                "X": 96,
+                "Y": 588
+              },
+              "Size": {
+                "Width": 408,
+                "Height": 408
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "code-privacy-note": {
+              "ID": "code-privacy-note",
+              "Kind": "callout",
+              "Text": "SQL and Action code stay in memory; only RiskLevel and FindingCount scalars enter the workflow payload.",
+              "Position": {
+                "X": 568,
+                "Y": 364
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 116
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "a7e818c6-a6d2-429a-bb6b-8535286d6930"
+              },
+              "Tone": "info"
+            },
+            "anti-self-approval-note": {
+              "ID": "anti-self-approval-note",
+              "Kind": "sticky",
+              "Text": "Anti-self-approval guards remain strictly compiled in MJQueryEntityServer and MJActionEntityServer.",
+              "Position": {
+                "X": 568,
+                "Y": 644
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 116
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "b514780d-0b82-42b7-9e05-9bcc798e10e1"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Load Pending Artifact for Review",
+            "Description": "Verifies target MJ: Queries or code-bearing MJ: Actions record is Pending and resolves authoritative AuthorUserID from MJ: Record Changes (failing closed if unresolvable).",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Governance: Load Pending Artifact for Review",
+            "ActionInputMapping": {
+              "ArtifactType": "payload.ArtifactType",
+              "RecordID": "payload.RecordID"
+            },
+            "ActionOutputMapping": {
+              "ArtifactLoaded": "ArtifactLoaded",
+              "LoadBlocked": "LoadBlocked",
+              "AuthorUserID": "AuthorUserID",
+              "IsCodeBearing": "IsCodeBearing"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 104,
+            "Width": 280,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "477FD00B-79B0-4D21-914D-8A1BAA8CAF79"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Run Security and Performance Pre-Review&AgentID=@parent:AgentID",
+                  "Condition": "payload.LoadBlocked !== true && payload.ArtifactLoaded === true",
+                  "Priority": 100,
+                  "Description": "Proceed to security and performance pre-review once Pending status and AuthorUserID are verified."
+                },
+                "primaryKey": {
+                  "ID": "C2BE9269-E7F6-4ECF-9C52-62278D205712"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Run Security and Performance Pre-Review",
+            "Description": "Inspects SQL or generated/runtime Action code in memory under ContextUser and emits only non-sensitive RiskLevel and FindingCount scalars into the Flow payload.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Governance: Run Artifact Pre-Review",
+            "ActionInputMapping": {
+              "ArtifactType": "payload.ArtifactType",
+              "RecordID": "payload.RecordID"
+            },
+            "ActionOutputMapping": {
+              "PreReviewCompleted": "PreReviewCompleted",
+              "PreReviewBlocked": "PreReviewBlocked",
+              "RiskLevel": "RiskLevel",
+              "FindingCount": "FindingCount",
+              "RequiresElevatedReview": "RequiresElevatedReview"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 372,
+            "Width": 280,
+            "Height": 96
+          },
+          "primaryKey": {
+            "ID": "A7E818C6-A6D2-429A-BB6B-8535286D6930"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Route Non-Author Approval Gate&AgentID=@parent:AgentID",
+                  "Condition": "payload.PreReviewBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Route artifact to non-author DB/Platform Admin approval unless pre-review halted on a hard block."
+                },
+                "primaryKey": {
+                  "ID": "550D0868-1D32-44E2-AEAC-5F33B34ED5D1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Route Non-Author Approval Gate",
+            "Description": "Enforces anti-self-approval exclusion (ExcludedAuthorUserID) and dispatches approval review to DB/Platform Admins (override via priority-2 subclass or swap for Studio Human step + Wait).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Governance: Route Non-Author Approval Gate",
+            "ActionInputMapping": {
+              "ArtifactType": "payload.ArtifactType",
+              "RecordID": "payload.RecordID",
+              "AuthorUserID": "payload.AuthorUserID",
+              "ApproverUserID": "payload.ApproverUserID",
+              "RiskLevel": "payload.RiskLevel",
+              "FindingCount": "payload.FindingCount",
+              "RequiresElevatedReview": "payload.RequiresElevatedReview",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "ApprovalRouted": "ApprovalRouted",
+              "ApprovalRoutingBlocked": "ApprovalRoutingBlocked",
+              "ApprovalRoutingPartialFailure": "ApprovalRoutingPartialFailure"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 644,
+            "Width": 280,
+            "Height": 96
+          },
+          "primaryKey": {
+            "ID": "B514780D-0B82-42B7-9E05-9BCC798E10E1"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Notify Requester and Finalize Approval&AgentID=@parent:AgentID",
+                  "Condition": "payload.ApprovalRoutingBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Finalize governance approval routing unless blocked (e.g., self-approval attempt)."
+                },
+                "primaryKey": {
+                  "ID": "400BDA3E-255F-4E06-85FC-EE65A28A8D3C"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Notify Requester and Finalize Approval",
+            "Description": "Extensible requester notification hook and approval workflow finalization.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Governance: Finalize Artifact Approval Workflow",
+            "ActionInputMapping": {
+              "ArtifactType": "payload.ArtifactType",
+              "RecordID": "payload.RecordID",
+              "AuthorUserID": "payload.AuthorUserID",
+              "RiskLevel": "payload.RiskLevel",
+              "ApprovalRouted": "payload.ApprovalRouted",
+              "ApprovalRoutingPartialFailure": "payload.ApprovalRoutingPartialFailure"
+            },
+            "ActionOutputMapping": {
+              "ApprovalWorkflowFinalized": "ApprovalWorkflowFinalized",
+              "OverallSuccess": "OverallSuccess"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 868,
+            "Width": 280,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "C87FFC25-71FE-4393-B36B-65D1DD719FBA"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "CE329B5C-ACCC-401C-A036-C7F6AE2C5C8E"
+    }
+  }
+]

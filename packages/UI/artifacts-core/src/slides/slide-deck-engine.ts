@@ -1,5 +1,7 @@
+import { ReadEmbeddingInstanceOptions, type EmbeddingInstanceOptions } from '../common/embed-policy.js';
+import { StripTransientMediaUrlsFromExport } from '../media/prepared-media-playback.js';
 import { ExpandSlidesForOverflowSafeOutput } from './slide-overflow.js';
-import { IsUniqueSlideBlock, GetSlideRegionBlocks, IndexSlideBlockOccurrences, IsSlideResultDenied, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult } from './slide-block-occurrences.js';
+import { IsUniqueSlideBlock, ResolveSlideBlockOptions, GetSlideRegionBlocks, IndexSlideBlockOccurrences, IsSlideResultDenied, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult } from './slide-block-occurrences.js';
 import { SelectReadableInk } from './slide-visual-tokens.js';
 import { BuildPrintableSlideDeckHtml } from '../export/slide-deck-export.util.js';
 import { BuildSlideRenderPlan, BuildSlideSceneStyles, RenderSlideSceneHtml } from './slide-scene-renderer.js';
@@ -26,6 +28,7 @@ import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
     HasValidBlockIdentity,
+    IsProtectedDiagramArtifactBlock,
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
@@ -34,8 +37,15 @@ import {
     ParseDocumentBlocks,
     ReplaceDocumentBlock,
     SerializeDocumentBlock,
-    ValidateFrozenBlockSnapshot
+    ValidateFrozenBlockSnapshot,
+    VerifyProtectedDiagramFrozenBlock
 } from '../docs/document-blocks.js';
+import {
+    NormalizeProtectedDiagramLeafType,
+    ProjectDiagramForFreeze,
+    ValidateProjectedFrozenDiagramScene,
+} from '../diagram/project-for-freeze.js';
+import { AugmentPptxBytesWithVerifiedDiagramVectorsL0 } from '../diagram/pptx-vector-embed.js';
 import {
     ExportDeckToPptxBytesInternal,
     HasValidPngDataUriInternal,
@@ -358,7 +368,7 @@ export interface StandaloneHtmlDeckResult {
  * a quote, an image, or a live/frozen MJ Block (`EntityView`, `SavedQuery`, `DashboardPart`,
  * `InteractiveComponent`, or inline OLE `Artifact` / `Whiteboard` per `§ 3.4.1`).
  */
-export interface SlideRegionSpec {
+export interface SlideRegionSpec extends EmbeddingInstanceOptions {
     Visual?: SlideRegionVisualSpec;
     /** Stable identifier for this region within the slide (e.g., `'main'`, `'left'`, `'right'`, `'data'`, `'narrative'`). */
     RegionID: string;
@@ -1011,7 +1021,7 @@ export class SlideDeckEngine {
     ): StandaloneHtmlDeckResult {
         const strictOffline = options?.StrictOffline !== false;
         const sceneOptions = { ...options, StrictOffline: strictOffline, HostAdapter: options?.HostAdapter ?? this.GetHostAdapter() };
-        deck = ExpandSlidesForOverflowSafeOutput(deck, sceneOptions);
+        deck = ExpandSlidesForOverflowSafeOutput(StripTransientMediaUrlsFromExport(deck), sceneOptions);
         const includeHidden = options?.IncludeHiddenSlides === true;
         const includeSpeakerNotes = options?.IncludeSpeakerNotes !== false;
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
@@ -1613,7 +1623,7 @@ export class SlideDeckEngine {
      */
     public SerializeDeckSpec(deck: SlideDeckSpec): string {
         const normalized = this.normalizeDeckSpec(deck, deck.Title, deck.DeckID);
-        return JSON.stringify(normalized, null, 2);
+        return JSON.stringify(StripTransientMediaUrlsFromExport(normalized), null, 2);
     }
 
     /**
@@ -2202,6 +2212,7 @@ export class SlideDeckEngine {
                 updatedRegion = merged;
             } else {
                 const created: SlideRegionSpec = {
+                    ...ReadEmbeddingInstanceOptions(regionPatch),
                     Visual: NormalizeSlideRegionVisual(regionPatch.Visual),
                     RegionID: regionPatch.RegionID,
                     Label: regionPatch.Label || regionPatch.RegionID,
@@ -2598,11 +2609,11 @@ export class SlideDeckEngine {
             }))
         }));
 
-        return {
+        return StripTransientMediaUrlsFromExport({
             ...deck,
             Slides: nextSlides,
             UpdatedAt: frozenAt
-        };
+        });
     }
 
     /**
@@ -2610,11 +2621,19 @@ export class SlideDeckEngine {
      * stripped XML control chars, hidden-slide filtering, and `4:3` / `16:9` aspect ratio support.
      */
     public ExportDeckToPptxBytes(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions): Uint8Array {
-        return ExportDeckToPptxBytesInternal(deck, {
+        const sanitizedDeck = StripTransientMediaUrlsFromExport(deck);
+        const effectiveOptions: SlideDeckPptxExportOptions = {
             ...options,
             HostAdapter: options?.HostAdapter ?? this.GetHostAdapter(),
             SanitizeImageUrl: (raw) => this.SanitizeImageUrl(raw, MAX_STANDALONE_HTML_DATA_URI_CHARS)
-        });
+        };
+        const baseBytes = ExportDeckToPptxBytesInternal(sanitizedDeck, effectiveOptions);
+        return AugmentPptxBytesWithVerifiedDiagramVectorsL0(
+            baseBytes,
+            sanitizedDeck,
+            effectiveOptions,
+            (slide, region, block, opts) => VerifyAndProjectFrozenBlockForExport(slide, region, block, opts),
+        );
     }
 
     /**
@@ -2682,10 +2701,8 @@ export class SlideDeckEngine {
      * Extracts the {@link DocumentBlockSpec} from a {@link SlideRegionSpec} if the region hosts an MJ block.
      */
     public ExtractRegionBlockSpec(region: SlideRegionSpec): DocumentBlockSpec | null {
-        if (region.BlockSpec) {
-            return region.BlockSpec;
-        }
-        return this.parseFirstBlockFromMarkdown(region.MarkdownContent ?? '');
+        const block = region.BlockSpec ?? this.parseFirstBlockFromMarkdown(region.MarkdownContent ?? '');
+        return block ? ResolveSlideBlockOptions(region, block) : null;
     }
 
     private parseFirstBlockFromMarkdown(markdown: string): DocumentBlockSpec | null {
@@ -2828,6 +2845,7 @@ export class SlideDeckEngine {
                       const blockSpec = typeof r.BlockSpec?.BlockID === 'string' && typeof r.BlockSpec.Kind === 'string'
                           ? r.BlockSpec : (this.parseFirstBlockFromMarkdown(content ?? '') || undefined);
                       return {
+                          ...ReadEmbeddingInstanceOptions(r),
                           Visual: NormalizeSlideRegionVisual(r.Visual),
                           RegionID: sanitizeOptionalString(r.RegionID) || `region-${rIdx + 1}`,
                           Label: scalarText(r.Label) ?? `Region ${rIdx + 1}`,
@@ -2997,17 +3015,106 @@ export function VerifyAndProjectFrozenBlockForExport(
     // A guest grant cannot identify two same-ID directives within a region.
     const canonical = BuildFrozenSnapshotCacheKey(block, host);
     if (options?.RestrictedBlockIds?.has(occurrence)) return { ...refused, Verified: true };
-    const approved = host
-        ? options?.VerifiedSnapshotKeys?.has(canonical)
-        : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
-            ? options.VerifiedBlockIds?.has(occurrence) && IsUniqueSlideBlock(slide, region, block)
-            : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block)).Valid;
+    const isProtectedDiagram = IsProtectedDiagramArtifactBlock(block);
+    const isPreProjectedLiveProtectedDiagram = Boolean(
+        isProtectedDiagram &&
+        options?.PreProjectedBlockIds?.has(occurrence) &&
+        !options?.DeniedBlockIds?.has(occurrence)
+    );
+    const hasServerVerifiedProtectedKey = Boolean(
+        isProtectedDiagram &&
+        host &&
+        options?.VerifiedSnapshotKeys?.has(canonical) &&
+        rawSnap.SecurityWarningAcknowledged === true &&
+        typeof rawSnap.SnapshotContentHash === 'string' &&
+        rawSnap.SnapshotContentHash.startsWith('hmac-sha256:') &&
+        Boolean(rawSnap.Binding?.ArtifactID && UuidsEqual(host, rawSnap.Binding.ArtifactID)) &&
+        rawSnap.Columns.length === 0 &&
+        rawSnap.Rows.length === 0 &&
+        rawSnap.TotalRowCount === 0 &&
+        Boolean(block.ArtifactID?.trim()) &&
+        Boolean(typeof block.VersionID === 'string' && block.VersionID.trim()) &&
+        Boolean(typeof block.PageID === 'string' && block.PageID.trim())
+    );
+    if (isProtectedDiagram && !host && !isPreProjectedLiveProtectedDiagram) {
+        return refused;
+    }
+    const approved = isProtectedDiagram
+        ? isPreProjectedLiveProtectedDiagram || hasServerVerifiedProtectedKey || VerifyProtectedDiagramFrozenBlock(block, host).Valid
+        : host
+            ? options?.VerifiedSnapshotKeys?.has(canonical)
+            : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
+                ? options.VerifiedBlockIds?.has(occurrence) && IsUniqueSlideBlock(slide, region, block)
+                : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block)).Valid;
     if (!approved) return refused;
     if (options?.ProjectedSnapshotKeys?.has(`${occurrence}:${canonical}`)) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: true,
             FlsScrubbedColumns: !!options.ScrubbedBlockIds?.has(occurrence), Snapshot: rawSnap };
     }
+
+    if (isProtectedDiagram && (hasServerVerifiedProtectedKey || isPreProjectedLiveProtectedDiagram)) {
+        const leafType =
+            NormalizeProtectedDiagramLeafType(rawSnap.ArtifactTypeSnapshot ?? block.ArtifactType) ?? 'Diagram';
+        const rawContent = (rawSnap.ArtifactContentSnapshot ?? '').trim();
+        if (!rawContent) {
+            return refused;
+        }
+        const preValidated = ValidateProjectedFrozenDiagramScene(rawContent, {
+            SourceType: leafType,
+            SourceArtifactID: block.ArtifactID || undefined,
+            SourceVersionID: hasServerVerifiedProtectedKey ? (block.VersionID ?? undefined) : undefined,
+            PageID: block.PageID ?? undefined,
+        });
+        let safeScene = preValidated.Valid && preValidated.Scene ? preValidated.Scene : null;
+        if (!safeScene && isPreProjectedLiveProtectedDiagram) {
+            try {
+                safeScene = ProjectDiagramForFreeze(rawContent, {
+                    SourceType: leafType,
+                    SourceArtifactID: block.ArtifactID || block.BlockID,
+                    SourceVersionID: block.VersionID || 'live-viewer-version',
+                    PageID: block.PageID ?? null,
+                    Appearance: 'light',
+                    Title: block.Title || region.Label,
+                });
+            } catch {
+                safeScene = null;
+            }
+        }
+        if (!safeScene) {
+            // Preserve offline legacy rasterized-image live blocks (no host/user/provider, e.g.
+            // explicit RasterizedImagesByBlockId in standalone HTML) without ever treating them
+            // as verified vector scenes (AugmentPptxBytesWithVerifiedDiagramVectorsL0 still requires
+            // a valid ProjectedFrozenDiagramScene).
+            if (
+                isPreProjectedLiveProtectedDiagram &&
+                !host &&
+                !options?.ContextUser &&
+                !options?.Provider &&
+                !options?.ProjectFrozenSnapshotForViewer &&
+                options?.VerifiedBlockIds?.has(occurrence)
+            ) {
+                return { HasSnapshot: true, Verified: true, FlsAllowed: true, FlsScrubbedColumns: false, Snapshot: rawSnap };
+            }
+            return refused;
+        }
+        return {
+            HasSnapshot: true,
+            Verified: true,
+            FlsAllowed: true,
+            FlsScrubbedColumns: false,
+            Snapshot: {
+                ...rawSnap,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContentSnapshot: JSON.stringify(safeScene),
+                ArtifactTypeSnapshot: safeScene.SourceType,
+            },
+        };
+    }
+
     const skipOfflineLiveProjection = Boolean(
+        !isProtectedDiagram &&
         options?.PreProjectedBlockIds?.has(occurrence) && !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
     );
     if (skipOfflineLiveProjection) {
@@ -3018,7 +3125,8 @@ export function VerifyAndProjectFrozenBlockForExport(
         block,
         options?.ContextUser ?? null,
         options?.Provider,
-        options?.HostAdapter
+        options?.HostAdapter,
+        host
     );
     if (!flsProjection.Allowed || !flsProjection.Snapshot) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: false };

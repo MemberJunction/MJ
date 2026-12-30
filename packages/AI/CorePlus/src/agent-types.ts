@@ -796,6 +796,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * This approach ensures safe state mutations and prevents data loss from LLM truncation.
      */
     payloadChangeRequest?: AgentPayloadChangeRequest<P>;
+    /**
+     * When true on a rejected `Retry` or `Failed` step returned by a validator, any pending or
+     * held `payloadChangeRequest` from this turn is discarded rather than held for future
+     * completion attempts, and any native payload tool call on the turn is answered as rejected.
+     */
+    discardHeldCompletionChange?: boolean;
     /** 
      * The payload that was passed into this step execution.
      * Useful for debugging and understanding what state the agent was working with.
@@ -2749,6 +2755,28 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     workflowStartedAtMs?: number;
 
     /**
+     * Optional per-run ceiling (in UTF-8 bytes) for the working payload.
+     *
+     * Checked every step alongside `MaxIterationsPerRun`, `MaxCostPerRun`, `MaxTokensPerRun`,
+     * and `MaxTimePerRun`, as well as at payload serialization boundaries. When the measured
+     * payload reaches this ceiling, the single run terminates with `step: 'Failed'` and
+     * guardrail type `'payload'` before runaway payload growth can exhaust the Node V8 heap (#4539).
+     * Conversation messages are not measured.
+     *
+     * When omitted, `BaseAgent` enforces `BaseAgent.DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES` (16 MiB).
+     */
+    maxPayloadBytes?: number;
+
+    /**
+     * Convenience top-level limit for the maximum payload bytes allowed in any
+     * single run of the root-to-leaf agent execution tree.
+     *
+     * When `treeBudget` is not pre-initialized by the caller, `BaseAgent` copies this
+     * value into `treeBudget.maxTreePayloadBytes`.
+     */
+    maxTreePayloadBytes?: number;
+
+    /**
      * Optional post-run conversation compaction, memory extraction, and scratchpad pruning
      * configuration.
      *
@@ -2859,8 +2887,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
  * (or supplied by the caller on `ExecuteAgentParams.treeBudget`) and passed by
  * reference into every child, related, and parallel sub-agent invocation. Every
  * agent in the hierarchy increments the shared counters (`totalSteps`, `totalTokens`,
- * `totalCost`) and checks the shared ceilings (`maxTreeSteps`, `maxTreeTokens`,
- * `maxTreeCost`, `maxTreeDurationMs`) before and after executing steps.
+ * `totalCost`, `peakPayloadBytes`) and checks the shared ceilings (`maxTreeSteps`,
+ * `maxTreeTokens`, `maxTreeCost`, `maxTreeDurationMs`, `maxTreePayloadBytes`) before
+ * and after executing steps.
  */
 export interface AgentTreeBudget {
     /** Maximum total steps allowed across the entire root-to-leaf agent tree */
@@ -2871,6 +2900,8 @@ export interface AgentTreeBudget {
     maxTreeCost?: number;
     /** Maximum wall-clock duration (in milliseconds) allowed for the entire agent tree */
     maxTreeDurationMs?: number;
+    /** Maximum payload size (in UTF-8 bytes) allowed for any run in the agent tree */
+    maxTreePayloadBytes?: number;
     /** Whole-workflow USD cost ceiling propagated across root and nested sub-agent invocations */
     workflowMaxCostUsd?: number;
     /** Whole-workflow wall-clock duration cap in milliseconds propagated from workflow start */
@@ -2883,6 +2914,8 @@ export interface AgentTreeBudget {
     totalTokens: number;
     /** Live cumulative cost accumulator shared by reference across the agent tree (initialized to 0) */
     totalCost: number;
+    /** Peak payload size (in UTF-8 bytes) observed across the agent tree */
+    peakPayloadBytes?: number;
     /** Mirror of cumulative USD cost across the workflow/tree for explicit workflow budget readers */
     cumulativeCostUsd?: number;
     /** Epoch timestamp (Date.now()) when the root agent run started */

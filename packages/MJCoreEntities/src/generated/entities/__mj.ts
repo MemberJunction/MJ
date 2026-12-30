@@ -119,6 +119,7 @@ import type {
   MJArchiveRunEntityType,
   MJArtifactGuestShareLinkEntityType,
   MJArtifactPermissionEntityType,
+  MJArtifactRenditionEntityType,
   MJArtifactTypeEntityType,
   MJArtifactUseEntityType,
   MJArtifactVersionAttributeEntityType,
@@ -419,7 +420,9 @@ import type {
   MJPhoneNumberEntityType,
   MJPrincipalGroupMemberEntityType,
   MJProcessRunDetailEntityType,
+  MJProcessRunItemEntityType,
   MJProcessRunEntityType,
+  MJProcessScheduleStateEntityType,
   MJProjectEntityType,
   MJPublicEndpointEntityType,
   MJPublicLinkEntityType,
@@ -445,6 +448,13 @@ import type {
   MJRecordChangeEntityType,
   MJRecordCloneLogItemEntityType,
   MJRecordCloneLogEntityType,
+  MJRecordDigestCitationEntityType,
+  MJRecordDigestDocumentEntityType,
+  MJRecordDigestEpochEntityType,
+  MJRecordDigestRequestEntityType,
+  MJRecordDigestTypeSourceEntityType,
+  MJRecordDigestTypeEntityType,
+  MJRecordDigestEntityType,
   MJRecordGeoCodeEntityType,
   MJRecordHierarchyClosureEntityType,
   MJRecordLinkEntityType,
@@ -24181,6 +24191,11 @@ export interface MJAIModelTypeEntity_RealtimeTurnDetectionSettings {
      */
     SilenceDurationMs?: number;
     /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
+    /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
      */
@@ -25055,6 +25070,11 @@ export interface MJAIModelVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -26122,6 +26142,11 @@ export interface MJAIModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -27915,6 +27940,11 @@ export interface MJAIPromptModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -30955,6 +30985,11 @@ export interface MJAIPromptEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -34678,6 +34713,11 @@ export interface MJAIVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -42743,6 +42783,405 @@ export class MJArtifactPermissionEntity extends BaseEntity<MJArtifactPermissionE
     */
     get SharedByUser(): string | null {
         return this.Get('SharedByUser');
+    }
+}
+
+
+/**
+ * MJ: Artifact Renditions - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ArtifactRendition
+ * * Base View: vwArtifactRenditions
+ * * @description Tracks rendered or exported binary renditions derived from an ArtifactVersion (images, videos, audio briefings, documents, or other outputs). Stores direct MJ Storage file pointers via FileID (never inline base64 blobs) and optional published child ArtifactVersion links, keyed idempotently by (SourceArtifactVersionID, RecipeKey, InputDigest).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Artifact Renditions')
+export class MJArtifactRenditionEntity extends BaseEntity<MJArtifactRenditionEntityType> {
+    /**
+    * Loads the MJ: Artifact Renditions record from the database
+    * @param ID: string - primary key value to load the MJ: Artifact Renditions record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJArtifactRenditionEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SourceArtifactVersionID
+    * * Display Name: Source Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    * * Description: Foreign key to the source ArtifactVersion from which this rendition was produced.
+    */
+    get SourceArtifactVersionID(): string {
+        return this.Get('SourceArtifactVersionID');
+    }
+    set SourceArtifactVersionID(value: string) {
+        this.Set('SourceArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: RecipeKey
+    * * Display Name: Recipe Key
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Stable rendition recipe identifier describing the output preset or target (for example image-16x9-png, video-16x9-final, or audio-mp3-briefing).
+    */
+    get RecipeKey(): string {
+        return this.Get('RecipeKey');
+    }
+    set RecipeKey(value: string) {
+        this.Set('RecipeKey', value);
+    }
+
+    /**
+    * * Field Name: InputDigest
+    * * Display Name: Input Digest
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of the resolved rendition inputs (spec, brand kit version, frozen data snapshot digest, speech stems, and renderer or model version) used for idempotent caching and deduplication.
+    */
+    get InputDigest(): string {
+        return this.Get('InputDigest');
+    }
+    set InputDigest(value: string) {
+        this.Set('InputDigest', value);
+    }
+
+    /**
+    * * Field Name: FileID
+    * * Display Name: File ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+    * * Description: Optional foreign key to MJ: Files pointing directly to the rendered binary asset stored in MJ Storage. Sidecar files (poster PNG, captions VTT, waveform peaks JSON, masks) attach via MJ: File Entity Record Links.
+    */
+    get FileID(): string | null {
+        return this.Get('FileID');
+    }
+    set FileID(value: string | null) {
+        this.Set('FileID', value);
+    }
+
+    /**
+    * * Field Name: OutputArtifactVersionID
+    * * Display Name: Output Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    * * Description: Optional foreign key to the published child ArtifactVersion (ContentMode = File) created when this rendition is promoted to a first-class Image, Video, Audio, or Document artifact.
+    */
+    get OutputArtifactVersionID(): string | null {
+        return this.Get('OutputArtifactVersionID');
+    }
+    set OutputArtifactVersionID(value: string | null) {
+        this.Set('OutputArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(32)
+    * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Failed
+    *   * Preparing
+    *   * Published
+    *   * Queued
+    *   * Ready
+    *   * Rendering
+    *   * Reviewing
+    *   * Superseded
+    * * Description: Lifecycle status of the rendition job: Queued, Preparing, Rendering, Reviewing, Ready, Published, Failed, Cancelled, or Superseded.
+    */
+    get Status(): 'Cancelled' | 'Failed' | 'Preparing' | 'Published' | 'Queued' | 'Ready' | 'Rendering' | 'Reviewing' | 'Superseded' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Failed' | 'Preparing' | 'Published' | 'Queued' | 'Ready' | 'Rendering' | 'Reviewing' | 'Superseded') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: MediaKind
+    * * Display Name: Media Kind
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Other
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Audio
+    *   * Document
+    *   * Image
+    *   * Other
+    *   * Video
+    * * Description: High-level media category of the rendered output: Image, Video, Audio, Document, or Other.
+    */
+    get MediaKind(): 'Audio' | 'Document' | 'Image' | 'Other' | 'Video' {
+        return this.Get('MediaKind');
+    }
+    set MediaKind(value: 'Audio' | 'Document' | 'Image' | 'Other' | 'Video') {
+        this.Set('MediaKind', value);
+    }
+
+    /**
+    * * Field Name: Format
+    * * Display Name: Format
+    * * SQL Data Type: nvarchar(32)
+    * * Description: File format or container extension of the rendered output (for example png, webp, svg, mp4, webm, mp3, or wav).
+    */
+    get Format(): string | null {
+        return this.Get('Format');
+    }
+    set Format(value: string | null) {
+        this.Set('Format', value);
+    }
+
+    /**
+    * * Field Name: Width
+    * * Display Name: Width
+    * * SQL Data Type: int
+    * * Description: Output frame or image width in pixels, when applicable.
+    */
+    get Width(): number | null {
+        return this.Get('Width');
+    }
+    set Width(value: number | null) {
+        this.Set('Width', value);
+    }
+
+    /**
+    * * Field Name: Height
+    * * Display Name: Height
+    * * SQL Data Type: int
+    * * Description: Output frame or image height in pixels, when applicable.
+    */
+    get Height(): number | null {
+        return this.Get('Height');
+    }
+    set Height(value: number | null) {
+        this.Set('Height', value);
+    }
+
+    /**
+    * * Field Name: DurationSeconds
+    * * Display Name: Duration Seconds
+    * * SQL Data Type: decimal(10, 3)
+    * * Description: Playback duration in seconds (millisecond precision) for video or audio renditions.
+    */
+    get DurationSeconds(): number | null {
+        return this.Get('DurationSeconds');
+    }
+    set DurationSeconds(value: number | null) {
+        this.Set('DurationSeconds', value);
+    }
+
+    /**
+    * * Field Name: SizeBytes
+    * * Display Name: Size Bytes
+    * * SQL Data Type: bigint
+    * * Description: Rendered binary file size in bytes.
+    */
+    get SizeBytes(): number | null {
+        return this.Get('SizeBytes');
+    }
+    set SizeBytes(value: number | null) {
+        this.Set('SizeBytes', value);
+    }
+
+    /**
+    * * Field Name: RequestedByUserID
+    * * Display Name: Requested By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Foreign key to MJ: Users identifying the user who requested this rendition.
+    */
+    get RequestedByUserID(): string {
+        return this.Get('RequestedByUserID');
+    }
+    set RequestedByUserID(value: string) {
+        this.Set('RequestedByUserID', value);
+    }
+
+    /**
+    * * Field Name: EstimatedCost
+    * * Display Name: Estimated Cost
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Estimated monetary cost in USD calculated prior to rendering or generation.
+    */
+    get EstimatedCost(): number | null {
+        return this.Get('EstimatedCost');
+    }
+    set EstimatedCost(value: number | null) {
+        this.Set('EstimatedCost', value);
+    }
+
+    /**
+    * * Field Name: ActualCost
+    * * Display Name: Actual Cost
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Actual accrued monetary cost in USD recorded upon completion of rendering or generation.
+    */
+    get ActualCost(): number | null {
+        return this.Get('ActualCost');
+    }
+    set ActualCost(value: number | null) {
+        this.Set('ActualCost', value);
+    }
+
+    /**
+    * * Field Name: ContainsRestrictedData
+    * * Display Name: Contains Restricted Data
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Indicates whether the rendered output incorporates restricted FLS or RLS protected data. When 1, widening sharing grants on the owning or published artifact requires entitlement verification under DataPolicyJSON.
+    */
+    get ContainsRestrictedData(): boolean {
+        return this.Get('ContainsRestrictedData');
+    }
+    set ContainsRestrictedData(value: boolean) {
+        this.Set('ContainsRestrictedData', value);
+    }
+
+    /**
+    * * Field Name: DataPolicyJSON
+    * * Display Name: Data Policy JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload capturing restricted-data entitlement metadata, source entities/fields, allowed publisher or role policies, and audience governance rules for this rendition.
+    */
+    get DataPolicyJSON(): string | null {
+        return this.Get('DataPolicyJSON');
+    }
+    set DataPolicyJSON(value: string | null) {
+        this.Set('DataPolicyJSON', value);
+    }
+
+    /**
+    * * Field Name: EvidenceJSON
+    * * Display Name: Evidence JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload storing render provenance, prompt run IDs, model/codec metadata, quality review scores, and sidecar manifests.
+    */
+    get EvidenceJSON(): string | null {
+        return this.Get('EvidenceJSON');
+    }
+    set EvidenceJSON(value: string | null) {
+        this.Set('EvidenceJSON', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Diagnostic error message recorded when the rendition fails or is aborted.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when rendition execution began.
+    */
+    get StartedAt(): Date | null {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date | null) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when rendition execution reached a terminal state (Ready, Published, Failed, Cancelled, or Superseded).
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SourceArtifactVersion
+    * * Display Name: Source Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceArtifactVersion(): string | null {
+        return this.Get('SourceArtifactVersion');
+    }
+
+    /**
+    * * Field Name: File
+    * * Display Name: File
+    * * SQL Data Type: nvarchar(500)
+    */
+    get File(): string | null {
+        return this.Get('File');
+    }
+
+    /**
+    * * Field Name: OutputArtifactVersion
+    * * Display Name: Output Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OutputArtifactVersion(): string | null {
+        return this.Get('OutputArtifactVersion');
+    }
+
+    /**
+    * * Field Name: RequestedByUser
+    * * Display Name: Requested By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RequestedByUser(): string | null {
+        return this.Get('RequestedByUser');
     }
 }
 
@@ -68468,16 +68907,18 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     *   * DocBlock
     *   * Field
     *   * Group
+    *   * ImageRegion
     *   * Record
     *   * Section
     *   * SheetRange
     *   * SlideRegion
-    * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets). Requires LinkedEntityID and LinkedRecordID when non-null.
+    *   * TimelineRange
+    * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets), ImageRegion (anchored to a normalized region or pin on an Image Production variant), TimelineRange (anchored to a timecode interval on a Video or Audio Production). Requires LinkedEntityID and LinkedRecordID when non-null.
     */
-    get AnchorType(): 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | null {
+    get AnchorType(): 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'ImageRegion' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | 'TimelineRange' | null {
         return this.Get('AnchorType');
     }
-    set AnchorType(value: 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | null) {
+    set AnchorType(value: 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'ImageRegion' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | 'TimelineRange' | null) {
         this.Set('AnchorType', value);
     }
 
@@ -68485,7 +68926,7 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     * * Field Name: AnchorKey
     * * Display Name: Anchor Key
     * * SQL Data Type: nvarchar(255)
-    * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', or 'SheetRange', stores the block ID, slide/region key, or A1 cell range. NULL when AnchorType is NULL or 'Record'.
+    * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', 'SheetRange', 'ImageRegion', or 'TimelineRange', stores the block ID, slide/region key, A1 cell range, normalized image region key, or timeline range key. NULL when AnchorType is NULL or 'Record'.
     */
     get AnchorKey(): string | null {
         return this.Get('AnchorKey');
@@ -123638,6 +124079,329 @@ export class MJProcessRunDetailEntity extends BaseEntity<MJProcessRunDetailEntit
 
 
 /**
+ * MJ: Process Run Items - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ProcessRunItem
+ * * Base View: vwProcessRunItems
+ * * @description Durable per-record logical work item, worker lease, and cost settlement record for queue-backed Process Runs.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Process Run Items')
+export class MJProcessRunItemEntity extends BaseEntity<MJProcessRunItemEntityType> {
+    /**
+    * Loads the MJ: Process Run Items record from the database
+    * @param ID: string - primary key value to load the MJ: Process Run Items record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJProcessRunItemEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ProcessRunID
+    * * Display Name: Process Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)
+    */
+    get ProcessRunID(): string {
+        return this.Get('ProcessRunID');
+    }
+    set ProcessRunID(value: string) {
+        this.Set('ProcessRunID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Compact serialized primary key of the target record (paired with EntityID).
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Deterministic ordering sequence of this item within the run.
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: LogicalItemKey
+    * * Display Name: Logical Item Key
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Idempotent logical item key preventing duplicate logical work or double billing across queue retries.
+    */
+    get LogicalItemKey(): string {
+        return this.Get('LogicalItemKey');
+    }
+    set LogicalItemKey(value: string) {
+        this.Set('LogicalItemKey', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(25)
+    * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Leased
+    *   * Queued
+    *   * Review Hold
+    *   * Skipped Unchanged
+    * * Description: Current durable lifecycle status of this work item.
+    */
+    get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Leased' | 'Queued' | 'Review Hold' | 'Skipped Unchanged' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Completed' | 'Failed' | 'Leased' | 'Queued' | 'Review Hold' | 'Skipped Unchanged') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AttemptCount
+    * * Display Name: Attempt Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of worker delivery attempts made for this item.
+    */
+    get AttemptCount(): number {
+        return this.Get('AttemptCount');
+    }
+    set AttemptCount(value: number) {
+        this.Set('AttemptCount', value);
+    }
+
+    /**
+    * * Field Name: WorkerID
+    * * Display Name: Worker ID
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Identifier of the worker instance currently holding or completing this item.
+    */
+    get WorkerID(): string | null {
+        return this.Get('WorkerID');
+    }
+    set WorkerID(value: string | null) {
+        this.Set('WorkerID', value);
+    }
+
+    /**
+    * * Field Name: LeaseToken
+    * * Display Name: Lease Token
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Fencing lease token verified on heartbeat renewal and completion.
+    */
+    get LeaseToken(): string | null {
+        return this.Get('LeaseToken');
+    }
+    set LeaseToken(value: string | null) {
+        this.Set('LeaseToken', value);
+    }
+
+    /**
+    * * Field Name: LeaseExpiresAt
+    * * Display Name: Lease Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the current worker lease expires.
+    */
+    get LeaseExpiresAt(): Date | null {
+        return this.Get('LeaseExpiresAt');
+    }
+    set LeaseExpiresAt(value: Date | null) {
+        this.Set('LeaseExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: FencedGeneration
+    * * Display Name: Fenced Generation
+    * * SQL Data Type: bigint
+    * * Default Value: 1
+    * * Description: Control generation fenced at the time this item was leased.
+    */
+    get FencedGeneration(): number {
+        return this.Get('FencedGeneration');
+    }
+    set FencedGeneration(value: number) {
+        this.Set('FencedGeneration', value);
+    }
+
+    /**
+    * * Field Name: ReservedCostUSD
+    * * Display Name: Reserved Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: USD cost reserved from the run budget for this item.
+    */
+    get ReservedCostUSD(): number {
+        return this.Get('ReservedCostUSD');
+    }
+    set ReservedCostUSD(value: number) {
+        this.Set('ReservedCostUSD', value);
+    }
+
+    /**
+    * * Field Name: SettledCostUSD
+    * * Display Name: Settled Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: Final settled USD cost charged by this item.
+    */
+    get SettledCostUSD(): number {
+        return this.Get('SettledCostUSD');
+    }
+    set SettledCostUSD(value: number) {
+        this.Set('SettledCostUSD', value);
+    }
+
+    /**
+    * * Field Name: SourceHash
+    * * Display Name: Source Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: Canonical SourceHash recorded when this item completed or skipped unchanged.
+    */
+    get SourceHash(): string | null {
+        return this.Get('SourceHash');
+    }
+    set SourceHash(value: string | null) {
+        this.Set('SourceHash', value);
+    }
+
+    /**
+    * * Field Name: ResultPayloadJSON
+    * * Display Name: Result Payload JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON outcome payload returned by the item processor.
+    */
+    get ResultPayloadJSON(): string | null {
+        return this.Get('ResultPayloadJSON');
+    }
+    set ResultPayloadJSON(value: string | null) {
+        this.Set('ResultPayloadJSON', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Error diagnostic captured if this item failed.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when worker execution began for this item.
+    */
+    get StartedAt(): Date | null {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date | null) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this item reached a terminal status.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+}
+
+
+/**
  * MJ: Process Runs - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: ProcessRun
@@ -123737,14 +124501,15 @@ export class MJProcessRunEntity extends BaseEntity<MJProcessRunEntityType> {
     *   * Filter
     *   * Keyset
     *   * List
+    *   * Queue
     *   * SingleRecord
     *   * View
     * * Description: The kind of record-set source resolved for this run: View, List, Filter, Array, Keyset, or SingleRecord
     */
-    get SourceType(): 'Array' | 'Filter' | 'Keyset' | 'List' | 'SingleRecord' | 'View' {
+    get SourceType(): 'Array' | 'Filter' | 'Keyset' | 'List' | 'Queue' | 'SingleRecord' | 'View' {
         return this.Get('SourceType');
     }
-    set SourceType(value: 'Array' | 'Filter' | 'Keyset' | 'List' | 'SingleRecord' | 'View') {
+    set SourceType(value: 'Array' | 'Filter' | 'Keyset' | 'List' | 'Queue' | 'SingleRecord' | 'View') {
         this.Set('SourceType', value);
     }
 
@@ -124046,6 +124811,126 @@ export class MJProcessRunEntity extends BaseEntity<MJProcessRunEntityType> {
     }
 
     /**
+    * * Field Name: ControlIntent
+    * * Display Name: Control Intent
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancel
+    *   * None
+    *   * Pause
+    * * Description: Distinct durable control intent separating resumable Pause from terminal Cancel (RSP-1).
+    */
+    get ControlIntent(): 'Cancel' | 'None' | 'Pause' {
+        return this.Get('ControlIntent');
+    }
+    set ControlIntent(value: 'Cancel' | 'None' | 'Pause') {
+        this.Set('ControlIntent', value);
+    }
+
+    /**
+    * * Field Name: ControlGeneration
+    * * Display Name: Control Generation
+    * * SQL Data Type: bigint
+    * * Default Value: 1
+    * * Description: Monotonic control generation incremented on pause, resume, or cancel to fence stale workers.
+    */
+    get ControlGeneration(): number {
+        return this.Get('ControlGeneration');
+    }
+    set ControlGeneration(value: number) {
+        this.Set('ControlGeneration', value);
+    }
+
+    /**
+    * * Field Name: ExecutionMode
+    * * Display Name: Execution Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: InMemory
+    * * Value List Type: List
+    * * Possible Values 
+    *   * InMemory
+    *   * Queue
+    * * Description: Execution mode active for this Process Run (InMemory or Queue).
+    */
+    get ExecutionMode(): 'InMemory' | 'Queue' {
+        return this.Get('ExecutionMode');
+    }
+    set ExecutionMode(value: 'InMemory' | 'Queue') {
+        this.Set('ExecutionMode', value);
+    }
+
+    /**
+    * * Field Name: CostCapUSD
+    * * Display Name: Cost Cap USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Hard USD cost ceiling enforced for this Process Run.
+    */
+    get CostCapUSD(): number | null {
+        return this.Get('CostCapUSD');
+    }
+    set CostCapUSD(value: number | null) {
+        this.Set('CostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: ReservedCostUSD
+    * * Display Name: Reserved Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: USD cost currently reserved by in-flight work items.
+    */
+    get ReservedCostUSD(): number {
+        return this.Get('ReservedCostUSD');
+    }
+    set ReservedCostUSD(value: number) {
+        this.Set('ReservedCostUSD', value);
+    }
+
+    /**
+    * * Field Name: SettledCostUSD
+    * * Display Name: Settled Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: USD cost settled across completed work items in this run.
+    */
+    get SettledCostUSD(): number {
+        return this.Get('SettledCostUSD');
+    }
+    set SettledCostUSD(value: number) {
+        this.Set('SettledCostUSD', value);
+    }
+
+    /**
+    * * Field Name: UnchangedSkippedCount
+    * * Display Name: Unchanged Skipped Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of items skipped cleanly due to matching SourceHash or watermark.
+    */
+    get UnchangedSkippedCount(): number {
+        return this.Get('UnchangedSkippedCount');
+    }
+    set UnchangedSkippedCount(value: number) {
+        this.Set('UnchangedSkippedCount', value);
+    }
+
+    /**
+    * * Field Name: ReviewHoldCount
+    * * Display Name: Review Hold Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of items held for human or identity disambiguation review.
+    */
+    get ReviewHoldCount(): number {
+        return this.Get('ReviewHoldCount');
+    }
+    set ReviewHoldCount(value: number) {
+        this.Set('ReviewHoldCount', value);
+    }
+
+    /**
     * * Field Name: RecordProcess
     * * Display Name: Record Process Name
     * * SQL Data Type: nvarchar(255)
@@ -124079,6 +124964,249 @@ export class MJProcessRunEntity extends BaseEntity<MJProcessRunEntityType> {
     */
     get StartedByUser(): string | null {
         return this.Get('StartedByUser');
+    }
+}
+
+
+/**
+ * MJ: Process Schedule States - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ProcessScheduleState
+ * * Base View: vwProcessScheduleStates
+ * * @description Durable calendar occurrence cursor tracking LastDay and deterministic evenly-spread Record Process schedules.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Process Schedule States')
+export class MJProcessScheduleStateEntity extends BaseEntity<MJProcessScheduleStateEntityType> {
+    /**
+    * Loads the MJ: Process Schedule States record from the database
+    * @param ID: string - primary key value to load the MJ: Process Schedule States record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJProcessScheduleStateEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RecordProcessID
+    * * Display Name: Record Process ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Processes (vwRecordProcesses.ID)
+    */
+    get RecordProcessID(): string {
+        return this.Get('RecordProcessID');
+    }
+    set RecordProcessID(value: string) {
+        this.Set('RecordProcessID', value);
+    }
+
+    /**
+    * * Field Name: PeriodKey
+    * * Display Name: Period Key
+    * * SQL Data Type: nvarchar(40)
+    * * Description: Calendar period identifier (for example 2026-12, 2026-W52, or 2026-Q4).
+    */
+    get PeriodKey(): string {
+        return this.Get('PeriodKey');
+    }
+    set PeriodKey(value: string) {
+        this.Set('PeriodKey', value);
+    }
+
+    /**
+    * * Field Name: SlotIndex
+    * * Display Name: Slot Index
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: 0-based day slot index within the calendar period.
+    */
+    get SlotIndex(): number {
+        return this.Get('SlotIndex');
+    }
+    set SlotIndex(value: number) {
+        this.Set('SlotIndex', value);
+    }
+
+    /**
+    * * Field Name: SlotCount
+    * * Display Name: Slot Count
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Total number of day slots in the calendar period (handles 28/29/30/31-day months and leap years).
+    */
+    get SlotCount(): number {
+        return this.Get('SlotCount');
+    }
+    set SlotCount(value: number) {
+        this.Set('SlotCount', value);
+    }
+
+    /**
+    * * Field Name: Timezone
+    * * Display Name: Timezone
+    * * SQL Data Type: nvarchar(100)
+    * * Default Value: UTC
+    * * Description: IANA timezone name used to evaluate civil calendar boundaries and LastDay.
+    */
+    get Timezone(): string {
+        return this.Get('Timezone');
+    }
+    set Timezone(value: string) {
+        this.Set('Timezone', value);
+    }
+
+    /**
+    * * Field Name: OccurrenceKey
+    * * Display Name: Occurrence Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Unique occurrence key preventing duplicate period-slot execution across restarts.
+    */
+    get OccurrenceKey(): string {
+        return this.Get('OccurrenceKey');
+    }
+    set OccurrenceKey(value: string) {
+        this.Set('OccurrenceKey', value);
+    }
+
+    /**
+    * * Field Name: ProcessRunID
+    * * Display Name: Process Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)
+    */
+    get ProcessRunID(): string | null {
+        return this.Get('ProcessRunID');
+    }
+    set ProcessRunID(value: string | null) {
+        this.Set('ProcessRunID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Scheduled
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Scheduled
+    *   * Skipped
+    * * Description: Lifecycle status of this scheduled slot occurrence.
+    */
+    get Status(): 'Completed' | 'Failed' | 'Running' | 'Scheduled' | 'Skipped' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Completed' | 'Failed' | 'Running' | 'Scheduled' | 'Skipped') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: ScheduledForAt
+    * * Display Name: Scheduled For At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp for which this occurrence was scheduled.
+    */
+    get ScheduledForAt(): Date {
+        return this.Get('ScheduledForAt');
+    }
+    set ScheduledForAt(value: Date) {
+        this.Set('ScheduledForAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this scheduled occurrence completed.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: PlannedRecordCount
+    * * Display Name: Planned Record Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of records assigned to this slot at occurrence evaluation time.
+    */
+    get PlannedRecordCount(): number {
+        return this.Get('PlannedRecordCount');
+    }
+    set PlannedRecordCount(value: number) {
+        this.Set('PlannedRecordCount', value);
+    }
+
+    /**
+    * * Field Name: ProcessedRecordCount
+    * * Display Name: Processed Record Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of records actually processed in this slot occurrence.
+    */
+    get ProcessedRecordCount(): number {
+        return this.Get('ProcessedRecordCount');
+    }
+    set ProcessedRecordCount(value: number) {
+        this.Set('ProcessedRecordCount', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordProcess
+    * * Display Name: Record Process
+    * * SQL Data Type: nvarchar(255)
+    */
+    get RecordProcess(): string | null {
+        return this.Get('RecordProcess');
     }
 }
 
@@ -130039,6 +131167,2247 @@ export class MJRecordCloneLogEntity extends BaseEntity<MJRecordCloneLogEntityTyp
 
 
 /**
+ * MJ: Record Digest Citations - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestCitation
+ * * Base View: vwRecordDigestCitations
+ * * @description Verbatim evidence provenance backing an individual factual claim in a published Record Digest.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Citations')
+export class MJRecordDigestCitationEntity extends BaseEntity<MJRecordDigestCitationEntityType> {
+    /**
+    * Loads the MJ: Record Digest Citations record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Citations record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestCitationEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RecordDigestID
+    * * Display Name: Record Digest ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digests (vwRecordDigests.ID)
+    */
+    get RecordDigestID(): string {
+        return this.Get('RecordDigestID');
+    }
+    set RecordDigestID(value: string) {
+        this.Set('RecordDigestID', value);
+    }
+
+    /**
+    * * Field Name: ClaimNumber
+    * * Display Name: Claim Number
+    * * SQL Data Type: int
+    * * Description: 1-based claim number within the digest document.
+    */
+    get ClaimNumber(): number {
+        return this.Get('ClaimNumber');
+    }
+    set ClaimNumber(value: number) {
+        this.Set('ClaimNumber', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Display sequence of this citation within the claim.
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: SourceKey
+    * * Display Name: Source Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Source key that supplied this evidence item.
+    */
+    get SourceKey(): string {
+        return this.Get('SourceKey');
+    }
+    set SourceKey(value: string) {
+        this.Set('SourceKey', value);
+    }
+
+    /**
+    * * Field Name: SourceKind
+    * * Display Name: Source Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ForeignKey
+    *   * Graph
+    *   * Plugin
+    *   * Semantic
+    *   * Web
+    * * Description: Source family of the supporting evidence.
+    */
+    get SourceKind(): 'ForeignKey' | 'Graph' | 'Plugin' | 'Semantic' | 'Web' {
+        return this.Get('SourceKind');
+    }
+    set SourceKind(value: 'ForeignKey' | 'Graph' | 'Plugin' | 'Semantic' | 'Web') {
+        this.Set('SourceKind', value);
+    }
+
+    /**
+    * * Field Name: OwnerApp
+    * * Display Name: Owner App
+    * * SQL Data Type: nvarchar(150)
+    * * Default Value: MJ Core
+    * * Description: Owning application that contributed the cited evidence.
+    */
+    get OwnerApp(): string {
+        return this.Get('OwnerApp');
+    }
+    set OwnerApp(value: string) {
+        this.Set('OwnerApp', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordID
+    * * Display Name: Source Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Compact serialized primary key of the cited source record (paired with SourceEntityID).
+    */
+    get SourceRecordID(): string | null {
+        return this.Get('SourceRecordID');
+    }
+    set SourceRecordID(value: string | null) {
+        this.Set('SourceRecordID', value);
+    }
+
+    /**
+    * * Field Name: SourceURI
+    * * Display Name: Source URI
+    * * SQL Data Type: nvarchar(2000)
+    * * Description: External URL or URI for web or external citations.
+    */
+    get SourceURI(): string | null {
+        return this.Get('SourceURI');
+    }
+    set SourceURI(value: string | null) {
+        this.Set('SourceURI', value);
+    }
+
+    /**
+    * * Field Name: EvidenceLocator
+    * * Display Name: Evidence Locator
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Stable locator within the evidence item (field path, paragraph anchor, or artifact version ref).
+    */
+    get EvidenceLocator(): string | null {
+        return this.Get('EvidenceLocator');
+    }
+    set EvidenceLocator(value: string | null) {
+        this.Set('EvidenceLocator', value);
+    }
+
+    /**
+    * * Field Name: EvidenceFingerprint
+    * * Display Name: Evidence Fingerprint
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 fingerprint of the verbatim evidence excerpt.
+    */
+    get EvidenceFingerprint(): string {
+        return this.Get('EvidenceFingerprint');
+    }
+    set EvidenceFingerprint(value: string) {
+        this.Set('EvidenceFingerprint', value);
+    }
+
+    /**
+    * * Field Name: ClaimText
+    * * Display Name: Claim Text
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Factual claim statement grounded by this citation.
+    */
+    get ClaimText(): string {
+        return this.Get('ClaimText');
+    }
+    set ClaimText(value: string) {
+        this.Set('ClaimText', value);
+    }
+
+    /**
+    * * Field Name: ExcerptText
+    * * Display Name: Excerpt Text
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Sanitized verbatim evidence excerpt supporting the claim.
+    */
+    get ExcerptText(): string {
+        return this.Get('ExcerptText');
+    }
+    set ExcerptText(value: string) {
+        this.Set('ExcerptText', value);
+    }
+
+    /**
+    * * Field Name: SourceDate
+    * * Display Name: Source Date
+    * * SQL Data Type: datetimeoffset
+    * * Description: Publication or event date of the underlying source record or web page.
+    */
+    get SourceDate(): Date | null {
+        return this.Get('SourceDate');
+    }
+    set SourceDate(value: Date | null) {
+        this.Set('SourceDate', value);
+    }
+
+    /**
+    * * Field Name: ObservedAt
+    * * Display Name: Observed At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this evidence was observed during collection.
+    */
+    get ObservedAt(): Date {
+        return this.Get('ObservedAt');
+    }
+    set ObservedAt(value: Date) {
+        this.Set('ObservedAt', value);
+    }
+
+    /**
+    * * Field Name: IdentityStatus
+    * * Display Name: Identity Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Confirmed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Confirmed
+    *   * Held
+    *   * Internal
+    *   * Rejected
+    *   * User Confirmed
+    * * Description: Identity confirmation disposition for the evidence source.
+    */
+    get IdentityStatus(): 'Confirmed' | 'Held' | 'Internal' | 'Rejected' | 'User Confirmed' {
+        return this.Get('IdentityStatus');
+    }
+    set IdentityStatus(value: 'Confirmed' | 'Held' | 'Internal' | 'Rejected' | 'User Confirmed') {
+        this.Set('IdentityStatus', value);
+    }
+
+    /**
+    * * Field Name: ConfidenceScore
+    * * Display Name: Confidence Score
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 1.0000
+    * * Description: Numeric confidence score between 0 and 1 for identity and source reliability.
+    */
+    get ConfidenceScore(): number {
+        return this.Get('ConfidenceScore');
+    }
+    set ConfidenceScore(value: number) {
+        this.Set('ConfidenceScore', value);
+    }
+
+    /**
+    * * Field Name: TrustTier
+    * * Display Name: Trust Tier
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: High
+    * * Value List Type: List
+    * * Possible Values 
+    *   * External
+    *   * First Person
+    *   * High
+    *   * Low
+    *   * Medium
+    * * Description: Trust tier assigned to the source.
+    */
+    get TrustTier(): 'External' | 'First Person' | 'High' | 'Low' | 'Medium' {
+        return this.Get('TrustTier');
+    }
+    set TrustTier(value: 'External' | 'First Person' | 'High' | 'Low' | 'Medium') {
+        this.Set('TrustTier', value);
+    }
+
+    /**
+    * * Field Name: AccessRuleLabel
+    * * Display Name: Access Rule Label
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Human-readable label describing the permission rule permitting this derived citation.
+    */
+    get AccessRuleLabel(): string | null {
+        return this.Get('AccessRuleLabel');
+    }
+    set AccessRuleLabel(value: string | null) {
+        this.Set('AccessRuleLabel', value);
+    }
+
+    /**
+    * * Field Name: ConflictDisposition
+    * * Display Name: Conflict Disposition
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional note explaining how conflicting dated sources were reconciled.
+    */
+    get ConflictDisposition(): string | null {
+        return this.Get('ConflictDisposition');
+    }
+    set ConflictDisposition(value: string | null) {
+        this.Set('ConflictDisposition', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
+    }
+}
+
+
+/**
+ * MJ: Record Digest Documents - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestDocument
+ * * Base View: vwRecordDigestDocuments
+ * * @description Persistent identity binding one target record, digest type, and audience profile to its managed MJ Doc artifact.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Documents')
+export class MJRecordDigestDocumentEntity extends BaseEntity<MJRecordDigestDocumentEntityType> {
+    /**
+    * Loads the MJ: Record Digest Documents record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Documents record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestDocumentEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RecordDigestTypeID
+    * * Display Name: Record Digest Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)
+    */
+    get RecordDigestTypeID(): string {
+        return this.Get('RecordDigestTypeID');
+    }
+    set RecordDigestTypeID(value: string) {
+        this.Set('RecordDigestTypeID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Compact serialized primary key of the target record (paired with EntityID).
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: ProfileHash
+    * * Display Name: Profile Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hash of the audience, purpose, exclusions, and security partition isolating separate digest histories.
+    */
+    get ProfileHash(): string {
+        return this.Get('ProfileHash');
+    }
+    set ProfileHash(value: string) {
+        this.Set('ProfileHash', value);
+    }
+
+    /**
+    * * Field Name: AudienceProfileJSON
+    * * Display Name: Audience Profile JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Canonical JSON representation of the audience and exclusion profile bound to this document.
+    */
+    get AudienceProfileJSON(): string | null {
+        return this.Get('AudienceProfileJSON');
+    }
+    set AudienceProfileJSON(value: string | null) {
+        this.Set('AudienceProfileJSON', value);
+    }
+
+    /**
+    * * Field Name: ArtifactID
+    * * Display Name: Artifact ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifacts (vwArtifacts.ID)
+    */
+    get ArtifactID(): string | null {
+        return this.Get('ArtifactID');
+    }
+    set ArtifactID(value: string | null) {
+        this.Set('ArtifactID', value);
+    }
+
+    /**
+    * * Field Name: RecordArtifactID
+    * * Display Name: Record Artifact ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Artifacts (vwRecordArtifacts.ID)
+    */
+    get RecordArtifactID(): string | null {
+        return this.Get('RecordArtifactID');
+    }
+    set RecordArtifactID(value: string | null) {
+        this.Set('RecordArtifactID', value);
+    }
+
+    /**
+    * * Field Name: LatestDigestID
+    * * Display Name: Latest Digest ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Identifier of the latest published RecordDigest row for this document.
+    */
+    get LatestDigestID(): string | null {
+        return this.Get('LatestDigestID');
+    }
+    set LatestDigestID(value: string | null) {
+        this.Set('LatestDigestID', value);
+    }
+
+    /**
+    * * Field Name: LatestArtifactVersionID
+    * * Display Name: Latest Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    */
+    get LatestArtifactVersionID(): string | null {
+        return this.Get('LatestArtifactVersionID');
+    }
+    set LatestArtifactVersionID(value: string | null) {
+        this.Set('LatestArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: CurrentGeneration
+    * * Display Name: Current Generation
+    * * SQL Data Type: bigint
+    * * Default Value: 0
+    * * Description: Monotonically increasing build generation counter used for single-flight coalescing and stale-worker fencing.
+    */
+    get CurrentGeneration(): number {
+        return this.Get('CurrentGeneration');
+    }
+    set CurrentGeneration(value: number) {
+        this.Set('CurrentGeneration', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Revoked
+    * * Description: Lifecycle status of the document identity (Active, Revoked, Archived).
+    */
+    get Status(): 'Active' | 'Archived' | 'Revoked' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived' | 'Revoked') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordDigestType
+    * * Display Name: Record Digest Type
+    * * SQL Data Type: nvarchar(255)
+    */
+    get RecordDigestType(): string | null {
+        return this.Get('RecordDigestType');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: Artifact
+    * * Display Name: Artifact
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Artifact(): string | null {
+        return this.Get('Artifact');
+    }
+
+    /**
+    * * Field Name: LatestArtifactVersion
+    * * Display Name: Latest Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get LatestArtifactVersion(): string | null {
+        return this.Get('LatestArtifactVersion');
+    }
+}
+
+
+/**
+ * MJ: Record Digest Epoches - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestEpoch
+ * * Base View: vwRecordDigestEpoches
+ * * @description Monotonically increasing revocation epoch generations used for fail-closed invalidation of Record Digests.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Epoches')
+export class MJRecordDigestEpochEntity extends BaseEntity<MJRecordDigestEpochEntityType> {
+    /**
+    * Loads the MJ: Record Digest Epoches record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Epoches record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestEpochEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ScopeKind
+    * * Display Name: Scope Kind
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * App
+    *   * Consent
+    *   * Entity
+    *   * Global
+    *   * License
+    *   * Purpose
+    *   * Role
+    *   * Source
+    *   * Subject
+    * * Description: Scope category of this revocation epoch (Global, Entity, Role, App, Source, Subject, Consent, License, Purpose).
+    */
+    get ScopeKind(): 'App' | 'Consent' | 'Entity' | 'Global' | 'License' | 'Purpose' | 'Role' | 'Source' | 'Subject' {
+        return this.Get('ScopeKind');
+    }
+    set ScopeKind(value: 'App' | 'Consent' | 'Entity' | 'Global' | 'License' | 'Purpose' | 'Role' | 'Source' | 'Subject') {
+        this.Set('ScopeKind', value);
+    }
+
+    /**
+    * * Field Name: ScopeKey
+    * * Display Name: Scope Key
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Identifier of the scoped subject, role, app, entity, or source.
+    */
+    get ScopeKey(): string {
+        return this.Get('ScopeKey');
+    }
+    set ScopeKey(value: string) {
+        this.Set('ScopeKey', value);
+    }
+
+    /**
+    * * Field Name: Generation
+    * * Display Name: Generation
+    * * SQL Data Type: bigint
+    * * Default Value: 1
+    * * Description: Current monotonic generation number; advancing invalidates digests bound to older generations.
+    */
+    get Generation(): number {
+        return this.Get('Generation');
+    }
+    set Generation(value: number) {
+        this.Set('Generation', value);
+    }
+
+    /**
+    * * Field Name: LastReason
+    * * Display Name: Last Reason
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Reason recorded when this epoch was last advanced.
+    */
+    get LastReason(): string | null {
+        return this.Get('LastReason');
+    }
+    set LastReason(value: string | null) {
+        this.Set('LastReason', value);
+    }
+
+    /**
+    * * Field Name: AdvancedByUserID
+    * * Display Name: Advanced By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get AdvancedByUserID(): string | null {
+        return this.Get('AdvancedByUserID');
+    }
+    set AdvancedByUserID(value: string | null) {
+        this.Set('AdvancedByUserID', value);
+    }
+
+    /**
+    * * Field Name: AdvancedAt
+    * * Display Name: Advanced At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this epoch generation was last advanced.
+    */
+    get AdvancedAt(): Date {
+        return this.Get('AdvancedAt');
+    }
+    set AdvancedAt(value: Date) {
+        this.Set('AdvancedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: AdvancedByUser
+    * * Display Name: Advanced By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AdvancedByUser(): string | null {
+        return this.Get('AdvancedByUser');
+    }
+}
+
+
+/**
+ * MJ: Record Digest Requests - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestRequest
+ * * Base View: vwRecordDigestRequests
+ * * @description Caller-specific idempotent request and subscription record enabling safe multi-caller coalescing on active digest builds.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Requests')
+export class MJRecordDigestRequestEntity extends BaseEntity<MJRecordDigestRequestEntityType> {
+    /**
+    * Loads the MJ: Record Digest Requests record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Requests record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestRequestEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: DocumentID
+    * * Display Name: Document ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digest Documents (vwRecordDigestDocuments.ID)
+    */
+    get DocumentID(): string {
+        return this.Get('DocumentID');
+    }
+    set DocumentID(value: string) {
+        this.Set('DocumentID', value);
+    }
+
+    /**
+    * * Field Name: RecordDigestID
+    * * Display Name: Record Digest ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digests (vwRecordDigests.ID)
+    */
+    get RecordDigestID(): string | null {
+        return this.Get('RecordDigestID');
+    }
+    set RecordDigestID(value: string | null) {
+        this.Set('RecordDigestID', value);
+    }
+
+    /**
+    * * Field Name: RequestedByUserID
+    * * Display Name: Requested By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get RequestedByUserID(): string {
+        return this.Get('RequestedByUserID');
+    }
+    set RequestedByUserID(value: string) {
+        this.Set('RequestedByUserID', value);
+    }
+
+    /**
+    * * Field Name: IdempotencyKey
+    * * Display Name: Idempotency Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Caller-supplied idempotency key preventing duplicate builds.
+    */
+    get IdempotencyKey(): string {
+        return this.Get('IdempotencyKey');
+    }
+    set IdempotencyKey(value: string) {
+        this.Set('IdempotencyKey', value);
+    }
+
+    /**
+    * * Field Name: MaxAgeSeconds
+    * * Display Name: Max Age Seconds
+    * * SQL Data Type: int
+    * * Description: Maximum acceptable age in seconds for reusing a recent authorized digest version.
+    */
+    get MaxAgeSeconds(): number | null {
+        return this.Get('MaxAgeSeconds');
+    }
+    set MaxAgeSeconds(value: number | null) {
+        this.Set('MaxAgeSeconds', value);
+    }
+
+    /**
+    * * Field Name: ForceRefresh
+    * * Display Name: Force Refresh
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the caller requested forced source recollection regardless of age.
+    */
+    get ForceRefresh(): boolean {
+        return this.Get('ForceRefresh');
+    }
+    set ForceRefresh(value: boolean) {
+        this.Set('ForceRefresh', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Joined
+    *   * Pending
+    * * Description: Lifecycle status of the individual caller subscription.
+    */
+    get Status(): 'Cancelled' | 'Completed' | 'Failed' | 'Joined' | 'Pending' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Completed' | 'Failed' | 'Joined' | 'Pending') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this caller request completed or was withdrawn.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RequestedByUser
+    * * Display Name: Requested By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RequestedByUser(): string | null {
+        return this.Get('RequestedByUser');
+    }
+}
+
+
+/**
+ * MJ: Record Digest Type Sources - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestTypeSource
+ * * Base View: vwRecordDigestTypeSources
+ * * @description Explicitly allowlisted evidence source contributed by MJ Core or an OpenApp to a Record Digest Type.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Type Sources')
+export class MJRecordDigestTypeSourceEntity extends BaseEntity<MJRecordDigestTypeSourceEntityType> {
+    /**
+    * Loads the MJ: Record Digest Type Sources record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Type Sources record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestTypeSourceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RecordDigestTypeID
+    * * Display Name: Record Digest Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)
+    */
+    get RecordDigestTypeID(): string {
+        return this.Get('RecordDigestTypeID');
+    }
+    set RecordDigestTypeID(value: string) {
+        this.Set('RecordDigestTypeID', value);
+    }
+
+    /**
+    * * Field Name: SourceKey
+    * * Display Name: Source Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Stable identifier for this source within the digest type and owning app.
+    */
+    get SourceKey(): string {
+        return this.Get('SourceKey');
+    }
+    set SourceKey(value: string) {
+        this.Set('SourceKey', value);
+    }
+
+    /**
+    * * Field Name: OwnerApp
+    * * Display Name: Owner App
+    * * SQL Data Type: nvarchar(150)
+    * * Default Value: MJ Core
+    * * Description: Owning application or OpenApp package that contributed this source.
+    */
+    get OwnerApp(): string {
+        return this.Get('OwnerApp');
+    }
+    set OwnerApp(value: string) {
+        this.Set('OwnerApp', value);
+    }
+
+    /**
+    * * Field Name: Kind
+    * * Display Name: Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ForeignKey
+    *   * Graph
+    *   * Plugin
+    *   * Semantic
+    *   * Web
+    * * Description: Evidence source family (ForeignKey, Graph, Semantic, Web, Plugin).
+    */
+    get Kind(): 'ForeignKey' | 'Graph' | 'Plugin' | 'Semantic' | 'Web' {
+        return this.Get('Kind');
+    }
+    set Kind(value: 'ForeignKey' | 'Graph' | 'Plugin' | 'Semantic' | 'Web') {
+        this.Set('Kind', value);
+    }
+
+    /**
+    * * Field Name: ProviderKey
+    * * Display Name: Provider Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Registered IRecordDigestSourceProvider key implementing this source.
+    */
+    get ProviderKey(): string | null {
+        return this.Get('ProviderKey');
+    }
+    set ProviderKey(value: string | null) {
+        this.Set('ProviderKey', value);
+    }
+
+    /**
+    * * Field Name: ProviderVersion
+    * * Display Name: Provider Version
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Version string of the registered source provider.
+    */
+    get ProviderVersion(): string | null {
+        return this.Get('ProviderVersion');
+    }
+    set ProviderVersion(value: string | null) {
+        this.Set('ProviderVersion', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: PathExpression
+    * * Display Name: Path Expression
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Allowlisted relationship path expression (for example Entity.JoinField) for ForeignKey or Graph traversal.
+    */
+    get PathExpression(): string | null {
+        return this.Get('PathExpression');
+    }
+    set PathExpression(value: string | null) {
+        this.Set('PathExpression', value);
+    }
+
+    /**
+    * * Field Name: FilterExpression
+    * * Display Name: Filter Expression
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Optional safe filter predicate restricting candidate records from this source.
+    */
+    get FilterExpression(): string | null {
+        return this.Get('FilterExpression');
+    }
+    set FilterExpression(value: string | null) {
+        this.Set('FilterExpression', value);
+    }
+
+    /**
+    * * Field Name: AllowedFieldsJSON
+    * * Display Name: Allowed Fields JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of explicitly allowlisted field names permitted for projection from this source.
+    */
+    get AllowedFieldsJSON(): string | null {
+        return this.Get('AllowedFieldsJSON');
+    }
+    set AllowedFieldsJSON(value: string | null) {
+        this.Set('AllowedFieldsJSON', value);
+    }
+
+    /**
+    * * Field Name: Guidance
+    * * Display Name: Guidance
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Source-specific guidance provided to the evidence ranker and writer.
+    */
+    get Guidance(): string | null {
+        return this.Get('Guidance');
+    }
+    set Guidance(value: string | null) {
+        this.Set('Guidance', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Execution and display priority order (lower values run first).
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: TrustTier
+    * * Display Name: Trust Tier
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Medium
+    * * Value List Type: List
+    * * Possible Values 
+    *   * External
+    *   * First Person
+    *   * High
+    *   * Low
+    *   * Medium
+    * * Description: Trust classification of evidence produced by this source.
+    */
+    get TrustTier(): 'External' | 'First Person' | 'High' | 'Low' | 'Medium' {
+        return this.Get('TrustTier');
+    }
+    set TrustTier(value: 'External' | 'First Person' | 'High' | 'Low' | 'Medium') {
+        this.Set('TrustTier', value);
+    }
+
+    /**
+    * * Field Name: IdentityThreshold
+    * * Display Name: Identity Threshold
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Optional stricter identity match threshold overriding the parent digest type threshold.
+    */
+    get IdentityThreshold(): number | null {
+        return this.Get('IdentityThreshold');
+    }
+    set IdentityThreshold(value: number | null) {
+        this.Set('IdentityThreshold', value);
+    }
+
+    /**
+    * * Field Name: MaxRecords
+    * * Display Name: Max Records
+    * * SQL Data Type: int
+    * * Description: Optional per-source maximum records limit (cannot exceed parent type MaxRecords).
+    */
+    get MaxRecords(): number | null {
+        return this.Get('MaxRecords');
+    }
+    set MaxRecords(value: number | null) {
+        this.Set('MaxRecords', value);
+    }
+
+    /**
+    * * Field Name: MaxDepth
+    * * Display Name: Max Depth
+    * * SQL Data Type: int
+    * * Description: Optional per-source maximum traversal depth (cannot exceed parent type MaxDepth).
+    */
+    get MaxDepth(): number | null {
+        return this.Get('MaxDepth');
+    }
+    set MaxDepth(value: number | null) {
+        this.Set('MaxDepth', value);
+    }
+
+    /**
+    * * Field Name: MaxCostUSD
+    * * Display Name: Max Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Optional per-source cost ceiling in USD (cannot exceed parent type MaxCostUSD).
+    */
+    get MaxCostUSD(): number | null {
+        return this.Get('MaxCostUSD');
+    }
+    set MaxCostUSD(value: number | null) {
+        this.Set('MaxCostUSD', value);
+    }
+
+    /**
+    * * Field Name: ConfigurationJSON
+    * * Display Name: Configuration JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Provider-specific JSON configuration payload.
+    */
+    get ConfigurationJSON(): string | null {
+        return this.Get('ConfigurationJSON');
+    }
+    set ConfigurationJSON(value: string | null) {
+        this.Set('ConfigurationJSON', value);
+    }
+
+    /**
+    * * Field Name: Enabled
+    * * Display Name: Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this contributed source is enabled for digest generation.
+    */
+    get Enabled(): boolean {
+        return this.Get('Enabled');
+    }
+    set Enabled(value: boolean) {
+        this.Set('Enabled', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordDigestType
+    * * Display Name: Record Digest Type
+    * * SQL Data Type: nvarchar(255)
+    */
+    get RecordDigestType(): string | null {
+        return this.Get('RecordDigestType');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
+    }
+}
+
+
+/**
+ * MJ: Record Digest Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigestType
+ * * Base View: vwRecordDigestTypes
+ * * @description Reusable recipe defining how to synthesize a dated, cited Record Digest for a target entity and purpose.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digest Types')
+export class MJRecordDigestTypeEntity extends BaseEntity<MJRecordDigestTypeEntityType> {
+    /**
+    * Loads the MJ: Record Digest Types record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digest Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: TypeKey
+    * * Display Name: Type Key
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Stable unique key identifying this digest type within its target entity (for example common.person.professional).
+    */
+    get TypeKey(): string {
+        return this.Get('TypeKey');
+    }
+    set TypeKey(value: string) {
+        this.Set('TypeKey', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Display name for this Record Digest type.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional administrative description of this digest type.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Purpose
+    * * Display Name: Purpose
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Intended purpose governing evidence selection, conflict resolution, and audience suitability.
+    */
+    get Purpose(): string {
+        return this.Get('Purpose');
+    }
+    set Purpose(value: string) {
+        this.Set('Purpose', value);
+    }
+
+    /**
+    * * Field Name: Instructions
+    * * Display Name: Instructions
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Synthesis instructions provided to the digest writer.
+    */
+    get Instructions(): string | null {
+        return this.Get('Instructions');
+    }
+    set Instructions(value: string | null) {
+        this.Set('Instructions', value);
+    }
+
+    /**
+    * * Field Name: TargetWords
+    * * Display Name: Target Words
+    * * SQL Data Type: int
+    * * Default Value: 500
+    * * Description: Target length of the synthesized digest document in words.
+    */
+    get TargetWords(): number {
+        return this.Get('TargetWords');
+    }
+    set TargetWords(value: number) {
+        this.Set('TargetWords', value);
+    }
+
+    /**
+    * * Field Name: AgentID
+    * * Display Name: Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    */
+    get AgentID(): string | null {
+        return this.Get('AgentID');
+    }
+    set AgentID(value: string | null) {
+        this.Set('AgentID', value);
+    }
+
+    /**
+    * * Field Name: PromptID
+    * * Display Name: Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    */
+    get PromptID(): string | null {
+        return this.Get('PromptID');
+    }
+    set PromptID(value: string | null) {
+        this.Set('PromptID', value);
+    }
+
+    /**
+    * * Field Name: RunAsUserID
+    * * Display Name: Run As User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get RunAsUserID(): string {
+        return this.Get('RunAsUserID');
+    }
+    set RunAsUserID(value: string) {
+        this.Set('RunAsUserID', value);
+    }
+
+    /**
+    * * Field Name: ReaderRoleID
+    * * Display Name: Reader Role ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+    */
+    get ReaderRoleID(): string {
+        return this.Get('ReaderRoleID');
+    }
+    set ReaderRoleID(value: string) {
+        this.Set('ReaderRoleID', value);
+    }
+
+    /**
+    * * Field Name: BuilderRoleID
+    * * Display Name: Builder Role ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+    */
+    get BuilderRoleID(): string | null {
+        return this.Get('BuilderRoleID');
+    }
+    set BuilderRoleID(value: string | null) {
+        this.Set('BuilderRoleID', value);
+    }
+
+    /**
+    * * Field Name: OwnerApp
+    * * Display Name: Owner App
+    * * SQL Data Type: nvarchar(150)
+    * * Default Value: MJ Core
+    * * Description: Owning application or OpenApp package that installed this digest type.
+    */
+    get OwnerApp(): string {
+        return this.Get('OwnerApp');
+    }
+    set OwnerApp(value: string) {
+        this.Set('OwnerApp', value);
+    }
+
+    /**
+    * * Field Name: MaxCostUSD
+    * * Display Name: Max Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0.350000
+    * * Description: Maximum authorized USD cost ceiling for building one digest instance.
+    */
+    get MaxCostUSD(): number {
+        return this.Get('MaxCostUSD');
+    }
+    set MaxCostUSD(value: number) {
+        this.Set('MaxCostUSD', value);
+    }
+
+    /**
+    * * Field Name: MaxDurationSeconds
+    * * Display Name: Max Duration Seconds
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Maximum wall-clock duration in seconds before evidence collection halts.
+    */
+    get MaxDurationSeconds(): number {
+        return this.Get('MaxDurationSeconds');
+    }
+    set MaxDurationSeconds(value: number) {
+        this.Set('MaxDurationSeconds', value);
+    }
+
+    /**
+    * * Field Name: MaxDepth
+    * * Display Name: Max Depth
+    * * SQL Data Type: int
+    * * Default Value: 2
+    * * Description: Maximum relationship traversal depth permitted during evidence collection.
+    */
+    get MaxDepth(): number {
+        return this.Get('MaxDepth');
+    }
+    set MaxDepth(value: number) {
+        this.Set('MaxDepth', value);
+    }
+
+    /**
+    * * Field Name: MaxRecords
+    * * Display Name: Max Records
+    * * SQL Data Type: int
+    * * Default Value: 50
+    * * Description: Maximum total related records examined per digest build.
+    */
+    get MaxRecords(): number {
+        return this.Get('MaxRecords');
+    }
+    set MaxRecords(value: number) {
+        this.Set('MaxRecords', value);
+    }
+
+    /**
+    * * Field Name: IdentityMatchThreshold
+    * * Display Name: Identity Match Threshold
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0.8500
+    * * Description: Minimum identity match confidence required (default 0.85) before external or semantic evidence enters the digest.
+    */
+    get IdentityMatchThreshold(): number {
+        return this.Get('IdentityMatchThreshold');
+    }
+    set IdentityMatchThreshold(value: number) {
+        this.Set('IdentityMatchThreshold', value);
+    }
+
+    /**
+    * * Field Name: AllowPartialResults
+    * * Display Name: Allow Partial Results
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether a run that hits a cost, time, depth, or record limit may publish a clearly labeled partial digest.
+    */
+    get AllowPartialResults(): boolean {
+        return this.Get('AllowPartialResults');
+    }
+    set AllowPartialResults(value: boolean) {
+        this.Set('AllowPartialResults', value);
+    }
+
+    /**
+    * * Field Name: PolicyJSON
+    * * Display Name: Policy JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON policy configuration (exclusions, audience projections, field redaction rules).
+    */
+    get PolicyJSON(): string | null {
+        return this.Get('PolicyJSON');
+    }
+    set PolicyJSON(value: string | null) {
+        this.Set('PolicyJSON', value);
+    }
+
+    /**
+    * * Field Name: Revision
+    * * Display Name: Revision
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Monotonically increasing revision number of this digest type recipe.
+    */
+    get Revision(): number {
+        return this.Get('Revision');
+    }
+    set Revision(value: number) {
+        this.Set('Revision', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Draft
+    * * Description: Lifecycle status of the digest type (Draft, Active, Archived).
+    */
+    get Status(): 'Active' | 'Archived' | 'Draft' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived' | 'Draft') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: Agent
+    * * Display Name: Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Agent(): string | null {
+        return this.Get('Agent');
+    }
+
+    /**
+    * * Field Name: Prompt
+    * * Display Name: Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Prompt(): string | null {
+        return this.Get('Prompt');
+    }
+
+    /**
+    * * Field Name: RunAsUser
+    * * Display Name: Run As User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RunAsUser(): string | null {
+        return this.Get('RunAsUser');
+    }
+
+    /**
+    * * Field Name: ReaderRole
+    * * Display Name: Reader Role
+    * * SQL Data Type: nvarchar(50)
+    */
+    get ReaderRole(): string | null {
+        return this.Get('ReaderRole');
+    }
+
+    /**
+    * * Field Name: BuilderRole
+    * * Display Name: Builder Role
+    * * SQL Data Type: nvarchar(50)
+    */
+    get BuilderRole(): string | null {
+        return this.Get('BuilderRole');
+    }
+}
+
+
+/**
+ * MJ: Record Digests - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordDigest
+ * * Base View: vwRecordDigests
+ * * @description Immutable record of a single Record Digest generation attempt, its source/policy hashes, cost, and published MJ Doc version.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Digests')
+export class MJRecordDigestEntity extends BaseEntity<MJRecordDigestEntityType> {
+    /**
+    * Loads the MJ: Record Digests record from the database
+    * @param ID: string - primary key value to load the MJ: Record Digests record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordDigestEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: DocumentID
+    * * Display Name: Document ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digest Documents (vwRecordDigestDocuments.ID)
+    */
+    get DocumentID(): string {
+        return this.Get('DocumentID');
+    }
+    set DocumentID(value: string) {
+        this.Set('DocumentID', value);
+    }
+
+    /**
+    * * Field Name: RecordDigestTypeID
+    * * Display Name: Record Digest Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Record Digest Types (vwRecordDigestTypes.ID)
+    */
+    get RecordDigestTypeID(): string {
+        return this.Get('RecordDigestTypeID');
+    }
+    set RecordDigestTypeID(value: string) {
+        this.Set('RecordDigestTypeID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Compact serialized primary key of the target record (paired with EntityID).
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: Generation
+    * * Display Name: Generation
+    * * SQL Data Type: bigint
+    * * Default Value: 1
+    * * Description: Monotonic build generation number within the parent RecordDigestDocument.
+    */
+    get Generation(): number {
+        return this.Get('Generation');
+    }
+    set Generation(value: number) {
+        this.Set('Generation', value);
+    }
+
+    /**
+    * * Field Name: VersionNumber
+    * * Display Name: Version Number
+    * * SQL Data Type: int
+    * * Default Value: 1
+    * * Description: Published document version number associated with this digest.
+    */
+    get VersionNumber(): number {
+        return this.Get('VersionNumber');
+    }
+    set VersionNumber(value: number) {
+        this.Set('VersionNumber', value);
+    }
+
+    /**
+    * * Field Name: RequestedByUserID
+    * * Display Name: Requested By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get RequestedByUserID(): string {
+        return this.Get('RequestedByUserID');
+    }
+    set RequestedByUserID(value: string) {
+        this.Set('RequestedByUserID', value);
+    }
+
+    /**
+    * * Field Name: BuiltAsUserID
+    * * Display Name: Built As User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get BuiltAsUserID(): string {
+        return this.Get('BuiltAsUserID');
+    }
+    set BuiltAsUserID(value: string) {
+        this.Set('BuiltAsUserID', value);
+    }
+
+    /**
+    * * Field Name: ProcessRunID
+    * * Display Name: Process Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)
+    */
+    get ProcessRunID(): string | null {
+        return this.Get('ProcessRunID');
+    }
+    set ProcessRunID(value: string | null) {
+        this.Set('ProcessRunID', value);
+    }
+
+    /**
+    * * Field Name: AgentRunID
+    * * Display Name: Agent Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    */
+    get AgentRunID(): string | null {
+        return this.Get('AgentRunID');
+    }
+    set AgentRunID(value: string | null) {
+        this.Set('AgentRunID', value);
+    }
+
+    /**
+    * * Field Name: ArtifactVersionID
+    * * Display Name: Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    */
+    get ArtifactVersionID(): string | null {
+        return this.Get('ArtifactVersionID');
+    }
+    set ArtifactVersionID(value: string | null) {
+        this.Set('ArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: SourceHash
+    * * Display Name: Source Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: Deterministic SHA-256 fingerprint of all collected approved evidence used to skip unchanged synthesis runs.
+    */
+    get SourceHash(): string | null {
+        return this.Get('SourceHash');
+    }
+    set SourceHash(value: string | null) {
+        this.Set('SourceHash', value);
+    }
+
+    /**
+    * * Field Name: RecipeHash
+    * * Display Name: Recipe Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 fingerprint of the frozen digest type recipe and enabled sources.
+    */
+    get RecipeHash(): string | null {
+        return this.Get('RecipeHash');
+    }
+    set RecipeHash(value: string | null) {
+        this.Set('RecipeHash', value);
+    }
+
+    /**
+    * * Field Name: PolicyHash
+    * * Display Name: Policy Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 fingerprint of the effective permission intersection and exclusion policy.
+    */
+    get PolicyHash(): string | null {
+        return this.Get('PolicyHash');
+    }
+    set PolicyHash(value: string | null) {
+        this.Set('PolicyHash', value);
+    }
+
+    /**
+    * * Field Name: EpochVectorJSON
+    * * Display Name: Epoch Vector JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Frozen JSON map of revocation epoch generations verified at build and checked fail-closed on every read.
+    */
+    get EpochVectorJSON(): string | null {
+        return this.Get('EpochVectorJSON');
+    }
+    set EpochVectorJSON(value: string | null) {
+        this.Set('EpochVectorJSON', value);
+    }
+
+    /**
+    * * Field Name: InputManifestJSON
+    * * Display Name: Input Manifest JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON manifest of approved evidence identifiers and source counts collected for this build.
+    */
+    get InputManifestJSON(): string | null {
+        return this.Get('InputManifestJSON');
+    }
+    set InputManifestJSON(value: string | null) {
+        this.Set('InputManifestJSON', value);
+    }
+
+    /**
+    * * Field Name: PendingDisambiguationsJSON
+    * * Display Name: Pending Disambiguations JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of unconfirmed namesake or low-confidence candidates held out of the dossier pending disambiguation.
+    */
+    get PendingDisambiguationsJSON(): string | null {
+        return this.Get('PendingDisambiguationsJSON');
+    }
+    set PendingDisambiguationsJSON(value: string | null) {
+        this.Set('PendingDisambiguationsJSON', value);
+    }
+
+    /**
+    * * Field Name: CheckpointJSON
+    * * Display Name: Checkpoint JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Folded resumable checkpoint payload recording collection progress and stop boundary.
+    */
+    get CheckpointJSON(): string | null {
+        return this.Get('CheckpointJSON');
+    }
+    set CheckpointJSON(value: string | null) {
+        this.Set('CheckpointJSON', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Collecting
+    *   * Failed
+    *   * Identity Review
+    *   * Limited
+    *   * Queued
+    *   * Ready
+    *   * Revoked
+    *   * Unchanged
+    *   * Writing
+    * * Description: Lifecycle status of the digest generation run.
+    */
+    get Status(): 'Cancelled' | 'Collecting' | 'Failed' | 'Identity Review' | 'Limited' | 'Queued' | 'Ready' | 'Revoked' | 'Unchanged' | 'Writing' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Collecting' | 'Failed' | 'Identity Review' | 'Limited' | 'Queued' | 'Ready' | 'Revoked' | 'Unchanged' | 'Writing') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: LimitReason
+    * * Display Name: Limit Reason
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cost Cap
+    *   * Depth Limit
+    *   * None
+    *   * Record Limit
+    *   * Time Limit
+    * * Description: First bound reached if collection halted early (None, Cost Cap, Time Limit, Depth Limit, Record Limit).
+    */
+    get LimitReason(): 'Cost Cap' | 'Depth Limit' | 'None' | 'Record Limit' | 'Time Limit' | null {
+        return this.Get('LimitReason');
+    }
+    set LimitReason(value: 'Cost Cap' | 'Depth Limit' | 'None' | 'Record Limit' | 'Time Limit' | null) {
+        this.Set('LimitReason', value);
+    }
+
+    /**
+    * * Field Name: EstimatedCostUSD
+    * * Display Name: Estimated Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: Estimated USD cost prior to synthesis.
+    */
+    get EstimatedCostUSD(): number {
+        return this.Get('EstimatedCostUSD');
+    }
+    set EstimatedCostUSD(value: number) {
+        this.Set('EstimatedCostUSD', value);
+    }
+
+    /**
+    * * Field Name: ActualCostUSD
+    * * Display Name: Actual Cost USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Default Value: 0
+    * * Description: Actual settled USD cost of generating this digest.
+    */
+    get ActualCostUSD(): number {
+        return this.Get('ActualCostUSD');
+    }
+    set ActualCostUSD(value: number) {
+        this.Set('ActualCostUSD', value);
+    }
+
+    /**
+    * * Field Name: RecordsExamined
+    * * Display Name: Records Examined
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total number of source records examined during collection.
+    */
+    get RecordsExamined(): number {
+        return this.Get('RecordsExamined');
+    }
+    set RecordsExamined(value: number) {
+        this.Set('RecordsExamined', value);
+    }
+
+    /**
+    * * Field Name: SourceCount
+    * * Display Name: Source Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of enabled sources that contributed evidence.
+    */
+    get SourceCount(): number {
+        return this.Get('SourceCount');
+    }
+    set SourceCount(value: number) {
+        this.Set('SourceCount', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the build started.
+    */
+    get StartedAt(): Date | null {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date | null) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the build reached a terminal state.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: AsOfAt
+    * * Display Name: As Of At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Effective knowledge cutoff date represented by this digest version.
+    */
+    get AsOfAt(): Date | null {
+        return this.Get('AsOfAt');
+    }
+    set AsOfAt(value: Date | null) {
+        this.Set('AsOfAt', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Diagnostic error message if the build failed.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordDigestType
+    * * Display Name: Record Digest Type
+    * * SQL Data Type: nvarchar(255)
+    */
+    get RecordDigestType(): string | null {
+        return this.Get('RecordDigestType');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: RequestedByUser
+    * * Display Name: Requested By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RequestedByUser(): string | null {
+        return this.Get('RequestedByUser');
+    }
+
+    /**
+    * * Field Name: BuiltAsUser
+    * * Display Name: Built As User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get BuiltAsUser(): string | null {
+        return this.Get('BuiltAsUser');
+    }
+
+    /**
+    * * Field Name: AgentRun
+    * * Display Name: Agent Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AgentRun(): string | null {
+        return this.Get('AgentRun');
+    }
+
+    /**
+    * * Field Name: ArtifactVersion
+    * * Display Name: Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ArtifactVersion(): string | null {
+        return this.Get('ArtifactVersion');
+    }
+}
+
+
+/**
  * MJ: Record Geo Codes - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: RecordGeoCode
@@ -131533,12 +134902,13 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
     *   * Infer
     *   * ML Model
     *   * Pipeline Stage
+    *   * Record Digest
     * * Description: Whether the work is an Action, an Agent, or an Infer (per-record AI Prompt). Agents are dispatched through the Execute Agent action and must be top-level + ExposeAsAction; Infer runs the AI Prompt named by PromptID for each record and writes its structured output back via OutputMapping.
     */
-    get WorkType(): 'Action' | 'Agent' | 'Clone' | 'FieldRules' | 'Infer' | 'ML Model' | 'Pipeline Stage' {
+    get WorkType(): 'Action' | 'Agent' | 'Clone' | 'FieldRules' | 'Infer' | 'ML Model' | 'Pipeline Stage' | 'Record Digest' {
         return this.Get('WorkType');
     }
-    set WorkType(value: 'Action' | 'Agent' | 'Clone' | 'FieldRules' | 'Infer' | 'ML Model' | 'Pipeline Stage') {
+    set WorkType(value: 'Action' | 'Agent' | 'Clone' | 'FieldRules' | 'Infer' | 'ML Model' | 'Pipeline Stage' | 'Record Digest') {
         this.Set('WorkType', value);
     }
 
@@ -131908,6 +135278,143 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
     }
 
     /**
+    * * Field Name: ExecutionMode
+    * * Display Name: Execution Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: InMemory
+    * * Value List Type: List
+    * * Possible Values 
+    *   * InMemory
+    *   * Queue
+    * * Description: Execution mode for the Record Process (InMemory or Queue).
+    */
+    get ExecutionMode(): 'InMemory' | 'Queue' {
+        return this.Get('ExecutionMode');
+    }
+    set ExecutionMode(value: 'InMemory' | 'Queue') {
+        this.Set('ExecutionMode', value);
+    }
+
+    /**
+    * * Field Name: WorkQueueTopicID
+    * * Display Name: Work Queue Topic ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Queue Topics (vwWorkQueueTopics.ID)
+    */
+    get WorkQueueTopicID(): string | null {
+        return this.Get('WorkQueueTopicID');
+    }
+    set WorkQueueTopicID(value: string | null) {
+        this.Set('WorkQueueTopicID', value);
+    }
+
+    /**
+    * * Field Name: WorkQueueSubscriptionID
+    * * Display Name: Work Queue Subscription ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Work Queue Subscriptions (vwWorkQueueSubscriptions.ID)
+    */
+    get WorkQueueSubscriptionID(): string | null {
+        return this.Get('WorkQueueSubscriptionID');
+    }
+    set WorkQueueSubscriptionID(value: string | null) {
+        this.Set('WorkQueueSubscriptionID', value);
+    }
+
+    /**
+    * * Field Name: RunAsUserID
+    * * Display Name: Run As User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get RunAsUserID(): string | null {
+        return this.Get('RunAsUserID');
+    }
+    set RunAsUserID(value: string | null) {
+        this.Set('RunAsUserID', value);
+    }
+
+    /**
+    * * Field Name: RunCostCapUSD
+    * * Display Name: Run Cost Cap USD
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Hard run-level cost ceiling in USD enforced before admitting work items.
+    */
+    get RunCostCapUSD(): number | null {
+        return this.Get('RunCostCapUSD');
+    }
+    set RunCostCapUSD(value: number | null) {
+        this.Set('RunCostCapUSD', value);
+    }
+
+    /**
+    * * Field Name: CostCurrency
+    * * Display Name: Cost Currency
+    * * SQL Data Type: nvarchar(10)
+    * * Default Value: USD
+    * * Description: ISO currency code for the process cost cap (default USD).
+    */
+    get CostCurrency(): string {
+        return this.Get('CostCurrency');
+    }
+    set CostCurrency(value: string) {
+        this.Set('CostCurrency', value);
+    }
+
+    /**
+    * * Field Name: ScheduleMode
+    * * Display Name: Schedule Mode
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Cron
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cron
+    *   * Evenly Spread Monthly
+    *   * Evenly Spread Quarterly
+    *   * Evenly Spread Weekly
+    *   * LastDay
+    * * Description: Calendar scheduling mode (Cron, LastDay, Evenly Spread Weekly, Evenly Spread Monthly, Evenly Spread Quarterly).
+    */
+    get ScheduleMode(): 'Cron' | 'Evenly Spread Monthly' | 'Evenly Spread Quarterly' | 'Evenly Spread Weekly' | 'LastDay' {
+        return this.Get('ScheduleMode');
+    }
+    set ScheduleMode(value: 'Cron' | 'Evenly Spread Monthly' | 'Evenly Spread Quarterly' | 'Evenly Spread Weekly' | 'LastDay') {
+        this.Set('ScheduleMode', value);
+    }
+
+    /**
+    * * Field Name: SpreadSlotSeed
+    * * Display Name: Spread Slot Seed
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Fixed deterministic seed used to hash records into list-edit-stable spread slots.
+    */
+    get SpreadSlotSeed(): string | null {
+        return this.Get('SpreadSlotSeed');
+    }
+    set SpreadSlotSeed(value: string | null) {
+        this.Set('SpreadSlotSeed', value);
+    }
+
+    /**
+    * * Field Name: MissedRunPolicy
+    * * Display Name: Missed Run Policy
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: RunOnce
+    * * Value List Type: List
+    * * Possible Values 
+    *   * RunAll
+    *   * RunOnce
+    *   * Skip
+    * * Description: Missed-run recovery policy applied after downtime (Skip, RunOnce, RunAll).
+    */
+    get MissedRunPolicy(): 'RunAll' | 'RunOnce' | 'Skip' {
+        return this.Get('MissedRunPolicy');
+    }
+    set MissedRunPolicy(value: 'RunAll' | 'RunOnce' | 'Skip') {
+        this.Set('MissedRunPolicy', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(255)
@@ -131977,6 +135484,33 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
     */
     get RedactionMode(): string | null {
         return this.Get('RedactionMode');
+    }
+
+    /**
+    * * Field Name: WorkQueueTopic
+    * * Display Name: Work Queue Topic
+    * * SQL Data Type: nvarchar(200)
+    */
+    get WorkQueueTopic(): string | null {
+        return this.Get('WorkQueueTopic');
+    }
+
+    /**
+    * * Field Name: WorkQueueSubscription
+    * * Display Name: Work Queue Subscription
+    * * SQL Data Type: nvarchar(200)
+    */
+    get WorkQueueSubscription(): string | null {
+        return this.Get('WorkQueueSubscription');
+    }
+
+    /**
+    * * Field Name: RunAsUser
+    * * Display Name: Run As User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RunAsUser(): string | null {
+        return this.Get('RunAsUser');
     }
 }
 

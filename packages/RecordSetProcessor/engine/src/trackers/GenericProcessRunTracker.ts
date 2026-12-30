@@ -6,6 +6,8 @@
  */
 
 import { BaseEntitySaveQueue, IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import { RunWithProcessRunLock } from '../queue/ProcessRunLock';
 import { MJProcessRunDetailEntity, MJProcessRunEntity } from '@memberjunction/core-entities';
 import {
     IProcessRunTracker,
@@ -36,6 +38,79 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
     public async BeginRun(meta: ProcessRunMeta, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RunHandle> {
         const md = provider ?? Metadata.Provider;
         const run = await md.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', contextUser);
+        if (meta.ResumeProcessRunID) {
+            return RunWithProcessRunLock(meta.ResumeProcessRunID, md, contextUser, async (unit) => {
+                const activeProvider = unit ?? md;
+                const lockedRun = await activeProvider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', contextUser);
+                const loaded = await lockedRun.Load(meta.ResumeProcessRunID!);
+                if (!loaded) {
+                    throw new Error(`GenericProcessRunTracker: cannot resume Process Run '${meta.ResumeProcessRunID}' — record not found`);
+                }
+                if (lockedRun.Status === 'Cancelled' || lockedRun.ControlIntent === 'Cancel') {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' was terminally cancelled and cannot be resumed`);
+                }
+                if (lockedRun.Status !== 'Paused') {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' has status '${lockedRun.Status}' — only Paused runs may be resumed`);
+                }
+                // H6: Unconditionally validate normalized execution mode, process/entity identity, source identity, configuration, and effective dry-run mode
+                const existingMode = lockedRun.ExecutionMode ?? 'Inline';
+                const requestedMode = meta.ExecutionMode ?? (meta.SourceType === 'Queue' ? 'Queue' : 'Inline');
+                if (existingMode !== requestedMode) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' ExecutionMode ('${existingMode}') does not match requested mode ('${requestedMode}')`);
+                }
+                if (existingMode === 'Queue' && lockedRun.TotalItemCount == null) {
+                    throw new Error(`GenericProcessRunTracker: Queue Process Run '${meta.ResumeProcessRunID}' has not completed item materialization`);
+                }
+                const existingProcId = lockedRun.RecordProcessID ?? null;
+                const requestedProcId = meta.RecordProcessID ?? null;
+                if ((existingProcId === null) !== (requestedProcId === null) || (existingProcId && requestedProcId && !UUIDsEqual(existingProcId, requestedProcId))) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' belongs to a different RecordProcess`);
+                }
+                const existingEntityId = lockedRun.EntityID ?? null;
+                const requestedEntityId = meta.EntityID ?? null;
+                if ((existingEntityId === null) !== (requestedEntityId === null) || (existingEntityId && requestedEntityId && !UUIDsEqual(existingEntityId, requestedEntityId))) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' belongs to a different Entity`);
+                }
+                const requestedSourceType = this.resolvePersistedSourceType(lockedRun, meta.SourceType);
+                if (lockedRun.SourceType !== requestedSourceType) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' SourceType ('${lockedRun.SourceType}') does not match requested SourceType ('${requestedSourceType}')`);
+                }
+                if ((lockedRun.SourceID ?? null) !== (meta.SourceID ?? null) || (lockedRun.SourceFilter ?? null) !== (meta.SourceFilter ?? null)) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' source scope does not match resume request`);
+                }
+                const existingDryRun = Boolean(lockedRun.DryRun);
+                const requestedDryRun = Boolean(meta.DryRun ?? false);
+                if (existingDryRun !== requestedDryRun) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' DryRun mode (${String(existingDryRun)}) does not match requested DryRun (${String(requestedDryRun)})`);
+                }
+                const existingConfig = lockedRun.Configuration ?? null;
+                const requestedConfig = meta.Configuration !== undefined ? JSON.stringify(meta.Configuration) : null;
+                if (existingConfig !== requestedConfig) {
+                    throw new Error(`GenericProcessRunTracker: Process Run '${meta.ResumeProcessRunID}' configuration does not match resume request`);
+                }
+                const initialCounts: RunCounts = {
+                    Processed: lockedRun.ProcessedItems ?? 0,
+                    Success: lockedRun.SuccessCount ?? 0,
+                    Error: lockedRun.ErrorCount ?? 0,
+                    Skipped: lockedRun.SkippedCount ?? 0,
+                };
+                lockedRun.Status = 'Running';
+                lockedRun.ControlIntent = 'None';
+                lockedRun.CancellationRequested = false;
+                lockedRun.ControlGeneration = (lockedRun.ControlGeneration ?? 1) + 1;
+                const resumed = await lockedRun.Save();
+                if (!resumed) {
+                    throw new Error(`GenericProcessRunTracker: failed to resume Process Run '${lockedRun.ID}': ${lockedRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
+                const handle: GenericRunHandle = {
+                    ProcessRunID: lockedRun.ID,
+                    InitialCounts: initialCounts,
+                    ControlGeneration: lockedRun.ControlGeneration,
+                    run: lockedRun,
+                };
+                return handle;
+            });
+        }
         run.NewRecord();
         run.RecordProcessID = meta.RecordProcessID ?? null;
         run.ScheduledJobRunID = meta.ScheduledJobRunID ?? null;
@@ -100,10 +175,7 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
 
     public async Checkpoint(handle: RunHandle, cursor: ProcessCursor, counts: RunCounts, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<boolean> {
         const run = (handle as GenericRunHandle).run;
-        // Re-read BEFORE saving to pick up an externally-requested pause/cancel. Save() writes every field of
-        // this long-lived entity, so saving first would write its stale CancellationRequested=false over the
-        // request and the re-read would never see it. A request that lands between this Load and the Save
-        // below is still overwritten; entity saves have no conditional update to close that one round trip.
+        // The re-read brings in a pause or cancel another writer requested; the save below writes only the changed progress columns.
         if (!(await run.Load(run.ID))) {
             LogError(`GenericProcessRunTracker: checkpoint could not re-read run '${run.ID}' for a pause/cancel request: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
@@ -120,15 +192,8 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         const saved = await run.Save();
         if (!saved) {
             LogError(`GenericProcessRunTracker: checkpoint save failed for run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return true; // a transient checkpoint failure should not halt processing
         }
-        if (run.CancellationRequested) {
-            run.Status = 'Paused';
-            run.EndTime = new Date();
-            await run.Save();
-            return false;
-        }
-        return true;
+        return !run.CancellationRequested;
     }
 
     public async CompleteRun(handle: RunHandle, summary: ProcessRunSummary, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<void> {
@@ -139,25 +204,54 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         }
 
         const run = (handle as GenericRunHandle).run;
-        run.Status = summary.Status;
-        run.EndTime = summary.EndTime ?? new Date();
-        run.ProcessedItems = summary.Processed;
-        run.SuccessCount = summary.Success;
-        run.ErrorCount = summary.Error;
-        run.SkippedCount = summary.Skipped;
-        if (summary.Total != null) {
-            run.TotalItemCount = summary.Total;
+        const md = _provider ?? Metadata.Provider;
+        await RunWithProcessRunLock(run.ID, md, _contextUser, async (unit) => {
+            let target = run;
+            if (unit && typeof unit.GetEntityObject === 'function') {
+                const latest = await unit.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', _contextUser);
+                if (await latest.Load(run.ID)) {
+                    target = latest;
+                }
+            }
+            // H4: Terminal Cancel always wins over Completed/Paused finalization
+            if (target.ControlIntent === 'Cancel' || target.Status === 'Cancelled') {
+                target.Status = 'Cancelled';
+            } else {
+                target.Status = summary.Status;
+            }
+            target.EndTime = summary.EndTime ?? new Date();
+            target.ProcessedItems = summary.Processed;
+            target.SuccessCount = summary.Success;
+            target.ErrorCount = summary.Error;
+            target.SkippedCount = summary.Skipped;
+            if (summary.Total != null) {
+                target.TotalItemCount = summary.Total;
+            }
+            if (summary.ErrorMessage) {
+                target.ErrorMessage = summary.ErrorMessage;
+            }
+            if (summary.ResultSummary !== undefined) {
+                target.ResultSummary = JSON.stringify(summary.ResultSummary);
+            }
+            const saved = await target.Save();
+            if (!saved) {
+                LogError(`GenericProcessRunTracker: failed to complete run '${target.ID}': ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            run.Status = target.Status;
+            run.ControlIntent = target.ControlIntent;
+        });
+    }
+
+    /** Returns the latest persisted RSP-1 control intent on the tracked Process Run. */
+    public GetControlIntent(handle: RunHandle): 'None' | 'Pause' | 'Cancel' {
+        const run = (handle as GenericRunHandle).run;
+        if (run.ControlIntent === 'Cancel') {
+            return 'Cancel';
         }
-        if (summary.ErrorMessage) {
-            run.ErrorMessage = summary.ErrorMessage;
+        if (run.ControlIntent === 'Pause') {
+            return 'Pause';
         }
-        if (summary.ResultSummary !== undefined) {
-            run.ResultSummary = JSON.stringify(summary.ResultSummary);
-        }
-        const saved = await run.Save();
-        if (!saved) {
-            LogError(`GenericProcessRunTracker: failed to complete run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
+        return run.CancellationRequested ? 'Pause' : 'None';
     }
 
     public async LoadResumeCursor(handle: RunHandle, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<ProcessCursor | undefined> {

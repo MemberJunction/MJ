@@ -1,6 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
-export type ShowcaseSurfaceTab = 'displays' | 'inbox';
+export type ShowcaseSurfaceTab = 'displays' | 'inbox' | 'media' | 'record-digests';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -103,6 +103,24 @@ export function HeaderBar(props: HeaderBarProps) {
               data-testid="showcase-tab-inbox-btn"
             >
               Inbox
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'media'}
+              onClick={() => OnSelectSurfaceTab('media')}
+              data-testid="showcase-tab-media-btn"
+            >
+              Media Studio
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'record-digests'}
+              onClick={() => OnSelectSurfaceTab('record-digests')}
+              data-testid="showcase-tab-record-digests-btn"
+            >
+              Record Digests
             </button>
           </div>
         ) : null}

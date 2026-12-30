@@ -1304,7 +1304,10 @@ export const REALTIME_SHARED_CONFIG_KEYS: readonly string[] = [
     'mcpTools',
     'inputTranscriptionModel',
     'transcriptionLanguages',
+    'transcriptionKeyterms',
     'voice',
+    'voiceSpeed',
+    'providerTools',
     'firstMessage',
     'disableAutoResponse',
     'turnDetection',
@@ -2465,6 +2468,15 @@ export interface RealtimeToolDefinition {
      * provider's native function-parameter schema.
      */
     ParametersSchema: JSONObject;
+
+    /**
+     * When `true`, this tool only reads or inspects state without mutating the channel's surface
+     * or presenting new visual content to the user. The realtime runtime uses this to skip
+     * auto-revealing a channel's surface panel (and marking the channel visually used) on passive
+     * inspection calls such as `browser_GetPageText` or `Whiteboard_InspectWidget`.
+     * Omit or set `false` for mutating or visual-output tools (the default).
+     */
+    ReadsOnly?: boolean;
 }
 
 /**

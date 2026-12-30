@@ -115,7 +115,13 @@ import { resolve } from 'node:path';
 import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
-import { InboxOutboxDispatcher, InboxService, INBOX_HMAC_SECRET_ENV } from '@memberjunction/inbox-server';
+import {
+  InboxOutboxDispatcher,
+  InboxService,
+  INBOX_HMAC_SECRET_ENV,
+  LogInboxDeploymentPreflightReport,
+  RunInboxDeploymentPreflight,
+} from '@memberjunction/inbox-server';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
 import { IntegrationSyncWorkerService } from './services/IntegrationSyncWorkerService.js';
 import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, LogError, SetVerboseLogging } from '@memberjunction/core';
@@ -147,6 +153,11 @@ import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
+import {
+  IsIndependentInstanceProvider,
+  IsSQLServerConnectionPool,
+  IsTaskGraphDispatcherSupported,
+} from './services/TaskGraphProviderFactory.js';
 import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
 import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
@@ -561,6 +572,9 @@ RegisterServerArtifactFileBytesLoader();
 import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
+export * from './operations/PublishArtifactToPageServerOperation.js';
+export * from './artifactHosting/ArtifactSnapshotRefreshJob.js';
+import { LoadPageArtifactHostingOperations } from './operations/PublishArtifactToPageServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
@@ -586,6 +600,7 @@ LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadPageArtifactHostingOperations();
 LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
 LoadToursServer();
@@ -1739,7 +1754,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           // the ones no browser session asked for.
           recordData:
             beEvent.type === 'save' && MayBroadcastRecordData(entityName, beEvent.baseEntity.EntityInfo)
-              // fls-guard: MayBroadcastRecordData refuses FLS entities and Record Changes
+              // fls-guard: MayBroadcastRecordData refuses entities with restricted fields and Record Changes
               ? JSON.stringify(beEvent.baseEntity.GetAll())
               : undefined,
         };
@@ -2585,14 +2600,32 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       StartOrphanedConversationDetailReconciler(sweepProvider, sweepUser, configInfo.conversationDetailReconciler);
 
       // Start the Unified Inbox Server Undo Outbox & approval dispatcher when INBOX_HMAC_SECRET is configured (F-1).
-      if (process.env[INBOX_HMAC_SECRET_ENV]?.trim()) {
+      const hasInboxHmacSecret = Boolean(process.env[INBOX_HMAC_SECRET_ENV]?.trim());
+      if (hasInboxHmacSecret) {
         const inboxService = new InboxService();
         InboxOutboxDispatcher.Instance.Start(sweepProvider, sweepUser, () => inboxService);
         ShutdownRegistry.Instance.Register({
           ShutdownName: 'InboxOutboxDispatcher',
           Shutdown: () => InboxOutboxDispatcher.Instance.Stop(),
         });
+      } else {
+        console.warn(
+          `[UnifiedInbox] ${INBOX_HMAC_SECRET_ENV} is not set — Unified Inbox fails closed and InboxOutboxDispatcher was NOT started. Configure a >=32-char ${INBOX_HMAC_SECRET_ENV} identically across all MJAPI replicas.`,
+        );
       }
+
+      // Run non-blocking, zero-secret-leaking Unified Inbox deployment preflight diagnostics at boot.
+      RunInboxDeploymentPreflight(sweepProvider, sweepUser, {
+        PublicUrl: oauthPublicUrl,
+        ApiBasePath: configInfo.apiBasePath,
+        ComputedRedirectUri: ApiRoute('/oauth/connected-accounts/microsoft365/callback', { absolute: true }),
+        AllowedExplorerOrigins: coreAuthenticatedRouters.OAuthAllowedOrigins,
+        OAuthRoutesMounted: Boolean(coreAuthenticatedRouters.OAuth),
+        OutboxDispatcherStarted: hasInboxHmacSecret,
+        RlsEnforcementMode: configInfo.rlsEnforcement?.mode ?? 'off',
+      })
+        .then((report) => LogInboxDeploymentPreflightReport(report))
+        .catch((err) => console.warn(`[UnifiedInbox Preflight] Startup check failed: ${err instanceof Error ? err.message : String(err)}`));
     }
 
     // Launch the AI Agent Session janitor: run own-host orphan recovery once at boot, then a periodic tick
@@ -2624,6 +2657,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // a release cycle to trace back to here. The suite still needs MJAPI up for its client-transport
   // members, so "stop the server" is not the remedy; this is.
   const taskGraphPool = dataSources[0]?.dataSource;
+  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — background hosts run on the server's own provider
+  const taskGraphDispatcherSupported = IsTaskGraphDispatcherSupported(taskGraphPool, workQueueProvider);
   const taskGraphDispatcherDisabled = process.env.MJ_DISABLE_TASK_GRAPH_DISPATCHER === '1';
   if (taskGraphDispatcherDisabled) {
     // AND REFUSE SUBMISSIONS, not just execution (R3-11). The durable submitter registers through
@@ -2635,9 +2670,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     // StartTaskGraphDispatcher); this gives the agent seam the same.
     SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
     LogStatus('[TaskGraphDispatcher] Disabled by MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 — this process will neither accept nor execute task graphs.');
-  } else if (runBackgroundWorkers && resumeUser && taskGraphPool instanceof sql.ConnectionPool) {
-    StartTaskGraphDispatcher(taskGraphPool, resumeUser, undefined, configInfo.taskGraphDispatcher)
-      .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+  } else if (runBackgroundWorkers && resumeUser && taskGraphDispatcherSupported) {
+    const dispatcherSource = IsSQLServerConnectionPool(taskGraphPool)
+      ? taskGraphPool
+      : IsIndependentInstanceProvider(workQueueProvider)
+        ? workQueueProvider
+        : null;
+    if (dispatcherSource) {
+      StartTaskGraphDispatcher(dispatcherSource, resumeUser, undefined, configInfo.taskGraphDispatcher)
+        .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+    }
   }
 
   // Start the durable work-queue host where enabled. It plans which subscriptions this instance runs,
@@ -2648,28 +2690,25 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
   ConfigureEngagementWorkQueue(Boolean(configInfo.workQueue?.enabled));
 
-  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
-
-  // Workflow enrollment on EVERY node — API-only replicas and PostgreSQL hosts included, not only
-  // where the SQL-Server-only task-graph dispatcher boots: the WorkQueue publisher bridge (so
-  // EnrollAudience can publish here), the `workflow.enroll` handler, and the EngagementEvent
-  // goal-exit listener (events are saved on whichever node took the request). Background-worker
-  // nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
+  // Workflow enrollment on EVERY node — API-only replicas, SQL Server, and PostgreSQL hosts included:
+  // the WorkQueue publisher bridge (so EnrollAudience can publish here), the `workflow.enroll` handler,
+  // and the EngagementEvent goal-exit listener (events are saved on whichever node took the request).
+  // Background-worker nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
   if (resumeUser && workQueueProvider instanceof DatabaseProviderBase) {
     const enrollmentPool = dataSources[0]?.dataSource;
     StartWorkflowEnrollmentLifecycle(
-      new MJServerWorkQueueProviderSource(enrollmentPool instanceof sql.ConnectionPool ? enrollmentPool : null, workQueueProvider),
+      new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(enrollmentPool) ? enrollmentPool : null, workQueueProvider),
       resumeUser,
       {
         RunReconciler: runBackgroundWorkers && !taskGraphDispatcherDisabled,
-        DispatcherSupported: taskGraphPool instanceof sql.ConnectionPool,
+        DispatcherSupported: taskGraphDispatcherSupported,
       },
     );
   }
 
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
-    const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
+    const providerSource = new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(workQueuePool) ? workQueuePool : null, workQueueProvider);
     StartWorkQueueHost(configInfo.workQueue, workQueueProvider, providerSource)
       .catch(error => console.error('❌ Failed to start the work queue host:', error));
     if (resumeUser) {
@@ -3479,6 +3518,8 @@ export {
 };
 export * from './visitors/index.js';
 export * from './clientVersionPolicy/index.js';
+export * from './operations/GraphRelatedContextService.js';
+export * from './operations/GraphRelatedContextServerOperations.js';
 export {
   MEETING_RECORDING_STORAGE_PROVIDER_ENV,
   ResolveMeetingRecordingStorage,
@@ -3513,3 +3554,4 @@ export {
   type EgressRecordingRegistrationResult,
   type MeetingRecordingRegistrationResult,
 } from './resolvers/meetingRecordingRegistration.js';
+export * from './services/DiagramLiveDataService.js';

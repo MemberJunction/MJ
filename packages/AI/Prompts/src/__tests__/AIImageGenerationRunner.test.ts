@@ -768,7 +768,7 @@ describe('AIImageGenerationRunner', () => {
       expect(result.Success).toBe(true);
       expect(result.ModelID).toBe(PRIMARY_ID);
       expect(MJGlobal.Instance.ClassFactory.CreateInstance).toHaveBeenCalledWith(
-        BaseImageGenerator, DRIVER, JSON.stringify({ apiKey: 'Org OpenAI Key-value' })
+        BaseImageGenerator, DRIVER, 'Org OpenAI Key-value'
       );
       expect(MJGlobal.Instance.ClassFactory.CreateInstance).not.toHaveBeenCalledWith(BaseImageGenerator, DRIVER, 'caller-key');
     });

@@ -889,7 +889,7 @@ function updatePlaced(
 function cleanupReferences(stage: OpStage, removed: DiagramIdSet): DiagramOperation[] {
     const restores: DiagramOperation[] = [];
     for (const note of stage.doc.Annotations ?? []) {
-        if (removed.Has(note.ID) || !note.Anchor || note.Anchor.Kind === 'canvas' || !removed.Has(note.Anchor.ElementID)) continue;
+        if (removed.Has(note.ID) || !note.Anchor || note.Anchor.Kind === 'canvas' || note.Anchor.Kind === 'bound-record' || !removed.Has(note.Anchor.ElementID)) continue;
         assertMutable(stage, note);
         restores.push({ Type: 'update_annotation', AnnotationID: note.ID, Changes: { Anchor: CloneDiagramValue(note.Anchor) } });
         delete note.Anchor;
