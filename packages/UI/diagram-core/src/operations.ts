@@ -507,7 +507,7 @@ function freshProbeId(base: string, avoid: DiagramIdSet): string {
 
 function formatProbeMessage(path: string, message: string, label?: string): string {
     if (!label) return message;
-    const rewritten = path.replace(/^\$\.(?:Nodes|Edges|Groups|Annotations|Pages|Layers)\[\d+\]/, label);
+    const rewritten = path.replace(/^\$\.(?:Nodes|Edges|Groups|Annotations|Pages|Layers)\[\d+\]/, () => label);
     if (rewritten !== path) {
         const detail = message.startsWith(`${path}: `) ? message.slice(path.length + 2) : message;
         return `${rewritten}: ${detail}`;
