@@ -3377,6 +3377,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9E41F82-3B7A-4C61-A5E8-2F9B7C1D4E60"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT265 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
             "Sequence": 49,
             "Status": "Active"

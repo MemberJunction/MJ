@@ -37,9 +37,11 @@ export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-recipient-search.js';
 export * from './engine/inbox-service.js';
+export * from './engine/inbox-calendar-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
+export * from './operations/calendar-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
 export * from './graph/inbox-graph-contributor.js';
@@ -52,6 +54,7 @@ export * from './engine/inbox-semantic-link-service.js';
 export * from './scheduling/index.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { LoadInboxCalendarOperations } from './operations/calendar-remote-operations.js';
 import {
   FindMutualMeetingTimesAction,
   FindUnifiedAvailabilityAction,
@@ -108,6 +111,7 @@ export function LoadInboxServer(): void {
   RegisterInboxGraphContributor();
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
+  LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
   void InboxSearchRecipientsServerOperation;
   void SearchInboxMessagesAction;

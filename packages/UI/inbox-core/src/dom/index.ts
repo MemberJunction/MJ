@@ -24,3 +24,6 @@ export * from './rules.controller.js';
 export * from './views-advanced-modal.controller.js';
 export * from './inbox-related-context.bridge.js';
 export * from './workspace.controller.js';
+export * from './calendar-my-day-rail.controller.js';
+export * from './calendar-event-modal.controller.js';
+export * from './calendar-workspace.controller.js';
