@@ -602,10 +602,12 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
 
         try {
             await globalPolicySaveMutex.Run(lockKey, async () => {
+                const toEditToken = (src: { SourceID?: string; OwnerApp: string; SourceKey: string; Sequence: number }): string =>
+                    src.SourceID || `${src.OwnerApp}::${src.SourceKey}::${src.Sequence}`;
                 const expectedRev = Number(targetEntity.Revision ?? 1);
                 const submittedEditedSet = new Set(studio.EditedSourceKeys ?? []);
-                const submittedEnabledByKey = new Map<string, boolean>(
-                    (studio.Sources ?? []).map((s) => [s.SourceKey, Boolean(s.Enabled)]),
+                const submittedEnabledByToken = new Map<string, boolean>(
+                    (studio.Sources ?? []).map((s) => [toEditToken(s), Boolean(s.Enabled)]),
                 );
                 const { CommittedRevision, UpdatedSources } = await this.persistPolicyWithCas(
                     provider,
@@ -631,33 +633,34 @@ export class RecordDigestStudioResourceComponent extends BaseResourceComponent i
                 InvalidateDigestTypesCache(provider);
 
                 // Reconcile visible workspace whenever this type is currently selected under the same provider,
-                // while preserving any newer independent edits made in the UI while this save was in flight (H13).
+                // preserving any newer independent edits tracked by immutable SourceID / editToken (H13).
                 if (provider === this.ProviderToUse && UUIDsEqual(this.SelectedTypeId, digestTypeId)) {
                     const updatedType = liveType ?? targetEntity;
                     this.activeDigestTypeEntity = updatedType;
                     const currentStudio = this.WorkspaceState.Studio;
-                    const currentEditedKeys = new Set(currentStudio?.EditedSourceKeys ?? []);
-                    const currentEnabledByKey = new Map<string, boolean>(
-                        (currentStudio?.Sources ?? []).map((s) => [s.SourceKey, Boolean(s.Enabled)]),
+                    const currentEditedTokens = new Set(currentStudio?.EditedSourceKeys ?? []);
+                    const currentEnabledByToken = new Map<string, boolean>(
+                        (currentStudio?.Sources ?? []).map((s) => [toEditToken(s), Boolean(s.Enabled)]),
                     );
                     const updatedStudio = this.buildStudioSurfaceData(updatedType);
-                    const preservedEditedKeys: string[] = [];
+                    const preservedEditedTokens: string[] = [];
                     updatedStudio.Sources = updatedStudio.Sources.map((src) => {
-                        const isCurrentlyEdited = currentEditedKeys.has(src.SourceKey);
-                        const currentVal = currentEnabledByKey.get(src.SourceKey);
-                        const wasSubmitted = submittedEditedSet.has(src.SourceKey);
-                        const submittedVal = submittedEnabledByKey.get(src.SourceKey);
+                        const token = toEditToken(src);
+                        const isCurrentlyEdited = currentEditedTokens.has(token) || currentEditedTokens.has(src.SourceKey);
+                        const currentVal = currentEnabledByToken.get(token);
+                        const wasSubmitted = submittedEditedSet.has(token) || submittedEditedSet.has(src.SourceKey);
+                        const submittedVal = submittedEnabledByToken.get(token);
                         if (
                             isCurrentlyEdited &&
                             currentVal !== undefined &&
                             (!wasSubmitted || currentVal !== submittedVal)
                         ) {
-                            preservedEditedKeys.push(src.SourceKey);
+                            preservedEditedTokens.push(token);
                             return { ...src, Enabled: currentVal };
                         }
                         return src;
                     });
-                    updatedStudio.EditedSourceKeys = preservedEditedKeys;
+                    updatedStudio.EditedSourceKeys = preservedEditedTokens;
                     this.WorkspaceState = {
                         ...this.WorkspaceState,
                         Studio: updatedStudio,

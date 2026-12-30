@@ -8,7 +8,7 @@
 --   3. Record Processes Work Queue Dashboard      -> Admin -> System & Dev -> Record Processes
 --
 -- Preserves ALL Record Digest schema tables, entities, prompts, and Remote Operations intact.
--- Handles all incoming foreign keys to [__mj].[Application] safely and idempotently without
+-- Handles all incoming foreign keys to [Application] safely and idempotently without
 -- silently transferring MagicLinkInvite access grants to unrelated applications.
 -- ============================================================================
 

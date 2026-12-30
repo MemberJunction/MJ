@@ -83,7 +83,7 @@ export function PartitionCandidatesByIdentityThreshold(
             continue;
         }
 
-        const locator = c.SourceURI?.trim() || `${sourceKind}:${c.CandidateID}`;
+        const locator = c.SourceURI?.trim() ? `${c.SourceURI.trim()}#${c.CandidateID}` : `${sourceKind}:${c.CandidateID}`;
         evidence.push({
             EvidenceID: `${context.Source.SourceKey}:${c.CandidateID}`,
             SourceKey: context.Source.SourceKey,
@@ -157,19 +157,10 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
         if (!linksEntity || !linksEntity.GetUserPermisions(audienceUser).CanRead) {
             return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
         }
-        const linksHasRls = RecordDigestSecurityService.EntityHasReadRLS(linksEntity);
+        if (RecordDigestSecurityService.EntityHasReadRLS(linksEntity)) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
         for (const rawRow of res.Results) {
-            if (linksHasRls) {
-                const canAudienceReadLink = await RecordDigestSecurityService.CanReadRootRecord(
-                    linksEntity.ID,
-                    rawRow.ID,
-                    audienceUser,
-                    context.Provider,
-                );
-                if (!canAudienceReadLink) {
-                    continue;
-                }
-            }
             const projectedLink = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
                 context.Provider,
                 linksEntity,
@@ -201,12 +192,17 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
             if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
                 continue;
             }
-            // C1: Verify target-row readability for BOTH BuildUser and ReaderRole so RLS-hidden target rows never leak through graph links.
-            const [buildCanReadTarget, audienceCanReadTarget] = await Promise.all([
-                RecordDigestSecurityService.CanReadRootRecord(targetEntity.ID, row.TargetRecordID, context.BuildUser, context.Provider),
-                RecordDigestSecurityService.CanReadRootRecord(targetEntity.ID, row.TargetRecordID, audienceUser, context.Provider),
-            ]);
-            if (!buildCanReadTarget || !audienceCanReadTarget) {
+            // C1: Exclude RLS-protected target entities from shared role-scoped digests and verify BuildUser target-row readability.
+            if (RecordDigestSecurityService.EntityHasReadRLS(targetEntity)) {
+                continue;
+            }
+            const buildCanReadTarget = await RecordDigestSecurityService.CanReadRootRecord(
+                targetEntity.ID,
+                row.TargetRecordID,
+                context.BuildUser,
+                context.Provider,
+            );
+            if (!buildCanReadTarget) {
                 continue;
             }
             if (excludedEntities.has(targetEntity.Name.toLowerCase())) {

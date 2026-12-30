@@ -1085,10 +1085,11 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             return;
         }
         this.EligibleTypes = GetActiveDigestTypesForEntitySync(this.Provider, this.EntityInfo.ID) ?? [];
-        this.SelectedTypeKey = await this.resolveInitialTypeKey(seq);
+        const initialSel = await this.resolveInitialSelection(seq);
         if (this.destroyed || seq !== this.dossierLoadSeq) {
             return;
         }
+        this.SelectedTypeKey = initialSel.typeKey;
 
         if (!this.SelectedTypeKey) {
             this.ViewMode = 'empty';
@@ -1096,51 +1097,70 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             return;
         }
 
-        await this.loadDossierForType(this.SelectedTypeKey);
+        await this.loadDossierForType(
+            this.SelectedTypeKey,
+            initialSel.versionNumber,
+            initialSel.recordDigestId,
+        );
         if (!this.destroyed && this.AutoRefresh && this.ViewMode === 'dossier') {
             await this.OnRefreshDigest(this.SelectedTypeKey);
         }
     }
 
-    private async resolveInitialTypeKey(seq: number): Promise<string> {
-        if (this.InitialDigestTypeKey && this.EligibleTypes.some((t) => t.TypeKey === this.InitialDigestTypeKey)) {
-            return this.InitialDigestTypeKey;
-        }
-        if (this.EligibleTypes.length <= 1 || !this.Provider || !this.EntityInfo || !this.Record) {
-            return this.EligibleTypes[0]?.TypeKey ?? '';
+    private async resolveInitialSelection(seq: number): Promise<{
+        typeKey: string;
+        versionNumber?: number;
+        recordDigestId?: string;
+    }> {
+        const preferredKey =
+            this.InitialDigestTypeKey && this.EligibleTypes.some((t) => t.TypeKey === this.InitialDigestTypeKey)
+                ? this.InitialDigestTypeKey
+                : null;
+        if (this.EligibleTypes.length === 0 || !this.Provider || !this.EntityInfo || !this.Record) {
+            return { typeKey: preferredKey ?? this.EligibleTypes[0]?.TypeKey ?? '' };
         }
         const recordId = this.Record.PrimaryKey.ToCompactURLSegment();
         if (recordId) {
             try {
-                // Use server-authorized RecordDigest.GetHistory (never raw restricted MJ: Record Digests reads)
+                // H3: Always consult server-authorized RecordDigest.GetHistory to carry the exact authorized
+                // RecordDigestID & VersionNumber (avoiding denied loads when a newer version is revoked but v1 is Ready).
                 const histRes = await new RecordDigestGetHistoryOperation().Execute(
                     {
                         EntityName: this.EntityInfo.Name,
                         RecordID: recordId,
+                        DigestTypeKey: preferredKey ?? undefined,
                         MaxVersions: MAX_DRAWER_HISTORY_ROWS,
                     },
                     { provider: this.Provider },
                 );
                 if (this.destroyed || seq !== this.dossierLoadSeq) {
-                    return '';
+                    return { typeKey: '' };
                 }
                 const versions = histRes.Success && histRes.Output ? histRes.Output.Versions : [];
                 const readyVersion = versions.find(
-                    (v) => !v.IsRevoked && (v.Status === 'Ready' || v.Status === 'Limited') && v.DigestTypeKey,
+                    (v) =>
+                        !v.IsRevoked &&
+                        (v.Status === 'Ready' || v.Status === 'Limited') &&
+                        v.DigestTypeKey &&
+                        (!preferredKey || v.DigestTypeKey.toLowerCase() === preferredKey.toLowerCase()),
                 );
                 if (readyVersion) {
                     const matched = this.EligibleTypes.find(
                         (t) => t.TypeKey.toLowerCase() === readyVersion.DigestTypeKey.toLowerCase(),
                     );
                     if (matched) {
-                        return matched.TypeKey;
+                        return {
+                            typeKey: matched.TypeKey,
+                            versionNumber: readyVersion.VersionNumber,
+                            recordDigestId: readyVersion.RecordDigestID,
+                        };
                     }
                 }
             } catch {
-                // Fall back to first configured digest type
+                // Fall back to preferred or first configured digest type
             }
         }
-        return this.EligibleTypes[0]?.TypeKey ?? '';
+        return { typeKey: preferredKey ?? this.EligibleTypes[0]?.TypeKey ?? '' };
     }
 
     private async loadDossierForType(

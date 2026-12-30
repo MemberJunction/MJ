@@ -179,6 +179,7 @@ export interface RecordDigestWorkspaceCallbacks {
     OnCitationSelected?: (citation: DossierCitationViewModel) => void;
     OnResolveDisambiguation?: (candidateId: string, decision: 'ConfirmSame' | 'ConfirmDifferent') => void;
     OnToggleSourceEnabled?: (sourceKey: string, enabled: boolean) => void;
+    OnStudioStateChanged?: (studio: StudioSurfaceData) => void;
     OnSaveTypePolicy?: (studio: StudioSurfaceData) => void;
     OnQueueControlAction?: (action: 'Resume' | 'Pause' | 'Cancel') => void;
     OnRecordOpenRequested?: (entityName: string, recordId: string) => void;

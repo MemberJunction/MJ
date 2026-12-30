@@ -64,6 +64,7 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
     @Output() public DiffToggled = new EventEmitter<boolean>();
     @Output() public DisambiguationResolved = new EventEmitter<RecordDigestDisambiguationEvent>();
     @Output() public TypePolicySaved = new EventEmitter<StudioSurfaceData>();
+    @Output() public StudioStateChanged = new EventEmitter<StudioSurfaceData>();
     @Output() public QueueControlRequested = new EventEmitter<RecordDigestQueueControlEvent>();
     @Output() public RecordOpenRequested = new EventEmitter<RecordDigestOpenRecordEvent>();
 
@@ -83,6 +84,7 @@ export class MJRecordDigestWorkspaceComponent implements AfterViewInit, OnChange
                 this.DisambiguationResolved.emit({ CandidateID: candidateId, Decision: decision });
             },
             OnSaveTypePolicy: (studio) => this.TypePolicySaved.emit(studio),
+            OnStudioStateChanged: (studio) => this.StudioStateChanged.emit(studio),
             OnQueueControlAction: (action) => {
                 this.QueueControlRequested.emit({ Action: action });
             },

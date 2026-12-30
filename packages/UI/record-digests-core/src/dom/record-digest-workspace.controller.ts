@@ -680,8 +680,10 @@ export class RecordDigestWorkspaceController {
                 const nextEdited = baseline === undefined || chk.checked !== baseline
                     ? [...prevEdited, editToken]
                     : prevEdited;
-                this.state = { ...this.state, Studio: { ...s, Sources: updatedSources, EditedSourceKeys: nextEdited } };
+                const nextStudio = { ...s, Sources: updatedSources, EditedSourceKeys: nextEdited };
+                this.state = { ...this.state, Studio: nextStudio };
                 this.callbacks.OnToggleSourceEnabled?.(src.SourceKey, chk.checked);
+                this.callbacks.OnStudioStateChanged?.(nextStudio);
                 this.Render();
             });
             tdToggle.appendChild(chk);

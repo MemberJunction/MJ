@@ -140,15 +140,10 @@ export class ForeignKeyDigestSourceProvider implements IRecordDigestSourceProvid
             if (!nodeEntity) continue;
             if (this.isExcluded(nodeEntity.Name, node.RecordKey.ToCompactURLSegment(), context)) continue;
 
-            const recordKeyStrPre = node.RecordKey.ToCompactURLSegment();
+            // C1: Shared role-scoped digests cannot establish row visibility under identity-dependent
+            // per-user RLS filters for arbitrary future readers; fail closed and exclude RLS-protected related entities.
             if (RecordDigestSecurityService.EntityHasReadRLS(nodeEntity)) {
-                const canAudienceReadRow = await RecordDigestSecurityService.CanReadRootRecord(
-                    nodeEntity.ID,
-                    recordKeyStrPre,
-                    audienceUser,
-                    context.Provider,
-                );
-                if (!canAudienceReadRow) continue;
+                continue;
             }
             const rawData = (node.RecordData ?? {}) as Record<string, unknown>;
             const flsProjected = RecordDigestSecurityService.ProjectRowForBuildAndAudience(

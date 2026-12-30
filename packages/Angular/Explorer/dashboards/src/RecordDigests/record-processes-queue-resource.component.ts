@@ -621,9 +621,15 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
                     histogramUnavailableReason =
                         linkedRes.ErrorMessage || 'Could not load linked slot runs for the active schedule period.';
                     this.LoadError = histogramUnavailableReason;
-                } else if (linkedRes.Results) {
-                    for (const lr of linkedRes.Results) {
+                } else {
+                    for (const lr of linkedRes.Results ?? []) {
                         runById.Set(lr.ID, lr);
+                    }
+                    const stillMissing = missingLinkedIds.filter((id) => !runById.Has(id));
+                    if (stillMissing.length > 0) {
+                        histogramUnavailableReason =
+                            `Incomplete schedule slot run history (${stillMissing.length} linked run(s) could not be resolved).`;
+                        this.LoadError = histogramUnavailableReason;
                     }
                 }
             }
@@ -691,7 +697,7 @@ export class RecordProcessesQueueResourceComponent extends BaseResourceComponent
             ProcessName: proc.Name,
             WorkType: proc.WorkType,
             RecordUnitLabel: 'records',
-            ExecutionMode: proc.ExecutionMode ?? 'Queue',
+            ExecutionMode: latestRun?.ExecutionMode ?? proc.ExecutionMode ?? 'Queue',
             RunStatus: MapProcessRunStatus(latestRun?.Status ?? null),
             ControlGeneration: Number(latestRun?.ControlGeneration ?? 0),
             ControlIntent: (latestRun?.ControlIntent as QueueSurfaceData['ControlIntent']) ?? 'None',

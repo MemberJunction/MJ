@@ -751,7 +751,6 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                             EntityName: DIGESTS_ENTITY,
                             ExtraFilter: `DocumentID = '${EscapeSQLString(doc.ID)}' AND VersionNumber >= 1 AND Status IN ('Ready', 'Limited')`,
                             OrderBy: 'VersionNumber DESC, Generation DESC',
-                            MaxRows: maxVersions,
                             ResultType: 'entity_object',
                             BypassCache: true,
                         },
@@ -962,7 +961,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     const casSql =
                         md.PlatformKey === 'postgresql'
                             ? `UPDATE ${table} SET ${q('PendingDisambiguationsJSON')} = ${p(0)} WHERE ${q('ID')} = ${p(1)} AND ${q('PendingDisambiguationsJSON')} = ${p(2)} RETURNING ${q('ID')}`
-                            : `UPDATE ${table} SET ${q('PendingDisambiguationsJSON')} = ${p(0)} OUTPUT INSERTED.${q('ID')} WHERE ${q('ID')} = ${p(1)} AND ${q('PendingDisambiguationsJSON')} = ${p(2)}`;
+                            : `DECLARE @out TABLE (${q('ID')} UNIQUEIDENTIFIER); UPDATE ${table} SET ${q('PendingDisambiguationsJSON')} = ${p(0)} OUTPUT INSERTED.${q('ID')} INTO @out WHERE ${q('ID')} = ${p(1)} AND ${q('PendingDisambiguationsJSON')} = ${p(2)}; SELECT ${q('ID')} FROM @out;`;
                     const casRows = await md.ExecuteSQL<{ ID: string }>(
                         casSql,
                         [updatedJson, resolved.digest.ID, originalJson],
