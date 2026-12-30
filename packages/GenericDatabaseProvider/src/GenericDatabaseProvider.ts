@@ -6883,7 +6883,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             values = ResolveViewPropertyValues(declared, params.Properties, params.ServerProperties, { User: user, TimeZone: params.TimeZone });
         } catch (error) {
             // The default evaluator may include an underlying exception. Only pass through input validation.
-            if (error instanceof Error && /^(?:Unknown view property "|View property "[^"]+" (?:is required|takes one value|needs a ))/.test(error.message)) {
+            if (error instanceof Error && /^(?:Unknown view property "|View property "[^"]+" (?:is set by the server|is required|takes one value|needs a ))/.test(error.message)) {
                 throw MarkClientSafeRefusal(error);
             }
             throw error;
@@ -11141,6 +11141,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (error instanceof Error && !IsClientSafeRefusal(error)) {
                 if (/^(?:Referenced query not found: "[^"\n]+"|Parameter validation failed: |Unknown parameter: '[^'\n]+'|Required parameter '[^'\n]+' is missing)/.test(error.message)) {
                     throw MarkClientSafeRefusal(error);
+                }
+                const boolIdx = error.message.indexOf('Invalid boolean: ');
+                if (boolIdx >= 0) {
+                    const marker = '(expected true, false, 1 or 0)';
+                    const markerIdx = error.message.indexOf(marker, boolIdx);
+                    const lineEnd = error.message.indexOf('\n', boolIdx);
+                    if (markerIdx > boolIdx && (lineEnd < 0 || markerIdx < lineEnd)) {
+                        throw MarkClientSafeRefusal(new Error(error.message.slice(boolIdx, markerIdx + marker.length)));
+                    }
                 }
             }
             throw error;

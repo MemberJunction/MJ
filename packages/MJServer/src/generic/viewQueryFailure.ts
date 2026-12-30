@@ -26,9 +26,13 @@ export function ViewErrorMessage<T>(error: T): string {
   return ResolvePublicOperationError({ Operation: 'View', Error: error instanceof Error ? error : undefined }).Message;
 }
 
+const SERVER_SET_VIEW_PROPERTY_RE = /^View property "[^"\n]+" is set by the server;/;
+
 export function ClientSafeViewResult<T>(result: RunViewResult<T>, entityName?: string): RunViewResult<T> {
   if (!result || result.Success) return result;
-  if (IsClientSafeRefusal(result)) return MarkClientSafeRefusal(failedView(result.ErrorMessage));
+  if (IsClientSafeRefusal(result) && !SERVER_SET_VIEW_PROPERTY_RE.test(result.ErrorMessage ?? '')) {
+    return MarkClientSafeRefusal(failedView(result.ErrorMessage));
+  }
   if (result.ErrorMessage !== VIEW_QUERY_FAILED_MESSAGE) {
     LogError(`RunView failed for entity ${entityName ?? '(unknown)'}: ${result.ErrorMessage}`);
   }
