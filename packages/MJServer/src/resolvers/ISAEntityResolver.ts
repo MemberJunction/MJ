@@ -5,6 +5,7 @@ import {
     GetEntitySingleRecordReadChecker,
     IsHardcodedRowRestrictedEntity,
     IsPostRunViewProtectedEntity,
+    IsPreRunViewProtectedEntity,
     LogError,
     RLSSessionContext,
     RunView,
@@ -120,6 +121,7 @@ export class ISAEntityResolver {
         return (
             rowFilter.length > 0 ||
             IsPostRunViewProtectedEntity(entityInfo.Name) ||
+            IsPreRunViewProtectedEntity(entityInfo.Name) ||
             GetEntitySingleRecordReadChecker(entityInfo.Name) !== null ||
             IsHardcodedRowRestrictedEntity(entityInfo.Name)
         );

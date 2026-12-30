@@ -967,6 +967,12 @@ function extractAuthInputs(req: IncomingMessage): {
  * Register OAuth callback routes BEFORE this middleware so they remain unauthenticated.
  */
 /**
+ * Hard body-size ceiling for unauthenticated pre-auth GraphQL requests targeting the
+ * 5 public guest meeting operations (SEC-28: prevents unauthenticated 50 MB OOM DoS).
+ */
+const MAX_ANONYMOUS_GUEST_GRAPHQL_BODY_SIZE = '32kb';
+
+/**
  * Resolves whether an unauthenticated Express request targets the public guest meeting GraphQL
  * subset (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`,
  * `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) without presenting any auth headers.
@@ -976,6 +982,12 @@ async function tryAllowAnonymousGuestMeetingGraphQL(
   res: Response,
   normalizedGraphqlPath: string,
 ): Promise<boolean> {
+  // Check the feature flag BEFORE parsing the JSON body so disabled deployments
+  // never allocate/parse unauthenticated request bodies (SEC-28).
+  const enabled = Boolean(configInfo?.magicLink?.meetingGuestSharing?.enabled ?? false);
+  if (!enabled) {
+    return false;
+  }
   if (req.method !== 'POST') {
     return false;
   }
@@ -991,14 +1003,13 @@ async function tryAllowAnonymousGuestMeetingGraphQL(
     }
     try {
       await new Promise<void>((resolve, reject) => {
-        e.json({ limit: '50mb' })(expressReq, res, (err?: unknown) => (err ? reject(err) : resolve()));
+        e.json({ limit: MAX_ANONYMOUS_GUEST_GRAPHQL_BODY_SIZE })(expressReq, res, (err?: unknown) => (err ? reject(err) : resolve()));
       });
     } catch {
       return false;
     }
   }
-  const enabled = configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true;
-  if (!InspectPublicGuestMeetingGraphQLBody(expressReq.body, Boolean(enabled))) {
+  if (!InspectPublicGuestMeetingGraphQLBody(expressReq.body, true)) {
     return false;
   }
   MarkPublicGuestMeetingRequest(expressReq);
@@ -1150,7 +1161,7 @@ export const ContextFunction =
       const expressReq = req as e.Request;
       let userPayload = expressReq.userPayload;
       if (!userPayload) {
-        const guestEnabled = Boolean(configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true);
+        const guestEnabled = Boolean(configInfo?.magicLink?.meetingGuestSharing?.enabled ?? false);
         if (
           IsMarkedPublicGuestMeetingRequest(expressReq) &&
           InspectPublicGuestMeetingGraphQLBody(reqAny.body, guestEnabled)

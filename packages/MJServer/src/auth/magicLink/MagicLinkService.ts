@@ -367,7 +367,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       isMeetingResourceShare = rtCheck.Success && rtCheck.Results?.[0]?.Name?.trim() === 'MJ: Meetings';
     }
     if (isMeetingResourceShare) {
-      if (this.config.meetingGuestSharing?.enabled === false) {
+      if (!this.config.meetingGuestSharing?.enabled) {
         return {
           success: false,
           error: 'External meeting guest sharing is disabled on this server (magicLink.meetingGuestSharing.enabled is false).',
@@ -994,7 +994,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       if (invite.Kind === 'resource-share' && invite.IdentityMode === 'anonymous') {
         const isMeetingShare = resourceTypeName === 'MJ: Meetings';
         const allowedForType = isMeetingShare
-          ? this.config.meetingGuestSharing?.enabled !== false
+          ? Boolean(this.config.meetingGuestSharing?.enabled)
           : Boolean(this.config.artifactGuestSharing?.enabled);
         if (!allowedForType && (isMeetingShare || this.config.enabled === false)) {
           return done({ success: false, errorCode: 'invalid', error: 'Magic link resource guest sharing is disabled for this resource type.' });

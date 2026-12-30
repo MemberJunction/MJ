@@ -160,4 +160,12 @@ export abstract class BaseServerMiddleware {
     PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
         return true;
     }
+
+    /**
+     * Hook that runs before a Delete operation on a BaseEntity.
+     * Return true to allow, false to reject silently, or a string to reject with that error message.
+     */
+    PreDelete(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
+        return true;
+    }
 }

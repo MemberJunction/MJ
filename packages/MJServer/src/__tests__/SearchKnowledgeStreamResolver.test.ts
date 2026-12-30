@@ -28,6 +28,7 @@ vi.mock('@memberjunction/search-engine', () => ({
         },
     },
     GetSearchScopePermissionResolver: () => ({ ResolveEffectivePermission: resolveEffectivePermission }),
+    ApplySearchContextPinningHooks: async (req: unknown) => req,
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {

@@ -1,4 +1,4 @@
-import { CompositeKey, DatabaseProviderBase, IsPostRunViewProtectedEntity, RunView, WellKnownUserSource } from '@memberjunction/core';
+import { CompositeKey, DatabaseProviderBase, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, RunView, WellKnownUserSource } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import { Arg, Ctx, Field, InputType, ObjectType, Query, Resolver } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
@@ -103,6 +103,7 @@ export class EntityRecordNameResolver extends ResolverBase {
       }
       const isConversationOrProtected =
         IsPostRunViewProtectedEntity(e.Name) ||
+        IsPreRunViewProtectedEntity(e.Name) ||
         e.Name === 'MJ: Conversations' ||
         e.Name === 'MJ: Conversation Details';
       if (isConversationOrProtected) {
@@ -114,7 +115,11 @@ export class EntityRecordNameResolver extends ResolverBase {
             EntityName,
           };
         }
-        if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+        const tenantCtx = contextUser.TenantContext as { isSystemUser?: boolean } | undefined;
+        const isUnscopedSystemUser =
+          tenantCtx?.isSystemUser !== false &&
+          WellKnownUserSource.Instance.IsSystemUser(contextUser);
+        if (!isUnscopedSystemUser) {
           const deny = (): EntityRecordNameResult => ({
             Success: false,
             Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,

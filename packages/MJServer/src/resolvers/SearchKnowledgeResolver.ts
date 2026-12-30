@@ -3,7 +3,8 @@ import { GraphQLJSON } from 'graphql-type-json';
 import { AppContext } from '../types.js';
 import { LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { ResolverBase } from '../generic/ResolverBase.js';
-import { SearchEngine, SearchResult as SearchEngineResult, SearchResultItem as SearchEngineResultItem, SearchProviderInfo, SearchContext, GetSearchScopePermissionResolver } from '@memberjunction/search-engine';
+import { GetReadOnlyProvider } from '../util.js';
+import { SearchEngine, SearchResult as SearchEngineResult, SearchResultItem as SearchEngineResultItem, SearchProviderInfo, SearchContext, GetSearchScopePermissionResolver, ApplySearchContextPinningHooks } from '@memberjunction/search-engine';
 import { SearchEngineBase, MJAIAgentEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
@@ -214,7 +215,7 @@ export class SearchKnowledgeResolver extends ResolverBase {
         @Arg('scopeIDs', () => [ID], { nullable: true }) scopeIDs: string[] | undefined,
         @Arg('searchContext', () => SearchContextInput, { nullable: true }) searchContext: SearchContextInput | undefined,
         @Arg('agentID', () => ID, { nullable: true }) agentID: string | undefined,
-        @Ctx() { userPayload }: AppContext = {} as AppContext
+        @Ctx() { providers, userPayload }: AppContext = {} as AppContext
     ): Promise<SearchKnowledgeResult> {
         const startTime = Date.now();
         try {
@@ -224,13 +225,25 @@ export class SearchKnowledgeResolver extends ResolverBase {
                 return this.errorResult('Unable to determine current user', startTime);
             }
 
+            const rawContext: SearchContext | undefined = searchContext
+                ? {
+                    PrimaryScopeEntityID: searchContext.PrimaryScopeEntityID,
+                    PrimaryScopeRecordID: searchContext.PrimaryScopeRecordID,
+                    SecondaryScopes: searchContext.SecondaryScopes as SearchContext['SecondaryScopes']
+                }
+                : undefined;
+            const requestProvider = providers
+                ? GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true }) ?? undefined
+                : undefined;
+            const mappedContext = await ApplySearchContextPinningHooks(rawContext, currentUser, requestProvider);
+
             // Phase 2A enforcement: every scope the caller wants to use must
             // resolve to an Allowed permission for this user (and optionally
             // this agent). Reject the whole call on the first denial — we
             // don't silently drop forbidden scopes because that masks bugs
             // in scope authoring and surprises agents.
             if (scopeIDs && scopeIDs.length) {
-                const denied = await this.rejectForbiddenScopes(scopeIDs, currentUser, agentID, searchContext?.PrimaryScopeRecordID ?? null);
+                const denied = await this.rejectForbiddenScopes(scopeIDs, currentUser, agentID, mappedContext?.PrimaryScopeRecordID ?? null);
                 if (denied) {
                     // Emit a Status='Forbidden' SearchExecutionLog row so the
                     // analytics dashboard surfaces denied attempts. Best-effort
@@ -247,20 +260,13 @@ export class SearchKnowledgeResolver extends ResolverBase {
                 }
             }
 
-            const mappedContext: SearchContext | undefined = searchContext
-                ? {
-                    PrimaryScopeEntityID: searchContext.PrimaryScopeEntityID,
-                    PrimaryScopeRecordID: searchContext.PrimaryScopeRecordID,
-                    SecondaryScopes: searchContext.SecondaryScopes as SearchContext['SecondaryScopes']
-                }
-                : undefined;
-
             const result = await SearchEngine.Instance.Search({
                 Query: query,
                 MaxResults: maxResults,
                 MinScore: minScore,
                 ScopeIDs: scopeIDs && scopeIDs.length ? scopeIDs : undefined,
                 SearchContext: mappedContext,
+                SearchContextPinned: true,
                 Filters: filters ? {
                     EntityNames: filters.EntityNames,
                     SourceTypes: filters.SourceTypes,

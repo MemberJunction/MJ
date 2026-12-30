@@ -2,7 +2,7 @@ import { CompositeKey } from './compositeKey';
 import { EntityInfo, EntityPermissionType } from './entityInfo';
 import { IMetadataProvider, RunViewResult } from './interfaces';
 import { UserInfo } from './securityInfo';
-import { GetDataHooks, GetEntitySingleRecordReadChecker, IsPostRunViewProtectedEntity, PostRunViewHook } from './dataHooks';
+import { GetDataHooks, GetEntitySingleRecordReadChecker, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, PostRunViewHook } from './dataHooks';
 import { RunView, RunViewParams } from '../views/runView';
 import type { BaseEntity } from './baseEntity';
 
@@ -70,6 +70,7 @@ export function UserReadsEveryRecord(entity: EntityInfo, user: UserInfo): boolea
             !e.GetUserPermisions(user).CanRead
             || e.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0
             || IsPostRunViewProtectedEntity(e.Name)
+            || IsPreRunViewProtectedEntity(e.Name)
             || GetEntitySingleRecordReadChecker(e.Name) !== null
             || IsHardcodedRowRestrictedEntity(e.Name)
         ) {

@@ -33,6 +33,7 @@ import {
   RowsPassingReadHooks,
   LoadRecordPassingReadHooks,
   IsPostRunViewProtectedEntity,
+  IsPreRunViewProtectedEntity,
   RunView,
   RunViewParameters,
   RunViewParams,
@@ -3034,6 +3035,7 @@ export class ResolverBase {
       hasNarrowedAuditPayload ||
       entityInfo.FieldLevelSecurityApplies ||
       IsPostRunViewProtectedEntity(entityInfo.Name) ||
+      IsPreRunViewProtectedEntity(entityInfo.Name) ||
       !user ||
       entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '').length > 0
     );

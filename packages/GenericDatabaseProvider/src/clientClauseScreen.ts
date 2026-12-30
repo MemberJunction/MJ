@@ -1,4 +1,4 @@
-import { CurrentFieldSecurityGeneration, EntityPermissionType, GetDeclaredQueryRelation, IsPlatformSQL, IsPostRunViewProtectedEntity, WellKnownUserSource, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { CurrentFieldSecurityGeneration, EntityPermissionType, GetDeclaredQueryRelation, IsPlatformSQL, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, WellKnownUserSource, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import {
     FindForbiddenFunctionCalls,
     FindForbiddenRLSObjectReferences,
@@ -776,7 +776,7 @@ export class ClientClauseScreen {
                 `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
             );
         }
-        if (IsPostRunViewProtectedEntity(entity.Name)) {
+        if (IsPostRunViewProtectedEntity(entity.Name) || IsPreRunViewProtectedEntity(entity.Name)) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' enforces row-level access via server RunView hooks — SQL that reads its base view directly cannot apply those hooks; read that entity with RunView`,
             );
@@ -1942,7 +1942,7 @@ export class ClientClauseScreen {
             if (!entity) {
                 throw new Error(`Invalid ${label}: declared relation '${reference}' reads '${entityName}', which is not an entity on this server`);
             }
-            if (IsPostRunViewProtectedEntity(entity.Name)) {
+            if (IsPostRunViewProtectedEntity(entity.Name) || IsPreRunViewProtectedEntity(entity.Name)) {
                 throw new Error(
                     `Invalid ${label}: declared relation '${reference}' reads '${entity.Name}', whose rows are filtered by server read hooks; ` +
                     'raw SQL through it would skip that filter, so read the entity through its base view instead',

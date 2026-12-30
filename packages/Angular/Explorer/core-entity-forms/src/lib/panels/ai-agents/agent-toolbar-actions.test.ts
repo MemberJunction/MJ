@@ -56,6 +56,24 @@ describe('AIAgentRunToolbarAction', () => {
         const disabled = makeContext({ Record: { Status: 'Disabled' } });
         action.OnRecordRefreshed(disabled.ctx);
         expect(disabled.setDisabled).toHaveBeenCalledWith(true, 'Only Active agents can be executed');
+
+        const childSubAgent = makeContext({
+            Record: { Status: 'Active', InvocationMode: 'Sub-Agent', ParentID: 'parent-1', Type: 'Flow' },
+        });
+        action.OnInit(childSubAgent.ctx);
+        expect(childSubAgent.setDisabled).toHaveBeenCalledWith(true, 'Sub-agents cannot be invoked directly');
+
+        const loopSubAgent = makeContext({
+            Record: { Status: 'Active', InvocationMode: 'Sub-Agent', ParentID: null, Type: 'Loop' },
+        });
+        action.OnInit(loopSubAgent.ctx);
+        expect(loopSubAgent.setDisabled).toHaveBeenCalledWith(true, 'Sub-agents cannot be invoked directly');
+
+        const rootFlowWorkflow = makeContext({
+            Record: { Status: 'Active', InvocationMode: 'Sub-Agent', ParentID: null, Type: 'Flow' },
+        });
+        action.OnInit(rootFlowWorkflow.ctx);
+        expect(rootFlowWorkflow.setDisabled).toHaveBeenCalledWith(false, undefined);
     });
 
     it('opens the AI Test Harness dialog on execute', async () => {

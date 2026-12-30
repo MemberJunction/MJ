@@ -771,8 +771,8 @@ const magicLinkSchema = z.object({
    * Configuration for external anonymous `resource-share` Magic Links scoped to `MJ: Meetings`.
    */
   meetingGuestSharing: z.object({
-    /** Enables Host/CoHost external meeting Magic Link invitations. Defaults to true. */
-    enabled: zodBooleanWithTransforms().optional().default(true),
+    /** Enables Host/CoHost external meeting Magic Link invitations and anonymous guest GraphQL operations. Defaults to false (fail closed). */
+    enabled: zodBooleanWithTransforms().optional().default(false),
   }).optional().default({}),
 }).passthrough();
 

@@ -29,6 +29,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
         typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
     NormalizeUUID: (value: unknown): string =>
         typeof value === 'string' ? value.toLowerCase() : String(value),
+    EscapeSQLString: (s: string) => s.replace(/'/g, "''"),
     // EntityActionEngineServer now composes the base via BaseSingleton instead of extending it.
     BaseSingleton: class BaseSingletonMock<T> {
         protected constructor() {}
@@ -70,6 +71,12 @@ vi.mock('@memberjunction/core', () => ({
     BaseEnginePropertyConfig: class {},
     CodeNameFromString: (s: string) => s.replace(/\s/g, '_'),
     IMetadataProvider: class {},
+    WellKnownUserSource: {
+        Instance: {
+            IsSystemUser: () => false,
+            GetSystemUser: async () => undefined,
+        },
+    },
 }));
 
 // Mock @memberjunction/core-entities
@@ -124,6 +131,8 @@ vi.mock('@memberjunction/actions-base', () => ({
     RunActionParams: class {},
     EntityActionInvocationParams: class {},
     EntityActionResult: class {},
+    IsOwner: (u: { Type?: string }) => u?.Type?.trim().toLowerCase() === 'owner',
+    EvaluateActionRunAuthorization: () => ({ Allowed: true, Reason: 'mocked' }),
 }));
 
 // Mock ActionEngineServer (from own package)
@@ -133,6 +142,7 @@ vi.mock('../generic/ActionEngine', () => ({
             Config: vi.fn().mockResolvedValue(undefined),
             Actions: [],
             ActionFilters: [],
+            ActionAuthorizesCaller: vi.fn().mockReturnValue(false),
             RunAction: vi.fn().mockResolvedValue({
                 Success: true,
                 Message: 'OK',
@@ -193,6 +203,7 @@ describe('EntityActionEngineServer', () => {
             const params = {
                 EntityAction: { ID: 'ea-1' },
                 InvocationType: { Name: 'SingleRecord' },
+                ContextUser: { ID: 'owner-1', Type: 'Owner' },
             };
 
             const result = await engine.RunEntityAction(params as unknown as Record<string, Function>);
@@ -214,8 +225,9 @@ describe('EntityActionEngineServer', () => {
                 mockClassFactory.CreateInstance.mockReturnValue(mockInvocation);
 
                 const engine = new EntityActionEngineServer();
-                const params1 = { EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' } };
-                const params2 = { EntityAction: { ID: 'ea-2' }, InvocationType: { Name: 'SingleRecord' } };
+                const ownerUser = { ID: 'owner-1', Type: 'Owner' };
+                const params1 = { EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' }, ContextUser: ownerUser };
+                const params2 = { EntityAction: { ID: 'ea-2' }, InvocationType: { Name: 'SingleRecord' }, ContextUser: ownerUser };
 
                 await engine.RunEntityAction(params1 as unknown as Record<string, Function>);
                 await engine.RunEntityAction(params2 as unknown as Record<string, Function>);
@@ -235,9 +247,10 @@ describe('EntityActionEngineServer', () => {
                 );
 
                 const engine = new EntityActionEngineServer();
-                await engine.RunEntityAction({ EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' } } as unknown as Record<string, Function>);
-                await engine.RunEntityAction({ EntityAction: { ID: 'ea-2' }, InvocationType: { Name: 'MultipleRecords' } } as unknown as Record<string, Function>);
-                await engine.RunEntityAction({ EntityAction: { ID: 'ea-3' }, InvocationType: { Name: 'SingleRecord' } } as unknown as Record<string, Function>);
+                const ownerUser = { ID: 'owner-1', Type: 'Owner' };
+                await engine.RunEntityAction({ EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' }, ContextUser: ownerUser } as unknown as Record<string, Function>);
+                await engine.RunEntityAction({ EntityAction: { ID: 'ea-2' }, InvocationType: { Name: 'MultipleRecords' }, ContextUser: ownerUser } as unknown as Record<string, Function>);
+                await engine.RunEntityAction({ EntityAction: { ID: 'ea-3' }, InvocationType: { Name: 'SingleRecord' }, ContextUser: ownerUser } as unknown as Record<string, Function>);
 
                 expect(mockClassFactory.CreateInstance).toHaveBeenCalledTimes(2); // one per distinct name
                 expect(singleRecordInvocation.InvokeAction).toHaveBeenCalledTimes(2);
@@ -247,7 +260,7 @@ describe('EntityActionEngineServer', () => {
             it('does not poison the cache when ClassFactory fails to create an instance', async () => {
                 mockClassFactory.CreateInstance.mockReturnValueOnce(null);
                 const engine = new EntityActionEngineServer();
-                const params = { EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' } };
+                const params = { EntityAction: { ID: 'ea-1' }, InvocationType: { Name: 'SingleRecord' }, ContextUser: { ID: 'owner-1', Type: 'Owner' } };
 
                 await expect(engine.RunEntityAction(params as unknown as Record<string, Function>)).rejects.toThrow('Error creating instance');
 

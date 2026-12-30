@@ -67,16 +67,21 @@ afterEach(() => {
 describe('EntityActionInvocationMultipleRecords.GetRecordList', () => {
     it('loads a View as entity objects', async () => {
         const objs = [{ id: 1 }, { id: 2 }] as unknown as BaseEntity[];
-        fake.handler = (p) => (p.ViewID === LIST_ID ? { Success: true, Results: objs } : { Success: false });
-        const result = await new TestInvocation().run(params({ invo: 'View', ViewID: LIST_ID }));
+        fake.handler = (p) => {
+            if (p.EntityName === 'MJ: User Views') return { Success: true, Results: [{ ID: LIST_ID, EntityID: 'ENT-1' }] };
+            return p.ViewID === LIST_ID ? { Success: true, Results: objs } : { Success: false };
+        };
+        const result = await new TestInvocation().run(params({ invo: 'View', ViewID: LIST_ID, EntityAction: { EntityID: 'ENT-1' } } as never));
         expect(result).toBe(objs);
-        expect(fake.calls[0].ResultType).toBe('entity_object');
+        const viewRunCall = fake.calls.find((c) => c.ViewID === LIST_ID);
+        expect(viewRunCall?.ResultType).toBe('entity_object');
     });
 
     it('loads List members as entity objects via an IN filter', async () => {
         fake.entities.set('ENT-1', fakeEntity([{ Name: 'ID', Type: 'uniqueidentifier' }]));
         const objs = [{ k: 'a' }, { k: 'b' }] as unknown as BaseEntity[];
         fake.handler = (p) => {
+            if (p.EntityName === 'MJ: Lists') return { Success: true, Results: [{ ID: LIST_ID, EntityID: 'ENT-1' }] };
             if (p.EntityName === 'MJ: List Details') return { Success: true, Results: [{ RecordID: 'a' }, { RecordID: 'b' }] };
             return { Success: true, Results: objs };
         };
@@ -89,9 +94,22 @@ describe('EntityActionInvocationMultipleRecords.GetRecordList', () => {
         expect(entityCall?.ResultType).toBe('entity_object');
     });
 
+    it('refuses a List whose EntityID does not match EntityAction.EntityID', async () => {
+        fake.entities.set('ENT-1', fakeEntity([{ Name: 'ID', Type: 'uniqueidentifier' }]));
+        fake.handler = (p) => {
+            if (p.EntityName === 'MJ: Lists') return { Success: true, Results: [{ ID: LIST_ID, EntityID: 'ENT-OTHER' }] };
+            return { Success: true, Results: [] };
+        };
+        await expect(
+            new TestInvocation().run(params({ invo: 'List', ListID: LIST_ID, EntityAction: { EntityID: 'ENT-1' } } as never)),
+        ).rejects.toThrow(/does not belong to the target entity/);
+        expect(fake.calls.some((c) => c.EntityName === 'MJ: List Details')).toBe(false);
+    });
+
     it('does not quote numeric primary keys in the IN filter', async () => {
         fake.entities.set('ENT-1', fakeEntity([{ Name: 'ID', Type: 'int' }]));
         fake.handler = (p) => {
+            if (p.EntityName === 'MJ: Lists') return { Success: true, Results: [{ ID: LIST_ID, EntityID: 'ENT-1' }] };
             if (p.EntityName === 'MJ: List Details') return { Success: true, Results: [{ RecordID: '7' }, { RecordID: '9' }] };
             return { Success: true, Results: [] };
         };
@@ -102,7 +120,10 @@ describe('EntityActionInvocationMultipleRecords.GetRecordList', () => {
 
     it('returns empty when a List has no members', async () => {
         fake.entities.set('ENT-1', fakeEntity([{ Name: 'ID', Type: 'uniqueidentifier' }]));
-        fake.handler = () => ({ Success: true, Results: [] });
+        fake.handler = (p) => {
+            if (p.EntityName === 'MJ: Lists') return { Success: true, Results: [{ ID: LIST_ID, EntityID: 'ENT-1' }] };
+            return { Success: true, Results: [] };
+        };
         const result = await new TestInvocation().run(params({ invo: 'List', ListID: LIST_ID, EntityAction: { EntityID: 'ENT-1' } } as never));
         expect(result).toEqual([]);
     });

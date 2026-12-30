@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { Arg, Ctx, Field, Int, ObjectType, Query, Resolver, Root, Subscription } from 'type-graphql';
-import { EntityInfo, HidesEncryptedFieldsFromAPI, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
+import { EntityInfo, HidesEncryptedFieldsFromAPI, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
 import {
     CacheInvalidationBroadcastManager,
 } from '../broadcast/index.js';
@@ -61,6 +61,7 @@ export function MayBroadcastRecordData(entityName: string, entityInfo?: EntityIn
   if (allowedRecordDataEntities.length === 0) return false;
   if (hasRestrictedFields(entityName, entityInfo)) return false;
   if (isRecordChanges(entityName, entityInfo)) return false;
+  if (IsPreRunViewProtectedEntity(entityName) || IsPostRunViewProtectedEntity(entityName)) return false;
   if (allowedRecordDataEntities.includes('*')) return true;
   return allowedRecordDataEntities.includes(entityName.trim().toLowerCase());
 }
@@ -241,7 +242,7 @@ export interface RoleHolder {
  *
  * The same in-memory match `GetUserPermisions` does, with no I/O, so it can run per subscriber per event.
  */
-export function ReadIsRowFiltered(entity: { Permissions: ReadonlyArray<ReadPermissionRow> }, user: RoleHolder): boolean {
+export function ReadIsRowFiltered(entity: { Name?: string; Permissions: ReadonlyArray<ReadPermissionRow> }, user: RoleHolder): boolean {
     return CacheInvalidationBroadcastManager.Instance.Provider.ReadIsRowFiltered(entity, user);
 }
 
@@ -256,7 +257,7 @@ export function ReadIsRowFiltered(entity: { Permissions: ReadonlyArray<ReadPermi
 export function ShapeCacheInvalidationEvent(
     payload: CacheInvalidationPayload,
     user: RoleHolder | undefined,
-    entity: { Permissions: ReadonlyArray<ReadPermissionRow> } | null | undefined,
+    entity: { Name?: string; Permissions: ReadonlyArray<ReadPermissionRow> } | null | undefined,
 ): CacheInvalidationNotification {
     return CacheInvalidationBroadcastManager.Instance.Provider.ShapeEventForSubscriber(payload, user, entity);
 }

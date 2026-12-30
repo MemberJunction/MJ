@@ -214,3 +214,166 @@ export function LaneKindForIndexType(indexType: string | null | undefined): Scop
         default: return 'json';
     }
 }
+
+/**
+ * Extracts dimension names referenced under `SecondaryScopes` inside a Nunjucks interpolation
+ * expression (e.g. `context.SecondaryScopes.StartDateISO`, `contextRaw.SecondaryScopes['StartDateISO']`).
+ * Uses a linear scan without nested quantifiers (safe against ReDoS).
+ */
+function extractSecondaryScopeDimensionRefs(expr: string): string[] {
+    const refs: string[] = [];
+    const marker = 'SecondaryScopes';
+    let searchFrom = 0;
+    while (searchFrom < expr.length) {
+        const idx = expr.indexOf(marker, searchFrom);
+        if (idx === -1) break;
+        const nextPos = idx + marker.length;
+        if (nextPos >= expr.length) break;
+        const ch = expr[nextPos];
+        if (ch === '.') {
+            let end = nextPos + 1;
+            while (end < expr.length && /[A-Za-z0-9_$]/.test(expr[end])) {
+                end++;
+            }
+            if (end > nextPos + 1) {
+                refs.push(expr.slice(nextPos + 1, end));
+            }
+            searchFrom = end;
+        } else if (ch === '[') {
+            let pos = nextPos + 1;
+            while (pos < expr.length && (expr[pos] === ' ' || expr[pos] === '\t')) pos++;
+            const quote = expr[pos];
+            if (quote === "'" || quote === '"') {
+                const closeQuote = expr.indexOf(quote, pos + 1);
+                if (closeQuote > pos + 1) {
+                    refs.push(expr.slice(pos + 1, closeQuote));
+                    searchFrom = closeQuote + 1;
+                    continue;
+                }
+            }
+            searchFrom = nextPos + 1;
+        } else {
+            searchFrom = nextPos;
+        }
+    }
+    return refs;
+}
+
+/**
+ * Scans a filter template linearly for `{{ ... }}` interpolations referencing any dimension name in
+ * `freetextDimensionNames` that appear OUTSIDE a string literal for `laneKind` (SEC-08).
+ *
+ * Escaping only protects values placed inside string quotes (e.g., `Field eq '{{ context.SecondaryScopes.X }}'`).
+ * Interpolating a `freetext` dimension unquoted (e.g., `CreatedAt ge {{ context.SecondaryScopes.StartDateISO }}`)
+ * allows callers to inject arbitrary OData/SQL boolean operators (`or true`, `OR 1=1`) without needing a quote.
+ *
+ * Returns the distinct offending dimension names found unquoted.
+ */
+export function FindUnquotedFreetextInterpolations(
+    template: string | null | undefined,
+    laneKind: ScopeLaneKind,
+    freetextDimensionNames: ReadonlySet<string>
+): string[] {
+    if (!template || laneKind === 'none' || laneKind === 'path' || freetextDimensionNames.size === 0) {
+        return [];
+    }
+    const targetLower = new Set<string>();
+    for (const name of freetextDimensionNames) {
+        const trimmed = name.trim().toLowerCase();
+        if (trimmed) targetLower.add(trimmed);
+    }
+    if (targetLower.size === 0) {
+        return [];
+    }
+
+    const offending = new Set<string>();
+    let inQuote: string | null = null;
+    let i = 0;
+    const len = template.length;
+
+    while (i < len) {
+        // Skip Nunjucks control tags ({% ... %}) and comments ({# ... #}) without toggling quote state.
+        if (template[i] === '{' && i + 1 < len && (template[i + 1] === '%' || template[i + 1] === '#')) {
+            const closeMarker = template[i + 1] === '%' ? '%}' : '#}';
+            const endIdx = template.indexOf(closeMarker, i + 2);
+            if (endIdx === -1) break;
+            i = endIdx + 2;
+            continue;
+        }
+
+        // Handle Nunjucks interpolation {{ ... }}
+        if (template[i] === '{' && i + 1 < len && template[i + 1] === '{') {
+            const endIdx = template.indexOf('}}', i + 2);
+            if (endIdx === -1) break;
+            const expr = template.slice(i + 2, endIdx);
+            if (inQuote === null) {
+                for (const ref of extractSecondaryScopeDimensionRefs(expr)) {
+                    if (targetLower.has(ref.toLowerCase())) {
+                        offending.add(ref);
+                    }
+                }
+            }
+            i = endIdx + 2;
+            continue;
+        }
+
+        const ch = template[i];
+        if (inQuote !== null) {
+            if (laneKind === 'json' || laneKind === 'esdsl') {
+                if (ch === '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (ch === inQuote) {
+                    inQuote = null;
+                }
+            } else if (laneKind === 'sql' || laneKind === 'odata') {
+                if (ch === inQuote) {
+                    if (i + 1 < len && template[i + 1] === inQuote) {
+                        i += 2;
+                        continue;
+                    }
+                    inQuote = null;
+                }
+            } else if (laneKind === 'filter_by') {
+                if (ch === '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (ch === inQuote) {
+                    inQuote = null;
+                }
+            }
+        } else {
+            if ((laneKind === 'sql' || laneKind === 'odata') && ch === "'") {
+                inQuote = "'";
+            } else if ((laneKind === 'json' || laneKind === 'esdsl') && ch === '"') {
+                inQuote = '"';
+            } else if (laneKind === 'filter_by' && (ch === '`' || ch === "'" || ch === '"')) {
+                inQuote = ch;
+            }
+        }
+        i++;
+    }
+
+    return Array.from(offending);
+}
+
+/**
+ * Throws if `template` interpolates any `freetext` dimension unquoted inside a filter lane (`sql`,
+ * `odata`, `json`, `filter_by`, `esdsl`). Callers must fail the search closed.
+ */
+export function AssertNoUnquotedFreetextInFilterTemplate(
+    template: string | null | undefined,
+    laneKind: ScopeLaneKind,
+    freetextDimensionNames: ReadonlySet<string>
+): void {
+    const offending = FindUnquotedFreetextInterpolations(template, laneKind, freetextDimensionNames);
+    if (offending.length > 0) {
+        throw new Error(
+            `Refusing unsafe ${laneKind} filter template: freetext dimension(s) [${offending.join(', ')}] ` +
+            `are interpolated outside quotes. Use a strict typed valueType (e.g. 'iso-date', 'uuid', 'int', 'enum') ` +
+            `or place the interpolation inside a quoted string literal.`
+        );
+    }
+}

@@ -49,7 +49,16 @@ export class AIAgentRunToolbarAction extends BaseFormToolbarAction {
     private syncDisabledState(ctx: FormToolbarActionLifecycleContext): void {
         const agent = ctx.Record as MJAIAgentEntity | null;
         const inactive = agent?.Status !== 'Active';
-        ctx.SetDisabled(inactive, inactive ? 'Only Active agents can be executed' : undefined);
+        const nonRunnableSubAgent =
+            agent?.InvocationMode === 'Sub-Agent' &&
+            (Boolean(agent.ParentID) || agent.Type?.trim().toLowerCase() !== 'flow');
+        const disabled = inactive || nonRunnableSubAgent;
+        const reason = inactive
+            ? 'Only Active agents can be executed'
+            : nonRunnableSubAgent
+                ? 'Sub-agents cannot be invoked directly'
+                : undefined;
+        ctx.SetDisabled(disabled, reason);
     }
 
     public override async OnExecute(ctx: FormToolbarActionLifecycleContext): Promise<void> {

@@ -171,6 +171,11 @@ export interface SearchParams {
      *   different hydration (roles changed, say) gets the cached verdict.
      */
     Audience?: SearchAudience;
+    /**
+     * Internal server flag set when an upstream resolver has already applied
+     * {@link ApplySearchContextPinningHooks} for this request, avoiding redundant hook runs.
+     */
+    SearchContextPinned?: boolean;
 }
 
 /**

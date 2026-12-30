@@ -72,7 +72,7 @@ import { RerankerBudgetGuard } from '../rerankers/RerankerBudgetGuard';
 import { RenderScopeTemplate, RenderScopeJsonTemplate } from './ScopeTemplateRenderer';
 import { LaneKindForIndexType } from './ScopeValueEscaper';
 import { CheckRenderedFolderPath, CheckRenderedTemplate, CheckRequiredMetadataKeys, ParseRequiredMetadataKeys } from './ScopeFilterGuard';
-import { ScopeDimensionResolverBase, GetScopeDimensionResolver } from './ScopeDimensionResolver';
+import { ScopeDimensionResolverBase, GetScopeDimensionResolver, ApplySearchContextPinningHooks } from './ScopeDimensionResolver';
 import {
     ScopeExplanation,
     ExplainScopeInput,
@@ -275,15 +275,15 @@ export type OnProviderResolved = (event: {
     /** Source type as reported by the provider (e.g. 'vector', 'fulltext'). */
     sourceType: string;
     /**
-     * Result rows from this provider, with metadata already stamped — before any permission pass, so
-     * {@link SearchEngine.streamSearch} forwards only their count, never the rows.
+     * Post-permission, post-audience result rows from this provider (metadata stamped).
+     * {@link SearchEngine.streamSearch} forwards only their post-permission count, never the rows.
      */
     results: SearchResultItem[];
     /** Wall-clock time spent inside `Provider.Search()` for this invocation. */
     durationMs: number;
     /** Scope ID when running per-scope; undefined when unconstrained. */
     scopeID?: string;
-}) => void;
+}) => void | Promise<void>;
 
 /**
  * Singleton search engine that orchestrates multi-source search with RRF fusion.
@@ -543,17 +543,31 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 await this.Config({}, contextUser);
             }
 
-            const topK = params.MaxResults ?? this._defaultMaxResults;
-            const mode = params.Mode ?? 'full';
+            // Apply server-side SearchContext pinning hooks (SEC-08) before cache keying,
+            // scope resolution, and execution so callers cannot spoof PrimaryScopeRecordID.
+            const pinnedSearchContext = params.SearchContextPinned
+                ? params.SearchContext
+                : await ApplySearchContextPinningHooks(
+                    params.SearchContext,
+                    contextUser,
+                    this.ProviderToUse,
+                );
+            const effectiveParams: SearchParams =
+                pinnedSearchContext === params.SearchContext
+                    ? params
+                    : { ...params, SearchContext: pinnedSearchContext };
+
+            const topK = effectiveParams.MaxResults ?? this._defaultMaxResults;
+            const mode = effectiveParams.Mode ?? 'full';
             const isPreview = mode === 'preview';
 
             // ──────────────────────────────────────────────────────────
             // Resolve scopes (when supplied)
             // ──────────────────────────────────────────────────────────
-            const { Bundles: resolvedScopes, Unresolved: unresolvedScopeIDs } = this.resolveScopes(params.ScopeIDs);
+            const { Bundles: resolvedScopes, Unresolved: unresolvedScopeIDs } = this.resolveScopes(effectiveParams.ScopeIDs);
             if (unresolvedScopeIDs.length > 0) {
                 // Before the cache lookup: a scope deactivated seconds ago must not be served from its old entry.
-                return this.refuseUnresolvableScopes(unresolvedScopeIDs, params, contextUser, startTime, omitProse);
+                return this.refuseUnresolvableScopes(unresolvedScopeIDs, effectiveParams, contextUser, startTime, omitProse);
             }
             const isUnconstrained = resolvedScopes.length === 0 || resolvedScopes.some(s => s.Scope.IsGlobal);
 
@@ -564,14 +578,14 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // includes the user's ID so two users with different RLS scopes never
             // share an entry.
             // ──────────────────────────────────────────────────────────
-            const cacheKey = isPreview || omitProse ? null : this.buildCacheKey(trimmed, params, contextUser);
+            const cacheKey = isPreview || omitProse ? null : this.buildCacheKey(trimmed, effectiveParams, contextUser);
             const startGlobalCacheGen = this._globalCacheGeneration;
             // Capture cache generation for BOTH caller and every distinct audience reader (R2-H11)
             // so revocation of any reader in-flight blocks stale cache population.
             const trackedCachePrincipalKeys = new Set<string>();
             const callerGenKey = contextUser?.ID?.trim().toLowerCase() ?? '';
             if (callerGenKey) trackedCachePrincipalKeys.add(callerGenKey);
-            for (const readerId of this.audienceReaderIDs(params.Audience, contextUser) ?? []) {
+            for (const readerId of this.audienceReaderIDs(effectiveParams.Audience, contextUser) ?? []) {
                 const rk = readerId.trim().toLowerCase();
                 if (rk) trackedCachePrincipalKeys.add(rk);
             }
@@ -591,18 +605,57 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             }
 
             // Resolved after the cache lookup, so a cache hit never pays for scope-config parsing or logs a clamp.
-            const overfetchFactor = this.ResolvePermissionOverfetchFactor(params, resolvedScopes);
+            const overfetchFactor = this.ResolvePermissionOverfetchFactor(effectiveParams, resolvedScopes);
             const providerTopK = Math.max(topK, Math.ceil(topK * overfetchFactor));
-            // Per-provider events report a count of hits taken before any permission pass. Cap it at the
-            // caller's own topK so the over-fetch factor does not inflate what a stream client is told.
+            const permissionStats = { OriginGateRemoved: 0 };
+            const requestAuditCollector = new Map<string, VisibilityDecision>();
+            const streamVerifiedKeys = new Set<string>();
+            const streamDeniedKeys = new Set<string>();
+            // Per-provider streaming progress events MUST filter through permissions and audience
+            // BEFORE emitting resultCount (SEC-08), so pre-permission cross-tenant counts never leak.
+            // Cache per-item permission/audience decisions within this invocation so post-fusion
+            // filtering does not re-query already-verified non-promoted entity hits.
             const partialEvents: OnProviderResolved | undefined = onProviderResolved
-                ? (ev) => onProviderResolved({ ...ev, results: ev.results.slice(0, topK) })
+                ? async (ev) => {
+                    let safeResults = ev.results;
+                    if (safeResults.length > 0) {
+                        safeResults = await this.filterByPermissions(safeResults, contextUser, permissionStats, requestAuditCollector);
+                        if (safeResults.length > 0 && effectiveParams.Audience) {
+                            safeResults = await this.FilterForAudience(safeResults, effectiveParams, contextUser, requestAuditCollector);
+                        }
+                        const survivingByKey = new Map<string, SearchResultItem>();
+                        for (const s of safeResults) {
+                            const sKey = this.streamPermissionCacheKey(s);
+                            if (sKey) {
+                                survivingByKey.set(sKey, s);
+                            }
+                        }
+                        for (const item of ev.results) {
+                            const key = this.streamPermissionCacheKey(item);
+                            if (!key) continue;
+                            const surviving = survivingByKey.get(key);
+                            if (!surviving) {
+                                streamDeniedKeys.add(key);
+                                streamVerifiedKeys.delete(key);
+                            } else if (surviving === item) {
+                                // Only cache as verified when returned unchanged (no field-level projection);
+                                // projected copies must re-run post-fusion so the fused result also gets projected.
+                                if (!streamDeniedKeys.has(key)) {
+                                    streamVerifiedKeys.add(key);
+                                }
+                            } else {
+                                // Survived as a projected copy: do not deny and do not skip post-fusion projection.
+                                streamVerifiedKeys.delete(key);
+                            }
+                        }
+                    }
+                    await onProviderResolved({ ...ev, results: safeResults.slice(0, topK) });
+                }
                 : undefined;
 
             // ──────────────────────────────────────────────────────────
             // Execute providers — either unscoped (original path) or per-scope
             // ──────────────────────────────────────────────────────────
-            let sourceCounts: { Vector: number; FullText: number; Entity: number; Storage: number; Tag?: number; Graph?: number };
             let fusedResults: SearchResultItem[];
             // Per-scope decisions, captured for SearchExecutionLog.ScopeDecisionJSON. Empty on
             // the unconstrained path, which resolves no scope and therefore decides nothing.
@@ -611,17 +664,16 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             if (isUnconstrained) {
                 const labeledLists = await this.executeProviders(
-                    params.Query,
+                    effectiveParams.Query,
                     providerTopK,
-                    params.Filters,
+                    effectiveParams.Filters,
                     contextUser,
                     isPreview,
-                    this.audienceConstraints(params.Audience, contextUser),
+                    this.audienceConstraints(effectiveParams.Audience, contextUser),
                     partialEvents,
-                    params.MinScore,
+                    effectiveParams.MinScore,
                 );
-                sourceCounts = this.countSources(labeledLists);
-                const defaultFusionWeights = params.FusionWeightsOverride;
+                const defaultFusionWeights = effectiveParams.FusionWeightsOverride;
                 fusedResults = this._fusion.Fuse(labeledLists, providerTopK, defaultFusionWeights);
                 if (resolvedScopes.length === 1) {
                     const explicitScope = resolvedScopes[0].Scope;
@@ -631,30 +683,23 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 // Run each scope independently, then cross-scope RRF
                 const perScopeRunResults = await Promise.all(resolvedScopes.map(bundle =>
                     this.executeScopeBundle(
-                        params.Query,
+                        effectiveParams.Query,
                         providerTopK,
-                        params.Filters,
+                        effectiveParams.Filters,
                         contextUser,
                         isPreview,
                         bundle,
-                        params.SearchContext,
-                        params.FusionWeightsOverride,
-                        this.principalsFrom(params),
+                        effectiveParams.SearchContext,
+                        effectiveParams.FusionWeightsOverride,
+                        this.principalsFrom(effectiveParams),
                         partialEvents,
-                        params.MinScore,
-                        this.distinctReaders(params.Audience, contextUser),
+                        effectiveParams.MinScore,
+                        this.distinctReaders(effectiveParams.Audience, contextUser),
                     )
                 ));
 
-                const sc = { Vector: 0, FullText: 0, Entity: 0, Storage: 0, Tag: 0, Graph: 0 };
                 const perScopeFused = new Map<string, SearchResultItem[]>();
                 for (const r of perScopeRunResults) {
-                    sc.Vector += r.sourceCounts.Vector;
-                    sc.FullText += r.sourceCounts.FullText;
-                    sc.Entity += r.sourceCounts.Entity;
-                    sc.Storage += r.sourceCounts.Storage;
-                    sc.Tag += r.sourceCounts.Tag ?? 0;
-                    sc.Graph += r.sourceCounts.Graph ?? 0;
                     perScopeFused.set(r.scopeID, r.fused);
                     scopeDecisions.push(r.decision);
                     for (const notice of r.notices) {
@@ -663,7 +708,6 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                         }
                     }
                 }
-                sourceCounts = sc;
 
                 if (perScopeFused.size > 1) {
                     fusedResults = this._fusion.CrossScopeFusion(perScopeFused, providerTopK);
@@ -706,9 +750,61 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             }
 
             const beforePermCount = results.length;
-            const permissionStats = { OriginGateRemoved: 0 };
-            const requestAuditCollector = new Map<string, VisibilityDecision>();
-            results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
+            if (onProviderResolved && (streamVerifiedKeys.size > 0 || streamDeniedKeys.size > 0)) {
+                const unchecked: SearchResultItem[] = [];
+                const alreadyVerified = new Set<SearchResultItem>();
+                for (const item of results) {
+                    const key = this.streamPermissionCacheKey(item);
+                    if (key && streamDeniedKeys.has(key)) {
+                        continue;
+                    }
+                    if (key && streamVerifiedKeys.has(key)) {
+                        alreadyVerified.add(item);
+                    } else {
+                        unchecked.push(item);
+                    }
+                }
+                let newlyPermitted: SearchResultItem[] = [];
+                if (unchecked.length > 0) {
+                    newlyPermitted = await this.filterByPermissions(unchecked, contextUser, permissionStats, requestAuditCollector);
+                    newlyPermitted = await this.FilterForAudience(newlyPermitted, effectiveParams, contextUser, requestAuditCollector);
+                }
+                const newlyPermittedByKey = new Map<string, SearchResultItem[]>();
+                const newlyPermittedNoKey = new Set<SearchResultItem>();
+                for (const permitted of newlyPermitted) {
+                    const key = this.streamPermissionCacheKey(permitted);
+                    if (key) {
+                        const bucket = newlyPermittedByKey.get(key);
+                        if (bucket) {
+                            bucket.push(permitted);
+                        } else {
+                            newlyPermittedByKey.set(key, [permitted]);
+                        }
+                    } else {
+                        newlyPermittedNoKey.add(permitted);
+                    }
+                }
+                const finalResults: SearchResultItem[] = [];
+                for (const item of results) {
+                    if (alreadyVerified.has(item)) {
+                        finalResults.push(item);
+                        continue;
+                    }
+                    const key = this.streamPermissionCacheKey(item);
+                    if (key) {
+                        const bucket = newlyPermittedByKey.get(key);
+                        if (bucket && bucket.length > 0) {
+                            finalResults.push(bucket.shift()!);
+                        }
+                    } else if (newlyPermittedNoKey.has(item)) {
+                        finalResults.push(item);
+                    }
+                }
+                results = finalResults;
+            } else {
+                results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
+                results = await this.FilterForAudience(results, effectiveParams, contextUser, requestAuditCollector);
+            }
             if (permissionStats.OriginGateRemoved > 0) {
                 // By design, not a push-down gap: content derived from a record the user may not read.
                 const removed = permissionStats.OriginGateRemoved;
@@ -721,9 +817,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 // number should be zero (the safety net should never trim anything).
                 LogStatus(`SearchEngine: Residual permission filter removed ${lateFilteredCount} result(s) — consider tightening provider push-down.`);
             }
-            results = await this.FilterForAudience(results, params, contextUser, requestAuditCollector);
-            const auditPrincipals = [contextUser, ...this.distinctReaders(params.Audience, contextUser)];
+            const auditPrincipals = [contextUser, ...this.distinctReaders(effectiveParams.Audience, contextUser)];
             EmitConsolidatedVisibilityAuditEvent('SearchEngine.Search', auditPrincipals, requestAuditCollector, this.ProviderToUse);
+
+            // Compute SourceCounts strictly AFTER filterByPermissions and FilterForAudience (SEC-08)
+            // so pre-permission cross-tenant counts never leak to callers or streaming clients.
+            const sourceCounts = this.countSourcesFromResults(results);
 
             // MinScore was applied to the semantic lane before fusion (ApplySemanticFloor). The
             // fused Score is rank-based RRF, so it is deliberately not compared to MinScore here.
@@ -736,8 +835,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // never re-introduces a field denied by FLS to any reader in the audience.
             this._enricher.Provider = this.ProviderToUse;
             await this._enricher.Enrich(results, contextUser, {
-                SkipNameEnrichment: params.SkipNameEnrichment,
-                AudienceReaders: this.distinctReaders(params.Audience, contextUser),
+                SkipNameEnrichment: effectiveParams.SkipNameEnrichment,
+                AudienceReaders: this.distinctReaders(effectiveParams.Audience, contextUser),
             });
 
             LogStatus(`SearchEngine: Search complete in ${Date.now() - startTime}ms - ${results.length} result(s)${resolvedScopes.length ? ` across ${resolvedScopes.length} scope(s)` : ''}`);
@@ -745,17 +844,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             this.logSearchExecution({
                 Status: 'Success',
                 FailureReason: null,
-                Query: omitProse ? '[omitted]' : params.Query,
-                ScopeIDs: params.ScopeIDs,
+                Query: omitProse ? '[omitted]' : effectiveParams.Query,
+                ScopeIDs: effectiveParams.ScopeIDs,
                 StartTime: startTime,
                 ResultCount: results.length,
                 RerankerName: invocationRerankerName,
                 RerankerCostCents: invocationBudgetGuard ? invocationBudgetGuard.Spent : null,
                 SourceCounts: sourceCounts,
                 ContextUser: contextUser,
-                AIAgentID: params.AIAgentID ?? null,
-                AISkillID: params.AISkillID ?? null,
-                PrimaryScopeRecordID: params.SearchContext?.PrimaryScopeRecordID ?? null,
+                AIAgentID: effectiveParams.AIAgentID ?? null,
+                AISkillID: effectiveParams.AISkillID ?? null,
+                PrimaryScopeRecordID: effectiveParams.SearchContext?.PrimaryScopeRecordID ?? null,
                 ScopeDecisions: omitProse ? undefined : scopeDecisions,
             });
 
@@ -810,12 +909,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * returns, so a UI or agent can show progress before fusion, the permission pass and enrichment finish.
      *
      * **Progress, not partial results.** A `provider` event carries the provider's name, its duration and
-     * `resultCount` — how many hits it returned, capped at `MaxResults` — and never the hits themselves
-     * (`results` is always empty). They arrive before the permission pass, so they include rows the caller's
-     * row filters would drop, external-index hits not yet verified against the entity they name, and content
-     * whose origin record the caller may not read. Results arrive only in `fused` and `final`, which carry
-     * exactly what {@link Search} returns. `resultCount` is counted before the permission and audience passes,
-     * like `SearchResult.SourceCounts`, so don't show it to a room.
+     * `resultCount` — how many permitted hits survived the permission and audience passes, capped at
+     * `MaxResults` — and never the hits themselves (`results` is always empty). Raw provider hits are
+     * filtered through `filterByPermissions` and (when an audience is active) `FilterForAudience` before
+     * `resultCount` is emitted, matching `SearchResult.SourceCounts`, so cross-tenant or unauthorized rows
+     * are never leaked via pre-permission counts. Results arrive only in `fused` and `final`, which carry
+     * exactly what {@link Search} returns.
      *
      * Cancellation: the consumer can stop iterating at any point — the underlying search runs to
      * completion and its result is discarded. Mid-pipeline AbortSignal cancellation is not supported.
@@ -887,9 +986,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             semanticgraph: 'SemanticGraph',
         };
 
-        // A provider's hits arrive before any permission pass, so its event carries progress only: the name,
-        // the duration and a count. The hits themselves reach the caller in `fused`/`final`, after the
-        // permission pass (and, under an audience, after the audience pass).
+        // Provider hits are filtered through permission (and audience) checks before `onProviderResolved`
+        // fires, and the `provider` event still carries progress only (name, duration, and post-permission
+        // count). The hits themselves reach the caller in `fused`/`final`.
         const onProviderResolved: OnProviderResolved = (ev) => {
             const label = sourceTypeToLabel[ev.sourceType.toLowerCase()] ?? ev.sourceType;
             push({
@@ -2219,7 +2318,6 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     ): Promise<{
         scopeID: string;
         fused: SearchResultItem[];
-        sourceCounts: { Vector: number; FullText: number; Entity: number; Storage: number; Tag?: number; Graph?: number };
         /**
          * What this scope decided — dimension provenance and per-lane outcomes.
          *
@@ -2243,6 +2341,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             CallerContext: searchContext,
             ContextUser: contextUser,
             Principals: principals,
+            Provider: this.ProviderToUse,
+            SearchContextPinned: true,
         });
         for (const note of dimensionResult.Diagnostics) {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);
@@ -2285,7 +2385,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const applicableProviders = bound.Providers;
         if (applicableProviders.length === 0) {
             LogStatus(`SearchEngine: Scope "${scope.Name}" runs no provider — skipping. ${bound.Diagnostics.join(' ')}`);
-            return { scopeID: scope.ID, fused: [], sourceCounts: { Vector: 0, FullText: 0, Entity: 0, Storage: 0 }, decision, notices: scopeNotices };
+            return { scopeID: scope.ID, fused: [], decision, notices: scopeNotices };
         }
 
         // Resolve per-provider `SearchScopeProvider.MaxResultsOverride` if present
@@ -2333,7 +2433,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 });
                 if (onProviderResolved) {
                     try {
-                        onProviderResolved({
+                        await onProviderResolved({
                             sourceType: entry.Provider.SourceType,
                             results: attributedResults,
                             durationMs: Date.now() - providerStart,
@@ -2350,7 +2450,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 LogError(`SearchEngine: Provider "${entry.Provider.SourceType}" failed in scope "${scope.Name}": ${msg}`);
                 if (onProviderResolved) {
                     try {
-                        onProviderResolved({
+                        await onProviderResolved({
                             sourceType: entry.Provider.SourceType,
                             results: [],
                             durationMs: Date.now() - providerStart,
@@ -2365,7 +2465,6 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // A lane's ExtraFilter bounds its entity for EVERY provider, not only the entity lane that applies it in SQL —
         // including a content-item hit promoted to its origin record, which is promoted here, per scope, for that reason.
         const labeled = await this.boundScopeHits(await Promise.all(promises), constraints, contextUser, scope.Name);
-        const sourceCounts = this.countSources(labeled);
 
         // Per-scope fusion with weight resolution:
         //   agent fusion weights > scope.ScopeConfig.fusionWeights > engine defaults
@@ -2375,7 +2474,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const fusionWeights = agentFusionWeights ?? scopeWeights;
 
         const fused = this._fusion.Fuse(labeled, topK, fusionWeights);
-        return { scopeID: scope.ID, fused, sourceCounts, decision, notices: scopeNotices };
+        return { scopeID: scope.ID, fused, decision, notices: scopeNotices };
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -2662,11 +2761,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         collector?: LaneProblemCollector
     ): ScopeConstraints {
         const scopeLabel = `${bundle.Scope.Name} (${bundle.Scope.ID})`;
+        const freetextDimensions = this.extractFreetextDimensionNames(bundle.Scope.SearchContextConfig);
 
         const externalIndexes: ScopeExternalIndexConstraint[] = bundle.ExternalIndexes.map(row =>
-            this.buildExternalIndexConstraint(row, searchContext, scopeLabel, collector));
+            this.buildExternalIndexConstraint(row, searchContext, scopeLabel, collector, freetextDimensions));
         const entities: ScopeEntityConstraint[] = bundle.Entities.map(row =>
-            this.buildEntityConstraint(row, searchContext, scopeLabel, collector));
+            this.buildEntityConstraint(row, searchContext, scopeLabel, collector, freetextDimensions));
         const storage: ScopeStorageConstraint[] = bundle.StorageAccounts.map(row =>
             this.buildStorageConstraint(row, searchContext, scopeLabel, collector));
 
@@ -3204,21 +3304,60 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         return Array.from(ids);
     }
 
+    /** Extracts names of dimensions declared with `valueType: 'freetext'` from a scope's `SearchContextConfig`. */
+    private extractFreetextDimensionNames(rawConfig: string | null | undefined): ReadonlySet<string> {
+        const names = new Set<string>();
+        const parsed = this.parseJson(rawConfig);
+        const dims = parsed?.['dimensions'];
+        if (!Array.isArray(dims)) {
+            return names;
+        }
+        for (const dim of dims) {
+            if (dim && typeof dim === 'object') {
+                const record = dim as Record<string, unknown>;
+                if (record['valueType'] === 'freetext' && typeof record['name'] === 'string' && record['name'].trim()) {
+                    names.add(record['name'].trim());
+                }
+            }
+        }
+        return names;
+    }
+
     /** One external-index lane's constraint, with its restricting fields guarded. */
     private buildExternalIndexConstraint(
         row: ScopeExternalIndexRow,
         searchContext: SearchContext | undefined,
         scopeLabel: string,
-        collector?: LaneProblemCollector
+        collector?: LaneProblemCollector,
+        freetextDimensions?: ReadonlySet<string>
     ): ScopeExternalIndexConstraint {
         const rowLabel = row.ExternalIndexName ?? row.ID;
         // §5.4: values are escaped for THIS lane's dialect automatically, derived from IndexType.
         const laneKind = LaneKindForIndexType(row.IndexType);
-        const metadataFilter = RenderScopeJsonTemplate(row.MetadataFilter, searchContext, undefined, laneKind);
+        let metadataFilter: unknown;
+        try {
+            metadataFilter = RenderScopeJsonTemplate(row.MetadataFilter, searchContext, undefined, laneKind, freetextDimensions);
+        } catch (err) {
+            this.reportLaneProblem(
+                `SearchEngine: scope ${scopeLabel} — MetadataFilter for external index "${rowLabel}" was refused: ${err instanceof Error ? err.message : String(err)}`,
+                row.ID,
+                collector
+            );
+            metadataFilter = undefined;
+        }
         this.assertRestrictingTemplateRendered(row.MetadataFilter, metadataFilter, 'MetadataFilter', scopeLabel, rowLabel, row.ID, collector);
         this.assertRequiredMetadataKeys(row.RequiredMetadataKeys, row.ID, metadataFilter, scopeLabel, rowLabel, collector);
         // ExternalIndexConfig is JSON (namespace/routing), regardless of the filter dialect.
-        const externalIndexConfig = RenderScopeTemplate(row.ExternalIndexConfig, searchContext, undefined, 'json');
+        let externalIndexConfig = '';
+        try {
+            externalIndexConfig = RenderScopeTemplate(row.ExternalIndexConfig, searchContext, undefined, 'json', freetextDimensions);
+        } catch (err) {
+            this.reportLaneProblem(
+                `SearchEngine: scope ${scopeLabel} — ExternalIndexConfig for external index "${rowLabel}" was refused: ${err instanceof Error ? err.message : String(err)}`,
+                row.ID,
+                collector
+            );
+        }
         // ExternalIndexConfig can carry tenant routing (e.g. Pinecone `namespace`), so a
         // silent render failure here can widen retrieval just like a filter can.
         this.assertRestrictingTemplateRendered(row.ExternalIndexConfig, externalIndexConfig, 'ExternalIndexConfig', scopeLabel, rowLabel, row.ID, collector);
@@ -3237,11 +3376,24 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         row: ScopeEntityRow,
         searchContext: SearchContext | undefined,
         scopeLabel: string,
-        collector?: LaneProblemCollector
+        collector?: LaneProblemCollector,
+        freetextDimensions?: ReadonlySet<string>
     ): ScopeEntityConstraint {
-        // The entity lane is T-SQL, so single quotes must be doubled.
-        const extraFilter = row.ExtraFilter ? RenderScopeTemplate(row.ExtraFilter, searchContext, undefined, 'sql') : undefined;
         const entityLabel = this.lookupEntityName(row.EntityID) || row.EntityID;
+        // The entity lane is T-SQL, so single quotes must be doubled.
+        let extraFilter: string | undefined;
+        try {
+            extraFilter = row.ExtraFilter
+                ? RenderScopeTemplate(row.ExtraFilter, searchContext, undefined, 'sql', freetextDimensions)
+                : undefined;
+        } catch (err) {
+            this.reportLaneProblem(
+                `SearchEngine: scope ${scopeLabel} — ExtraFilter for entity "${entityLabel}" was refused: ${err instanceof Error ? err.message : String(err)}`,
+                row.ID,
+                collector
+            );
+            extraFilter = undefined;
+        }
         this.assertRestrictingTemplateRendered(row.ExtraFilter, extraFilter, 'ExtraFilter', scopeLabel, entityLabel, row.ID, collector);
         // The SQL lane loses a guarded clause exactly the way an index lane does — same
         // renderer, same SearchContext, same optional {% if %} blocks — and it is the lane
@@ -3576,7 +3728,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 }
                 if (onProviderResolved) {
                     try {
-                        onProviderResolved({
+                        await onProviderResolved({
                             sourceType: entry.Provider.SourceType,
                             results,
                             durationMs: Date.now() - providerStart,
@@ -3593,7 +3745,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 LogError(`SearchEngine: Provider "${entry.Provider.SourceType}" failed: ${msg}`);
                 if (onProviderResolved) {
                     try {
-                        onProviderResolved({
+                        await onProviderResolved({
                             sourceType: entry.Provider.SourceType,
                             results: [],
                             durationMs: Date.now() - providerStart,
@@ -3608,34 +3760,64 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     }
 
     /**
-     * Count results contributed by each source before fusion.
+     * Count results contributed by each source after permission & audience filtering (SEC-08).
+     * Uses `ScoreBreakdown` when present so multi-source fused hits credit every contributing lane,
+     * falling back to `item.SourceType` when `ScoreBreakdown` carries no source scores.
      */
-    private countSources(lists: LabeledResultList[]): { Vector: number; FullText: number; Entity: number; Storage: number; Tag?: number; Graph?: number } {
+    private countSourcesFromResults(results: SearchResultItem[]): { Vector: number; FullText: number; Entity: number; Storage: number; Tag?: number; Graph?: number } {
         const counts = { Vector: 0, FullText: 0, Entity: 0, Storage: 0, Tag: 0, Graph: 0 };
-        for (const list of lists) {
-            switch (list.Source) {
-                case 'vector':
-                    counts.Vector += list.Results.length;
-                    break;
-                case 'fulltext':
-                    counts.FullText += list.Results.length;
-                    break;
-                case 'entity':
-                    counts.Entity += list.Results.length;
-                    break;
-                case 'storage':
-                    counts.Storage += list.Results.length;
-                    break;
-                case 'tag':
-                    counts.Tag += list.Results.length;
-                    break;
-                case 'graph':
-                case 'SemanticGraph':
-                    counts.Graph += list.Results.length;
-                    break;
+        for (const item of results) {
+            const sb = item.ScoreBreakdown;
+            let matchedBreakdown = false;
+            if (sb) {
+                if (sb.Vector !== undefined) { counts.Vector += 1; matchedBreakdown = true; }
+                if (sb.FullText !== undefined) { counts.FullText += 1; matchedBreakdown = true; }
+                if (sb.Entity !== undefined) { counts.Entity += 1; matchedBreakdown = true; }
+                if (sb.Storage !== undefined) { counts.Storage += 1; matchedBreakdown = true; }
+                if (sb.Tag !== undefined) { counts.Tag += 1; matchedBreakdown = true; }
+                if (sb.Graph !== undefined) { counts.Graph += 1; matchedBreakdown = true; }
+            }
+            if (!matchedBreakdown) {
+                switch (item.SourceType) {
+                    case 'vector':
+                        counts.Vector += 1;
+                        break;
+                    case 'fulltext':
+                        counts.FullText += 1;
+                        break;
+                    case 'entity':
+                        counts.Entity += 1;
+                        break;
+                    case 'storage':
+                        counts.Storage += 1;
+                        break;
+                    case 'tag':
+                        counts.Tag += 1;
+                        break;
+                    case 'graph':
+                    case 'SemanticGraph':
+                        counts.Graph += 1;
+                        break;
+                }
             }
         }
         return counts;
+    }
+
+    /**
+     * Builds a per-invocation key for memoizing streaming permission+audience verdicts on
+     * non-promoted entity hits. Promoted items (whose EntityName/RecordID change during
+     * content-item promotion) and storage-file hits return `null` so they are always checked
+     * post-promotion.
+     */
+    private streamPermissionCacheKey(item: SearchResultItem): string | null {
+        if (item.ResultType !== 'entity-record' || item.PromotedFromContentItemID) {
+            return null;
+        }
+        if (!item.EntityName || !item.RecordID) {
+            return null;
+        }
+        return `${item.EntityName}\0${item.RecordID}`;
     }
 
     // ────────────────────────────────────────────────────────────────
