@@ -68,6 +68,14 @@ export function EncryptedNotesEntityInit(decryptInAPI = false): Record<string, u
     return { ...init, Fields: fields };
 }
 
+/** `Employees` without field security whose `Notes` is a declared column that reads `Salary`. */
+export function DeclaredNotesEntityInit(): Record<string, unknown> {
+    const init = EmployeeEntityInit(false);
+    const Configuration = JSON.stringify({ DeclaredColumn: { Sources: [{ Entity: EMPLOYEES_ENTITY_NAME, Field: 'Salary' }] } });
+    const fields = (init.Fields as Record<string, unknown>[]).map((f) => (f.Name === 'Notes' ? { ...f, IsVirtual: true, Configuration } : f));
+    return { ...init, Fields: fields };
+}
+
 /** An entity that extends `Employees` and holds only its own key: whatever it hides, it inherits. */
 export function ManagerEntityInit(): Record<string, unknown> {
     const id = 'entity-managers';

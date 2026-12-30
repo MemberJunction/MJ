@@ -324,13 +324,20 @@ describe('CaptureEntitySQL (the PostgreSQL migration bake)', () => {
         await expect(capture([core], 'CoreCats', '__mj')).rejects.toThrow('could not be read');
         await expect(capture([twoNames], 'CoreBad')).rejects.toThrow('two pinned name fields');
     });
+
+    it('manages only that schema when a "%" pattern excludes it along with others', async () => {
+        configInfo.excludeSchemas = ['a%', '__M%'];
+        const also: EntitySpec = { ...twoNames, Name: 'AlsoBad', Schema: 'archive' };
+        expect((await capture([cats, twoNames, also], 'Cats')).sql).toContain('AS [Shout]');
+        await expect(capture([cats, also], 'AlsoBad')).rejects.toThrow('two pinned name fields');
+    });
 });
 
 describe('the whole SQL pass', () => {
     const user = new UserInfo(undefined, { ID: idOf('User'), Name: 'Test', Email: 'test@example.com' });
 
     /** Runs the whole pass, with the steps that need a real database or files replaced. */
-    async function run(gen: TestCodeGen, world: World, connection: FakeConnection, viewsWork: boolean, refreshWorks = true) {
+    async function run(gen: TestCodeGen, world: World, connection: FakeConnection, viewsWork: boolean, refreshWorks = true, drift = { entities: [] as string[], probeFailed: false }) {
         const nothing = (): Promise<void> => Promise.resolve();
         const steps = gen as unknown as Record<'loadExistingRoutines' | 'loadExistingBaseViews' | 'loadExistingIndexes' | 'markEntitiesForCascadeDeleteRegeneration' |
             'prepareFieldSecurityRunContext' | 'validateAlternateBaseViewsForEntities', () => Promise<void>>;
@@ -350,16 +357,18 @@ describe('the whole SQL pass', () => {
             return viewsWork;
         });
         vi.spyOn(gen.DBProvider, 'SQLObjectFailures', 'get').mockReturnValue(viewsWork ? [] : [{ File: 'f.sql', Object: 'CREATE VIEW [app].[vwCats]', Message: 'rejected' }]);
-        vi.spyOn(ManageMetadataBase.prototype, 'FindVirtualFieldDriftEntities').mockResolvedValue([]);
+        vi.spyOn(ManageMetadataBase.prototype, 'FindPass2DriftEntities').mockResolvedValue(drift);
         const excluded: string[][] = [];
-        vi.spyOn(ManageMetadataBase.prototype, 'manageEntityFields').mockImplementation(async () => {
+        const scopes: Array<string[] | undefined> = [];
+        vi.spyOn(ManageMetadataBase.prototype, 'manageEntityFields').mockImplementation(async (...args) => {
+            scopes.push(args[7]);
             gen.Steps.push('fields');
             excluded.push([...ManageMetadataBase.FieldPruneExcludedEntityNames]);
             return true;
         });
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'declared-pass-'));
         try {
-            return { ok: await gen.ManageSQLScriptsAndExecution(connection.Pool, world.Entities, dir, user), excluded };
+            return { ok: await gen.ManageSQLScriptsAndExecution(connection.Pool, world.Entities, dir, user), excluded, scopes };
         }
         finally {
             fs.rmSync(dir, { recursive: true, force: true });
@@ -375,11 +384,22 @@ describe('the whole SQL pass', () => {
         expect(s.gen.Steps).toEqual(['views', 'tables', 'fields']);
     });
 
+    it('syncs the fields of drifted entities and of those with declarations, or of all when the drift probe fails', async () => {
+        const plain: EntitySpec = { Name: 'Plain', Fields: [{ Name: 'Name' }] };
+        for (const [probeFailed, expected] of [[false, ['Cats', 'Owls']], [true, undefined]] as const) {
+            ManageMetadataBase.ModifiedEntityList = [];
+            const s = sqlPass([cats, plain, { ...plain, Name: 'Owls' }]);
+            s.connection.FieldRows.push(fieldRow('Shout', { EntityID: idOf('Cats') }));
+            const { scopes } = await run(s.gen, s.world, s.connection, true, true, { entities: probeFailed ? [] : ['Owls'], probeFailed });
+            expect(scopes.map(scope => scope && [...scope].sort())).toEqual([expected]);
+        }
+    });
+
     it('keeps an entity whose view failed in a SQL Server batch file out of the field prune, and its field rows as they were', async () => {
         const dogs: EntitySpec = { ...cats, Name: 'Dogs' };
         const s = sqlPass([cats, dogs]);
         s.connection.FieldRows.push(...['Cats', 'Dogs'].map(name => fieldRow('Shout', { EntityID: idOf(name) })));
-        expect(await run(s.gen, s.world, s.connection, false)).toEqual({ ok: false, excluded: [['Cats']] });
+        expect(await run(s.gen, s.world, s.connection, false)).toMatchObject({ ok: false, excluded: [['Cats']] });
         expect(s.connection.Changes.join()).toContain(idOf('Dogs'));
         expect(s.connection.Changes.join()).not.toContain(idOf('Cats'));
     });

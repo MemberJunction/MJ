@@ -160,6 +160,51 @@ describe('base view emission — the star survives unless something is excluded'
         expect(sql).not.toContain(SNAPSHOT);
     });
 
+    it.each([
+        ['SQL Server', () => new SQLServerCodeGenProvider(), (n: string) => `[${n}]`],
+        ['PostgreSQL', () => new PostgreSQLCodeGenProvider(), (n: string) => `"${n}"`],
+    ])('%s: adds a column the metadata does not have yet, and never one that is withheld or excluded', (_name, make, q) => {
+        SetBaseViewExclusionsPermitted(true);
+        configInfo.baseViewExcludedFields = [SNAPSHOT];
+        const sql = make().generateBaseView({
+            ...emptyContext(invoices()),
+            WithheldTableColumns: new Set(['total', 'label']),
+            extraBaseTableColumns: ['Region', 'Label', SNAPSHOT],
+        });
+        expect(sql).toContain(`i.${q('Region')}`);
+        expect(sql).toContain(`i.${q('Number')}`);
+        for (const name of ['Total', 'Label', SNAPSHOT]) expect(sql).not.toContain(q(name));
+    });
+
+    it('withholds a column and adds a new one with no configured exclusion', () => {
+        const sql = new SQLServerCodeGenProvider().generateBaseView({
+            ...emptyContext(invoices()), WithheldTableColumns: new Set(['total']), extraBaseTableColumns: ['Region'],
+        });
+        expect(sql).not.toContain('i.*');
+        expect(sql).toContain('i.[Region]');
+        expect(sql).not.toContain('[Total]');
+    });
+
+    it('adds a new column of an IS-A child without naming its parent\'s computed one', () => {
+        const computed = { IsVirtual: true, IsComputed: true };
+        const child = invoices();
+        const parent = new EntityInfo({
+            ID: 'p-1', Name: 'Papers', SchemaName: 'app', BaseTable: 'Paper', BaseView: 'vwPapers',
+            EntityFields: [field('ID', 1, { IsPrimaryKey: true }), field('Slug', 2, computed)],
+        });
+        const withCopy = new EntityInfo({
+            ID: child.ID, Name: child.Name, SchemaName: 'app', BaseTable: 'Invoice', BaseTableCodeName: 'Invoice', BaseView: 'vwInvoices',
+            EntityFields: [field('ID', 1, { IsPrimaryKey: true }), field('Total', 2), field('Slug', 3, computed)],
+        });
+        vi.spyOn(withCopy, 'ParentChain', 'get').mockReturnValue([parent]);
+        const sql = new SQLServerCodeGenProvider().generateBaseView({
+            ...emptyContext(withCopy), WithheldTableColumns: new Set(['total']), extraBaseTableColumns: ['Region'],
+        });
+        expect(sql).toContain('i.[Region]');
+        expect(sql).not.toContain('[Slug]');
+        expect(sql).not.toContain('[Total]');
+    });
+
     it('falls back to alias.* rather than emitting a zero-column view', () => {
         SetBaseViewExclusionsPermitted(true);
         configInfo.baseViewExcludedFields = ['ID', 'Number', 'Total', SNAPSHOT];
