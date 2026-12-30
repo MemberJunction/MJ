@@ -1,4 +1,4 @@
-import { createStyles } from './mobile-calendar-screen.styles';
+import { CreateMobileCalendarStyles } from './mobile-calendar-screen.styles';
 /**
  * @fileoverview Option A Mobile User Calendar screen (Agenda + Day views, 5-day workweek strip,
  * source visibility chips, Up Next spotlight with 1-tap Join, Meeting Prep Dossier sheet,
@@ -113,7 +113,7 @@ export function MobileCalendarScreen({
     OnLoadDossier,
 }: MobileCalendarScreenProps) {
     const { Colors } = UseTheme();
-    const styles = UseThemedStyles(createStyles);
+    const styles = UseThemedStyles(CreateMobileCalendarStyles);
     const store = UseMobileCalendarStore();
     const isFixtureMode = InitialEvents !== undefined || InitialSources !== undefined;
 

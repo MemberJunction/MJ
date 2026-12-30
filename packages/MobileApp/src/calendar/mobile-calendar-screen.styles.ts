@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
-export const createStyles = (Colors: MobileColorPalette) =>
+export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         container: { flex: 1, backgroundColor: Colors.bg },
         header: {
