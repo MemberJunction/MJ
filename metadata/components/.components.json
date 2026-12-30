@@ -2223,136 +2223,73 @@
     }
   },
   {
-    "fields": {
-      "Name": "ViewingQueryHelpers",
-      "Namespace": "Generic/Viewing",
-      "Title": "Viewing Query Helpers",
-      "Type": "Utility",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/viewing-query-helpers.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "2CC39074-E617-4799-9867-93BD270B2336"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.426Z",
-      "checksum": "d7bd69a042fa53bb1f1ed6a7be181e3917e62aa93e7445338963e924aa21faf5"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "ViewingFilterHelpers",
-      "Namespace": "Generic/Viewing",
-      "Title": "Viewing Filter Helpers",
-      "Type": "Utility",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/viewing-filter-helpers.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "A1098B2F-5F50-4D1B-848C-BCB7CC45B205"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.451Z",
-      "checksum": "6722d0a684d31cde45dce376983ae19f52925883a868a094d73e8f143a807ca1"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "FilterPillBar",
-      "Namespace": "Generic/Viewing",
-      "Title": "Filter Pill Bar",
-      "Type": "Navigation",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/filter-pill-bar.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "17655E8C-3B58-474A-B852-3E4510201FB2"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.474Z",
-      "checksum": "91112d330d2bdab8534732a7cd02fd16cc0c32b014fceaaaf76c779e782a2bf4"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "RecordCardGrid",
-      "Namespace": "Generic/Viewing",
-      "Title": "Record Card Grid",
-      "Type": "Report",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/record-card-grid.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "95F40346-3C66-4CAC-B5C7-C5A1AA5EB800"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.501Z",
-      "checksum": "587e51da5cadd5bde0f5a6b70f7d7b6126197cc555f5c2a5e8e7ed5a352e45d3"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "KanbanBoard",
-      "Namespace": "Generic/Viewing",
-      "Title": "Kanban Board",
-      "Type": "Report",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/kanban-board.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "439E33CB-79CD-4B70-8518-F3637E23A07E"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.524Z",
-      "checksum": "623f4419141fab38d4b170c6d687a02c4ad5525462d7f46f616c0bb86f8153fa"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "PivotMatrix",
-      "Namespace": "Generic/Viewing",
-      "Title": "Pivot Matrix",
-      "Type": "Report",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/pivot-matrix.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "736E1520-C3A8-4574-A0D4-A5C6619F56B5"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.551Z",
-      "checksum": "e392111aaefd7f72935344bb34dbe852d864bc0841080b9eb8960c3e788551ce"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   },
   {
-    "fields": {
-      "Name": "UserViewViewer",
-      "Namespace": "Generic/Viewing",
-      "Title": "User View Viewer",
-      "Type": "Report",
-      "Version": "1.0.0",
-      "VersionSequence": 1,
-      "Status": "Published",
-      "Specification": "@file:spec/generic/user-view-viewer.spec.json"
-    },
+    "__mj_sync_notes": "Removed before 6.3 LTS (#8309): Generic/Viewing TSX/TS components are superseded by host-injected props.displays. This deleteRecord tombstone cleans up rows written by edge builds.",
     "primaryKey": {
       "ID": "90F38EC4-C33C-44FC-BC38-336AE0FFDF17"
     },
-    "sync": {
-      "lastModified": "2026-12-14T19:04:24.577Z",
-      "checksum": "f6d0d97ce8a432b8218ce6444270b18da1f3ac564a8962d3fa06bfc72f27046d"
+    "deleteRecord": {
+      "delete": true,
+      "deletedAt": "2026-12-30T05:00:00.000Z"
     }
   }
 ]

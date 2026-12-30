@@ -133,13 +133,37 @@ function createWorldSecurityFixture() {
 }
 
 describe('Cross-Stack ComponentSpec Viewing, Pure-TS Utility Parts & In-Realm FLS Bridge', () => {
-    it('compiles real pure-TS utility parts without div wrappers and executes exported helpers inside parent TSX', async () => {
+    it('compiles pure-TS utility parts without div wrappers and executes exported helpers inside parent TSX', async () => {
         const Babel = require(path.join(REPO_ROOT, 'packages/React/runtime/node_modules/@babel/standalone'));
         const compiler = new ComponentCompiler({ cache: false, sourceMaps: false });
         compiler.setBabelInstance(Babel);
 
-        const queryHelpersSpec = loadMetadataSpec('metadata/components/spec/generic/viewing-query-helpers.spec.json');
-        const filterHelpersSpec = loadMetadataSpec('metadata/components/spec/generic/viewing-filter-helpers.spec.json');
+        const queryHelpersSpec = {
+            name: 'ViewingQueryHelpers',
+            language: 'ts',
+            type: 'utility',
+            code: `
+                export type ViewingDisplayMode = 'grid' | 'cards' | 'kanban' | 'pivot';
+                export function normalizeViewingMode(rawMode: string | undefined | null): ViewingDisplayMode {
+                    const normalized = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
+                    if (normalized === 'cards' || normalized === 'kanban' || normalized === 'pivot') {
+                        return normalized;
+                    }
+                    return 'grid';
+                }
+            `,
+        };
+        const filterHelpersSpec = {
+            name: 'ViewingFilterHelpers',
+            language: 'ts',
+            type: 'utility',
+            code: `
+                export function summarizeFilterGroup(filter?: Record<string, unknown> | null): { ActiveCount: number } {
+                    const list = Array.isArray(filter?.filters) ? filter.filters : [];
+                    return { ActiveCount: list.length };
+                }
+            `,
+        };
 
         assert.equal(ResolveComponentLanguage(queryHelpersSpec), 'ts');
         assert.equal(queryHelpersSpec.type, 'utility');
@@ -217,46 +241,38 @@ describe('Cross-Stack ComponentSpec Viewing, Pure-TS Utility Parts & In-Realm FL
         assert.equal(innerVdom.props['data-count'], 1);
     });
 
-    it('validates all 8 generic viewing specs across TypeCheckTsxComponentSpec and ComponentLinter', async () => {
-        const specNames = [
+    it('verifies restored EntityDataGrid is pure JS for 6.2 compatibility and removed Generic/Viewing specs are absent (#8309)', async () => {
+        const Babel = require(path.join(REPO_ROOT, 'packages/React/runtime/node_modules/@babel/standalone'));
+        const edgSpec = loadMetadataSpec('metadata/components/spec/generic/entity-data-grid.spec.json');
+        assert.equal(edgSpec.language, undefined, 'EntityDataGrid must remain pure JS (no language: tsx)');
+        assert.deepEqual(
+            (edgSpec.dependencies ?? []).map((d) => d.name),
+            ['DataGrid', 'ExportableData'],
+            'EntityDataGrid must depend only on DataGrid and ExportableData',
+        );
+
+        // Compile EntityDataGrid, DataGrid, SimpleChart, and ExportableData with Babel react preset ONLY (6.2 runtime)
+        for (const slug of ['entity-data-grid', 'data-grid', 'simple-chart', 'exportable-data']) {
+            const spec = loadMetadataSpec(`metadata/components/spec/generic/${slug}.spec.json`);
+            const transformed = Babel.transform(spec.code, { presets: ['react'] });
+            assert.ok(transformed?.code, `${slug}.js must compile under Babel react preset only`);
+        }
+
+        // Removed Generic/Viewing specs must not exist on disk
+        for (const removed of [
             'viewing-query-helpers',
             'viewing-filter-helpers',
             'filter-pill-bar',
             'record-card-grid',
             'kanban-board',
             'pivot-matrix',
-            'entity-data-grid',
             'user-view-viewer',
-            'data-grid',
-            'exportable-data',
-        ];
-        const byName = new Map();
-        for (const slug of specNames) {
-            const spec = loadMetadataSpec(`metadata/components/spec/generic/${slug}.spec.json`);
-            byName.set(spec.name, spec);
-        }
-
-        const targets = [
-            'ViewingQueryHelpers',
-            'ViewingFilterHelpers',
-            'FilterPillBar',
-            'RecordCardGrid',
-            'KanbanBoard',
-            'PivotMatrix',
-            'EntityDataGrid',
-            'UserViewViewer',
-        ];
-
-        for (const targetName of targets) {
-            const spec = byName.get(targetName);
-            assert.ok(spec, `Missing spec for ${targetName}`);
-            const componentResolver = (name) => byName.get(name);
-            const tc = TypeCheckTsxComponentSpec(spec, { componentResolver });
-            assert.equal(tc.valid, true, `${targetName} failed TSX type-check: ${JSON.stringify(tc.diagnostics)}`);
-
-            const lint = await ComponentLinter.LintComponent(spec.code, spec.name, spec, true, undefined, false, { componentResolver });
-            const criticalOrHigh = lint.violations.filter((v) => v.severity === 'critical' || v.severity === 'high');
-            assert.deepEqual(criticalOrHigh, [], `${targetName} had critical/high lint violations`);
+        ]) {
+            assert.equal(
+                fs.existsSync(path.join(REPO_ROOT, `metadata/components/spec/generic/${removed}.spec.json`)),
+                false,
+                `Removed Generic/Viewing spec ${removed}.spec.json should not exist`,
+            );
         }
     });
 

@@ -1,1 +1,0 @@
-Pure TypeScript utility module exporting immutable filter AST helpers (`normalizeFilterGroup`, `appendFilterCondition`, `clearFilterGroup`, `summarizeFilterGroup`, `formatCombinatorLabel`) for viewing components.

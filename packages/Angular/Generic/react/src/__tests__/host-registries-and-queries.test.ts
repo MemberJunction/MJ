@@ -40,23 +40,30 @@ import {
   type WebViewBridgeEndpoint,
 } from '../lib/sandbox/sandbox-protocol';
 
-function compileGenericTsxWrapper(slug: string, reactLib: typeof React): React.FunctionComponent<Record<string, unknown>> {
+function compileGenericJsComponent(slug: string, reactLib: typeof React): React.FunctionComponent<Record<string, unknown>> {
   const cwd = ts.sys.getCurrentDirectory().replace(/\\/g, '/');
-  const filePath = `${cwd}/../../../../metadata/components/code/generic/${slug}.tsx`;
+  const filePath = `${cwd}/../../../../metadata/components/code/generic/${slug}.js`;
   const source = ts.sys.readFile(filePath, 'utf8');
   if (!source) {
-    throw new Error(`Could not read generic TSX wrapper at ${filePath}`);
+    throw new Error(`Could not read generic JS component at ${filePath}`);
   }
   const transpiled = ts.transpileModule(source, {
+    fileName: `${slug}.jsx`,
+    reportDiagnostics: true,
     compilerOptions: {
+      allowJs: true,
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2020,
       jsx: ts.JsxEmit.React,
     },
   });
+  const syntaxErrors = (transpiled.diagnostics ?? []).filter((d) => d.category === ts.DiagnosticCategory.Error);
+  if (syntaxErrors.length > 0) {
+    throw new Error(`JS/JSX syntax error in ${slug}.js: ${syntaxErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('; ')}`);
+  }
   const fnNameMatch = /function\s+([A-Za-z0-9_]+)\s*\(/.exec(source);
   if (!fnNameMatch) {
-    throw new Error(`Could not find component function name in ${slug}.tsx`);
+    throw new Error(`Could not find component function name in ${slug}.js`);
   }
   const factory = new Function('React', `${transpiled.outputText}\nreturn ${fnNameMatch[1]};`);
   return factory(reactLib) as React.FunctionComponent<Record<string, unknown>>;
@@ -354,86 +361,33 @@ describe('ng-react host registries (props.primitives + props.displays) & bridged
     expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
   });
 
-  it('renders EntityDataGrid in kanban and pivot mode with injected displays and fails safely when absent (F-1)', async () => {
-    const KanbanWrapper = compileGenericTsxWrapper('kanban-board', React);
-    const PivotWrapper = compileGenericTsxWrapper('pivot-matrix', React);
-    const UserViewWrapper = compileGenericTsxWrapper('user-view-viewer', React);
-    const EntityDataGridComp = compileGenericTsxWrapper('entity-data-grid', React);
-
-    // Without displays, thin wrappers render safe fallback alerts instead of throwing TypeError
-    const noDisplayKanban = renderIntoDom(React.createElement(KanbanWrapper, { records: [] }));
-    expect(noDisplayKanban.querySelector('[data-testid="mj-kanban-board-unavailable"]')).toBeTruthy();
-    const noDisplayPivot = renderIntoDom(React.createElement(PivotWrapper, { records: [] }));
-    expect(noDisplayPivot.querySelector('[data-testid="mj-pivot-matrix-unavailable"]')).toBeTruthy();
-    const noDisplayViewer = renderIntoDom(React.createElement(UserViewWrapper, {}));
-    expect(noDisplayViewer.querySelector('[data-testid="mj-user-view-viewer-unavailable"]')).toBeTruthy();
+  it('renders host displays.KanbanBoard & displays.PivotTable directly and compiles restored pure-JS EntityDataGrid (#8309)', () => {
+    const EntityDataGridComp = compileGenericJsComponent('entity-data-grid', React);
+    expect(typeof EntityDataGridComp).toBe('function');
 
     const displays = BuildHostDisplayRegistry(React);
-    const primitives = BuildHostPrimitiveRegistry();
     const sampleRows = [
       { ID: '1', Name: 'Alpha', Status: 'Open', Amount: 100 },
       { ID: '2', Name: 'Beta', Status: 'Won', Amount: 250 },
     ];
-    const mockUtilities = {
-      md: {
-        Entities: [
-          {
-            ID: 'ent-deals',
-            Name: 'Deals',
-            Fields: [
-              { Name: 'ID', IsPrimaryKey: true },
-              { Name: 'Name', IsNameField: true },
-              { Name: 'Status', Type: 'nvarchar' },
-              { Name: 'Amount', Type: 'decimal' },
-            ],
-          },
-        ],
-      },
-      rv: {
-        RunView: vi.fn(async () => ({
-          Success: true,
-          Results: sampleRows,
-          RowCount: 2,
-          TotalRowCount: 2,
-          ExecutionTime: 1,
-          ErrorMessage: '',
-        })),
-      },
-    };
 
     const kanbanContainer = renderIntoDom(
-      React.createElement(EntityDataGridComp, {
-        entityName: 'Deals',
-        viewMode: 'kanban',
-        kanbanGroupByField: 'Status',
-        utilities: mockUtilities,
-        primitives,
-        displays,
-        components: { KanbanBoard: KanbanWrapper, PivotMatrix: PivotWrapper },
+      React.createElement(displays.KanbanBoard as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        Data: sampleRows,
+        Config: { groupByField: 'Status', titleField: 'Name' },
+        TestId: 'mj-kanban-board',
       }),
     );
-    await new Promise((r) => setTimeout(r, 10));
-    flushSync(() => {});
-    await new Promise((r) => setTimeout(r, 10));
-    flushSync(() => {});
     expect(kanbanContainer.querySelector('[data-testid="mj-kanban-board"]')).toBeTruthy();
     expect(kanbanContainer.textContent).toContain('Alpha');
 
     const pivotContainer = renderIntoDom(
-      React.createElement(EntityDataGridComp, {
-        entityName: 'Deals',
-        viewMode: 'pivot',
-        pivotConfig: { rowFields: ['Status'], columnFields: [] },
-        utilities: mockUtilities,
-        primitives,
-        displays,
-        components: { KanbanBoard: KanbanWrapper, PivotMatrix: PivotWrapper },
+      React.createElement(displays.PivotTable as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        Data: sampleRows,
+        Config: { rowFields: ['Status'], columnFields: [] },
+        TestId: 'mj-pivot-matrix',
       }),
     );
-    await new Promise((r) => setTimeout(r, 10));
-    flushSync(() => {});
-    await new Promise((r) => setTimeout(r, 10));
-    flushSync(() => {});
     expect(pivotContainer.querySelector('[data-testid="mj-pivot-matrix"]')).toBeTruthy();
   });
 

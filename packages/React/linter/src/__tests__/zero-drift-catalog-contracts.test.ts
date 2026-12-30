@@ -10,19 +10,6 @@ import {
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../../..');
 
-function loadGenericSpecFixture(slug: string): ComponentSpec {
-  const specPath = resolve(REPO_ROOT, 'metadata/components/spec/generic', `${slug}.spec.json`);
-  const codePath = resolve(REPO_ROOT, 'metadata/components/code/generic', `${slug}.tsx`);
-  const rawSpec = JSON.parse(readFileSync(specPath, 'utf8')) as ComponentSpec;
-  return {
-    ...rawSpec,
-    code: readFileSync(codePath, 'utf8'),
-    description: `${rawSpec.name} description`,
-    functionalRequirements: `${rawSpec.name} functional requirements`,
-    technicalDesign: `${rawSpec.name} technical design`,
-  };
-}
-
 function extractInterfaceMemberNames(source: string, interfaceName: string): string[] {
   const headerPattern = new RegExp(`(?:export\\s+)?interface\\s+${interfaceName}\\b[^{]*\\{`);
   const headerMatch = headerPattern.exec(source);
@@ -295,13 +282,76 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
     expect(treeViewProps).not.toContain('Config');
   });
 
-  it('validates the refactored thin TSX wrappers (user-view-viewer, kanban-board, pivot-matrix) under Gate G8', () => {
-    for (const slug of ['user-view-viewer', 'kanban-board', 'pivot-matrix'] as const) {
-      const spec = loadGenericSpecFixture(slug);
-      expect(spec.code).toContain('displays.');
+  it('validates direct props.displays usage (UserViewViewer, KanbanBoard, PivotTable) under Gate G8', () => {
+    const specs: ComponentSpec[] = [
+      {
+        name: 'DirectUserViewProbe',
+        title: 'Direct User View Probe',
+        description: 'Direct displays.UserViewViewer usage',
+        type: 'report',
+        language: 'tsx',
+        erasableSyntaxOnly: true,
+        location: 'embedded',
+        functionalRequirements: 'Probe',
+        technicalDesign: 'Probe',
+        exampleUsage: '<DirectUserViewProbe />',
+        dataRequirements: { mode: 'views', entities: [], queries: [] },
+        code: `
+          function DirectUserViewProbe({ displays, utilities }: DirectUserViewProbeProps) {
+            const HostViewer = displays?.UserViewViewer;
+            if (!HostViewer) return null;
+            return <HostViewer EntityName="Deals" ViewName="Open Deals" Utilities={utilities} TestId="mj-user-view-viewer" />;
+          }
+        `,
+      },
+      {
+        name: 'DirectKanbanProbe',
+        title: 'Direct Kanban Probe',
+        description: 'Direct displays.KanbanBoard usage',
+        type: 'report',
+        language: 'tsx',
+        erasableSyntaxOnly: true,
+        location: 'embedded',
+        functionalRequirements: 'Probe',
+        technicalDesign: 'Probe',
+        exampleUsage: '<DirectKanbanProbe />',
+        dataRequirements: { mode: 'views', entities: [], queries: [] },
+        code: `
+          function DirectKanbanProbe({ displays }: DirectKanbanProbeProps) {
+            const HostKanban = displays?.KanbanBoard;
+            if (!HostKanban) return null;
+            const rows: Record<string, MJJsonValue>[] = [{ ID: '1', Name: 'Alpha', Stage: 'Open' }];
+            return <HostKanban Data={rows} Config={{ groupByField: 'Stage', titleField: 'Name' }} TestId="mj-kanban-board" />;
+          }
+        `,
+      },
+      {
+        name: 'DirectPivotProbe',
+        title: 'Direct Pivot Probe',
+        description: 'Direct displays.PivotTable usage',
+        type: 'report',
+        language: 'tsx',
+        erasableSyntaxOnly: true,
+        location: 'embedded',
+        functionalRequirements: 'Probe',
+        technicalDesign: 'Probe',
+        exampleUsage: '<DirectPivotProbe />',
+        dataRequirements: { mode: 'views', entities: [], queries: [] },
+        code: `
+          function DirectPivotProbe({ displays }: DirectPivotProbeProps) {
+            const HostPivot = displays?.PivotTable;
+            if (!HostPivot) return null;
+            const rows: Record<string, MJJsonValue>[] = [{ ID: '1', Stage: 'Open', Amount: 100 }];
+            return <HostPivot Data={rows} Config={{ rowFields: ['Stage'], columnFields: [] }} TestId="mj-pivot-table" />;
+          }
+        `,
+      },
+    ];
+
+    for (const spec of specs) {
       const result = TypeCheckTsxComponentSpec(spec);
-      expect(result.diagnostics, `${slug} diagnostics`).toEqual([]);
-      expect(result.passed, `${slug} Gate G8`).toBe(true);
+      expect(result.diagnostics, `${spec.name} diagnostics`).toEqual([]);
+      expect(result.passed, `${spec.name} Gate G8`).toBe(true);
     }
   });
 });
