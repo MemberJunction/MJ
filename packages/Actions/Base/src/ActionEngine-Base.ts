@@ -123,6 +123,7 @@ export class ActionResultSimple {
     * Indicates if the action was successful or not.
     */
    public Success: boolean;
+   public PreDispatchAborted?: boolean;
 
    /**
     * A string that indicates the strucutred output/results of the action
@@ -161,6 +162,7 @@ export class ActionResult {
     * Contains the parameters that were used to run the action as a convenience.
     */
    public RunParams: RunActionParams;
+   public PreDispatchAborted?: boolean;
       
    /**
     * Indicates if the action was successful or not.

@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Subscription } from 'rxjs';
 import {
     UserInfo,
+    WellKnownUserSource,
     Metadata,
     IMetadataProvider,
     LogError,
@@ -18,7 +19,7 @@ import {
     type DatabaseProviderBase
 } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, MJGlobal, ToEpochMs, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, IsValidUUID, MJGlobal, ToEpochMs, UUIDsEqual } from '@memberjunction/global';
 import { ScheduledJobResult, NotificationChannel } from '@memberjunction/scheduling-base-types';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from './BaseScheduledJob';
@@ -315,6 +316,30 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      *
      * @param contextUser - User context for execution
      */
+    private async backfillJobOwners(contextUser: UserInfo): Promise<void> {
+        const candidates = this.ScheduledJobs.filter(job => job.Status === 'Active' && job.OwnerUserID === null);
+        if (!candidates.length || !contextUser.IsActive || !WellKnownUserSource.Instance.IsSystemUser(contextUser)) return;
+
+        let saved = 0;
+        for (const cached of candidates) {
+            try {
+                // Reload as the system user. Never mutate the cached row before persistence succeeds.
+                const job = await this.Base.ProviderToUse.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
+                if (!await job.Load(cached.ID) || job.Status !== 'Active' || job.OwnerUserID !== null) continue;
+                job.OwnerUserID = contextUser.ID;
+                if (await job.Save()) {
+                    saved++;
+                } else {
+                    this.logError('Cannot assign scheduled job owner: ' + cached.ID, job.LatestResult);
+                }
+            } catch (error) {
+                this.logError('Cannot assign scheduled job owner: ' + cached.ID, error);
+            }
+        }
+        console.log('Scheduled jobs backfilled with system ownership: ' + saved);
+        await this.Config(true, contextUser);
+    }
+
     public async StartPolling(contextUser: UserInfo): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
@@ -332,6 +357,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         this._pollingContextUser = contextUser;
         this.ensureJobChangeSubscription();
 
+        await this.backfillJobOwners(contextUser);
         await this.initializeNextRunTimes(contextUser);
         await this.cleanupStaleLocks(contextUser);
         await this.probeLockSprocPermissions();
@@ -928,6 +954,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         try {
             run = await this.createJobRun(job, contextUser);
 
+            // Record owner resolution failures in the run history before instantiating any plugin.
+            if (!IsValidUUID(job.OwnerUserID)) {
+                throw new Error('A valid scheduled job owner is required.');
+            }
+            const owner = await BaseScheduledJob.ResolveScheduleOwnerUser(job, contextUser);
+
             // Get job type
             const jobType = this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID));
             if (!jobType) {
@@ -958,7 +990,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             const context: ScheduledJobExecutionContext = {
                 Schedule: job,
                 Run: run,
-                ContextUser: contextUser,
+                ContextUser: owner,
                 Provider: this.Base.ProviderToUse,
                 heartbeat
             };

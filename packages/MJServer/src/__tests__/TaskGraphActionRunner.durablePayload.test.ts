@@ -20,15 +20,19 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@memberjunction/actions', () => ({
-    ActionEngineServer: {
-        Instance: {
-            Config: vi.fn(),
-            Actions: [{ ID: 'A1', Name: 'Log Activity' }],
-            RunAction: vi.fn(),
+vi.mock('@memberjunction/actions', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/actions')>();
+    return {
+        ...actual,
+        ActionEngineServer: {
+            Instance: {
+                Config: vi.fn(),
+                Actions: [{ ID: 'A1', Name: 'Log Activity' }],
+                RunAction: vi.fn(),
+            },
         },
-    },
-}));
+    };
+});
 
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RedactParamsToRecord, ActionParam } from '@memberjunction/actions-base';

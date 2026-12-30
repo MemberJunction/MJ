@@ -1,6 +1,7 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { IsTransportError } from './transportError';
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, MarkFieldSecurityRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, IsClientSafeRefusal, MarkClientSafeRefusal, MarkFieldSecurityRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver } from "./limitsConfig";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
@@ -2995,9 +2996,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // Server-set values (ServerParameters, the Context.* values the query reads) shape the
             // result too, so one user's slot never answers another user or another day.
             const serverSegment = this.queryCacheServerSegment(params, contextUser, queryAuth);
+            const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
+                ...(serverSideExecution && LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows !== CODE_FALLBACK_LIMITS.ResourceGuards.MaxQueryRows
+                    ? { __queryCeiling: LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows } : {}),
                 __startRow: params.StartRow ?? 0,
                 ...serverSegment,
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
@@ -3134,7 +3138,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             };
                         }
                         if (check.status === 'error') {
-                            return {
+                            const failure: RunQueryResult = {
                                 QueryID: check.queryId ?? params.QueryID ?? '',
                                 QueryName: params.QueryName ?? '',
                                 Success: false,
@@ -3144,6 +3148,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 ExecutionTime: 0,
                                 ErrorMessage: check.errorMessage ?? response.errorMessage ?? 'Query execution failed'
                             };
+                            return IsClientSafeRefusal(check) ? MarkClientSafeRefusal(failure) : failure;
                         }
                     }
                     // validation transport failed — fall through to a normal execution
@@ -3532,13 +3537,18 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param contextUser - The request's user; defaults to {@link CurrentUser}
      */
     public ComputeRunViewCacheFingerprint(params: RunViewParams, contextUser?: UserInfo): string {
-        return LocalCacheManager.Instance.GenerateRunViewFingerprint(
+        const fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(
             params,
             this.InstanceConnectionString,
             this.ComputeRunViewRLSWhereClause(params, contextUser),
             undefined,
             this.ComputeRunViewFLSFingerprintKey(params, contextUser),
         );
+        if (!this.TrustLocalCacheCompletely) return fingerprint;
+        // Include non-default deployment row ceilings in the cache slot while retaining canonical default keys.
+        const deploymentLimit = LimitsConfigResolver.Instance.ReadPolicy.MaxViewRows;
+        if (deploymentLimit === CODE_FALLBACK_LIMITS.ResourceGuards.MaxViewRows) return fingerprint;
+        return `${fingerprint}|viewLimit:${deploymentLimit}`;
     }
 
     /**
@@ -4781,17 +4791,17 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             return { result: freshResult, cacheHit: false, cacheMiss: true };
         } else {
-            // Error status
+            const failure: RunViewResult<T> = {
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: checkResult.errorMessage || 'Unknown error',
+                UserViewRunID: ''
+            };
             return {
-                result: {
-                    Success: false,
-                    Results: [],
-                    RowCount: 0,
-                    TotalRowCount: 0,
-                    ExecutionTime: 0,
-                    ErrorMessage: checkResult.errorMessage || 'Unknown error',
-                    UserViewRunID: ''
-                },
+                result: IsClientSafeRefusal(checkResult) ? MarkClientSafeRefusal(failure) : failure,
                 cacheHit: false,
                 cacheMiss: false
             };
@@ -5154,7 +5164,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     protected async RunPreRunViewHooks(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewParams> {
         const hooks = GetDataHooks<PreRunViewHook>('PreRunView');
         for (const hook of hooks) {
-            params = await hook(params, contextUser);
+            params = await hook(params, contextUser, this);
         }
         return params;
     }
@@ -5173,7 +5183,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     protected async RunPostRunViewHooks(params: RunViewParams, result: RunViewResult, contextUser?: UserInfo): Promise<RunViewResult> {
         const hooks = GetDataHooks<PostRunViewHook>('PostRunView');
         for (const hook of hooks) {
-            result = await hook(params, result, contextUser);
+            result = await hook(params, result, contextUser, this);
         }
         return result;
     }

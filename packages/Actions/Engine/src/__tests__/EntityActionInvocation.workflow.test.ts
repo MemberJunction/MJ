@@ -23,6 +23,7 @@ const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilter
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => ({
+    IsValidUUID: () => true,
     MJLruCache: (await importOriginal<typeof import('@memberjunction/global')>()).MJLruCache,
     MJGlobal: { Instance: { ClassFactory: mockClassFactory } },
     RegisterClass: () => (target: Function) => target,
@@ -41,9 +42,9 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 
 vi.mock('@memberjunction/core', () => ({
     BaseEntity: class {},
-    DatabaseProviderBase: class {},
+    DatabaseProviderBase: class { static [Symbol.hasInstance]() { return true; } },
     Metadata: vi.fn(),
-    RunView: vi.fn(),
+    RunView: { FromMetadataProvider: () => ({ RunView: async () => ({ Success: true, Results: [{ ActionID: 'ACTION-1' }] }) }) },
     LogError: vi.fn(),
     UserInfo: class {},
     BaseEnginePropertyConfig: class {},
@@ -63,12 +64,17 @@ vi.mock('@memberjunction/core-entities', () => ({
     MJEntityActionParamEntity: class {}
 }));
 
+const { activeHooks, checkDirect } = vi.hoisted(() => ({
+    activeHooks: vi.fn(), checkDirect: vi.fn(async () => null),
+}));
+
 vi.mock('@memberjunction/actions-base', () => ({
     ActionEngineBase: class {
         static get Instance() { return new this(); }
         static getInstance() { return new this(); }
     },
     EntityActionEngineBase: class {
+        GetActionsByEntityNameAndInvocationType = activeHooks;
         static get Instance() { return new this(); }
         static getInstance() { return new this(); }
     },
@@ -93,14 +99,16 @@ vi.mock('../generic/ActionEngine', () => ({
     ActionEngineServer: {
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
-            Actions: [{ ID: 'ACTION-1', Name: 'Notify', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
+            Actions: [{ ID: 'ACTION-1', Name: 'Notify', Status: 'Active', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
             ActionFilters: actionFilters,
             ActionParams: liveActionParams,
+            CheckRunAuthorization: checkDirect,
             RunAction: mockRunAction
         }
     }
 }));
 
+import { LifecycleDispatches } from '../generic/ActionExecutionContext';
 import { EntityActionInvocationSingleRecord } from '../entity-actions/EntityActionInvocationTypes';
 import type { EntityActionInvocationParams } from '@memberjunction/actions-base';
 import { LogError } from '@memberjunction/core';
@@ -255,6 +263,19 @@ describe('BuildProvenance', () => {
 
 describe('InvokeAction — scope gate', () => {
     const invocation = new EntityActionInvocationSingleRecord();
+
+    it('distinguishes a provider hook from a direct call naming the same invocation type', async () => {
+        const params = invocationParams({ InvocationType: { Name: 'BeforeUpdate' }, EntityChange: { IsCreate: false } });
+        Object.assign(params.EntityObject, { EntityInfo: { Name: 'Example' } });
+        activeHooks.mockReturnValue([params.EntityAction]);
+        checkDirect.mockClear();
+        await invocation.InvokeAction(params);
+        expect(checkDirect).not.toHaveBeenCalled();
+        expect(LifecycleDispatches.has(mockRunAction.mock.calls[0][0])).toBe(true);
+        await invocation.InvokeAction({ ...params, EntityChange: undefined });
+        expect(checkDirect).toHaveBeenCalledOnce();
+        expect(LifecycleDispatches.has(mockRunAction.mock.calls[1][0])).toBe(false);
+    });
 
     it('runs the action when the record is in scope', async () => {
         const result = await invocation.InvokeAction(invocationParams());

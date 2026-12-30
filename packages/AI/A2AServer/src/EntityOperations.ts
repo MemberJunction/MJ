@@ -1,4 +1,6 @@
 import {
+    ResolvePublicOperationError,
+    MarkClientSafeRefusal,
     AssertClientInputWritableForUser,
     BaseEntity,
     CompositeKey,
@@ -24,6 +26,11 @@ export interface OperationResult {
 
 export interface OperationParameters {
     [key: string]: any;
+}
+
+function entityFailure<T>(error: T): OperationResult {
+    const message = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
+    return MarkClientSafeRefusal({ success: false, errorMessage: message });
 }
 
 export class EntityOperations {
@@ -194,10 +201,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -228,7 +232,7 @@ export class EntityOperations {
 
             const refusal = this.clientInputRefusal(entity, parameters, contextUser);
             if (refusal) {
-                return { success: false, errorMessage: refusal };
+                return MarkClientSafeRefusal({ success: false, errorMessage: refusal });
             }
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             record.SetMany(parameters, true);
@@ -241,10 +245,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Failed to create record" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -286,7 +287,7 @@ export class EntityOperations {
 
                 const refusal = this.clientInputRefusal(entity, updateParams, contextUser);
                 if (refusal) {
-                    return { success: false, errorMessage: refusal };
+                    return MarkClientSafeRefusal({ success: false, errorMessage: refusal });
                 }
                 record.SetMany(updateParams, true);
                 const success = await record.Save();
@@ -301,10 +302,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -349,10 +347,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -383,13 +378,17 @@ export class EntityOperations {
 
             // Screened as the GraphQL and REST view routes screen them: every relation a clause
             // reads must be an entity base view this caller may read unscoped. Throws on refusal.
-            ClientClauseScreen.ScreenViewClauses(
-                { ExtraFilter: parameters.extraFilter, OrderBy: parameters.orderBy },
-                this.provider.Entities,
-                ClientClauseScreen.DialectFor(this.provider),
-                contextUser,
-                entity,
-            );
+            try {
+                ClientClauseScreen.ScreenViewClauses(
+                    { ExtraFilter: parameters.extraFilter, OrderBy: parameters.orderBy },
+                    this.provider.Entities,
+                    ClientClauseScreen.DialectFor(this.provider),
+                    contextUser,
+                    entity,
+                );
+            } catch {
+                return { success: false, errorMessage: 'Invalid ExtraFilter or OrderBy.' };
+            }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
             const queryResult = await RunViewForClient(rv.RunView<Record<string, unknown>>({
@@ -399,14 +398,14 @@ export class EntityOperations {
                 Fields: parameters.fields,
                 ResultType: 'simple',
             }, contextUser), entity.Name);
+            if (!queryResult.Success) {
+                return MarkClientSafeRefusal({ success: false, errorMessage: queryResult.ErrorMessage });
+            }
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, contextUser);
 
             return { success: true, result: { ...queryResult, Results: rows } };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 

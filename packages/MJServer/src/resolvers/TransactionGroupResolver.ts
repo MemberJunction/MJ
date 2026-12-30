@@ -1,7 +1,10 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { AssertClientInputWritableForUser, CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
+import { AssertClientInputWritableForUser, CompositeKey, DatabaseProviderBase, EntityFieldInfo, EntityInfo, FieldSecurityError, IMetadataProvider, IsClientSafeRefusal, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
 import { SafeJSONParse, UUIDsEqual, ValuesEqual } from '@memberjunction/global';
+import { GraphQLError } from 'graphql';
+import { configInfo } from '../config.js';
+import { HasValidTenantContext } from '../multiTenancy/index.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ProjectValuesForCaller } from '../generic/fieldSecurityTransport.js';
@@ -92,6 +95,29 @@ function describeRefusedItem(index: number, item: TransactionItemInputType, enti
     return `  [${index}] ${item.OperationType} '${item.EntityName}': ${reason || 'refused without a reported reason'}`;
 }
 
+/** Field names and value types depend on each item's entity metadata. */
+type TransactionValues = Record<string, unknown>;
+
+interface TransactionExecutionContext {
+    readonly User: UserInfo;
+    readonly Provider: DatabaseProviderBase;
+}
+
+function requireTransactionContext(context: AppContext): TransactionExecutionContext {
+    const user: UserInfo | undefined = context?.userPayload?.userRecord;
+    if (typeof user?.ID !== 'string' || !user.ID.trim()) {
+        throw new GraphQLError('An authenticated user is required for transactions.');
+    }
+    const provider = GetReadWriteProvider(context.providers, { allowFallbackToReadOnly: false });
+    if (!provider) {
+        throw new GraphQLError('A read-write request provider is required for transactions.');
+    }
+    if (configInfo.multiTenancy?.enabled && !HasValidTenantContext(user, configInfo.multiTenancy)) {
+        throw new GraphQLError('A valid tenant context is required for transactions.');
+    }
+    return { User: user, Provider: provider };
+}
+
 export class TransactionResolver extends ResolverBase {
     /**
      * Maps a TransactionGroup item's operation type onto the SAME API-key scope path the singular
@@ -114,6 +140,7 @@ export class TransactionResolver extends ResolverBase {
     @Arg('group', () => TransactionInputType ) group: TransactionInputType,
     @Ctx() context: AppContext
     ) {
+        const { User: user, Provider: md } = requireTransactionContext(context);
         // SECURITY (bug-register B1 / catalog SEC1): route every transaction item through the same
         // API-key scope gate the singular CRUD resolvers use, BEFORE any entity work happens.
         // Without this pre-pass, a restricted API key (e.g. view:run-only) could Create/Update/
@@ -133,7 +160,6 @@ export class TransactionResolver extends ResolverBase {
 
         try {
             // we have received the transaction group information via the network, now we need to reconstruct our TransactionGroup object and run it
-            const md = (GetReadWriteProvider(context.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider) ?? new Metadata();
             const tg = await md.CreateTransactionGroup();
             const entityObjects: BaseEntity[] = [];
             const objectValues: any[] = [];
@@ -149,9 +175,8 @@ export class TransactionResolver extends ResolverBase {
             // BEFORE any Save()/Delete() runs below: a 'Use' variable sets its field at Submit(), after
             // every server-side write check has passed, so an entity whose check depends on a field's
             // final value must be able to see that a variable will set it.
-            const user: UserInfo = context.userPayload.userRecord;
             for (const item of group.Items) {
-                entityObjects.push(await md.GetEntityObject(item.EntityName, user));
+                entityObjects.push(await md.GetEntityObject<BaseEntity>(item.EntityName, user));
             }
             this.AssertNetworkInputWritable(group, entityObjects, user);
             this.AssertNetworkVariablesLinkNewRecords(group, entityObjects);
@@ -253,6 +278,9 @@ export class TransactionResolver extends ResolverBase {
         } 
         catch (err) {
             LogError(err);
+            if (err instanceof Error && (err.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(err))) {
+                throw err;
+            }
             throw new Error('TransactionResolver::ExecuteTransactionGroup --- Error\n\n' + err);
         }
     }

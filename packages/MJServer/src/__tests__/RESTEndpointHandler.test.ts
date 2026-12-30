@@ -349,18 +349,18 @@ describe('RESTEndpointHandler middleware', () => {
             expect(mockLogError).toHaveBeenCalledWith(err);
         });
 
-        it('maps any other error to 500 with its message (or a generic fallback)', () => {
+        it('maps unmarked errors to a generic 500', () => {
             const handler = makeHandler();
             const { res, statusCode, jsonBody } = makeRes();
 
             handler.errorHandler(new Error('kaboom'), makeReq(), res, vi.fn());
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'kaboom' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
 
             const bare = makeRes();
             handler.errorHandler(new Error(''), makeReq(), bare.res, vi.fn());
             expect(bare.statusCode()).toBe(500);
-            expect(bare.jsonBody()).toEqual({ error: 'Internal server error' });
+            expect(bare.jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 });
@@ -394,7 +394,7 @@ describe('RESTEndpointHandler entity routes', () => {
             const denied = makeRes();
             await handler.getEntity(makeReq({ params: { entityName: 'Users', id: '9' } }), denied.res);
             expect(denied.statusCode()).toBe(400);
-            expect(denied.jsonBody()).toEqual({ error: 'User Testy does not have permission to read Users records' });
+            expect(denied.jsonBody()).toEqual({ error: 'The operation failed.' });
         });
 
         it('returns 500 when the CRUD layer throws', async () => {
@@ -405,7 +405,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntity(makeReq({ params: { entityName: 'Users', id: '1' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'infrastructure down' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
             expect(mockLogError).toHaveBeenCalled();
         });
     });
@@ -423,7 +423,7 @@ describe('RESTEndpointHandler entity routes', () => {
             expect(mockCrudCreate).toHaveBeenCalledWith('Users', { Name: 'N' }, MJ_USER);
         });
 
-        it('returns 400 with error + details on failure (including permission denials)', async () => {
+        it('omits untrusted details from failed writes', async () => {
             mockCrudCreate.mockResolvedValue({
                 success: false,
                 error: 'User Testy does not have permission to create Users records',
@@ -435,10 +435,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.createEntity(makeReq({ params: { entityName: 'Users' }, body: {} }), res);
 
             expect(statusCode()).toBe(400);
-            expect(jsonBody()).toEqual({
-                error: 'User Testy does not have permission to create Users records',
-                details: { code: 'PERM' },
-            });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 
@@ -547,7 +544,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntityList(makeReq({ params: { entityName: 'Users' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'does not have permission to read Users records' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 });
@@ -590,7 +587,7 @@ describe('RESTEndpointHandler view routes', () => {
             await handler.runView(makeReq({ params: { entityName: 'Users' }, body: {} }), res);
 
             expect(statusCode()).toBe(400);
-            expect(jsonBody()).toEqual({ error: 'does not have permission' });
+            expect(jsonBody()).toEqual({ error: 'The view query failed. Details are in the server log.' });
         });
     });
 
@@ -764,7 +761,7 @@ describe('RESTEndpointHandler API-key scopes', () => {
         const response = await dispatch('POST', '/entities/Users', 'hash-1');
 
         expect(response.status).toBe(403);
-        expect(response.body).toEqual({ error: "API key lacks scope 'entity:create' for 'Users'" });
+        expect(response.body).toEqual({ error: 'Access denied.' });
         expect(mockCrudCreate).not.toHaveBeenCalled();
     });
 

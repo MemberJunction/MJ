@@ -1,6 +1,6 @@
 import { 
     AssertClientInputWritableForUser, BaseEntity, CompositeKey, EntityDeleteOptions, EntityPermissionType, 
-    EntitySaveOptions, LogError, LoadRecordPassingReadHooks, Metadata, UserInfo 
+    EntitySaveOptions, FieldSecurityError, IsClientSafeRefusal, LogError, LoadRecordPassingReadHooks, MarkClientSafeRefusal, Metadata, UserInfo 
 } from '@memberjunction/core';
 import { ProjectValuesForCaller } from '../generic/fieldSecurityTransport.js';
 
@@ -76,9 +76,12 @@ export class EntityCRUDHandler {
             // Get entity data for response
             const entityData = await this.responseData(entity, user, md);
             return { success: true, entity: entityData };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
 
@@ -120,9 +123,12 @@ export class EntityCRUDHandler {
             // Get entity data for response
             const entityData = await this.responseData(entity, user, md);
             return { success: true, entity: entityData };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
 
@@ -215,9 +221,12 @@ export class EntityCRUDHandler {
             // Get entity data for response
             const entityData = await this.responseData(entity, user, md);
             return { success: true, entity: entityData };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
 
@@ -269,9 +278,12 @@ export class EntityCRUDHandler {
             }
             
             return { success: true };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
 

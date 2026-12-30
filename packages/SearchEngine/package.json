@@ -25,7 +25,7 @@
     "@memberjunction/global": "6.2.8",
     "@memberjunction/storage": "6.2.8",
     "@memberjunction/tag-engine-base": "6.2.8",
-    "nunjucks": "^3.2.4"
+    "nunjucks": "3.2.4"
   },
   "optionalDependencies": {
     "@huggingface/transformers": "^4.3.1"

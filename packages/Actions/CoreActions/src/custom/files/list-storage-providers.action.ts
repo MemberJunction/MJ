@@ -37,6 +37,7 @@ import { FileStorageEngine, StorageAccessEvaluator } from "@memberjunction/stora
 // It was registered as "List Storage Accounts", which no metadata row names, so the action could not be run.
 @RegisterClass(BaseAction, "List Storage Providers")
 export class ListStorageAccountsAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         // Optional parameter to filter only accounts whose provider supports search

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock all external dependencies
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
     SafeJSONParse: (value: string) => {
         try {
             return JSON.parse(value);
@@ -38,6 +39,7 @@ vi.mock('@memberjunction/actions', () => ({
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
             Actions: [],
+            CheckRunAuthorization: vi.fn().mockResolvedValue(null),
             ActionParams: [],
             RunAction: vi.fn().mockResolvedValue({
                 Success: true,
@@ -72,6 +74,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 import type { IMetadataProvider } from '@memberjunction/core';
+import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionScheduledJobDriver } from '../drivers/ActionScheduledJobDriver';
 
 describe('ActionScheduledJobDriver', () => {
@@ -247,4 +250,21 @@ describe('ActionScheduledJobDriver', () => {
             expect(notification.Metadata.JobType).toBe('Action');
         });
     });
+});
+
+it('refuses before preparing scheduled SQL parameters', async () => {
+    const engine = ActionEngineServer.Instance;
+    Object.assign(engine, { Actions: [{ ID: 'act-1', Name: 'Scheduled' }] });
+    vi.mocked(engine.CheckRunAuthorization).mockResolvedValueOnce({ ActionID: 'act-1', Reason: 'denied' });
+    vi.mocked(engine.RunAction).mockClear();
+    const driver = new ActionScheduledJobDriver();
+    const prepare = vi.fn();
+    Object.defineProperty(driver, 'processParams', { value: prepare });
+    const result = await driver.Execute({
+        Schedule: { ID: 'job', OwnerUserID: 'owner', Configuration: JSON.stringify({ ActionID: 'act-1', Params: [{ ValueType: 'SQL Statement' }] }) },
+        Run: {}, Provider: {}, ContextUser: { ID: 'owner', IsActive: true }
+    } as Parameters<ActionScheduledJobDriver['Execute']>[0]);
+    expect(result.Success).toBe(false);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(engine.RunAction).not.toHaveBeenCalled();
 });

@@ -125,7 +125,7 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, IsValidUUID } = await importOriginal<typeof import('@memberjunction/global')>();
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -141,7 +141,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, IsValidUUID,
         MJGlobal: {
             Instance: {
                 ClassFactory: {
@@ -225,7 +225,7 @@ import { SchedulingEngine } from '../ScheduledJobEngine';
 import type { ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 
-const mockUser = { ID: 'user-1' };
+const mockUser = { ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', IsActive: true };
 const mockBase = SchedulingEngineBase.Instance as Record<string, unknown> & {
     ScheduledJobs: Array<Record<string, unknown>>;
     ProviderToUse: { ExecuteSQL: ReturnType<typeof vi.fn>; MJCoreSchemaName: string };
@@ -237,6 +237,7 @@ function makeJob(overrides: Partial<Record<string, unknown>> = {}): Record<strin
         Name: 'TestJob',
         Status: 'Active',
         JobTypeID: 'type-1',
+        OwnerUserID: mockUser.ID,
         ConcurrencyMode: 'Skip',
         NextRunAt: new Date(Date.now() - 1000),
         StartAt: null,

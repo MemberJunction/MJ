@@ -8,9 +8,9 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
-import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, EvaluateTokenEmailPolicy, IsVerifiedEmailRequired, IsOptionalVerifiedProvider } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
-import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
+import { TokenExpiredError, AuthProviderFactory, MagicLinkProvider } from '@memberjunction/auth-providers';
 import { AuthCache } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
 import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials } from './postgresqlPoolSettings.js';
@@ -546,9 +546,19 @@ export const GetUserPayload = async (
     }
 
     // Use provider to extract user information
+    const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
+    const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const internal = payload['mj_magic_link'] === true && matchedProvider instanceof MagicLinkProvider &&
+      !!issuer && AuthProviderFactory.Instance.getAllByIssuer(issuer).every(provider => provider instanceof MagicLinkProvider);
+    const globalRequired = IsVerifiedEmailRequired(configInfo.userHandling);
     const userInfo = ExtractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
-    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    const providerRequired = IssuerRequiresVerifiedEmail(issuer);
+    const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
+      Required: globalRequired || providerRequired,
+      AllowMissingClaim: !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, matchedProvider?.name, issuer),
+      VerifiedInternalIdentity: internal,
+    });
     if (!screened.Claims) {
       console.warn(`Token refused: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
@@ -576,7 +586,7 @@ export const GetUserPayload = async (
     // Anonymous principal with an in-memory UserInfo carrying the claimed role(s), so
     // the session enforces exactly the link's granted scope (no DB accretion). No-op
     // for everything else.
-    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload);
+    const sessionUser = internal ? BuildMagicLinkSessionUser(userRecord, payload) : userRecord;
 
     // Debug-only confirmation of a freshly verified token. It names the user by ID only.
     if (!cachedAuth && isDebugLogLevel()) {

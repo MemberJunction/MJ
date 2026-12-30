@@ -33,6 +33,7 @@ vi.mock('type-graphql', () => {
 const hoisted = vi.hoisted(() => ({
     runEntityAction: vi.fn(),
     runAction: vi.fn(),
+    checkRunAuthorization: vi.fn().mockResolvedValue(null),
     entityActions: [] as unknown[],
     actionParams: [] as unknown[],
 }));
@@ -43,6 +44,7 @@ vi.mock('@memberjunction/actions', () => ({
             get ActionParams() { return hoisted.actionParams; },
             Actions: [{ ID: 'AC000000-0000-4000-8000-000000000001', Name: 'Return Rows' }],
             Config: vi.fn(async () => undefined),
+            CheckRunAuthorization: hoisted.checkRunAuthorization,
             RunAction: hoisted.runAction,
         },
     },
@@ -97,6 +99,7 @@ beforeEach(async () => {
     hoisted.entityActions.length = 0;
     hoisted.entityActions.push({
         ID: ENTITY_ACTION_ID,
+        ActionID: ACTION_ID,
         EntityID: EMPLOYEES_ENTITY_ID,
         Params: [{ ActionParamID: RECORD_PARAM_ID, ValueType: 'Entity Object Data' }],
     });
@@ -109,6 +112,15 @@ describe('RunEntityAction: the record is loaded for the caller', () => {
     it('REGRESSION: loads the bound record with the caller as its user', async () => {
         await new ActionResolver().RunEntityAction(input(), context(entityInfo, getEntityObject));
         expect(getEntityObject).toHaveBeenCalledWith('Employees', expect.objectContaining({ ID: 'intern-1' }));
+    });
+
+    it('checks action permission before loading the bound record', async () => {
+        hoisted.checkRunAuthorization.mockResolvedValueOnce({ ActionID: ACTION_ID, Reason: 'Denied' });
+        const result = await new ActionResolver().RunEntityAction(input(), context(entityInfo, getEntityObject));
+        expect(result.Success).toBe(false);
+        expect(result.Message).toContain('Action execution is not permitted');
+        expect(getEntityObject).not.toHaveBeenCalled();
+        expect(hoisted.runEntityAction).not.toHaveBeenCalled();
     });
 
     it('refuses to run on a record the caller cannot load, with no hint whether it exists', async () => {

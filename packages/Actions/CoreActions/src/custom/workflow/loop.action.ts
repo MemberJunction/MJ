@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { ActionEngineServer } from "@memberjunction/actions";
+import { ChildActionRequest, RunChildAction } from './ChildActionRequest';
 import { RefuseWorkflowInAgentRun } from "./workflow-run-scope";
 import { JSONParamHelper } from "../utilities/json-param-helper";
 
@@ -143,7 +143,7 @@ export class LoopAction extends BaseAction {
                             indexVariableName, 
                             actionConfig, 
                             includeContext,
-                            params.ContextUser
+                            params
                         );
                     });
 
@@ -188,7 +188,7 @@ export class LoopAction extends BaseAction {
                             indexVariableName, 
                             actionConfig, 
                             includeContext,
-                            params.ContextUser
+                            params
                         );
                         
                         results.push(result);
@@ -278,7 +278,7 @@ export class LoopAction extends BaseAction {
         indexVariableName: string,
         actionConfig: any,
         includeContext: any,
-        contextUser?: any
+        parent: RunActionParams
     ): Promise<ActionResultSimple> {
         // Build context for this iteration
         const iterationContext = {
@@ -288,19 +288,10 @@ export class LoopAction extends BaseAction {
         };
 
         // Prepare action configuration with context
-        const preparedConfig = this.prepareActionConfig(actionConfig, iterationContext);
+        const preparedConfig = await ChildActionRequest(parent, actionConfig, () => this.prepareActionConfig(actionConfig, iterationContext));
 
         // Execute the action
-        const engine = ActionEngineServer.Instance;
-        const result = await engine.RunAction(preparedConfig);
-
-        // Convert ActionResult to ActionResultSimple
-        return {
-            Success: result.Success,
-            ResultCode: result.Result?.ResultCode || (result.Success ? "SUCCESS" : "FAILED"),
-            Message: result.Message,
-            Params: result.Params
-        };
+        return RunChildAction(preparedConfig);
     }
 
     /**

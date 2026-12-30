@@ -139,7 +139,7 @@ describe('GenericDatabaseProvider — a stored view runs only under its own Enti
 
         expect(provider.ExecutedSQL).toEqual([]);
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toMatch(/does not match/);
+        expect(result.ErrorMessage).toBe('The view query failed. Details are in the server log.');
     });
 
     it('refuses an EntityName that names no entity at all', async () => {

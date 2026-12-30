@@ -5,7 +5,7 @@
 
 import { AuthorizationError } from 'type-graphql';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
-import type { UserInfo } from '@memberjunction/core';
+import { MarkClientSafeRefusal, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 
 /** Where a request arrived, recorded in the API key usage log. */
@@ -62,11 +62,11 @@ export async function AssertAPIKeyScopeForRequest(
         { actingContext: sessionUser?.APIKeyActingContext }
     );
     if (!result.Allowed) {
-        throw new AuthorizationError(
+        throw MarkClientSafeRefusal(new AuthorizationError(
             `Access denied. This API key requires the '${scopePath}' scope ` +
             `for resource '${resource}' to perform this operation. ` +
             `Please update the API key's scopes or use an API key with appropriate permissions. ` +
             `Denial reason: ${result.Reason}`
-        );
+        ));
     }
 }

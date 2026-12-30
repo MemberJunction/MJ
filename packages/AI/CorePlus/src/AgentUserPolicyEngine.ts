@@ -142,14 +142,62 @@ const DAY_NAMES: ReadonlyArray<'Sun' | 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | '
 /**
  * Singleton engine that loads and evaluates `MJ: AI Agent User Policies` records.
  */
+
+interface ExecutingAgentContextStore {
+    getStore(): string | undefined;
+    run<T>(store: string, callback: () => T): T;
+}
+
+interface NodeProcessWithBuiltinModule {
+    getBuiltinModule?: (id: string) => {
+        AsyncLocalStorage?: new <T>() => ExecutingAgentContextStore;
+    } | undefined;
+}
+
 export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> {
     private readonly expressionEvaluator = new SafeExpressionEvaluator();
     private readonly policyCache = new Map<string, MJAIAgentUserPolicyEntity>();
+    private executingAgentStore: ExecutingAgentContextStore | null = null;
     private entityEventSubscription: Subscription | null = null;
 
     public constructor() {
         super();
+        this.initDefaultExecutingAgentStore();
         this.subscribeToPolicyEntityEvents();
+    }
+
+    private initDefaultExecutingAgentStore(): void {
+        try {
+            const proc = (globalThis as { process?: NodeProcessWithBuiltinModule }).process;
+            const asyncHooks = proc?.getBuiltinModule?.('node:async_hooks');
+            if (asyncHooks?.AsyncLocalStorage) {
+                this.executingAgentStore = new asyncHooks.AsyncLocalStorage();
+            }
+        } catch {
+            // Browser or non-Node runtime; server packages can also register via RegisterExecutingAgentContextStore
+        }
+    }
+
+    /** Registers an async-local store used to track the active executing agent ID across async call trees. */
+    public RegisterExecutingAgentContextStore(store: ExecutingAgentContextStore): void {
+        if (!this.executingAgentStore) {
+            this.executingAgentStore = store;
+        }
+    }
+
+    /** Returns the ID of the agent currently executing an action in this async call tree, if any. */
+    public GetActiveExecutingAgentID(): string | null {
+        const stored = this.executingAgentStore?.getStore();
+        return stored ?? null;
+    }
+
+    /** Executes `fn` inside an async-local executing-agent context so authorization policy can bind the caller agent. */
+    public async RunWithExecutingAgentContext<T>(agentId: string, fn: () => Promise<T>): Promise<T> {
+        const trimmed = agentId.trim();
+        if (!trimmed || !this.executingAgentStore) {
+            return fn();
+        }
+        return this.executingAgentStore.run(trimmed, fn);
     }
 
     /**

@@ -73,3 +73,9 @@ export { TypedQueryParameter, IsTypedQueryParameterList, TypedBindValue, NamedQu
 export type { TypedQueryParameterValue } from './typedQueryParameter.js';
 export { StatementMemo } from './statementMemo.js';
 export { FindProjectionStars } from './fieldSecurity/projectionStars.js';
+export {
+    ReadLimits,
+    ReadLimitError,
+    RunWithReadLimitsBudget,
+    GetOrCreateReadLimits,
+} from './ReadLimits.js';

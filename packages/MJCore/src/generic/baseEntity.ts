@@ -1,5 +1,5 @@
 import { Base64DecodedByteLength, ClassFactory, ClassRegistration, DeserializeValidationErrors, Float32VectorToBase64, IsValidBase64, IsMemberOverridden, MJEventType, MJGlobal, NormalizeUUID, OptionalKeyedSpecialization, uuidv4, UUIDsEqual, UserCacheKeySegment, WarningManager, ComputeContentHashAsync, EscapeSQLString } from '@memberjunction/global';
-import { GetDataHooks, PreSaveHook } from './dataHooks';
+import { GetDataHooks, PreDeleteHook, PreSaveHook } from './dataHooks';
 import { EntityFieldInfo, EntityInfo, EntityFieldTSType, EntityPermissionType, FieldSecurityError, RecordChange, ValidationErrorInfo, ValidationResult, EntityRelationshipInfo } from './entityInfo';
 import { EntitySubtypeResolver } from './entitySubtypeResolver';
 import { CanonicalPrimaryKeyValue } from './util';
@@ -13,6 +13,7 @@ import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
 import { TelemetryManager } from './telemetryManager';
 import { CompositeKey, FieldValueCollection, KeyValuePair } from './compositeKey';
+import { SaveErrorMessageForUser } from './constraintErrorRedaction';
 import { RelatedRecordCollection, RelatedRecordCollectionOptions } from './relatedRecordCollection';
 import { COMPANION_PAYLOAD_KEY, EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord, type EmbeddedRecordOptions } from './embeddedRecord';
@@ -5537,6 +5538,7 @@ export abstract class BaseEntity<T = unknown> {
         // in one, taken only when this entity starts an IS-A chain save whose writes a failure undoes.
         const enclosing = this._unitOfWork;
         let part: UnitOfWorkPart | null = null;
+        let databaseWriteFailed = false;
 
         try {
             this.FlushJSONFieldObjects(); // idempotent; covers graph-node saves that bypass Save()
@@ -5753,6 +5755,7 @@ export abstract class BaseEntity<T = unknown> {
                                 success: false,
                                 error: saveErr instanceof Error ? saveErr.message : String(saveErr),
                             });
+                            databaseWriteFailed = (this.ProviderToUse as Partial<IMetadataProvider> | null | undefined)?.ProviderType === ProviderType.Database;
                             throw saveErr;
                         }
                         if (!this.TransactionGroup) {
@@ -5834,8 +5837,13 @@ export abstract class BaseEntity<T = unknown> {
                 // so we need to add a new result to the history here
                 newResult.Success = false;
                 newResult.Type = this.IsSaved ? 'update' : 'create';
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    newResult.Message = SaveErrorMessageForUser(e?.message ?? '', this.EntityInfo, this.ActiveUser) || null;
+                    newResult.Errors = [];
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);
@@ -5852,7 +5860,7 @@ export abstract class BaseEntity<T = unknown> {
     private async runPreSaveHooks(): Promise<void> {
         const preSaveHooks = GetDataHooks<PreSaveHook>('PreSave');
         for (const hook of preSaveHooks) {
-            const hookResult = await hook(this, this.ActiveUser);
+            const hookResult = await hook(this, this.ActiveUser, this.ProviderToUse as unknown as IMetadataProvider);
             if (hookResult === false) {
                 throw new Error('Save rejected by pre-save hook');
             }
@@ -8162,6 +8170,7 @@ export abstract class BaseEntity<T = unknown> {
         // Set once this record's own row is deleted. From then on its history holds the provider's
         // entry for that delete, which doesn't report a failure later in the chain.
         let ownRowDeleted = false;
+        let databaseWriteFailed = false;
 
         try {
             const _options: EntityDeleteOptions = options ? options : new EntityDeleteOptions();
@@ -8230,6 +8239,19 @@ export abstract class BaseEntity<T = unknown> {
 
                 this.CheckPermissions(EntityPermissionType.Delete, true); // this will throw an error and exit out if we don't have permission
 
+                if (!_options.ReplayOnly) {
+                    const preDeleteHooks = GetDataHooks<PreDeleteHook>('PreDelete');
+                    for (const hook of preDeleteHooks) {
+                        const hookResult = await hook(this, this.ActiveUser, this.ProviderToUse as unknown as IMetadataProvider);
+                        if (hookResult === false) {
+                            throw new Error('Delete rejected by pre-delete hook');
+                        }
+                        if (typeof hookResult === 'string') {
+                            throw new Error(hookResult);
+                        }
+                    }
+                }
+
                 // Raise delete_started event before the actual delete operation begins
                 this.RaiseEvent('delete_started', null);
 
@@ -8262,6 +8284,7 @@ export abstract class BaseEntity<T = unknown> {
                         success: false,
                         error: delErr instanceof Error ? delErr.message : String(delErr),
                     });
+                    databaseWriteFailed = (this.ProviderToUse as Partial<IMetadataProvider> | null | undefined)?.ProviderType === ProviderType.Database;
                     throw delErr;
                 }
                 if (deletedOwnRow) {
@@ -8400,8 +8423,13 @@ export abstract class BaseEntity<T = unknown> {
             if (ownRowDeleted || currentResultCount === this.ResultHistory.length) {
                 newResult.Success = false;
                 newResult.Type = 'delete'
-                newResult.Message = e.message || null;
-                newResult.Errors = e.Errors || [];
+                if (databaseWriteFailed) {
+                    newResult.Message = SaveErrorMessageForUser(e?.message ?? '', this.EntityInfo, this.ActiveUser) || null;
+                    newResult.Errors = [];
+                } else {
+                    newResult.Message = e.message || null;
+                    newResult.Errors = e.Errors || [];
+                }
                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                 newResult.EndedAt = new Date();
                 this.RegisterResultHistoryEntry(newResult);

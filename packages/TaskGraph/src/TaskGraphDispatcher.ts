@@ -103,6 +103,7 @@ import {
 import { RunForEachLoop, RunWhileLoop, type LoopBodyInvoker } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
 import { NotificationEngine } from '@memberjunction/notifications';
+import { RunAuthorizedTaskAction } from './action-context';
 import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 
 /** Metadata-seeded notification type for human tasks (metadata/notifications/.task-assignment-type.json). */
@@ -3835,7 +3836,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
-        return this.actionRunner!.RunActionForTask(params);
+        return RunAuthorizedTaskAction(params, () => this.actionRunner!.RunActionForTask(params));
     }
 
     /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */

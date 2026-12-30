@@ -26,6 +26,8 @@ vi.mock('@memberjunction/server', async () => {
     verifyUserRecord: mockVerifyUserRecord,
     ScreenTokenEmailClaims: screen.ScreenTokenEmailClaims,
     IssuerRequiresVerifiedEmail: screen.IssuerRequiresVerifiedEmail,
+    IsVerifiedEmailRequired: screen.IsVerifiedEmailRequired,
+    configInfo: { userHandling: { requireVerifiedEmail: false } },
   };
 });
 

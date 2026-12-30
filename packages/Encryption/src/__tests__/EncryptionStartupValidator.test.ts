@@ -16,11 +16,17 @@ const { engine, logWarning } = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/core', () => ({
     LogStatusEx: vi.fn(),
-    LogWarning: logWarning,
+    LogErrorEx: logWarning,
+    WithoutDiagnosticCapture: (fn: () => void) => fn(),
     Metadata: class {},
     RegisterForStartup: () => (target: Function) => target,
 }));
 vi.mock('@memberjunction/global', () => ({
+    NormalizeUUID: (id: string) => id.toUpperCase(),
+    UUIDSet: class extends Set<string> {
+        Add(id: string): this { return super.add(id.toUpperCase()); }
+        Has(id: string): boolean { return super.has(id.toUpperCase()); }
+    },
     BaseSingleton: class {
         protected static getInstance<T>(this: new () => T): T {
             return new this();
@@ -55,7 +61,8 @@ describe('EncryptionStartupValidator — keys no field uses', () => {
     it('fails startup loudly when a key a field encrypts with is missing', async () => {
         engine.ValidateAllKeys.mockResolvedValue([missing(FIELD_KEY, 'MJ_BASE_ENCRYPTION_KEY'), ok(APP_KEY)]);
         await expect(EncryptionStartupValidator.Instance.HandleStartup(undefined, provider)).rejects.toThrow(/validation failed/);
-        expect(vi.mocked(console.error).mock.calls[0][0]).toContain('MJ_BASE_ENCRYPTION_KEY');
+        expect(console.error).not.toHaveBeenCalled();
+        expect(logWarning.mock.calls[0][0].metadata.Operation).toBe('Startup');
     });
 
     it('only warns, once, when a key no field uses is not configured on this install', async () => {
@@ -63,14 +70,14 @@ describe('EncryptionStartupValidator — keys no field uses', () => {
         await expect(EncryptionStartupValidator.Instance.HandleStartup(undefined, provider)).resolves.toBeUndefined();
         expect(console.error).not.toHaveBeenCalled();
         expect(logWarning).toHaveBeenCalledTimes(1);
-        expect(logWarning.mock.calls[0][0]).toMatch(/not configured on this install.*"MORECHEESE_SHARED_KEY"/);
+        expect(logWarning.mock.calls[0][0].metadata.LookupName).toBe('MORECHEESE_SHARED_KEY');
     });
 
-    it('warns with the source\'s own error when a key no field uses is configured but unusable', async () => {
+    it('omits the source error when a key no field uses is configured but unusable', async () => {
         const broken = { ...missing(APP_KEY, 'APP_KEY_2'), IsConfigured: true, Error: 'Key length mismatch: expected 32 bytes' };
         engine.ValidateAllKeys.mockResolvedValue([ok(FIELD_KEY), broken]);
         await expect(EncryptionStartupValidator.Instance.HandleStartup(undefined, provider)).resolves.toBeUndefined();
-        expect(logWarning.mock.calls[0][0]).toContain('Key length mismatch');
+        expect(JSON.stringify(logWarning.mock.calls)).not.toContain('Key length mismatch');
     });
 
     it('passes quietly when every key is accessible', async () => {
