@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+import { ValidateDiagramDocument } from '@memberjunction/diagram-core';
+import {
+  ConvertGraphSubsetToDiagram,
+  ExtractAuthorizedGraphSubset,
+  type AuthorizedGraphEdgeDto,
+  type AuthorizedGraphNodeDto,
+} from '../engines/graph-layout.engine.js';
+
+type NodeWithHiddenProvenance = AuthorizedGraphNodeDto & {
+  TData?: Record<string, unknown>;
+  SourceChunks?: string[];
+  RecordUrl?: string;
+  Provenance?: string;
+};
+
+type EdgeWithHiddenProvenance = AuthorizedGraphEdgeDto & {
+  TData?: Record<string, unknown>;
+  SourceChunks?: string[];
+};
+
+describe('PR3-S05: Authorized graph subset extraction & MJ Diagram conversion', () => {
+  const sampleNodes: NodeWithHiddenProvenance[] = [
+    {
+      ID: 'icf-claire-intake',
+      Label: 'Claire Dubois Intake',
+      Category: 'Governance',
+      X: 100,
+      Y: 120,
+      TData: { SecretBudget: '$480,000', InternalMemo: 'SENTINEL-PROVENANCE-1' },
+      SourceChunks: ['chunk-secret-alpha'],
+      RecordUrl: 'https://internal.example/secret/1',
+      Provenance: 'HIDDEN-TABLE-ROW-99',
+    },
+    {
+      ID: 'icf-judging',
+      Label: 'World Cheese Cup Judging',
+      Category: 'Competitions',
+      X: 420,
+      Y: 120,
+      ParentID: 'hidden-secret-root',
+      TData: { PrivateScore: 98.5 },
+    },
+    {
+      ID: 'icf-standards',
+      Label: 'Raw-Milk Aging Standards',
+      Category: 'Governance',
+      X: 420,
+      Y: 320,
+    },
+    {
+      ID: 'icf-sponsorship',
+      Label: 'ICF-SPN-2026-001 Renewal',
+      Category: 'Partnerships',
+      X: 740,
+      Y: 220,
+    },
+  ];
+
+  const sampleEdges: EdgeWithHiddenProvenance[] = [
+    {
+      ID: 'e-1',
+      SourceID: 'icf-claire-intake',
+      TargetID: 'icf-judging',
+      Label: 'routes to',
+      Directed: true,
+      TData: { HiddenWeightFormula: 'SENTINEL-EDGE-DATA' },
+    },
+    {
+      ID: 'e-2',
+      SourceID: 'icf-claire-intake',
+      TargetID: 'icf-standards',
+      Label: 'checks policy',
+      Directed: true,
+      LineStyle: 'dashed',
+    },
+    {
+      ID: 'e-3',
+      SourceID: 'icf-judging',
+      TargetID: 'icf-sponsorship',
+      Label: 'informs',
+      Directed: false,
+    },
+    {
+      ID: 'e-hidden-endpoint',
+      SourceID: 'icf-judging',
+      TargetID: 'filtered-out-secret-node',
+      Label: 'SECRET-LINK',
+    },
+  ];
+
+  it('extracts multi-selection induced edges, selected edge, 1-hop neighborhood, and full visible graph while omitting filtered edges', () => {
+    // 1. Multi-selection: only visible induced edges between selected nodes
+    const multi = ExtractAuthorizedGraphSubset(sampleNodes, sampleEdges, {
+      SelectedNodeIDs: ['icf-claire-intake', 'icf-judging'],
+    });
+    expect(multi.Scope).toBe('multi-selection');
+    expect(multi.Nodes.map((n) => n.ID)).toEqual(['icf-claire-intake', 'icf-judging']);
+    expect(multi.Edges.map((e) => e.ID)).toEqual(['e-1']);
+    expect(multi.OmittedEdgeCount).toBe(1);
+
+    // 2. Selected edge: returns endpoints + that edge only
+    const edgeScope = ExtractAuthorizedGraphSubset(sampleNodes, sampleEdges, {
+      SelectedEdgeID: 'e-2',
+    });
+    expect(edgeScope.Scope).toBe('selected-edge');
+    expect(edgeScope.Nodes.map((n) => n.ID)).toEqual(['icf-claire-intake', 'icf-standards']);
+    expect(edgeScope.Edges.map((e) => e.ID)).toEqual(['e-2']);
+
+    // 3. Single node: returns visible 1-hop neighborhood
+    const oneHop = ExtractAuthorizedGraphSubset(sampleNodes, sampleEdges, {
+      SelectedNodeIDs: ['icf-claire-intake'],
+    });
+    expect(oneHop.Scope).toBe('single-node-neighborhood');
+    expect(oneHop.Nodes.map((n) => n.ID)).toEqual(['icf-claire-intake', 'icf-judging', 'icf-standards']);
+    expect(oneHop.Edges.map((e) => e.ID)).toEqual(['e-1', 'e-2']);
+
+    // 4. No selection: all filtered visible nodes and visible edges (omitting hidden endpoint edge)
+    const full = ExtractAuthorizedGraphSubset(sampleNodes, sampleEdges);
+    expect(full.Scope).toBe('visible-graph');
+    expect(full.Nodes).toHaveLength(4);
+    expect(full.Edges.map((e) => e.ID)).toEqual(['e-1', 'e-2', 'e-3']);
+    expect(full.OmittedEdgeCount).toBe(1);
+  });
+
+  it('strips raw TData, source chunks, URLs, and hidden ParentID provenance from converted diagrams', () => {
+    const subset = ExtractAuthorizedGraphSubset(sampleNodes, sampleEdges);
+    const result = ConvertGraphSubsetToDiagram(subset, { Title: 'ICF Concept Map' });
+
+    const serialized = JSON.stringify(result.Document);
+    expect(serialized).not.toContain('SENTINEL-PROVENANCE-1');
+    expect(serialized).not.toContain('chunk-secret-alpha');
+    expect(serialized).not.toContain('https://internal.example/secret/1');
+    expect(serialized).not.toContain('HIDDEN-TABLE-ROW-99');
+    expect(serialized).not.toContain('SENTINEL-EDGE-DATA');
+    expect(serialized).not.toContain('hidden-secret-root');
+    expect(serialized).not.toContain('filtered-out-secret-node');
+    expect(serialized).not.toContain('SECRET-LINK');
+    expect(serialized).not.toContain('TData');
+
+    // Deterministic clusters use semantic tokens (zero hardcoded hex)
+    expect(result.ClusterCount).toBe(3);
+    for (const group of result.Document.Groups) {
+      expect(group.AccentColor).toMatch(/^var\(--mj-/);
+    }
+
+    // Resulting document passes canonical DiagramDocument validation cleanly
+    const issues = ValidateDiagramDocument(result.Document);
+    expect(issues.filter((i) => i.Severity === 'error')).toHaveLength(0);
+  });
+
+  it('remaps colliding IDs deterministically and computes shared layout when coordinates are missing', () => {
+    const collidingNodes: AuthorizedGraphNodeDto[] = [
+      { ID: 'NodeA', Label: 'Alpha', Category: 'Tier 1' },
+      { ID: 'nodea', Label: 'Alpha Variant', Category: 'Tier 1' },
+      { ID: 'NodeB', Label: 'Beta', Category: 'Tier 2' },
+    ];
+    const edges: AuthorizedGraphEdgeDto[] = [
+      { ID: 'Edge1', SourceID: 'NodeA', TargetID: 'nodea', Label: 'links' },
+      { ID: 'edge1', SourceID: 'nodea', TargetID: 'NodeB', Directed: false },
+    ];
+
+    const subset = ExtractAuthorizedGraphSubset(collidingNodes, edges);
+    const first = ConvertGraphSubsetToDiagram(subset, { Title: 'Collision Test', Direction: 'vertical' });
+    const second = ConvertGraphSubsetToDiagram(subset, { Title: 'Collision Test', Direction: 'vertical' });
+
+    expect(first.Document).toEqual(second.Document);
+    expect(first.NodeCount).toBe(3);
+    expect(first.EdgeCount).toBe(2);
+    expect(new Set(first.Document.Nodes.map((n) => n.ID.toLowerCase())).size).toBe(3);
+    expect(new Set(first.Document.Edges.map((e) => e.ID.toLowerCase())).size).toBe(2);
+
+    // Coordinates computed deterministically via shared layout
+    const positions = first.Document.Nodes.map((n) => `${n.Position.X},${n.Position.Y}`);
+    expect(new Set(positions).size).toBe(3);
+    const undirected = first.Document.Edges.find((e) => e.EndMarker === 'none');
+    expect(undirected).toBeDefined();
+    expect(ValidateDiagramDocument(first.Document).filter((i) => i.Severity === 'error')).toHaveLength(0);
+  });
+});

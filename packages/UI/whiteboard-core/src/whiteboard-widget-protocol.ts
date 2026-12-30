@@ -70,6 +70,95 @@ export const WHITEBOARD_WIDGET_ACTION_DESCRIPTION_MAX_CHARS = 200;
 /** A valid action name: a letter, then up to 39 letters / digits / `_` / `-`. */
 export const WHITEBOARD_WIDGET_ACTION_NAME_PATTERN = /^[A-Za-z][\w-]{0,39}$/;
 
+/**
+ * The closed allowlist of actions a native embedded Diagram/Workflow widget may expose through
+ * the whiteboard widget broker (§5.7). Arbitrary host mutation or iframe-bridge actions are denied.
+ */
+export const WHITEBOARD_NATIVE_WIDGET_ACTIONS = [
+  'fit',
+  'focusElement',
+  'goToPage',
+  'open',
+  'refresh',
+  'requestFreeze',
+  'requestEdit',
+] as const;
+
+/** One allowlisted native widget action name (§5.7). */
+export type WhiteboardNativeWidgetActionName = typeof WHITEBOARD_NATIVE_WIDGET_ACTIONS[number];
+
+const NATIVE_ACTION_SET: ReadonlySet<string> = new Set<WhiteboardNativeWidgetActionName>(WHITEBOARD_NATIVE_WIDGET_ACTIONS);
+
+/** True when `action` is one of the allowlisted native Diagram/Workflow widget actions. */
+export function IsWhiteboardNativeWidgetAction(action: string): action is WhiteboardNativeWidgetActionName {
+  return NATIVE_ACTION_SET.has(action);
+}
+
+/**
+ * Local viewport & page state persisted for a native Whiteboard artifact widget (§5.7).
+ * Strictly limited to local viewport and page — never holds source content, credentials, or KPI data.
+ */
+export interface WhiteboardNativeWidgetState {
+  PageID?: string | null;
+  Zoom?: number;
+  PanX?: number;
+  PanY?: number;
+  SelectedElementID?: string | null;
+}
+
+/** Sanitizes untrusted JSON into a bounded local viewport/page state object, dropping unknown keys. */
+export function SanitizeWhiteboardNativeWidgetState(raw: unknown): WhiteboardNativeWidgetState | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const out: WhiteboardNativeWidgetState = {};
+  if (rec['PageID'] === null) {
+    out.PageID = null;
+  }
+  else if (typeof rec['PageID'] === 'string' && rec['PageID'].trim().length > 0 && rec['PageID'].length <= 128) {
+    out.PageID = rec['PageID'].trim();
+  }
+  if (typeof rec['Zoom'] === 'number' && Number.isFinite(rec['Zoom']) && rec['Zoom'] > 0 && rec['Zoom'] <= 16) {
+    out.Zoom = Math.round(rec['Zoom'] * 1000) / 1000;
+  }
+  if (typeof rec['PanX'] === 'number' && Number.isFinite(rec['PanX'])) {
+    out.PanX = Math.round(rec['PanX'] * 100) / 100;
+  }
+  if (typeof rec['PanY'] === 'number' && Number.isFinite(rec['PanY'])) {
+    out.PanY = Math.round(rec['PanY'] * 100) / 100;
+  }
+  if (rec['SelectedElementID'] === null) {
+    out.SelectedElementID = null;
+  }
+  else if (typeof rec['SelectedElementID'] === 'string' && rec['SelectedElementID'].trim().length > 0 && rec['SelectedElementID'].length <= 128) {
+    out.SelectedElementID = rec['SelectedElementID'].trim();
+  }
+  return out;
+}
+
+/**
+ * Serializes a sanitized native widget state to JSON, returning `null` if it exceeds
+ * {@link WHITEBOARD_WIDGET_STATE_MAX_CHARS} (4,000 chars, refused rather than clipped).
+ */
+export function SerializeWhiteboardNativeWidgetState(state: WhiteboardNativeWidgetState): string | null {
+  try {
+    const rawJson = JSON.stringify(state);
+    if (!rawJson || rawJson.length > WHITEBOARD_WIDGET_STATE_MAX_CHARS) {
+      return null;
+    }
+  }
+  catch {
+    return null;
+  }
+  const sanitized = SanitizeWhiteboardNativeWidgetState(state);
+  if (!sanitized) {
+    return null;
+  }
+  const json = JSON.stringify(sanitized);
+  return json.length <= WHITEBOARD_WIDGET_STATE_MAX_CHARS ? json : null;
+}
+
 // ───────────────────────────────────────────────────────────── timing
 
 /**

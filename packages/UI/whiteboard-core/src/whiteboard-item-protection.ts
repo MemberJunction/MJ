@@ -8,7 +8,7 @@ import { NormalizeWhiteboardTag, WhiteboardAuthor, WhiteboardItem } from './whit
  */
 const KNOWN_KINDS: Record<WhiteboardItem['Kind'], true> = {
   sticky: true, shape: true, text: true, image: true, ink: true,
-  connector: true, highlight: true, markdown: true, html: true
+  connector: true, highlight: true, markdown: true, html: true, artifact: true
 };
 const WHITEBOARD_ITEM_KINDS = Object.keys(KNOWN_KINDS) as WhiteboardItem['Kind'][];
 

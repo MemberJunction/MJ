@@ -1,4 +1,14 @@
 import {
+  WHITEBOARD_RESTRICTED_CARD_LABEL,
+  WhiteboardArtifactDisplayTitle,
+  type WhiteboardArtifactExportVisual,
+  type WhiteboardArtifactItem,
+} from './whiteboard-artifact.js';
+import {
+  ComputeWhiteboardConnectorGeometry,
+  TranslateWhiteboardSvgPath,
+} from './whiteboard-connector.js';
+import {
   IsWhiteboardFontFamily,
   IsWhiteboardFontWeight,
   IsWhiteboardHexColor,
@@ -59,6 +69,14 @@ export interface WhiteboardExportOptions {
   AgentName: string;
   /** Preformatted generation timestamp (passed in so output stays deterministic). */
   GeneratedAt: string;
+  /** Optional viewer-authorized projected visuals for native artifact cards, keyed by item ID. */
+  ArtifactVisuals?: Readonly<Record<string, WhiteboardArtifactExportVisual>>;
+}
+
+/** Optional extra parameters for standalone SVG board exports. */
+export interface WhiteboardSvgExportOptions {
+  /** Optional viewer-authorized projected visuals for native artifact cards, keyed by item ID. */
+  ArtifactVisuals?: Readonly<Record<string, WhiteboardArtifactExportVisual>>;
 }
 
 /** Padding (px) added around the content bounds so nothing renders flush to the edge. */
@@ -355,6 +373,49 @@ function htmlWidgetItemHtml(item: WhiteboardHtmlItem, ox: number, oy: number, ag
     `<details class="htmlw-src"><summary>View source</summary><pre>${escapeHtml(item.Html)}</pre></details></div>`;
 }
 
+function isSafeProjectedSvg(markup: string | undefined): markup is string {
+  if (typeof markup !== 'string') {
+    return false;
+  }
+  const trimmed = markup.trim();
+  if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  return !lower.includes('<script')
+    && !lower.includes('<foreignobject')
+    && !lower.includes('javascript:')
+    && !/\son[a-z]+\s*=/.test(lower);
+}
+
+/**
+ * Native embedded Diagram / Workflow card: renders either a viewer-authorized verified
+ * structural SVG projection or a safe sized masked placeholder card. Never treated as raw
+ * HTML and never emits raw artifact JSON or live KPI values (§5.7, §2.7.2).
+ */
+function artifactItemHtml(
+  item: WhiteboardArtifactItem,
+  ox: number,
+  oy: number,
+  agentName: string,
+  visuals?: Readonly<Record<string, WhiteboardArtifactExportVisual>>,
+): string {
+  const title = escapeHtml(WhiteboardArtifactDisplayTitle(item));
+  const kindBadge = escapeHtml(item.ArtifactType);
+  const modeBadge = escapeHtml(item.Mode);
+  const style = `left:${n(item.X - ox)}px;top:${n(item.Y - oy)}px;width:${n(item.W)}px;height:${n(item.H)}px;`;
+  const visual = visuals?.[item.ID];
+  if (visual && visual.Masked !== true && isSafeProjectedSvg(visual.SvgMarkup)) {
+    return `<div class="it artw" data-artifact-type="${kindBadge}" data-artifact-mode="${modeBadge}" style="${style}">${chipHtml(item, agentName)}` +
+      `<div class="artw-head"><span class="artw-title">${title}</span><span class="artw-badge">${kindBadge} &middot; ${modeBadge}</span></div>` +
+      `<div class="artw-body artw-body--svg">${visual.SvgMarkup}</div></div>`;
+  }
+  const note = escapeHtml(visual?.StatusLabel || `${WHITEBOARD_RESTRICTED_CARD_LABEL} — offline or restricted preview.`);
+  return `<div class="it artw artw--masked" data-artifact-type="${kindBadge}" data-artifact-mode="${modeBadge}" style="${style}">${chipHtml(item, agentName)}` +
+    `<div class="artw-head"><span class="artw-title">${title}</span><span class="artw-badge">${kindBadge} &middot; ${modeBadge}</span></div>` +
+    `<div class="artw-masked">${note}</div></div>`;
+}
+
 /** Ink strokes draw in the SVG layer, but their ownership chip is an HTML div at the stroke's bounds. */
 function inkChipHtml(item: WhiteboardInkItem, state: WhiteboardState, ox: number, oy: number, agentName: string): string {
   const b = state.ItemBounds(item);
@@ -369,10 +430,17 @@ function inkSvg(item: WhiteboardInkItem, ox: number, oy: number): string {
 }
 
 function connectorSvg(item: WhiteboardConnectorItem, state: WhiteboardState, ox: number, oy: number): string {
-  // Reuse the engine's own bounds math: endpoints anchor to the referenced item's center.
+  const stroke = item.Author === 'agent' ? PALETTE.ConnectorAgent : PALETTE.ConnectorUser;
+  if (item.Routing === 'orthogonal') {
+    const geom = ComputeWhiteboardConnectorGeometry(item, state);
+    const pathD = TranslateWhiteboardSvgPath(geom.PathD, ox, oy);
+    const arrowD = TranslateWhiteboardSvgPath(geom.ArrowPathD, ox, oy);
+    return `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<path d="${arrowD}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }
+  // Legacy default: reuse the engine's own bounds math (endpoints anchor to the referenced item's center).
   const from = state.ResolveEndpoint(item, 'from');
   const to = state.ResolveEndpoint(item, 'to');
-  const stroke = item.Author === 'agent' ? PALETTE.ConnectorAgent : PALETTE.ConnectorUser;
   return `<line x1="${n(from.X - ox)}" y1="${n(from.Y - oy)}" x2="${n(to.X - ox)}" y2="${n(to.Y - oy)}" ` +
     `stroke="${stroke}" stroke-width="2" marker-end="url(#wb-arrow)"/>`;
 }
@@ -407,7 +475,12 @@ function vectorLayerSvg(state: WhiteboardState, b: WhiteboardBounds): string {
 }
 
 /** All positioned box-item divs (+ ink ownership chips), in render (Z) order. */
-function boxLayerHtml(state: WhiteboardState, b: WhiteboardBounds, agentName: string): string {
+function boxLayerHtml(
+  state: WhiteboardState,
+  b: WhiteboardBounds,
+  agentName: string,
+  artifactVisuals?: Readonly<Record<string, WhiteboardArtifactExportVisual>>,
+): string {
   const parts: string[] = [];
   for (const item of state.Items) {
     switch (item.Kind) {
@@ -417,6 +490,7 @@ function boxLayerHtml(state: WhiteboardState, b: WhiteboardBounds, agentName: st
       case 'image': parts.push(imageHtml(item, b.X, b.Y, agentName)); break;
       case 'markdown': parts.push(markdownItemHtml(item, b.X, b.Y, agentName)); break;
       case 'html': parts.push(htmlWidgetItemHtml(item, b.X, b.Y, agentName)); break;
+      case 'artifact': parts.push(artifactItemHtml(item, b.X, b.Y, agentName, artifactVisuals)); break;
       case 'ink': parts.push(inkChipHtml(item, state, b.X, b.Y, agentName)); break;
       case 'connector':
       case 'highlight':
@@ -471,6 +545,17 @@ function documentCss(): string {
   .htmlw-src pre { background: ${PALETTE.PaperBg}; border: 1px solid ${PALETTE.ImageBorder}; border-radius: 4px;
                    padding: 6px 8px; margin: 4px 0 0; font-size: 9.5px; font-family: ${FONT_STACKS.mono};
                    overflow: auto; white-space: pre-wrap; word-break: break-word; max-height: 220px; }
+  .it.artw { background: ${PALETTE.PaperBg}; border-color: ${PALETTE.ShapeUserBorder}; display: flex; flex-direction: column;
+             padding: 14px 10px 10px; overflow: hidden; }
+  .it.artw--masked { background: ${PALETTE.ImageBg}; border-style: dashed; border-color: ${PALETTE.ImageBorder}; }
+  .artw-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .artw-title { font-weight: 700; font-size: 12px; color: ${PALETTE.TextPrimary}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artw-badge { font-size: 9.5px; font-weight: 600; color: ${PALETTE.TextMuted}; background: ${PALETTE.UserChipBg};
+                border: 1px solid ${PALETTE.UserChipBorder}; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
+  .artw-body { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  .artw-body--svg svg { max-width: 100%; max-height: 100%; width: 100%; height: 100%; display: block; }
+  .artw-masked { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center;
+                 font-size: 11px; color: ${PALETTE.TextMuted}; padding: 8px; }
   .chip { position: absolute; top: -9px; left: 8px; font-size: 9px; font-weight: 700; letter-spacing: 0.02em;
           padding: 1px 7px; border-radius: 999px; border: 1px solid ${PALETTE.UserChipBorder};
           background: ${PALETTE.UserChipBg}; color: ${PALETTE.UserChipText}; white-space: nowrap; }
@@ -508,7 +593,7 @@ export function BuildWhiteboardExportHtml(state: WhiteboardState, opts: Whiteboa
   const empty = state.Items.length === 0;
   const boardInner = empty
     ? `<div class="exp-empty">This whiteboard is empty.</div>`
-    : vectorLayerSvg(state, b) + boxLayerHtml(state, b, opts.AgentName);
+    : vectorLayerSvg(state, b) + boxLayerHtml(state, b, opts.AgentName, opts.ArtifactVisuals);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -537,7 +622,13 @@ function svgLine(text: string, max = 60): string {
   return escapeHtml(line.length > max ? `${line.slice(0, max).trimEnd()}…` : line);
 }
 
-function boxItemSvg(item: WhiteboardItem, state: WhiteboardState, ox: number, oy: number): string {
+function boxItemSvg(
+  item: WhiteboardItem,
+  state: WhiteboardState,
+  ox: number,
+  oy: number,
+  artifactVisuals?: Readonly<Record<string, WhiteboardArtifactExportVisual>>,
+): string {
   switch (item.Kind) {
     case 'sticky': {
       const b = state.ItemBounds(item);
@@ -594,6 +685,26 @@ function boxItemSvg(item: WhiteboardItem, state: WhiteboardState, ox: number, oy
         `<text x="${n(x + item.W / 2)}" y="${n(y + item.H / 2 - 4)}" font-size="11" font-weight="600" text-anchor="middle" fill="${PALETTE.TextPrimary}">${svgLine(item.Title || 'HTML widget')}</text>` +
         `<text x="${n(x + item.W / 2)}" y="${n(y + item.H / 2 + 12)}" font-size="9.5" text-anchor="middle" fill="${PALETTE.TextMuted}">interactive HTML widget</text>`;
     }
+    case 'artifact': {
+      const x = item.X - ox;
+      const y = item.Y - oy;
+      const title = svgLine(WhiteboardArtifactDisplayTitle(item));
+      const subtitle = escapeHtml(`${item.ArtifactType} · ${item.Mode}`);
+      const visual = artifactVisuals?.[item.ID];
+      const headerH = 26;
+      const frame = `<rect x="${n(x)}" y="${n(y)}" width="${n(item.W)}" height="${n(item.H)}" rx="6" fill="${visual && visual.Masked !== true && isSafeProjectedSvg(visual.SvgMarkup) ? PALETTE.PaperBg : PALETTE.ImageBg}" stroke="${PALETTE.ShapeUserBorder}"${visual && visual.Masked !== true && isSafeProjectedSvg(visual.SvgMarkup) ? '' : ' stroke-dasharray="5 4"'}/>` +
+        `<text x="${n(x + 10)}" y="${n(y + 17)}" font-size="11" font-weight="600" fill="${PALETTE.TextPrimary}">${title}</text>` +
+        `<text x="${n(x + item.W - 10)}" y="${n(y + 17)}" font-size="9.5" text-anchor="end" fill="${PALETTE.TextMuted}">${subtitle}</text>`;
+      if (visual && visual.Masked !== true && isSafeProjectedSvg(visual.SvgMarkup)) {
+        const innerH = Math.max(24, item.H - headerH - 6);
+        const innerW = Math.max(24, item.W - 12);
+        const nested = visual.SvgMarkup.trim().replace(/^<svg\b/, `<svg x="${n(x + 6)}" y="${n(y + headerH)}" width="${n(innerW)}" height="${n(innerH)}"`);
+        return `<g data-artifact-id="${escapeHtml(item.ID)}">${frame}${nested}</g>`;
+      }
+      const statusText = svgLine(visual?.StatusLabel || WHITEBOARD_RESTRICTED_CARD_LABEL);
+      return `<g data-artifact-id="${escapeHtml(item.ID)}">${frame}` +
+        `<text x="${n(x + item.W / 2)}" y="${n(y + headerH + (item.H - headerH) / 2)}" font-size="10" text-anchor="middle" fill="${PALETTE.TextMuted}">${statusText}</text></g>`;
+    }
     default:
       return '';
   }
@@ -607,7 +718,7 @@ function boxItemSvg(item: WhiteboardItem, state: WhiteboardState, ox: number, oy
  * Renders the ACTIVE page only — see {@link BuildWhiteboardExportSvgPages} for one SVG
  * document per page.
  */
-export function BuildWhiteboardExportSvg(state: WhiteboardState): string {
+export function BuildWhiteboardExportSvg(state: WhiteboardState, opts?: WhiteboardSvgExportOptions): string {
   const b = exportBounds(state);
   const parts: string[] = [];
   for (const item of state.Items) {
@@ -621,7 +732,7 @@ export function BuildWhiteboardExportSvg(state: WhiteboardState): string {
       parts.push(highlightSvg(item, b.X, b.Y));
     }
     else {
-      parts.push(boxItemSvg(item, state, b.X, b.Y));
+      parts.push(boxItemSvg(item, state, b.X, b.Y, opts?.ArtifactVisuals));
     }
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n` +
@@ -664,11 +775,14 @@ function buildPageStates(state: WhiteboardState): { Page: { ID: string; Name: st
  * filename with the page name). Page order matches the board's page strip; each entry's
  * content is exactly what {@link BuildWhiteboardExportSvg} produces for that page.
  */
-export function BuildWhiteboardExportSvgPages(state: WhiteboardState): WhiteboardPageExport[] {
+export function BuildWhiteboardExportSvgPages(
+  state: WhiteboardState,
+  opts?: WhiteboardSvgExportOptions,
+): WhiteboardPageExport[] {
   return buildPageStates(state).map(({ Page, BoardState }) => ({
     PageID: Page.ID,
     PageName: Page.Name,
-    Content: BuildWhiteboardExportSvg(BoardState)
+    Content: BuildWhiteboardExportSvg(BoardState, opts)
   }));
 }
 
@@ -694,7 +808,7 @@ export function BuildWhiteboardExportHtmlAllPages(state: WhiteboardState, opts: 
     const b = exportBounds(BoardState);
     const inner = BoardState.Items.length === 0
       ? `<div class="exp-empty">This page is empty.</div>`
-      : vectorLayerSvg(BoardState, b) + boxLayerHtml(BoardState, b, opts.AgentName);
+      : vectorLayerSvg(BoardState, b) + boxLayerHtml(BoardState, b, opts.AgentName, opts.ArtifactVisuals);
     return `<section class="exp-page">
 <h2 class="exp-page__name">${escapeHtml(Page.Name)} <span class="exp-page__idx">(${index + 1} of ${pages.length})</span></h2>
 <div class="board-wrap"><div class="board" style="width:${n(b.W)}px;height:${n(b.H)}px;">${inner}</div></div>

@@ -1,5 +1,19 @@
 import { WhiteboardEventStream, type WhiteboardSubscribable } from './event-stream.js';
 import { CompareWhiteboardIds } from './id-utils.js';
+import {
+  BuildWhiteboardArtifactCompactInfo,
+  DEFAULT_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+  DEFAULT_WHITEBOARD_ARTIFACT_WIDTH_PX,
+  MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX,
+  MIN_WHITEBOARD_ARTIFACT_WIDTH_PX,
+  NormalizePersistedWhiteboardArtifactItem,
+  NormalizeWhiteboardArtifactBlockRef,
+  ValidateWhiteboardArtifactFields,
+  type WhiteboardArtifactBlockRef,
+  type WhiteboardArtifactItem,
+  type WhiteboardArtifactMode,
+  type WhiteboardArtifactType,
+} from './whiteboard-artifact.js';
 import { WHITEBOARD_WIDGET_STATE_MAX_CHARS } from './whiteboard-widget-protocol.js';
 
 /**
@@ -36,7 +50,10 @@ import { WHITEBOARD_WIDGET_STATE_MAX_CHARS } from './whiteboard-widget-protocol.
 export type WhiteboardAuthor = 'user' | 'agent';
 
 /** The discriminant for the {@link WhiteboardItem} union. */
-export type WhiteboardItemKind = 'sticky' | 'shape' | 'ink' | 'text' | 'image' | 'connector' | 'highlight' | 'markdown' | 'html';
+export type WhiteboardItemKind = 'sticky' | 'shape' | 'ink' | 'text' | 'image' | 'connector' | 'highlight' | 'markdown' | 'html' | 'artifact';
+
+/** Connector routing style (`'curved'` preserves legacy connectors; `'orthogonal'` uses obstacle-aware Manhattan routing). */
+export type WhiteboardConnectorRouting = 'curved' | 'orthogonal';
 
 /** Shape geometry of a {@link WhiteboardShapeItem}. */
 export type WhiteboardShapeKind = 'rect' | 'ellipse' | 'diamond';
@@ -259,6 +276,10 @@ export interface WhiteboardConnectorItem extends WhiteboardItemBase {
   ToItemID?: string | null;
   FromPoint?: WhiteboardPoint | null;
   ToPoint?: WhiteboardPoint | null;
+  /** Connector routing mode. Omitted defaults to `'curved'` for legacy parity; new card connectors use `'orthogonal'`. */
+  Routing?: WhiteboardConnectorRouting;
+  /** Optional user-defined intermediate waypoints (board coordinates). */
+  Waypoints?: WhiteboardPoint[];
 }
 
 /** A pulsing highlight region ("pointing without touching") — dismissed by clicking it. */
@@ -317,7 +338,8 @@ export type WhiteboardItem =
   | WhiteboardConnectorItem
   | WhiteboardHighlightItem
   | WhiteboardMarkdownItem
-  | WhiteboardHtmlItem;
+  | WhiteboardHtmlItem
+  | WhiteboardArtifactItem;
 
 /** Distributive Omit that preserves the discriminated union. */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -354,6 +376,12 @@ export interface WhiteboardItemPatch {
   ToItemID?: string | null;
   FromPoint?: WhiteboardPoint | null;
   ToPoint?: WhiteboardPoint | null;
+  Routing?: WhiteboardConnectorRouting;
+  Waypoints?: WhiteboardPoint[];
+  Mode?: WhiteboardArtifactMode;
+  VersionID?: string | null;
+  PageID?: string | null;
+  BlockRef?: WhiteboardArtifactBlockRef | null;
 }
 
 /** Mutation kinds carried on {@link WhiteboardChange} and in the journal. */
@@ -699,6 +727,12 @@ export interface WhiteboardCompactItem {
   color?: string;
   /** The item's role tag, when set (see {@link WhiteboardItemBase.Tag}). */
   tag?: string;
+  /** Native artifact card reference metadata (never carries source content or live KPI values). */
+  artifactId?: string;
+  artifactType?: WhiteboardArtifactType;
+  mode?: WhiteboardArtifactMode;
+  versionId?: string;
+  pageId?: string;
 }
 
 /**
@@ -757,7 +791,9 @@ export const WHITEBOARD_DEFAULTS = {
   MarkdownW: 280,
   MarkdownMinH: 96,
   HtmlW: 360,
-  HtmlH: 240
+  HtmlH: 240,
+  ArtifactW: DEFAULT_WHITEBOARD_ARTIFACT_WIDTH_PX,
+  ArtifactH: DEFAULT_WHITEBOARD_ARTIFACT_HEIGHT_PX
 } as const;
 
 /**
@@ -768,7 +804,7 @@ export const WHITEBOARD_DEFAULTS = {
  */
 export function IsResizableKind(kind: WhiteboardItemKind): boolean {
   return kind === 'sticky' || kind === 'shape' || kind === 'text' || kind === 'image'
-    || kind === 'highlight' || kind === 'markdown' || kind === 'html';
+    || kind === 'highlight' || kind === 'markdown' || kind === 'html' || kind === 'artifact';
 }
 
 /**
@@ -783,7 +819,7 @@ export function IsResizableKind(kind: WhiteboardItemKind): boolean {
  *  - non-resizable kinds (`ink`, `connector`) return `null` (nothing to commit).
  */
 export function BuildResizeCommitPatch(kind: WhiteboardItemKind, bounds: WhiteboardBounds): WhiteboardItemPatch | null {
-  if (kind === 'shape' || kind === 'highlight' || kind === 'html' || kind === 'markdown') {
+  if (kind === 'shape' || kind === 'highlight' || kind === 'html' || kind === 'markdown' || kind === 'artifact') {
     return { X: bounds.X, Y: bounds.Y, W: bounds.W, H: bounds.H };
   }
   if (kind === 'sticky' || kind === 'text' || kind === 'image') {
@@ -1195,13 +1231,16 @@ export class WhiteboardState {
         return { X: item.X, Y: item.Y, W: item.W, H: item.H ?? WhiteboardState.markdownHeightEstimate(item.Markdown) };
       case 'html':
         return { X: item.X, Y: item.Y, W: item.W, H: item.H };
+      case 'artifact':
+        return { X: item.X, Y: item.Y, W: item.W, H: item.H };
       case 'ink': {
         return WhiteboardState.pointsBounds(item.Points, item.StrokeWidth);
       }
       case 'connector': {
         const from = this.ResolveEndpoint(item, 'from');
         const to = this.ResolveEndpoint(item, 'to');
-        return WhiteboardState.pointsBounds([from, to], 2);
+        const pts = item.Waypoints?.length ? [from, ...item.Waypoints, to] : [from, to];
+        return WhiteboardState.pointsBounds(pts, 2);
       }
     }
   }
@@ -1355,8 +1394,28 @@ export class WhiteboardState {
     if (adding.Cancel) {
       return null;
     }
+    if (adding.Input.Kind === 'artifact') {
+      const check = ValidateWhiteboardArtifactFields(adding.Input as unknown as Record<string, unknown>);
+      if (!check.Valid) {
+        return null;
+      }
+    }
     this.beforeMutate();
-    const item = { ...adding.Input, ID: this.nextId(adding.Input.Kind), Z: ++this.zCounter, Author: author } as WhiteboardItem;
+    const id = this.nextId(adding.Input.Kind);
+    const item = { ...adding.Input, ID: id, Z: ++this.zCounter, Author: author } as WhiteboardItem;
+    if (item.Kind === 'artifact') {
+      item.W = Math.max(MIN_WHITEBOARD_ARTIFACT_WIDTH_PX, item.W);
+      item.H = Math.max(MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX, item.H);
+      if (item.BlockRef) {
+        const normalizedRef = NormalizeWhiteboardArtifactBlockRef(item.BlockRef, item.ArtifactID, item.ArtifactType, id);
+        if (normalizedRef) {
+          item.BlockRef = normalizedRef;
+        }
+        else {
+          delete item.BlockRef;
+        }
+      }
+    }
     WhiteboardState.normalizeTag(item);
     // restore() resets idCounter, so an undone ID can be re-minted: a fresh item never inherits it
     this.widgetStates.delete(item.ID);
@@ -1396,8 +1455,27 @@ export class WhiteboardState {
     const target = item as WhiteboardItemBase & WhiteboardItemPatch;
     for (const [key, value] of Object.entries(effective)) {
       if (value !== undefined) {
+        if (item.Kind === 'artifact' && (key === 'ArtifactID' || key === 'ArtifactType' || key === 'Html' || key === 'Markdown')) {
+          continue;
+        }
+        if (item.Kind === 'artifact' && key === 'BlockRef') {
+          if (value === null) {
+            delete item.BlockRef;
+          }
+          else {
+            const normalizedRef = NormalizeWhiteboardArtifactBlockRef(value, item.ArtifactID, item.ArtifactType, item.ID);
+            if (normalizedRef) {
+              item.BlockRef = normalizedRef;
+            }
+          }
+          continue;
+        }
         (target as Record<string, typeof value>)[key] = value;
       }
+    }
+    if (item.Kind === 'artifact') {
+      item.W = Math.max(MIN_WHITEBOARD_ARTIFACT_WIDTH_PX, item.W);
+      item.H = Math.max(MIN_WHITEBOARD_ARTIFACT_HEIGHT_PX, item.H);
     }
     if (effective.Tag !== undefined) {
       WhiteboardState.normalizeTag(item);
@@ -1457,6 +1535,9 @@ export class WhiteboardState {
       }
       if (item.ToPoint) {
         item.ToPoint = { X: item.ToPoint.X + dx, Y: item.ToPoint.Y + dy };
+      }
+      if (item.Waypoints?.length) {
+        item.Waypoints = item.Waypoints.map((pt) => ({ X: pt.X + dx, Y: pt.Y + dy }));
       }
     }
     else {
@@ -1533,6 +1614,10 @@ export class WhiteboardState {
     else if (input.Kind !== 'connector') {
       input.X += 16;
       input.Y += 16;
+      if (input.Kind === 'artifact' && input.BlockRef) {
+        // Duplicated artifact cards get a fresh slot identity; never copy a slot-bound signed snapshot blindly.
+        delete input.BlockRef;
+      }
     }
     return this.AddItem(input, author);
   }
@@ -2245,6 +2330,32 @@ export class WhiteboardState {
         continue;
       }
       const item = { ...(entry as Record<string, unknown>) };
+      if (item['Kind'] === 'artifact') {
+        const normalizedArtifact = NormalizePersistedWhiteboardArtifactItem(item);
+        if (normalizedArtifact) {
+          items.push(normalizedArtifact);
+        }
+        continue;
+      }
+      if (item['Kind'] === 'connector') {
+        if ('Routing' in item && item['Routing'] !== 'curved' && item['Routing'] !== 'orthogonal') {
+          delete item['Routing'];
+        }
+        if ('Waypoints' in item) {
+          if (Array.isArray(item['Waypoints'])) {
+            const validPoints = (item['Waypoints'] as unknown[]).filter(
+              (p): p is WhiteboardPoint =>
+                p !== null && typeof p === 'object' && !Array.isArray(p)
+                && typeof (p as Record<string, unknown>)['X'] === 'number' && Number.isFinite((p as Record<string, unknown>)['X'])
+                && typeof (p as Record<string, unknown>)['Y'] === 'number' && Number.isFinite((p as Record<string, unknown>)['Y']),
+            ).map((p) => ({ X: p.X, Y: p.Y }));
+            item['Waypoints'] = validPoints;
+          }
+          else {
+            delete item['Waypoints'];
+          }
+        }
+      }
       item['Author'] = item['Author'] === 'agent' ? 'agent' : 'user';
       if ('FontWeight' in item && !IsWhiteboardFontWeight(item['FontWeight'])) {
         delete item['FontWeight'];
@@ -2475,6 +2586,27 @@ export class WhiteboardState {
         }
         c.text = clip(item.Html, 200);
         break;
+      case 'artifact': {
+        // Native artifact cards NEVER expose raw source content or live KPI data in compact descriptions (§5.7).
+        const meta = BuildWhiteboardArtifactCompactInfo(item);
+        c.x = Math.round(item.X);
+        c.y = Math.round(item.Y);
+        c.w = Math.round(item.W);
+        c.h = Math.round(item.H);
+        if (meta.Title) {
+          c.name = clip(meta.Title, 80);
+        }
+        c.artifactId = meta.ArtifactID;
+        c.artifactType = meta.ArtifactType;
+        c.mode = meta.Mode;
+        if (meta.VersionID) {
+          c.versionId = meta.VersionID;
+        }
+        if (meta.PageID) {
+          c.pageId = meta.PageID;
+        }
+        break;
+      }
     }
     if (item.Tag) {
       c.tag = item.Tag;
@@ -2551,6 +2683,7 @@ export class WhiteboardState {
       case 'highlight': return 'a highlight region';
       case 'markdown': return `a markdown panel ("${clip(item.Markdown)}")`;
       case 'html': return `an HTML widget${item.Title ? ` ("${clip(item.Title)}")` : ''}`;
+      case 'artifact': return `a ${item.ArtifactType.toLowerCase()} widget${item.Title ? ` ("${clip(item.Title)}")` : ''}`;
     }
   }
 }

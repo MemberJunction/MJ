@@ -1,0 +1,285 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ApplyWhiteboardAgentTool,
+  BuildResizeCommitPatch,
+  BuildWhiteboardExportHtml,
+  BuildWhiteboardExportSvg,
+  ComputeWhiteboardConnectorGeometry,
+  IsHtmlBridgeEligibleItem,
+  IsNativeArtifactPlacementAllowed,
+  IsResizableKind,
+  NormalizePersistedWhiteboardArtifactItem,
+  TranslateWhiteboardSvgPath,
+  WHITEBOARD_RESTRICTED_CARD_LABEL,
+  WHITEBOARD_TOOL_NAMES,
+  WhiteboardState,
+  type WhiteboardArtifactItem,
+  type WhiteboardConnectorItem,
+} from '../index.js';
+
+const ICF_DIAGRAM_ID = 'a1b2c3d4-1111-4111-8111-111111111111';
+const ICF_WORKFLOW_ID = 'b2c3d4e5-2222-4222-8222-222222222222';
+const ICF_VERSION_ID = 'c3d4e5f6-3333-4333-8333-333333333333';
+
+describe('PR3-S01: Native Whiteboard artifact items & shared orthogonal connectors', () => {
+  it('supports adding, sizing, moving, patching, duplicating, and round-tripping Diagram and Workflow cards', () => {
+    const state = new WhiteboardState();
+    const diagram = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      VersionID: ICF_VERSION_ID,
+      PageID: 'page-overview',
+      Title: 'ICF Member Renewal Architecture',
+      BlockRef: {
+        BlockID: 'slot-icf-1',
+        ArtifactID: ICF_DIAGRAM_ID,
+        ArtifactType: 'Diagram',
+        Mode: 'Live',
+        VersionID: ICF_VERSION_ID,
+        PageID: 'page-overview',
+      },
+      X: 120,
+      Y: 80,
+      W: 480,
+      H: 320,
+      Tag: 'architecture',
+    }, 'user') as WhiteboardArtifactItem;
+
+    expect(diagram).not.toBeNull();
+    expect(diagram.Kind).toBe('artifact');
+    expect(state.ItemBounds(diagram)).toEqual({ X: 120, Y: 80, W: 480, H: 320 });
+    expect(IsResizableKind('artifact')).toBe(true);
+    expect(BuildResizeCommitPatch('artifact', { X: 100, Y: 60, W: 520, H: 360 })).toEqual({
+      X: 100, Y: 60, W: 520, H: 360,
+    });
+    expect(IsHtmlBridgeEligibleItem(diagram)).toBe(false);
+    expect(IsNativeArtifactPlacementAllowed(['select', 'connector'])).toBe(true);
+    expect(IsNativeArtifactPlacementAllowed(['pan'])).toBe(false);
+
+    // Move + resize + immutable identity guard
+    expect(state.MoveItem(diagram.ID, 200, 140, 'user')).toBe(true);
+    expect(state.UpdateItem(diagram.ID, {
+      W: 540,
+      H: 360,
+      Mode: 'Frozen',
+      Title: 'ICF Architecture (Frozen)',
+      Html: '<script>alert(1)</script>',
+    }, 'user')).toBe(true);
+
+    const updated = state.GetItem(diagram.ID) as WhiteboardArtifactItem;
+    expect(updated.X).toBe(200);
+    expect(updated.Y).toBe(140);
+    expect(updated.W).toBe(540);
+    expect(updated.H).toBe(360);
+    expect(updated.Mode).toBe('Frozen');
+    expect('Html' in updated).toBe(false);
+
+    // Duplicate creates a new slot without inheriting a slot-bound BlockRef
+    const copy = state.DuplicateItem(diagram.ID, 'user') as WhiteboardArtifactItem;
+    expect(copy).not.toBeNull();
+    expect(copy.ID).not.toBe(diagram.ID);
+    expect(copy.X).toBe(216);
+    expect(copy.Y).toBe(156);
+    expect(copy.BlockRef).toBeUndefined();
+
+    // Compact summary & deltas NEVER expose source content or live KPI data
+    const summary = state.BuildSceneSummary();
+    const compact = summary.items.find((entry) => entry.id === diagram.ID);
+    expect(compact).toMatchObject({
+      id: diagram.ID,
+      type: 'artifact',
+      author: 'user',
+      x: 200,
+      y: 140,
+      w: 540,
+      h: 360,
+      name: 'ICF Architecture (Frozen)',
+      artifactId: ICF_DIAGRAM_ID,
+      artifactType: 'Diagram',
+      mode: 'Frozen',
+      versionId: ICF_VERSION_ID,
+      pageId: 'page-overview',
+      tag: 'architecture',
+    });
+    expect(compact?.text).toBeUndefined();
+
+    // Parse / Save / Restore round-trip
+    const json = state.ToJSON();
+    const rehydrated = WhiteboardState.FromJSON(json);
+    const loaded = rehydrated.GetItem(diagram.ID) as WhiteboardArtifactItem;
+    expect(loaded).toEqual(updated);
+  });
+
+  it('rejects malformed artifact inputs and strips hostile fields on persistence restore', () => {
+    const state = new WhiteboardState();
+    // Invalid ArtifactType rejected
+    const badType = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Html' as 'Diagram',
+      Mode: 'Live',
+      X: 10,
+      Y: 10,
+      W: 300,
+      H: 200,
+    }, 'user');
+    expect(badType).toBeNull();
+
+    // Non-finite geometry rejected
+    const badGeom = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Workflow',
+      Mode: 'Live',
+      X: Number.NaN,
+      Y: 10,
+      W: 300,
+      H: 200,
+    }, 'user');
+    expect(badGeom).toBeNull();
+
+    // Persisted JSON with extra raw content/KPI/HTML fields gets stripped cleanly
+    const normalized = NormalizePersistedWhiteboardArtifactItem({
+      ID: 'artifact-9',
+      Kind: 'artifact',
+      Author: 'agent',
+      Z: 4,
+      ArtifactID: ICF_WORKFLOW_ID,
+      ArtifactType: 'Workflow',
+      Mode: 'Frozen',
+      Title: 'Claire Dubois Cup Judging Flow',
+      X: 40,
+      Y: 60,
+      W: 440,
+      H: 280,
+      Html: '<script>steal()</script>',
+      RawKpiValue: '$999,999',
+    });
+    expect(normalized).not.toBeNull();
+    expect(normalized?.ArtifactType).toBe('Workflow');
+    expect('Html' in (normalized as unknown as Record<string, unknown>)).toBe(false);
+    expect('RawKpiValue' in (normalized as unknown as Record<string, unknown>)).toBe(false);
+  });
+
+  it('never treats artifact cards as HTML in UpdateContent and renders masked offline cards in HTML & SVG export', () => {
+    const state = new WhiteboardState();
+    const card = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_WORKFLOW_ID,
+      ArtifactType: 'Workflow',
+      Mode: 'Live',
+      Title: 'ICF Standards <Review>',
+      X: 100,
+      Y: 100,
+      W: 420,
+      H: 260,
+    }, 'user') as WhiteboardArtifactItem;
+
+    const updateRes = JSON.parse(
+      ApplyWhiteboardAgentTool(state, WHITEBOARD_TOOL_NAMES.UpdateContent, JSON.stringify({
+        itemId: card.ID,
+        html: '<p>hijack</p>',
+      })),
+    ) as { success: boolean; error?: string };
+    expect(updateRes.success).toBe(false);
+    expect(updateRes.error).toContain('only apply to HTML widgets');
+
+    const html = BuildWhiteboardExportHtml(state, {
+      Title: 'ICF Board',
+      AgentName: 'Sage',
+      GeneratedAt: '2026-12-29',
+    });
+    expect(html).toContain('ICF Standards &lt;Review&gt;');
+    expect(html).toContain('Workflow &middot; Live');
+    expect(html).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+    expect(html).not.toContain('class="it htmlw"');
+    expect(html).not.toContain('<details');
+
+    const svg = BuildWhiteboardExportSvg(state);
+    expect(svg).toContain('ICF Standards &lt;Review&gt;');
+    expect(svg).toContain('Workflow · Live');
+    expect(svg).toContain(WHITEBOARD_RESTRICTED_CARD_LABEL);
+  });
+
+  it('routes new orthogonal card connectors around obstacles with identical PathD in geometry & SVG/HTML export while preserving legacy connectors', () => {
+    const state = new WhiteboardState();
+    const leftCard = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_DIAGRAM_ID,
+      ArtifactType: 'Diagram',
+      Mode: 'Live',
+      Title: 'ICF Intake',
+      X: 40,
+      Y: 100,
+      W: 240,
+      H: 160,
+    }, 'user')!;
+    const blocker = state.AddItem({
+      Kind: 'shape',
+      Shape: 'rect',
+      X: 360,
+      Y: 80,
+      W: 160,
+      H: 200,
+      Label: 'Obstacle Card',
+    }, 'user')!;
+    const rightCard = state.AddItem({
+      Kind: 'artifact',
+      ArtifactID: ICF_WORKFLOW_ID,
+      ArtifactType: 'Workflow',
+      Mode: 'Frozen',
+      Title: 'ICF Judging',
+      X: 620,
+      Y: 100,
+      W: 240,
+      H: 160,
+    }, 'user')!;
+
+    // DrawConnector tool defaults to orthogonal when anchored to an artifact card
+    const drawRes = JSON.parse(
+      ApplyWhiteboardAgentTool(state, WHITEBOARD_TOOL_NAMES.DrawConnector, JSON.stringify({
+        fromId: leftCard.ID,
+        toId: rightCard.ID,
+      })),
+    ) as { success: boolean; itemId?: string };
+    expect(drawRes.success).toBe(true);
+    const orthoConn = state.GetItem(drawRes.itemId!) as WhiteboardConnectorItem;
+    expect(orthoConn.Routing).toBe('orthogonal');
+
+    const geom = ComputeWhiteboardConnectorGeometry(orthoConn, state);
+    expect(geom.Routing).toBe('orthogonal');
+    expect(geom.Points.length).toBeGreaterThanOrEqual(4);
+
+    // Export SVG & HTML must contain the exact translated PathD and ArrowPathD
+    const contentBounds = state.ContentBounds()!;
+    const ox = contentBounds.X - 36;
+    const oy = contentBounds.Y - 36;
+    const expectedPathD = TranslateWhiteboardSvgPath(geom.PathD, ox, oy);
+    const expectedArrowD = TranslateWhiteboardSvgPath(geom.ArrowPathD, ox, oy);
+
+    const svg = BuildWhiteboardExportSvg(state);
+    expect(svg).toContain(`d="${expectedPathD}"`);
+    expect(svg).toContain(`d="${expectedArrowD}"`);
+
+    const html = BuildWhiteboardExportHtml(state, {
+      Title: 'ICF Flow Board',
+      AgentName: 'Sage',
+      GeneratedAt: '2026-12-29',
+    });
+    expect(html).toContain(`d="${expectedPathD}"`);
+    expect(html).toContain(`d="${expectedArrowD}"`);
+
+    // Legacy connector (omitting Routing) keeps legacy <line> export and curved DOM geometry
+    const legacy = state.AddItem({
+      Kind: 'connector',
+      FromItemID: blocker.ID,
+      ToPoint: { X: 560, Y: 360 },
+    }, 'user') as WhiteboardConnectorItem;
+    expect(legacy.Routing).toBeUndefined();
+    const legacyGeom = ComputeWhiteboardConnectorGeometry(legacy, state);
+    expect(legacyGeom.Routing).toBe('curved');
+    expect(BuildWhiteboardExportSvg(state)).toContain('<line x1=');
+  });
+});
