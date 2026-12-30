@@ -122,11 +122,13 @@ describe('DiagramTransferService (§3, §5.1, PR1-S39)', () => {
       const creationService = TestBed.inject(LibraryCreationService);
       vi.spyOn(creationService, 'LoadEnabledArtifactTypes').mockResolvedValue([diagramType]);
       vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+        ArtifactID: 'art-loss-1',
         CanRead: true,
         CanEdit: true,
         CanShare: false,
         CanDelete: false,
-        IsOwner: true,
+        Source: 'Owner',
+        Reason: 'Test owner permission',
       });
 
       const claire = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Claire Dubois' } as UserInfo;
