@@ -185,6 +185,16 @@ export interface IArtifactPermissionDelegate {
     CanDelete?(context: ArtifactDelegateContext, user: UserInfo): Promise<DelegatePermissionDecision>;
     /** Evaluates whether `user` can share the delegated artifact. Defaults to `'Defer'` if omitted. */
     CanShare?(context: ArtifactDelegateContext, user: UserInfo): Promise<DelegatePermissionDecision>;
+    /**
+     * Optional version-scoped read authorization (e.g., for Record Digests where an individual
+     * historical version may be epoch-revoked while a newer version is authorized).
+     * Defaults to `'Defer'` (inherits artifact-level `CanRead`).
+     */
+    CanReadVersion?(
+        context: ArtifactDelegateContext,
+        versionId: string,
+        user: UserInfo,
+    ): Promise<DelegatePermissionDecision>;
 }
 
 /**
@@ -200,6 +210,14 @@ export abstract class BaseArtifactPermissionDelegate implements IArtifactPermiss
     }
 
     public async CanShare(_context: ArtifactDelegateContext, _user: UserInfo): Promise<DelegatePermissionDecision> {
+        return 'Defer';
+    }
+
+    public async CanReadVersion(
+        _context: ArtifactDelegateContext,
+        _versionId: string,
+        _user: UserInfo,
+    ): Promise<DelegatePermissionDecision> {
         return 'Defer';
     }
 }
@@ -718,6 +736,123 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             batch.get(normalizedArtifactId) ??
             this.buildDenied(normalizedArtifactId, 'Artifact permission resolution failed.')
         );
+    }
+
+    /**
+     * Evaluates version-level read authorization for `(artifactId, versionId, user)`.
+     * First enforces artifact-level `CanRead`, then invokes the artifact's permission delegate
+     * `CanReadVersion()` when implemented (failing closed on error or explicit deny).
+     */
+    /**
+     * Returns true when any registered artifact permission delegate overrides {@link IArtifactPermissionDelegate.CanReadVersion}.
+     * Used by read hooks to avoid redundant per-version delegate lookups when no version-level delegates are active.
+     */
+    public HasVersionLevelDelegates(): boolean {
+        for (const d of this._delegatesByEntityKey.values()) {
+            if (
+                typeof d.CanReadVersion === 'function' &&
+                d.CanReadVersion !== BaseArtifactPermissionDelegate.prototype.CanReadVersion
+            ) {
+                return true;
+            }
+        }
+        const regs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseArtifactPermissionDelegate) ?? [];
+        for (const reg of regs) {
+            const proto = reg.SubClass?.prototype as Partial<IArtifactPermissionDelegate> | undefined;
+            if (
+                proto &&
+                typeof proto.CanReadVersion === 'function' &&
+                proto.CanReadVersion !== BaseArtifactPermissionDelegate.prototype.CanReadVersion
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public async CanReadArtifactVersion(
+        provider: IMetadataProvider | null | undefined,
+        artifactId: string | null | undefined,
+        versionId: string | null | undefined,
+        user: UserInfo | null | undefined,
+        preResolvedPermissions?: ResolvedArtifactPermissions | null,
+    ): Promise<boolean> {
+        const perms = preResolvedPermissions ?? (await this.ResolvePermissions(provider, artifactId, user));
+        if (!perms.CanRead) {
+            return false;
+        }
+        // Only delegated artifacts can implement version-level delegate authorization (CanReadVersion).
+        if (perms.Source !== 'Delegate') {
+            return true;
+        }
+        const artId = (artifactId ?? '').trim();
+        const verId = (versionId ?? '').trim();
+        if (!provider || !user || !IsValidUUID(artId) || !IsValidUUID(verId)) {
+            return false;
+        }
+        try {
+            const actor = await this.resolvePermissionQueryActor(provider, user, 'CanReadArtifactVersion');
+            if (!actor) {
+                return false;
+            }
+            const rv = RunView.FromMetadataProvider(provider);
+            const artParams: RunViewParams = {
+                EntityName: 'MJ: Artifacts',
+                Fields: ['ID', 'UserID', 'DelegateEntityID', 'DelegateRecordID'],
+                ExtraFilter: `ID = '${artId.replace(/'/g, "''")}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            };
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
+            const headerRes = await rv.RunView<{
+                ID: string;
+                UserID: string;
+                DelegateEntityID: string | null;
+                DelegateRecordID: string | null;
+            }>(artParams, actor);
+            if (!headerRes.Success) {
+                return false;
+            }
+            const header = headerRes.Results?.length ? headerRes.Results[0] : null;
+            if (!header) {
+                return false;
+            }
+            if (!header.DelegateEntityID || !header.DelegateRecordID) {
+                return true;
+            }
+            const delegateEntity = this.lookupEntityInfo(provider, header.DelegateEntityID, null);
+            if (!delegateEntity) {
+                return false;
+            }
+            const delegate = this.resolveDelegateInstance(delegateEntity.ID, delegateEntity.Name);
+            if (!delegate || typeof delegate.CanReadVersion !== 'function') {
+                return true;
+            }
+            const decision = await delegate.CanReadVersion(
+                {
+                    ArtifactID: header.ID,
+                    ArtifactOwnerUserID: header.UserID,
+                    DelegateEntityID: header.DelegateEntityID,
+                    DelegateEntityName: delegateEntity.Name,
+                    DelegateRecordID: header.DelegateRecordID,
+                    Provider: provider,
+                },
+                verId,
+                user,
+            );
+            if (decision === false || decision === 'Deny') {
+                return false;
+            }
+            return true;
+        } catch (error) {
+            LogError(
+                `ArtifactPermissionEngine.CanReadArtifactVersion failed closed for ${artId}/${verId}: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return false;
+        }
     }
 
     /**

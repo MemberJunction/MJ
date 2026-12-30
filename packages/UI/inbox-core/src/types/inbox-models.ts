@@ -550,8 +550,8 @@ export interface InboxWorkspaceLayoutPrefs {
   BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
   /** Whether the collapsible My Day / Today's Agenda split rail is expanded beside Inbox threads (default `false`). */
   ShowMyDayRail?: boolean;
-  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda'`, default `'week'`). */
-  CalendarViewMode?: 'day' | 'week' | 'agenda';
+  /** Preferred Calendar workspace view mode (`'day' | 'week' | 'agenda' | 'month'`, default `'week'`). */
+  CalendarViewMode?: 'day' | 'week' | 'agenda' | 'month';
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -678,8 +678,8 @@ export function NormalizeInboxLayoutPrefs(
       ? rawShowMyDayRail
       : previous?.ShowMyDayRail ?? false;
   const rawCalendarViewMode = raw?.CalendarViewMode ?? raw?.calendarViewMode;
-  const calendarViewMode: 'week' | 'day' | 'agenda' =
-    rawCalendarViewMode === 'week' || rawCalendarViewMode === 'day' || rawCalendarViewMode === 'agenda'
+  const calendarViewMode: 'week' | 'day' | 'agenda' | 'month' =
+    rawCalendarViewMode === 'week' || rawCalendarViewMode === 'day' || rawCalendarViewMode === 'agenda' || rawCalendarViewMode === 'month'
       ? rawCalendarViewMode
       : previous?.CalendarViewMode ?? 'week';
     const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
@@ -765,7 +765,7 @@ export interface InboxUserSettings {
     ReadingPaneWidth: InboxReadingPaneWidthMode;
     BumpOnOwnReply: InboxBumpOnOwnReplyMode;
     ShowMyDayRail?: boolean;
-    CalendarViewMode?: 'day' | 'week' | 'agenda';
+    CalendarViewMode?: 'day' | 'week' | 'agenda' | 'month';
   };
   Sending: {
     ConfirmExternalSend: boolean;

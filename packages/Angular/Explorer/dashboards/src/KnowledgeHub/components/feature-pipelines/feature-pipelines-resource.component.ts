@@ -177,6 +177,16 @@ export class FeaturePipelinesResourceComponent
     this.cdr.detectChanges();
   }
 
+  /** Deep-link to Admin -> System & Dev -> Record Processes filtered to Pipeline Stage. */
+  public async OnViewBatchRuns(): Promise<void> {
+    const adminApp = this.ProviderToUse?.Applications?.find((a) => a.Name === 'Admin');
+    if (!adminApp) return;
+    await this.navigationService.SwitchToApp(adminApp.ID, 'System & Dev', {
+      section: 'record-processes',
+      workType: 'Pipeline Stage',
+    });
+  }
+
   /** Open the entity record form to create a new record process. */
   public OnNewPipeline(): void {
     this.navigationService.OpenEntityRecord('MJ: Record Processes', new CompositeKey());

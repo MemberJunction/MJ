@@ -7,7 +7,7 @@ import {
   CreateIcfCalendarFixtureEvents,
   CreateIcfCalendarFixtureSources,
   CreateIcfFixtureDossier,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 import {
   MJInboxCalendarEventModal,
   MJInboxCalendarWorkspace,

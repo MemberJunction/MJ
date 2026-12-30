@@ -4974,7 +4974,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * user the feature is not for them.
    */
   get HasManageablePanels(): boolean {
-    return this.panelAdmin.HasRowsForEntity(this.EffectiveEntityInfo);
+    return this.panelAdmin.HasRowsForEntity(this.EffectiveEntityInfo) || this.buildPanelManagerCompiled().length > 0;
   }
 
   /**

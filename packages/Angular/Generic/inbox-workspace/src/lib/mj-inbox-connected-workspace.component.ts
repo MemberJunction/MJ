@@ -305,7 +305,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   @Input()
   public set InitialChannelID(value: string | null) {
-    if (value === this.initialChannelID) return;
+    if (this.sameSelectedThread(value, this.initialChannelID)) return;
     this.initialChannelID = value;
     this.activeChannelID = value;
     if (this.isLoaded) {
@@ -318,7 +318,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   @Input()
   public set InitialThreadID(value: string | null) {
-    if (value === this.initialThreadID) return;
+    if (this.sameSelectedThread(value, this.initialThreadID)) return;
     this.initialThreadID = value;
     if (this.isLoaded) {
       this.ApplyNavigationState({ SelectedThreadID: value });
@@ -1003,7 +1003,8 @@ export class MJInboxConnectedWorkspaceComponent
       }
 
       // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
-      const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
+      const effectiveSelectedId =
+        this.activeView === 'calendar' ? null : this.resolveEffectiveSelectedThreadID(loaded.Threads);
       this.activeSelectedThreadID = effectiveSelectedId;
       const keepInitialGlobalSlots = effectiveSelectedId === null;
       this.slotContributionsThreadID = keepInitialGlobalSlots ? null : undefined;
@@ -1014,7 +1015,7 @@ export class MJInboxConnectedWorkspaceComponent
         SlotContributionsThreadID: this.slotContributionsThreadID,
         InitialView: this.activeView,
         InitialChannelID: this.activeChannelID,
-        InitialThreadID: this.initialThreadID,
+        InitialThreadID: this.activeView === 'calendar' ? null : this.initialThreadID,
         IsLoading: false,
         LoadError: null,
       };
@@ -1090,7 +1091,12 @@ export class MJInboxConnectedWorkspaceComponent
     }
     this.activeView = nextView;
     this.activeChannelID = nextChannel;
-    if (state.SelectedThreadID !== undefined) {
+    this.initialView = nextView;
+    this.initialChannelID = nextChannel;
+    if (nextView === 'calendar') {
+      this.initialThreadID = null;
+      this.activeSelectedThreadID = null;
+    } else if (state.SelectedThreadID !== undefined) {
       this.initialThreadID = state.SelectedThreadID;
       if (state.SelectedThreadID !== null) {
         this.activeSelectedThreadID = state.SelectedThreadID;
@@ -1098,15 +1104,25 @@ export class MJInboxConnectedWorkspaceComponent
     }
 
     if (!this.isLoaded) {
-      this.initialView = nextView;
-      this.initialChannelID = nextChannel;
       return;
     }
 
-    this.workspaceComp?.ApplyNavigationState(state);
+    this.workspaceComp?.ApplyNavigationState(
+      nextView === 'calendar'
+        ? { View: 'calendar', ChannelTypeID: nextChannel, SelectedThreadID: null }
+        : state,
+    );
 
-    if (viewOrChannelChanged) {
+    if (viewOrChannelChanged && this.activeView !== 'calendar') {
       void this.loadThreadsForActiveView(false);
+    }
+
+    if (this.activeView === 'calendar') {
+      if (!this.slotBelongsToThread(null)) {
+        this.clearSlotContributions();
+      }
+      void this.reloadSlotContributions(null);
+      return;
     }
 
     const effectiveSelectedId =
@@ -1152,6 +1168,12 @@ export class MJInboxConnectedWorkspaceComponent
     this.activeChannelID = args.ChannelID;
     this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
     this.activeSelectedThreadID = args.SelectedThreadID;
+    // Keep Initial* input trackers aligned with the controller's emitted state so a parent
+    // binding [InitialView]/[InitialChannelID]/[InitialThreadID] from (ViewStateChanged)
+    // never echoes the same state back one input setter at a time on the next CD cycle.
+    this.initialView = args.View;
+    this.initialChannelID = args.ChannelID;
+    this.initialThreadID = args.SelectedThreadID;
 
     if (!this.slotBelongsToThread(args.SelectedThreadID)) {
       this.clearSlotContributions();
@@ -1159,10 +1181,10 @@ export class MJInboxConnectedWorkspaceComponent
 
     this.ViewStateChanged.emit(args);
 
-    if (viewOrChannelChanged && this.isLoaded) {
+    if (viewOrChannelChanged && this.isLoaded && this.activeView !== 'calendar') {
       void this.loadThreadsForActiveView(false);
     }
-    if (args.SelectedThreadID) {
+    if (args.View !== 'calendar' && args.SelectedThreadID) {
       // Re-verify authorization-sensitive Front Door context & record links whenever a thread is opened/reopened (R2-H10).
       void this.ensureThreadHydratedAndSlotsLoaded(args.SelectedThreadID, threadChanged);
     } else {

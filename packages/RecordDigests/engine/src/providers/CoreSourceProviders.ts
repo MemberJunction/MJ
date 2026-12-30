@@ -8,6 +8,7 @@
 import { RunView } from '@memberjunction/core';
 import type { MJRecordDigestTypeSourceEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
+import { RecordDigestSecurityService } from '../RecordDigestSecurityService.js';
 import {
     ComputeEvidenceFingerprint,
     RecordDigestSourceProviderRegistry,
@@ -82,7 +83,13 @@ export function PartitionCandidatesByIdentityThreshold(
             continue;
         }
 
-        const locator = c.SourceURI?.trim() || `${sourceKind}:${c.CandidateID}`;
+        // H8: Keep SourceURI intact on its dedicated column and store an injective, bounded candidate
+        // locator (`kind:encodedCandidateId`) so distinct candidates never collide or exceed nvarchar(500).
+        const encodedCand = encodeURIComponent(c.CandidateID);
+        const locator =
+            encodedCand.length <= 460
+                ? `${sourceKind}:${encodedCand}`
+                : `${sourceKind}:sha256:${ComputeEvidenceFingerprint(c.CandidateID, c.SourceURI ?? '', c.SourceDateISO ?? null)}`;
         evidence.push({
             EvidenceID: `${context.Source.SourceKey}:${c.CandidateID}`,
             SourceKey: context.Source.SourceKey,
@@ -148,9 +155,60 @@ export class GraphDigestSourceProvider implements IRecordDigestSourceProvider {
         const evidence: RecordDigestEvidenceItem[] = [];
         const excludedEntities = new Set((context.Profile.ExcludedEntityNames ?? []).map((e) => e.trim().toLowerCase()));
         const excludedRecords = new Set((context.Profile.ExcludedRecordIDs ?? []).map((r) => r.trim().toLowerCase()));
-        for (const row of res.Results) {
+        const audienceUser = RecordDigestSecurityService.BuildAudiencePrincipal(context.ReaderRoleID, context.Provider);
+        if (!audienceUser) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
+        const linksEntity = context.Provider.EntityByName('MJ: Record Links');
+        if (!linksEntity || !linksEntity.GetUserPermisions(audienceUser).CanRead) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
+        if (RecordDigestSecurityService.EntityHasReadRLS(linksEntity)) {
+            return { Evidence: [], HeldCandidates: [], CostUSD: 0, RecordsExamined: 0 };
+        }
+        for (const rawRow of res.Results) {
+            const projectedLink = RecordDigestSecurityService.ProjectRowForBuildAndAudience(
+                context.Provider,
+                linksEntity,
+                rawRow as unknown as Record<string, unknown>,
+                context.BuildUser,
+                audienceUser,
+            );
+            if (!projectedLink) {
+                continue;
+            }
+            const linkId = typeof projectedLink['ID'] === 'string' ? projectedLink['ID'] : '';
+            const targetEntityId = typeof projectedLink['TargetEntityID'] === 'string' ? projectedLink['TargetEntityID'] : '';
+            const targetRecordId = typeof projectedLink['TargetRecordID'] === 'string' ? projectedLink['TargetRecordID'] : '';
+            const linkType = typeof projectedLink['LinkType'] === 'string' ? projectedLink['LinkType'] : 'Related';
+            const linkText = typeof projectedLink['LinkText'] === 'string' ? projectedLink['LinkText'] : null;
+            const updatedAtRaw = projectedLink['__mj_UpdatedAt'];
+            if (!linkId || !targetEntityId || !targetRecordId) {
+                continue;
+            }
+            const row = {
+                ID: linkId,
+                LinkType: linkType,
+                LinkText: linkText,
+                TargetEntityID: targetEntityId,
+                TargetRecordID: targetRecordId,
+                __mj_UpdatedAt: updatedAtRaw instanceof Date || typeof updatedAtRaw === 'string' ? updatedAtRaw : undefined,
+            };
             const targetEntity = context.Provider.EntityByID(row.TargetEntityID);
-            if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead) {
+            if (!targetEntity || !targetEntity.GetUserPermisions(context.BuildUser).CanRead || !targetEntity.GetUserPermisions(audienceUser).CanRead) {
+                continue;
+            }
+            // C1: Exclude RLS-protected target entities from shared role-scoped digests and verify BuildUser target-row readability.
+            if (RecordDigestSecurityService.EntityHasReadRLS(targetEntity)) {
+                continue;
+            }
+            const buildCanReadTarget = await RecordDigestSecurityService.CanReadRootRecord(
+                targetEntity.ID,
+                row.TargetRecordID,
+                context.BuildUser,
+                context.Provider,
+            );
+            if (!buildCanReadTarget) {
                 continue;
             }
             if (excludedEntities.has(targetEntity.Name.toLowerCase())) {

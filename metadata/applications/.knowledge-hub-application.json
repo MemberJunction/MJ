@@ -43,6 +43,13 @@
         "isDefault": false
       },
       {
+        "Label": "Digests",
+        "Icon": "fa-solid fa-book-open-reader",
+        "ResourceType": "Custom",
+        "DriverClass": "RecordDigestStudioResource",
+        "isDefault": false
+      },
+      {
         "Label": "Analytics",
         "Icon": "fa-solid fa-chart-line",
         "ResourceType": "Custom",

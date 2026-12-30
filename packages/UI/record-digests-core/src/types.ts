@@ -107,7 +107,11 @@ export interface StudioSurfaceData {
     Sources: StudioSourceRowViewModel[];
     /** Explicit list of source identifiers (`SourceID` or `OwnerApp::SourceKey::Sequence`) actually toggled in this edit session (H15). */
     EditedSourceKeys?: string[];
+    /** Committed backend Enabled values keyed by immutable source edit token so in-flight saves update baseline cleanly (H13). */
+    CommittedSourceEnabled?: Record<string, boolean>;
     UninstalledApps: string[];
+    /** When false (default in production live mode), hides demo-only simulator buttons such as Simulate Uninstall. */
+    ShowDemoControls?: boolean;
 }
 
 export interface QueueSchedulePolicyRow {
@@ -121,9 +125,27 @@ export interface QueueSchedulePolicyRow {
 
 export interface QueueSurfaceData {
     ProcessName: string;
+    /** Optional RecordProcess.WorkType label displayed in the generic Work Queue header. */
+    WorkType?: string;
+    /** Optional plural unit label for histogram records (defaults to 'records'). */
+    RecordUnitLabel?: string;
     ExecutionMode: string;
-    RunStatus: 'Running' | 'Paused' | 'Cancelled' | 'Completed';
+    RunStatus: 'Pending' | 'Running' | 'Paused' | 'Completed' | 'Failed' | 'Cancelled' | 'Idle';
+    /** Optional measured cost savings subtitle; null/undefined omits unmeasured estimates on live surfaces. */
+    EstimatedSavingsLabel?: string | null;
+    /** Optional measured worker/concurrency subtitle. */
+    WorkerMetricLabel?: string | null;
+    /** Optional measured queue health subtitle. */
+    HealthSubLabel?: string | null;
     ControlGeneration: number;
+    /** Authoritative ProcessRun.ControlIntent ('None' | 'Pause' | 'Cancel') governing control eligibility (H19). */
+    ControlIntent?: 'None' | 'Pause' | 'Cancel';
+    /** Total planned/processed records across the entire selected schedule period, separate from single-run TotalCount (H18). */
+    PeriodTotalCount?: number;
+    /** Whether ProcessRun item materialization has committed (`TotalItemCount != null`), governing Queue Resume eligibility (H19). */
+    IsMaterialized?: boolean;
+    /** Explicit reason when spread schedule histogram hydration failed or is incomplete (H18). */
+    SlotHistogramUnavailableReason?: string | null;
     ScopeLabel: string;
     ScheduleLabel: string;
     MissedRunPolicy: string;
@@ -159,6 +181,7 @@ export interface RecordDigestWorkspaceCallbacks {
     OnCitationSelected?: (citation: DossierCitationViewModel) => void;
     OnResolveDisambiguation?: (candidateId: string, decision: 'ConfirmSame' | 'ConfirmDifferent') => void;
     OnToggleSourceEnabled?: (sourceKey: string, enabled: boolean) => void;
+    OnStudioStateChanged?: (studio: StudioSurfaceData) => void;
     OnSaveTypePolicy?: (studio: StudioSurfaceData) => void;
     OnQueueControlAction?: (action: 'Resume' | 'Pause' | 'Cancel') => void;
     OnRecordOpenRequested?: (entityName: string, recordId: string) => void;
