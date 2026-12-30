@@ -19,6 +19,7 @@ import {
   type BeforeViewTypeSwitchEventArgs,
   type DataViewerDataRequest,
   DataViewerRowEventArgs,
+  DataViewerUniversalSortEventArgs,
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
 import { GetQueryDisplayStateKey, GetQueryViewTypeIdKey } from './query-display-state.helper';
@@ -1094,7 +1095,7 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(comp.IsServerSorted).toBe(true);
 
     // Header click emits AfterUniversalSortChange followed by DataRequest with the same Sort -> single RunQuery
-    comp.OnDataViewerSortChange({ Sort: [{ field: 'Name', direction: 'desc' }] } as never);
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, [{ field: 'Name', direction: 'desc' }]));
     comp.OnDataViewerDataRequest({ Sort: [{ field: 'Name', direction: 'desc' }] });
     await Promise.resolve();
     await Promise.resolve();
@@ -1108,7 +1109,7 @@ describe('QueryViewerComponent (DOM)', () => {
     });
 
     // Clear Sort pill emits AfterUniversalSortChange([]) without DataRequest -> reloads page 1 with no OrderBy
-    comp.OnDataViewerSortChange({ Sort: [] } as never);
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, []));
     await Promise.resolve();
     await Promise.resolve();
 
