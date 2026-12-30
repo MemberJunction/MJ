@@ -1,8 +1,8 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { WorkspaceStateManager, NavItem, DynamicNavItem, TabRequest, ApplicationManager } from '@memberjunction/ng-base-application';
-import type { WorkspaceTab } from '@memberjunction/ng-base-application';
+import type { BaseApplication, WorkspaceTab } from '@memberjunction/ng-base-application';
 import { DashboardNavigationOptions, NavigationOptions } from './navigation.interfaces';
-import type { DrilldownNavigateRequest } from './navigation.interfaces';
+import type { DrilldownNavigateRequest, NewRecordNavigationOptions } from './navigation.interfaces';
 import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
 import type { PlatformSQL } from '@memberjunction/core';
@@ -15,6 +15,11 @@ import { BaseResourceComponent } from './base-resource-component';
 import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
 import { RecordTabShowsRecord } from './record-delete';
 import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
+
+interface RecordTabOrigin {
+  App: BaseApplication;
+  Tab: WorkspaceTab;
+}
 
 /** Internal snapshot emitted before per-subscription tab-visibility state tracking. */
 interface TabQueryParamSnapshot {
@@ -893,7 +898,7 @@ export class NavigationService implements OnDestroy {
    * active app/tab snapshot; overlay surfaces pass their own context;
    * 'none' means no origin (no crumb).
    */
-  private resolveSourceContext(options?: NavigationOptions): Record<string, unknown> {
+  private resolveSourceContext(options?: NavigationOptions, origin?: RecordTabOrigin): Record<string, unknown> {
     if (options?.recordSource === 'none') {
       return {};
     }
@@ -919,7 +924,7 @@ export class NavigationService implements OnDestroy {
       }
       return context;
     }
-    return this.captureSourceContext();
+    return this.captureSourceContext(origin);
   }
 
   /**
@@ -928,8 +933,8 @@ export class NavigationService implements OnDestroy {
    * isn't itself a record) the nav page they were on. Rendered by the
    * breadcrumb strip as "App › Page › Record".
    */
-  private captureSourceContext(): Record<string, unknown> {
-    const activeApp = this.appManager.GetActiveApp();
+  private captureSourceContext(origin?: RecordTabOrigin): Record<string, unknown> {
+    const activeApp = origin?.App ?? this.appManager.GetActiveApp();
     if (!activeApp) {
       return {};
     }
@@ -938,7 +943,7 @@ export class NavigationService implements OnDestroy {
       sourceAppName: activeApp.Name
     };
     const config = this.workspaceManager.GetConfiguration();
-    const activeTab = config?.tabs.find(t => t.id === config.activeTabId);
+    const activeTab = origin?.Tab ?? config?.tabs.find(t => t.id === config.activeTabId);
     if (!activeTab || !UUIDsEqual(activeTab.applicationId, activeApp.ID) || !activeTab.title) {
       return context;
     }
@@ -1596,25 +1601,28 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Open a new entity record creation form
-   * Uses Home app if available, otherwise falls back to active app or system app
-   * @param entityName The name of the entity to create a new record for
-   * @param options Navigation options including optional newRecordValues for pre-populating fields
+   * The shell can mount a deep-linked resource before SetActiveApp finishes.
+   * Resolve its owning app from the live workspace and the user's loaded apps.
+   */
+  private resolveRecordTabOrigin(tabId?: string): RecordTabOrigin | undefined {
+    const tab = tabId ? this.workspaceManager.GetTab(tabId) : undefined;
+    const app = tab && this.appManager.GetAppById(tab.applicationId);
+    return tab && app ? { Tab: tab, App: app } : undefined;
+  }
+
+  /**
+   * Open a creation form in the caller's app. Without a live source tab, keep
+   * the usual records-style active app or classic Home-first assignment.
    */
   public OpenNewEntityRecord(
     entityName: string,
-    options?: NavigationOptions
+    options?: NewRecordNavigationOptions
   ): string {
-    // Records style: new-record tabs are RECORD tabs and get the same
-    // treatment as OpenEntityRecord — assigned to the ACTIVE app, always a
-    // new tab, nav pins preserved, origin captured. Without the forceNew,
-    // the non-forced OpenTab consumed the user's nav page as the
-    // replaceable temp tab and CONVERTED it into a records-region tab —
-    // silently destroying the page they were on.
     const tabsMode = IsRecordTabsStyle();
-    const activeApp = this.appManager.GetActiveApp();
-    const appId = tabsMode && activeApp ? activeApp.ID : this.getDefaultApplicationId();
-    const appColor = tabsMode && activeApp ? activeApp.GetColor() : this.getDefaultAppColor();
+    const origin = this.resolveRecordTabOrigin(options?.SourceTabId);
+    const app = origin?.App ?? (tabsMode ? this.appManager.GetActiveApp() : null);
+    const appId = app?.ID ?? this.getDefaultApplicationId();
+    const appColor = app ? app.GetColor() : this.getDefaultAppColor();
 
     if (!this.allowNavigation({
       Target: {
@@ -1645,7 +1653,7 @@ export class NavigationService implements OnDestroy {
         recordId: '',        // Empty recordId indicates new record
         isNew: true,         // Flag to indicate this is a new record
         NewRecordValues: options?.newRecordValues,  // Pass through initial values if provided
-        ...this.resolveSourceContext(options)
+        ...this.resolveSourceContext(options, origin)
       },
       ResourceRecordId: '',  // Empty for new records
       // Pinned under the records style so the region's preview replacement can

@@ -2764,7 +2764,7 @@ export class CommunicationSendService {
   private checkTransactionalAuthorization(
     contextUser: UserInfo,
   ): { Allowed: boolean; ErrorMessage?: string } {
-    if (contextUser.Type === 'Owner') {
+    if (contextUser.IsOwner) {
       return { Allowed: true };
     }
     const authorizations = CommunicationEngineBase.Instance.ProviderToUse?.Authorizations ?? [];

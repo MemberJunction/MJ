@@ -1,3 +1,4 @@
+import { ComputeDiagramRevision, ParseDiagramJson } from '@memberjunction/diagram-core';
 import { createHash } from 'node:crypto';
 import {
   BaseSingleton,
@@ -26,8 +27,6 @@ import {
   MJArtifactTypeEntity,
   MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
-  MJConversationDetailEntity,
-  MJConversationEntity,
   MJEnvironmentEntityExtended,
   MJFileEntity,
   ParseArtifactVersionConfiguration,
@@ -50,6 +49,19 @@ import {
   GovernedRunArtifactSummary,
 } from '@memberjunction/ai-core-plus';
 import {
+  BuildInitialDiagramArtifactContent,
+  IsMutatingArtifactToolByDefinition,
+  PrevalidateGovernedToolInvocation,
+  NormalizeCanonicalArtifactTypeName,
+  ResolveGovernedArtifactLibrary,
+  ResolveTrustedWorkflowAgentId,
+  RestoreStoredArtifactSuggestions,
+  RollbackAppliedCommentOps,
+  SnapshotStoredArtifactSuggestionsForArtifact,
+  ValidateFinalGovernedMutationPermissions,
+  ValidateGovernedStepMutationOutput,
+} from './artifact-tools/governed-artifact-dispatch-helper';
+import {
   ARTIFACT_LIVE_MUTATION_EVENT_CODE,
   ArtifactAgentPresencePhase,
   ArtifactAgentTargetLocation,
@@ -59,20 +71,9 @@ import {
   GetArtifactAgentPresenceHook,
   GetArtifactLiveContentReaderHook,
   GetArtifactLiveMutationHook,
-  MUTATING_ARTIFACT_TOOL_NAMES,
   ResolvePresenceDomain,
 } from './artifact-presence-locator';
-import { CSVToolLibrary } from './artifact-tools/CSVToolLibrary';
-import { DataSnapshotToolLibrary } from './artifact-tools/DataSnapshotToolLibrary';
-import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
-import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
-import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
-import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
-import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
-import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
-import { SpreadsheetToolLibrary } from './artifact-tools/SpreadsheetToolLibrary';
-import { TextToolLibrary } from './artifact-tools/TextToolLibrary';
-import { WhiteboardToolLibrary } from './artifact-tools/WhiteboardToolLibrary';
+import { BuildInitialMediaContent, CollectStepResultWarnings } from './artifact-tools/media-tool-helpers';
 
 const GOVERNED_ARTIFACT_LOCKS_STORE_KEY = '___MJ_GOVERNED_ARTIFACT_LOCKS___';
 
@@ -259,7 +260,9 @@ export interface InspectGovernedArtifactParams {
   tool?: string;
   input?: ArtifactToolArgs;
   agentRunId?: string;
+  agentId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface InspectGovernedArtifactOutcome {
@@ -289,7 +292,9 @@ export interface MutateGovernedArtifactParams {
   input?: ArtifactToolArgs;
   operations?: ArtifactMutationOperation[];
   agentRunId?: string;
+  agentId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface MutateGovernedArtifactOutcome {
@@ -459,47 +464,17 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     return super.getInstance<GovernedArtifactService>();
   }
 
-  public IsMutatingTool(toolName: string): boolean {
-    return MUTATING_ARTIFACT_TOOL_NAMES.has(toolName);
+  public IsMutatingTool(toolName: string, typeName?: string, toolLibraryClass?: string): boolean {
+    const resolvedLib = typeName ? this.ResolveLibrary(typeName, toolLibraryClass) : undefined;
+    return IsMutatingArtifactToolByDefinition(toolName, resolvedLib);
   }
 
   /**
    * Maps user/agent aliases (`'spreadsheet'`, `'sheets'`, `'document'`, `'markdown'`, `'slides'`,
-   * `'presentation'`, etc.) onto canonical `MJ: Artifact Types` names.
+   * `'presentation'`, `'diagram'`, `'workflow'`, etc.) onto canonical `MJ: Artifact Types` names.
    */
   public NormalizeArtifactTypeName(rawType: string | undefined): string {
-    const cleaned = (rawType ?? '').trim();
-    const lower = cleaned.toLowerCase();
-    if (
-      lower === 'spreadsheet' ||
-      lower === 'sheet' ||
-      lower === 'sheets' ||
-      lower === 'excel' ||
-      lower === 'xlsx' ||
-      lower === 'excel spreadsheet'
-    ) {
-      return 'Excel Spreadsheet';
-    }
-    if (
-      lower === 'document' ||
-      lower === 'doc' ||
-      lower === 'docs' ||
-      lower === 'markdown' ||
-      lower === 'md' ||
-      lower === 'markdown document'
-    ) {
-      return 'Markdown Document';
-    }
-    if (
-      lower === 'presentation' ||
-      lower === 'slides' ||
-      lower === 'slide' ||
-      lower === 'deck' ||
-      lower === 'slide deck'
-    ) {
-      return 'Presentation';
-    }
-    return cleaned || 'Markdown Document';
+    return NormalizeCanonicalArtifactTypeName(rawType);
   }
 
   /**
@@ -579,17 +554,12 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
   }
 
   /**
-   * Resolves a tool library (single or inheritance chain) for an artifact type.
+   * Resolves an immutable opt-in filtered tool library for a trusted leaf artifact type (§4.3).
+   * Enforces immediate-parent opt-in policy only (no implicit grandparent propagation),
+   * leaf-only revision hashing, and fail-closed behavior for missing protected leaves or metadata cycles.
    */
   public ResolveLibrary(typeName: string, toolLibraryClass?: string): ArtifactToolLibraryWithRevisionHash {
-    const chain = this.resolveLibraryChain(typeName);
-    if (chain.length > 1) {
-      return new CompositeArtifactToolLibrary(chain);
-    }
-    if (chain.length === 1) {
-      return chain[0] as ArtifactToolLibraryWithRevisionHash;
-    }
-    return this.resolveLeafLibrary(typeName, toolLibraryClass);
+    return ResolveGovernedArtifactLibrary(typeName, this.NormalizeArtifactTypeName(typeName), toolLibraryClass);
   }
 
   public async ResolveArtifactType(
@@ -949,6 +919,15 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const deck = SlideDeckEngine.Instance.CreateDefaultDeck(title);
       return { content: JSON.stringify(deck, null, 2), mimeType: PRESENTATION_MIME_TYPE };
     }
+    const mediaBuilt = BuildInitialMediaContent(normalizedTypeName, title, providedContent);
+    if (mediaBuilt) return mediaBuilt;
+
+    if (normalizedTypeName === 'Diagram') {
+      return BuildInitialDiagramArtifactContent(title, providedContent);
+    }
+    if (normalizedTypeName === 'Workflow') {
+      throw new Error('Workflow drafts must be created via the authenticated Workflow create_workflow_draft route.');
+    }
 
     const mdContent =
       typeof providedContent === 'string' && providedContent.trim().length > 0
@@ -997,7 +976,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
    * Creates and persists a new governed artifact + version 1 (`MJ: Artifacts`, `MJ: Artifact Versions`),
    * optionally linking into a collection and recording/emitting run metadata and live presence.
    */
-  public async CreateGovernedArtifact(params: CreateGovernedArtifactParams): Promise<CreateGovernedArtifactOutcome> {
+  public async CreateGovernedArtifact(
+    params: CreateGovernedArtifactParams & { agentId?: string },
+  ): Promise<CreateGovernedArtifactOutcome> {
     const normalizedTypeName = this.NormalizeArtifactTypeName(params.artifactType);
     const title = (params.title ?? '').trim() || `Untitled ${normalizedTypeName}`;
     const collectionId = (params.collectionId ?? '').trim();
@@ -1037,7 +1018,15 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     if (params.initialOperations && params.initialOperations.length > 0) {
       const lib = this.ResolveLibrary(artifactType.Name, artifactType.ToolLibraryClass ?? undefined);
+      const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+        Provider: params.provider,
+        ContextUser: params.contextUser,
+        ArtifactTypeName: artifactType.Name,
+        ExplicitAgentId: params.agentId,
+        AgentRunId: params.agentRunId,
+      });
       const execOutcome = await this.executeToolOperations({
+        routeMode: 'create',
         ops: params.initialOperations,
         initialContent: built.content,
         lib,
@@ -1048,9 +1037,11 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           isEditor: true,
           provider: params.provider,
           agentRunId: params.agentRunId,
+          agentId: resolvedAgentId,
           agentName: params.agentName,
         },
         artifactTypeName: artifactType.Name,
+        permissions: { CanRead: true, CanEdit: true },
       });
       if (execOutcome.success === false) {
         return {
@@ -1225,14 +1216,44 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
     const state = loaded.state;
     const requestedTool = (params.tool ?? '').trim();
-    if (requestedTool && this.IsMutatingTool(requestedTool)) {
-      return {
-        success: false,
-        errorMessage: `InspectGovernedArtifact refuses mutating tool '${requestedTool}'. Use MutateGovernedArtifact instead.`,
-      };
-    }
+    const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
+    const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+      Provider: params.provider,
+      ContextUser: params.contextUser,
+      ArtifactTypeName: state.typeName,
+      ExplicitAgentId: params.agentId,
+      AgentRunId: params.agentRunId,
+    });
+    const toolContext: ArtifactToolExecutionContext = {
+      contextUser: params.contextUser,
+      actorUserId: params.contextUser.ID,
+      ownerUserId: state.ownerUserId,
+      isEditor: state.permissions.CanEdit,
+      provider: params.provider,
+      artifactId: state.artifactId,
+      agentRunId: params.agentRunId,
+      agentId: resolvedAgentId,
+      agentName: params.agentName,
+      cancellationToken: params.cancellationToken,
+    };
 
     const toolInput = this.sanitizeToolInput(params.input);
+
+    if (requestedTool) {
+      const check = PrevalidateGovernedToolInvocation({
+        Library: lib,
+        ToolName: requestedTool,
+        LeafTypeName: state.typeName,
+        Permissions: state.permissions,
+        Context: toolContext,
+        Mode: 'inspect',
+        Input: toolInput,
+      });
+      if (!check.Allowed) {
+        return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
+      }
+    }
+
     const domain = ResolvePresenceDomain(state.typeName);
     const location = ExtractAgentTargetLocation(requestedTool || 'inspect', toolInput, state.content, state.typeName);
     let workingEmitted = false;
@@ -1252,17 +1273,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
       let data: ArtifactToolResult['data'];
       if (requestedTool) {
-        const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
-        const toolContext: ArtifactToolExecutionContext = {
-          contextUser: params.contextUser,
-          actorUserId: params.contextUser.ID,
-          ownerUserId: state.ownerUserId,
-          isEditor: state.permissions.CanEdit,
-          provider: params.provider,
-          artifactId: state.artifactId,
-          agentRunId: params.agentRunId,
-          agentName: params.agentName,
-        };
         const res = await lib.InvokeTool(requestedTool, toolInput, state.content, toolContext);
         if (!res.success) {
           return {
@@ -1273,7 +1283,11 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         }
         if (res.data !== null && typeof res.data === 'object' && !Array.isArray(res.data)) {
           const dataObj = res.data as ArtifactToolArgs;
-          if (dataObj.updatedContent !== undefined || dataObj.xlsxBase64 !== undefined) {
+          if (
+            dataObj.updatedContent !== undefined ||
+            dataObj.xlsxBase64 !== undefined ||
+            dataObj.configurationPatch !== undefined
+          ) {
             return {
               success: false,
               artifactId: state.artifactId,
@@ -1283,7 +1297,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         }
         data = res.data;
       } else {
-        const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
         const digest = ArtifactSynthesisEngine.Instance.ExtractSourceDigest(
           {
             ArtifactID: state.artifactId,
@@ -1541,14 +1554,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
     const state = loaded.state;
 
-    if (!state.permissions.CanEdit) {
-      return {
-        success: false,
-        artifactId: state.artifactId,
-        errorMessage: `Permission denied: user lacks Edit access to artifact '${state.artifactId}'.`,
-      };
-    }
-
     const ops: ArtifactMutationOperation[] =
       params.operations && params.operations.length > 0
         ? params.operations
@@ -1578,6 +1583,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
 
     const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
+    const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+      Provider: params.provider,
+      ContextUser: params.contextUser,
+      ArtifactTypeName: state.typeName,
+      ExplicitAgentId: params.agentId,
+      AgentRunId: params.agentRunId,
+    });
     const toolContext: ArtifactToolExecutionContext = {
       contextUser: params.contextUser,
       actorUserId: params.contextUser.ID,
@@ -1586,13 +1598,35 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       provider: params.provider,
       artifactId: state.artifactId,
       agentRunId: params.agentRunId,
+      agentId: resolvedAgentId,
       agentName: params.agentName,
+      cancellationToken: params.cancellationToken,
     };
+
+    const resolvedDefinitions: ArtifactToolDefinition[] = [];
+    for (const op of ops) {
+      const check = PrevalidateGovernedToolInvocation({
+        Library: lib,
+        ToolName: (op.tool ?? '').trim(),
+        LeafTypeName: state.typeName,
+        Permissions: state.permissions,
+        Context: toolContext,
+        Mode: 'mutate',
+        Input: this.sanitizeToolInput(op.input),
+      });
+      if (!check.Allowed) {
+        return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
+      }
+      if (check.Definition) {
+        resolvedDefinitions.push(check.Definition);
+      }
+    }
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');
     let workingXlsxBytes = state.originalXlsxBytes;
-    const warnings: string[] = [];
     let workingEmitted = false;
+    const suggestionSnapshot = SnapshotStoredArtifactSuggestionsForArtifact(state.artifactId);
+    let suggestionCommitted = false;
 
     try {
       const execOutcome = await this.executeToolOperations({
@@ -1601,6 +1635,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         lib,
         toolContext,
         artifactTypeName: state.typeName,
+        permissions: state.permissions,
         emitPresenceArtifactId: state.artifactId,
         onWorkingEmitted: () => {
           workingEmitted = true;
@@ -1624,6 +1659,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         appliedComments,
       } = execOutcome;
       let latestXlsxBase64 = execXlsxBase64;
+      const warnings = CollectStepResultWarnings(stepResults);
 
       const isUntouchedBinaryBuffer = Buffer.isBuffer(workingContent) && workingContent === state.content;
       let finalContentStr = Buffer.isBuffer(workingContent) ? '' : String(workingContent ?? '');
@@ -1633,6 +1669,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         !isUntouchedBinaryBuffer &&
         (Buffer.isBuffer(workingContent) || finalContentStr !== previousContentStr);
       if (!hasContentChange && !latestConfigurationPatch) {
+        suggestionCommitted = true;
         return {
           success: true,
           artifactId: state.artifactId,
@@ -1643,6 +1680,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           driverClass: state.driverClass,
           results: stepResults,
         };
+      }
+
+      const finalPermError = ValidateFinalGovernedMutationPermissions({
+        ArtifactId: state.artifactId,
+        HasContentChange: hasContentChange,
+        HasConfigurationPatch: Boolean(latestConfigurationPatch),
+        CanEdit: state.permissions.CanEdit,
+        Definitions: resolvedDefinitions,
+      });
+      if (finalPermError) {
+        await RollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
+        return { success: false, artifactId: state.artifactId, errorMessage: finalPermError };
       }
 
       if (workingXlsxBytes || state.contentMode === 'File') {
@@ -1674,7 +1723,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         agentName: params.agentName,
       });
       if (!persisted.success) {
-        await this.rollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
+        await RollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
         return {
           success: false,
           artifactId: state.artifactId,
@@ -1682,6 +1731,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         };
       }
 
+      suggestionCommitted = true;
       return {
         success: true,
         artifactId: state.artifactId,
@@ -1700,6 +1750,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         errorMessage: `MutateGovernedArtifact error: ${err instanceof Error ? err.message : String(err)}`,
       };
     } finally {
+      if (!suggestionCommitted) RestoreStoredArtifactSuggestions(suggestionSnapshot);
       if (workingEmitted) {
         await this.EmitAgentPresence({
           artifactId: state.artifactId,
@@ -1712,48 +1763,31 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
   }
 
-  private async rollbackAppliedCommentOps(
-    provider: IMetadataProvider,
-    contextUser: UserInfo,
-    appliedComments: ReadonlyArray<{ kind: 'thread' | 'reply'; threadId?: string; commentId?: string }>
-  ): Promise<void> {
-    for (let i = appliedComments.length - 1; i >= 0; i--) {
-      const entry = appliedComments[i];
-      try {
-        if (entry.commentId && IsValidUUID(entry.commentId)) {
-          const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
-            'MJ: Conversation Details',
-            contextUser
-          );
-          if (detail && (await detail.Load(entry.commentId))) {
-            await detail.Delete();
-          }
-        }
-        if (entry.kind === 'thread' && entry.threadId && IsValidUUID(entry.threadId)) {
-          const conv = await provider.GetEntityObject<MJConversationEntity>(
-            'MJ: Conversations',
-            contextUser
-          );
-          if (conv && (await conv.Load(entry.threadId))) {
-            await conv.Delete();
-          }
-        }
-      } catch (rollbackErr) {
-        LogError(
-          `GovernedArtifactService: comment rollback error: ${
-            rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
-          }`
-        );
-      }
+  private computeWorkingDiagramRevision(content: string | Buffer): string | null {
+    const raw = Buffer.isBuffer(content) ? content.toString('utf8') : String(content ?? '');
+    if (!raw.trim()) return null;
+    try {
+      const parsed = ParseDiagramJson(raw);
+      return ComputeDiagramRevision(parsed);
+    } catch {
+      return null;
     }
   }
 
+  private toolRequiresExpectedRevisionHash(lib: BaseArtifactToolLibrary, toolName: string): boolean {
+    const toolDef = lib.GetToolList().find((t) => t.name === toolName);
+    const schema = toolDef?.inputSchema as { required?: unknown } | undefined;
+    return Array.isArray(schema?.required) && schema.required.includes('expectedRevisionHash');
+  }
+
   private async executeToolOperations(input: {
+    routeMode?: 'create' | 'mutate';
     ops: ArtifactMutationOperation[];
     initialContent: string | Buffer;
     lib: BaseArtifactToolLibrary;
     toolContext: ArtifactToolExecutionContext;
     artifactTypeName: string;
+    permissions?: { CanRead: boolean; CanEdit: boolean };
     emitPresenceArtifactId?: string;
     onWorkingEmitted?: () => void;
   }): Promise<
@@ -1771,6 +1805,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     | { success: false; errorMessage: string }
   > {
     let workingContent: string | Buffer = input.initialContent;
+    const isDiagramType = input.artifactTypeName.trim().toLowerCase() === 'diagram';
+    const baseDiagramHash = isDiagramType ? this.computeWorkingDiagramRevision(workingContent) : null;
+    let stagedDiagramHash: string | null = baseDiagramHash;
     let latestXlsxBase64: string | undefined;
     let lastLocation: ArtifactAgentTargetLocation | undefined;
     let lastToolName = input.ops[0]?.tool ?? '';
@@ -1782,10 +1819,39 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     for (const op of input.ops) {
       const toolName = (op.tool ?? '').trim();
       if (!toolName) {
-        await this.rollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
+        await RollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
         return { success: false, errorMessage: 'Each operation requires a non-empty tool name.' };
       }
-      const toolInput = this.sanitizeToolInput(op.input);
+      let toolInput = this.sanitizeToolInput(op.input);
+      if (isDiagramType && stagedDiagramHash && this.toolRequiresExpectedRevisionHash(input.lib, toolName)) {
+        const providedHash =
+          typeof toolInput.expectedRevisionHash === 'string' ? toolInput.expectedRevisionHash.trim() : '';
+        if (input.routeMode === 'create') {
+          toolInput = { ...toolInput, expectedRevisionHash: stagedDiagramHash };
+        } else if (
+          providedHash &&
+          baseDiagramHash &&
+          providedHash === baseDiagramHash &&
+          stagedDiagramHash !== baseDiagramHash
+        ) {
+          toolInput = { ...toolInput, expectedRevisionHash: stagedDiagramHash };
+        }
+      }
+      const check = PrevalidateGovernedToolInvocation({
+        Library: input.lib,
+        ToolName: toolName,
+        LeafTypeName: input.artifactTypeName,
+        Permissions: input.permissions,
+        Context: input.toolContext,
+        Mode: 'mutate',
+        Input: toolInput,
+      });
+      if (!check.Allowed) {
+        if (input.toolContext.provider && input.toolContext.contextUser) {
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+        }
+        return { success: false, errorMessage: check.ErrorMessage ?? `Tool '${toolName}' authorization failed.` };
+      }
       lastToolName = toolName;
       lastToolInput = toolInput;
       lastLocation = ExtractAgentTargetLocation(toolName, toolInput, workingContent, input.artifactTypeName);
@@ -1806,7 +1872,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const res = await input.lib.InvokeTool(toolName, toolInput, workingContent, input.toolContext);
       if (!res.success) {
         if (input.toolContext.provider && input.toolContext.contextUser) {
-          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
         }
         return {
           success: false,
@@ -1818,6 +1884,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         res.data !== null && typeof res.data === 'object' && !Array.isArray(res.data)
           ? (res.data as ArtifactToolArgs)
           : {};
+      const postMutationError = ValidateGovernedStepMutationOutput({
+        ToolName: toolName,
+        Definition: check.Definition,
+        RawData: rawData,
+        Permissions: input.permissions,
+      });
+      if (postMutationError) {
+        if (input.toolContext.provider && input.toolContext.contextUser) {
+          await RollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+        }
+        return { success: false, errorMessage: postMutationError };
+      }
       if (toolName === 'add_comment' && typeof rawData.threadId === 'string') {
         appliedComments.push({
           kind: 'thread',
@@ -1832,6 +1910,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       }
       if (typeof rawData.updatedContent === 'string') {
         workingContent = rawData.updatedContent;
+        if (isDiagramType) {
+          stagedDiagramHash = this.computeWorkingDiagramRevision(workingContent) ?? stagedDiagramHash;
+        }
         if (typeof rawData.xlsxBase64 === 'string') {
           latestXlsxBase64 = rawData.xlsxBase64;
         }
@@ -2800,7 +2881,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           continue;
         }
 
-        const res = await docEngine.ExecuteBlock(seg.BlockSpec, input.contextUser, input.provider);
+        const res = await docEngine.ExecuteBlock(seg.BlockSpec, input.contextUser, input.provider, undefined, input.artifactId);
         // fls-guard: hashed internally for digest calculation only; never emitted to highlightLines or callers (`B7`).
         const resRowsJson = JSON.stringify(res.Rows);
         fullDigestParts.push(`Block[${seg.BlockSpec.BlockID}]: rows=${res.TotalRowCount}, all=${resRowsJson}`);
@@ -3303,95 +3384,5 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       LogError(`GovernedArtifactService.ListWorkspaceArtifacts error: ${errMsg}`);
       return { success: false, artifacts: [], errorMessage: errMsg };
     }
-  }
-
-  private resolveLibraryChain(typeName: string): BaseArtifactToolLibrary[] {
-    const engine = ArtifactMetadataEngine.Instance;
-    if (!engine.ArtifactTypes?.length) return [];
-
-    const typesById = IndexByUUID(engine.ArtifactTypes);
-    const chain: BaseArtifactToolLibrary[] = [];
-    const visited = new Set<string>();
-
-    let current = engine.FindArtifactType(typeName);
-    while (current && !visited.has(current.ID)) {
-      visited.add(current.ID);
-      const className = current.ToolLibraryClass;
-      if (className) {
-        const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, className);
-        if (lib) chain.push(lib);
-      }
-      current = current.ParentID ? typesById.Get(current.ParentID) : undefined;
-    }
-    return chain;
-  }
-
-  private resolveLeafLibrary(typeName: string, toolLibraryClass?: string): ArtifactToolLibraryWithRevisionHash {
-    if (toolLibraryClass) {
-      const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        toolLibraryClass,
-      );
-      if (instance) return instance;
-    }
-
-    const lower = (typeName ?? '').toLowerCase();
-    // Order specific extensions & domain types ahead of generic substrings ('data', 'document')
-    if (lower.includes('search')) {
-      return new SearchResultSetToolLibrary();
-    }
-    if (lower.includes('csv')) {
-      return new CSVToolLibrary();
-    }
-    if (lower.includes('pdf')) {
-      const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'PDFToolLibrary');
-      return lib ?? new PDFToolLibrary();
-    }
-    if (lower.includes('word') || lower.includes('docx')) {
-      const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'DocxToolLibrary');
-      return lib ?? new DocxToolLibrary();
-    }
-    if (lower.includes('excel') || lower.includes('xlsx') || lower.includes('spreadsheet') || lower.includes('sheet')) {
-      const sheetLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'SpreadsheetToolLibrary',
-      );
-      return sheetLib ?? new SpreadsheetToolLibrary();
-    }
-    if (lower.includes('presentation') || lower.includes('slide') || lower.includes('deck')) {
-      const slideLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'SlideDeckToolLibrary',
-      );
-      return slideLib ?? new SlideDeckToolLibrary();
-    }
-    if (lower.includes('whiteboard')) {
-      const wbLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'WhiteboardToolLibrary',
-      );
-      return wbLib ?? new WhiteboardToolLibrary();
-    }
-    if (lower.includes('markdown')) {
-      const docLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'DocumentToolLibrary',
-      );
-      return docLib ?? new DocumentToolLibrary();
-    }
-    if (lower.includes('json')) {
-      return new JSONToolLibrary();
-    }
-    if (lower.includes('data') || lower.includes('snapshot')) {
-      return new DataSnapshotToolLibrary();
-    }
-    if (lower.includes('document')) {
-      const docLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'DocumentToolLibrary',
-      );
-      return docLib ?? new DocumentToolLibrary();
-    }
-    return new TextToolLibrary();
   }
 }

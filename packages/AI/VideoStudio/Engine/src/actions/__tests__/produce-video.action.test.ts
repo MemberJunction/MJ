@@ -289,6 +289,7 @@ describe('ProduceVideoAction', () => {
             undefined,
             contextUser,
             undefined,
+            expect.any(Function),
         );
 
         const getOut = (name: string) =>
@@ -357,6 +358,37 @@ describe('ProduceVideoAction', () => {
         });
         expect(params.Params.find((p) => p.Name === 'AgentRunID')?.Value).toBe('run-vs-fail');
         expect(processAgentArtifactsMock).not.toHaveBeenCalled();
+    });
+
+    it('returns ARTIFACT_SAVE_FAILED (Success: false) when ProcessAgentArtifacts invokes onArtifactError (H7)', async () => {
+        runAgentMock.mockResolvedValue({
+            success: true,
+            agentRun: { ID: 'run-vs-art-err', FinalStep: 'Success', Message: 'Rendered' },
+            payload: { Status: 'Delivered', Output: { Videos: {} } },
+        });
+        processAgentArtifactsMock.mockImplementationOnce(
+            async (
+                _runResult: unknown,
+                _convDetailId: unknown,
+                _sourceArtifactId: unknown,
+                _user: unknown,
+                _provider: unknown,
+                onArtifactError?: (msg: string) => void,
+            ) => {
+                onArtifactError?.('Failed reconciling MJ: File Entity Record Links for Video Production.');
+                return undefined;
+            },
+        );
+
+        const params = {
+            Params: [{ Name: 'Topic', Type: 'Input', Value: 'Q4 board deck' }] as Param[],
+            ContextUser: { ID: 'user-1' },
+        };
+        const result = await invokeAction(new ProduceVideoAction(), params);
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('ARTIFACT_SAVE_FAILED');
+        expect(result.Message).toMatch(/Failed reconciling MJ: File Entity Record Links/i);
     });
 
     describe('Query DataRefs resolved by name', () => {

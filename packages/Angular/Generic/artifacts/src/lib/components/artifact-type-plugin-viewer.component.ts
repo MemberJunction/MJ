@@ -19,7 +19,7 @@ import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { PdfOrientation } from '@memberjunction/ng-react';
 import { LogError, CompositeKey } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   ArtifactExportOption,
   ArtifactNavigationAnchor,
@@ -29,6 +29,10 @@ import {
   NavigationRequest,
   PreVerifiedFrozenSnapshotMap,
 } from './base-artifact-viewer.component';
+import {
+  type MediaStudioGenerationRequestEvent,
+  type MediaStudioPublishResult,
+} from './plugins/media-studio/media-studio.types';
 
 /**
  * Maximum nesting depth allowed for embedded OLE artifacts (Doc -> Doc/Sheet/Slide -> ...).
@@ -152,6 +156,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   private _contentType?: string;
   private _height?: string;
   private _readonly = true;
+  private _canShare = false;
   private _cssClass?: string;
   private _visibleVersionNumbers: ReadonlyArray<number> | null = null;
   private _ancestorArtifactIDs?: ReadonlySet<string> | null = null;
@@ -169,6 +174,12 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   @Input() IsHistoricalVersion = false;
 
   @Input() set artifactVersion(value: MJArtifactVersionEntity) {
+    const prevArtifactId = (this._artifactVersion?.ArtifactID ?? this.loadedArtifactID ?? '').trim();
+    const nextArtifactId = (value?.ArtifactID ?? '').trim();
+    const isArtifactSwitch = Boolean(prevArtifactId && nextArtifactId && !UUIDsEqual(prevArtifactId, nextArtifactId));
+    if (isArtifactSwitch) {
+      this.FlushActivePluginPendingCommit();
+    }
     const changed = this._artifactVersion !== value;
     this._artifactVersion = value;
     if (this.initialized && changed) {
@@ -222,6 +233,19 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     return this.DriverClass;
   }
 
+  private _showToolbar = true;
+
+  @Input() set ShowToolbar(value: boolean) {
+    this._showToolbar = value !== false;
+    if (this.componentRef) {
+      this.componentRef.setInput('ShowToolbar', this._showToolbar);
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get ShowToolbar(): boolean {
+    return this._showToolbar;
+  }
+
   @Input() set ContentType(value: string | undefined) {
     this._contentType = value;
     if (this.componentRef && value !== undefined) {
@@ -263,6 +287,20 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   get readonly(): boolean {
     return this._readonly;
   }
+
+  /** Whether the active plugin should display an inline Share action (e.g. Diagram Studio, F-9). */
+  @Input() set CanShare(value: boolean) {
+    this._canShare = Boolean(value);
+    if (this.componentRef && 'CanShare' in this.componentRef.instance) {
+      this.componentRef.setInput('CanShare', this._canShare && !this.IsHistoricalVersion);
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get CanShare(): boolean {
+    return this._canShare;
+  }
+
+  @Output() public readonly ShareRequested = new EventEmitter<string>();
 
   @Input() set cssClass(value: string | undefined) {
     this._cssClass = value;
@@ -429,6 +467,28 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
   /** CamelCase alias for {@link SelectionChanged}. */
   @Output() selectionChanged = this.SelectionChanged;
+
+  /** Bubbled up from Media Studio viewer plugins when a rendition is published. */
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+
+  /** Bubbled up from Media Studio viewer plugins when an image generation/edit run is requested. */
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
+
+  /** Optional host override indicating whether an upstream listener handles `GenerationRequested`. */
+  private _canRunGeneration: boolean | null = null;
+  @Input() set CanRunGeneration(value: boolean | null) {
+    this._canRunGeneration = value;
+    if (this.componentRef && 'CanRunGeneration' in this.componentRef.instance) {
+      this.componentRef.setInput(
+        'CanRunGeneration',
+        value !== null ? value : this.GenerationRequested.observed,
+      );
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get CanRunGeneration(): boolean | null {
+    return this._canRunGeneration;
+  }
 
   @ViewChild('viewerContainer', { read: ViewContainerRef, static: true })
   ViewerContainer!: ViewContainerRef;
@@ -789,6 +849,38 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
         );
       }
 
+      const shareAwarePlugin = componentInstance as BaseArtifactViewerPluginComponent & {
+        ShareRequested?: EventEmitter<string>;
+      };
+      if (shareAwarePlugin.ShareRequested instanceof EventEmitter) {
+        this.pluginSubscriptions.push(
+          shareAwarePlugin.ShareRequested.subscribe((artifactId: string) => {
+            this.ShareRequested.emit(artifactId);
+          })
+        );
+      }
+
+      const mediaStudioPlugin = componentInstance as BaseArtifactViewerPluginComponent & {
+        Published?: EventEmitter<MediaStudioPublishResult>;
+        GenerationRequested?: EventEmitter<MediaStudioGenerationRequestEvent>;
+      };
+      if (mediaStudioPlugin.Published) {
+        this.pluginSubscriptions.push(
+          mediaStudioPlugin.Published.subscribe((result: MediaStudioPublishResult) => {
+            this.Published.emit(result);
+          })
+        );
+      }
+      if (mediaStudioPlugin.GenerationRequested) {
+        this.pluginSubscriptions.push(
+          mediaStudioPlugin.GenerationRequested.subscribe(
+            (event: MediaStudioGenerationRequestEvent) => {
+              this.GenerationRequested.emit(event);
+            },
+          )
+        );
+      }
+
       // Trigger change detection
       this.componentRef.changeDetectorRef.detectChanges();
 
@@ -814,6 +906,10 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     // Some plugins start a session synchronously in their version setter.
     componentRef.setInput('IsHistoricalVersion', this.IsHistoricalVersion);
     componentRef.setInput('readonly', this.IsHistoricalVersion || this.readonly);
+    componentRef.setInput('ShowToolbar', this._showToolbar);
+    if ('CanShare' in componentRef.instance) {
+      componentRef.setInput('CanShare', this._canShare && !this.IsHistoricalVersion);
+    }
     componentRef.setInput('artifactVersion', this.artifactVersion);
     if (this.Provider) {
       componentRef.setInput('Provider', this.Provider);
@@ -841,6 +937,12 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     }
     if (this._navigationAnchor !== null) {
       componentRef.setInput('NavigationAnchor', this._navigationAnchor);
+    }
+    if ('CanRunGeneration' in componentRef.instance) {
+      componentRef.setInput(
+        'CanRunGeneration',
+        this._canRunGeneration !== null ? this._canRunGeneration : this.GenerationRequested.observed,
+      );
     }
   }
 
@@ -880,34 +982,61 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     const builtinMap: Record<string, string> = {
       'Markdown Document': 'MarkdownArtifactViewerPlugin',
       'Whiteboard': 'WhiteboardArtifactViewerPlugin',
+      'Workflow': 'WorkflowArtifactViewerPlugin',
+      'Diagram': 'DiagramArtifactViewerPlugin',
       'Presentation': 'SlideDeckArtifactViewerPlugin',
       'Excel Spreadsheet': 'SpreadsheetArtifactViewerPlugin',
+      'Media': 'MediaStudioViewerPlugin',
+      'Image Production': 'MediaStudioViewerPlugin',
+      'Audio Production': 'MediaStudioViewerPlugin',
+      'Video Production': 'VideoProductionViewerPlugin',
+      'Image': 'ImageArtifactViewerPlugin',
+      'Video': 'VideoArtifactViewerPlugin',
+      'Audio': 'AudioArtifactViewerPlugin',
+      'ERD': 'DiagramArtifactViewerPlugin',
     };
     return builtinMap[typeName] ?? null;
   }
 
   /**
-   * Resolves the DriverClass for an artifact type by traversing up the parent hierarchy.
-   * Falls back to JSON viewer if content is valid JSON and no DriverClass is found.
+   * Resolves the DriverClass for an artifact type checking the exact leaf first and enforcing
+   * protected leaf precedence (Workflow never falls back to generic Diagram/JSON viewers, §2.2),
+   * then traversing up the parent hierarchy with cycle protection.
    *
    * @param artifactType The artifact type to resolve the DriverClass for
-   * @param visitedIds Set of already-visited ArtifactType IDs to prevent infinite parent cycles
-   * @returns The DriverClass string, or null if none found and no JSON fallback available
+   * @param visitedIds Normalized UUID set of already-visited ArtifactType IDs to prevent infinite parent cycles
+   * @returns The DriverClass string, or null if none found and no safe fallback available
    */
   private async resolveDriverClass(
     artifactType: MJArtifactTypeEntity,
-    visitedIds = new Set<string>()
+    visitedIds = new UUIDSet(),
+    isLeaf = true
   ): Promise<string | null> {
     if (artifactType.ID) {
-      if (visitedIds.has(artifactType.ID)) {
-        return this.checkJsonFallback();
+      if (visitedIds.Has(artifactType.ID)) {
+        return isLeaf ? this.resolveProtectedLeafFallback(artifactType.Name) : this.checkJsonFallback();
       }
-      visitedIds.add(artifactType.ID);
+      visitedIds.Add(artifactType.ID);
+    }
+
+    const leafNorm = (artifactType.Name ?? '').trim().toLowerCase();
+    const configuredDriver = artifactType.DriverClass?.trim() || null;
+
+    // Enforce protected leaf precedence before walking parents (§2.2):
+    // Workflow drafts must NEVER fall back to a generic Diagram or JSON editable viewer.
+    if (isLeaf && leafNorm === 'workflow') {
+      if (configuredDriver && configuredDriver !== 'DiagramArtifactViewerPlugin' && configuredDriver !== 'JsonArtifactViewerPlugin') {
+        return configuredDriver;
+      }
+      return 'WorkflowArtifactViewerPlugin';
+    }
+    if (isLeaf && leafNorm === 'diagram') {
+      return configuredDriver || 'DiagramArtifactViewerPlugin';
     }
 
     // Check if current artifact type has a DriverClass
-    if (artifactType.DriverClass) {
-      return artifactType.DriverClass;
+    if (configuredDriver) {
+      return configuredDriver;
     }
 
     // No DriverClass on current type - check if it has a parent
@@ -916,7 +1045,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
       if (parentType) {
         // Recursively check parent
-        return await this.resolveDriverClass(parentType, visitedIds);
+        return await this.resolveDriverClass(parentType, visitedIds, false);
       } else {
         console.warn(`⚠️ Parent artifact type '${artifactType.ParentID}' not found`);
       }
@@ -924,6 +1053,13 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
     // Reached root with no DriverClass - check for JSON fallback
     return this.checkJsonFallback();
+  }
+
+  private resolveProtectedLeafFallback(typeName: string | null | undefined): string | null {
+    const norm = (typeName ?? '').trim().toLowerCase();
+    if (norm === 'workflow') return 'WorkflowArtifactViewerPlugin';
+    if (norm === 'diagram') return 'DiagramArtifactViewerPlugin';
+    return null;
   }
 
   /**
@@ -967,17 +1103,30 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   }
 
   /**
-   * Destroy the current viewer component and unsubscribe all dynamic plugin EventEmitter listeners.
+   * Flushes any debounced local-only edits on the active plugin instance while subscriptions are still active.
+   */
+  public FlushActivePluginPendingCommit(): void {
+    const instance = this.componentRef?.instance as
+      | (BaseArtifactViewerPluginComponent & { FlushPendingLocalCommit?: () => void })
+      | undefined;
+    if (instance && typeof instance.FlushPendingLocalCommit === 'function') {
+      instance.FlushPendingLocalCommit();
+    }
+  }
+
+  /**
+   * Destroy the current viewer component while plugin EventEmitter subscriptions remain active so
+   * `ngOnDestroy` flush emissions propagate to the host before tearing down listeners (F-4).
    */
   private destroyCurrentViewer(): void {
-    for (const sub of this.pluginSubscriptions) {
-      sub.unsubscribe();
-    }
-    this.pluginSubscriptions = [];
     if (this.componentRef) {
       this.componentRef.destroy();
       this.componentRef = null;
     }
+    for (const sub of this.pluginSubscriptions) {
+      sub.unsubscribe();
+    }
+    this.pluginSubscriptions = [];
     this.loadedDriverClass = null;
     this.loadedArtifactID = null;
     this.loadedVersionID = null;

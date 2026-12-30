@@ -24,7 +24,7 @@
   "dependencies": {
     "@config-plugins/react-native-webrtc": "^13.0.0",
     "@expo/metro-config": "^54.0.17",
-    "@livekit/react-native": "^2.12.0",
+    "@livekit/react-native": "~3.0.0",
     "@livekit/react-native-expo-plugin": "1.1.0",
     "@livekit/react-native-webrtc": "^144.2.0",
     "@memberjunction/ai": "6.3.0-edge.7",
@@ -35,6 +35,7 @@
     "@memberjunction/dashboards-core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/inbox-core": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/livekit-room-core": "6.3.0-edge.7",
     "@memberjunction/markdown-core": "6.3.0-edge.7",
@@ -83,6 +84,6 @@
     "marked": "^17.0.1",
     "typescript": "~5.9.0",
     "vitest": "^4.0.18",
-    "yaml": "^2.8.2"
+    "yaml": "^2.8.3"
   }
 }

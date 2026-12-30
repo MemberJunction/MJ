@@ -49,6 +49,8 @@ describe('ContentDispositionFor', () => {
         ['application/pdf'],
         ['text/plain'],
         ['text/plain; charset=utf-8'],
+        ['text/vtt'],
+        ['text/vtt; charset=utf-8'],
     ])('shows %s inline', (contentType) => {
         expect(ContentDispositionFor(contentType, 'file.bin')).toBe('inline; filename="file.bin"');
     });
@@ -240,7 +242,7 @@ describe('GET /media/:fileId delivery through the compression middleware', () =>
         app.use('/media', (_req, res, next) => {
             closed = new Promise<void>(resolve => res.once('close', resolve));
             next();
-        }, CreateMediaStreamRouter());
+        }, CreateMediaStreamRouter({ CheckFilePermission: async () => true }));
         server = app.listen(0, '127.0.0.1');
         await once(server, 'listening');
         port = (server.address() as AddressInfo).port;

@@ -4,6 +4,14 @@
     "types": ["vitest/globals", "node"]
   },
   "include": [
+    "src/lib/agent-editor/flow-agent-editor.component.ts",
+    "src/lib/agent-editor/flow-agent-editor.component.dom.test.ts",
+    "src/lib/agent-editor/flow-geometry.dom.test.ts",
+    "src/lib/agent-editor/workflow-diagram-binding.ts",
+    "src/lib/agent-editor/draft-canvas.ts",
+    "src/lib/agent-editor/agent-flow-transformer.service.ts",
+    "src/lib/components/diagram-canvas.component.ts",
+    "src/lib/components/diagram-canvas.component.dom.test.ts",
     "src/lib/components/flow-toolbar.component.ts",
     "src/lib/components/flow-status-bar.component.ts",
     "src/lib/components/flow-palette.component.ts",

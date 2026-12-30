@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { OfficeArchiveRoundTripEngine } from '../operations/OfficeArchiveRoundTripEngine.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
@@ -25,6 +26,10 @@ import {
     BuildBlockIdentityBinding,
     ComputeFrozenSnapshotHash,
     DocumentLiveBlockEngine,
+    DocxOpenXmlAdapter,
+    BuildSafeZipArchive,
+    EncodeUtf8,
+    ExtractSafeZipArchive,
     type CreateGuestShareLinkInput,
     type CreateGuestShareLinkOutput,
     type FrozenBlockSnapshot,
@@ -51,6 +56,7 @@ import {
 import {
     CreateGuestShareLinkServerOperation,
     LoadArtifactGuestShareOperations,
+    InspectFrozenGuestShareContent,
 } from '../operations/ArtifactGuestShareServerOperations.js';
 import { configInfo } from '../config.js';
 import { MagicLinkKeyManager, MagicLinkService } from '../auth/magicLink/index.js';
@@ -443,6 +449,285 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         vi.restoreAllMocks();
     });
 
+    it.each(['md', 'docx', 'odt'] as const)('withholds unsigned rows from %s transfers', async TargetFormat => {
+        const Content = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective({
+            BlockID: 'probe', Kind: 'SavedQuery', QueryName: 'Sales', Mode: 'Frozen',
+            FrozenSnapshot: {
+                FrozenAt: '2026-01-01', FrozenByUserID: OWNER_ID, FrozenByUserName: 'Owner',
+                Columns: [{ Name: 'Margin', DisplayName: 'Margin' }], Rows: [{ Margin: 'PROBE_ONLY_41' }],
+                TotalRowCount: 1, SecurityWarningAcknowledged: true,
+            },
+        });
+        const result = await OfficeArchiveRoundTripEngine.Instance['generateExportBytes']({
+            OriginalBytes: null, TypeName: 'Markdown Document', TargetFormat, FileName: 'transfer.' + TargetFormat,
+            Title: 'Report', Author: 'Owner', Content, ExportMode: 'clean', Comments: [], Suggestions: [],
+            IncludeHiddenSlides: false, ContextUser: OWNER_USER, Provider: currentProvider, HostArtifactID: ARTIFACT_ID,
+        });
+        const parts = TargetFormat === 'md' ? [result.Bytes] : [...ExtractSafeZipArchive(result.Bytes).values()];
+        const text = parts.map(bytes => new TextDecoder().decode(bytes)).join('');
+        expect(text).not.toContain('PROBE_ONLY_41');
+        expect(text).toContain('Unverified frozen snapshot');
+    });
+
+    function transfer(Content: string, TargetFormat: 'md' | 'docx' | 'odt' | 'csv' | 'xlsx',
+                      OriginalBytes: Uint8Array | null = null, review = '', Strict = false) {
+        const metadata = { Author: 'Owner', Date: '2026-01-01', AnchorKey: 'para:0' };
+        return OfficeArchiveRoundTripEngine.Instance['generateExportBytes']({
+            Content, TargetFormat, OriginalBytes, Strict, TypeName: ['csv', 'xlsx'].includes(TargetFormat)
+                ? 'Excel Spreadsheet' : 'Markdown Document',
+            FileName: 'transfer.' + TargetFormat, Title: 'Report', Author: 'Owner', ExportMode: review ? 'markup' : 'clean',
+            Suggestions: review ? [{ ...metadata, DeletedText: review, InsertedText: 'Safe' }] : [],
+            Comments: review ? [{ ...metadata, CommentID: '1', BodyText: review }] : [],
+            IncludeHiddenSlides: false, ContextUser: OWNER_USER, Provider: currentProvider, HostArtifactID: ARTIFACT_ID,
+        });
+    }
+
+    it.each(['md', 'docx', 'odt'] as const)('redacts unterminated blocks in %s', async format => {
+        const bad = ':::mj-block\nPRIVATE_HISTORY';
+        await expect(transfer(bad, format, null, '', true)).rejects.toThrow(/malformed/i);
+        const { Bytes } = await transfer(bad, format);
+        const parts = format === 'md' ? [Bytes] : [...ExtractSafeZipArchive(Bytes).values()];
+        const text = parts.map(part => new TextDecoder().decode(part)).join('');
+        expect(text).toContain('withheld');
+        expect(text).not.toContain('PRIVATE_HISTORY');
+    });
+
+    it.each(['docx', 'odt'] as const)('projects revisions and comments in fresh and patched %s', async format => {
+        const source = await transfer('Safe', format);
+        const history = ':::mj-block\n{"BlockID":"s","Kind":"SavedQuery","Mode":"Frozen","FrozenSnapshot":{"Rows":["PRIVATE_HISTORY"]}}\n:::';
+        for (const original of [null, source.Bytes]) {
+            await expect(transfer('Safe', format, original, history, true)).rejects.toThrow(/preflight/i);
+            const { Bytes } = await transfer('Safe', format, original, history);
+            const xml = [...ExtractSafeZipArchive(Bytes).values()].map(part => new TextDecoder().decode(part)).join('');
+            expect(xml).not.toContain('PRIVATE_HISTORY');
+            expect(xml).toContain('Unverified');
+        }
+    });
+
+    it.each(['word/comments.xml', 'word/commentsExtended.xml', 'word/header1.xml', 'word/footer1.xml'])(
+        'rejects archive pass-through for historical snapshots in %s', async path => {
+            const docx = DocxOpenXmlAdapter.Instance.ExportToDocxBytes('Clean');
+            const parts = ExtractSafeZipArchive(docx.Bytes);
+            parts.set(path, EncodeUtf8('<w:t>Frozen</w:t><w:t>Snapshot PRIVATE_HISTORY</w:t>'));
+            const original = BuildSafeZipArchive([...parts].map(([Name, Data]) => ({ Name, Data })));
+            const { Bytes, Report } = await transfer('Clean', 'docx', original);
+            expect(Report.UsedLosslessPatch).toBe(false);
+            expect(ExtractSafeZipArchive(Bytes).has(path)).toBe(false);
+        },
+    );
+
+    it('reports XLSX regeneration when a named formula and chart source change', async () => {
+        const engine = SpreadsheetEngine.Instance;
+        const book = engine.CreateEmptyWorkbook('Report');
+        const sheet = book.Worksheets[0];
+        for (const [address, Value] of Object.entries({ A1: 'Label', B1: 'Gross', C1: 'Net',
+            A2: 'East', A3: 'West', B2: 20, B3: 10, C2: 7, C3: 4 })) {
+            engine.SetCell(book, sheet.SheetID, address, { Value }, false);
+        }
+        sheet.Charts.push({ ChartID: 'sales', ChartType: 'bar', Title: 'Sales', SheetID: sheet.SheetID,
+            PositionCell: 'E2', SourceRange: 'A1:C3', IncludedSeriesIndices: [1] });
+        const original = (await transfer(engine.SerializeWorkbook(book), 'xlsx')).Bytes;
+        sheet.Charts[0].IncludedSeriesIndices = [2];
+        engine.SetNamedRange(book, { Name: 'NetTotal', Range: 'C2:C3', SheetID: sheet.SheetID }, false);
+        engine.SetCell(book, sheet.SheetID, 'D2', { Formula: '=SUM(NetTotal)' }, false);
+        const { Bytes, Report } = await transfer(engine.SerializeWorkbook(book), 'xlsx', original);
+        expect(Report.UsedLosslessPatch).toBe(false);
+        expect(Report.Warnings[0].Code).toBe('xlsx_regenerated');
+        const parts = ExtractSafeZipArchive(Bytes);
+        expect(new TextDecoder().decode(parts.get('xl/charts/chart1.xml'))).toContain('$C$2:$C$3');
+        expect(new TextDecoder().decode(parts.get('xl/workbook.xml'))).toContain('NetTotal');
+    });
+
+    it.each(['B3', 'D1'])('reports XLSX regeneration for a literal chart after a value-only edit to %s', async address => {
+        const engine = SpreadsheetEngine.Instance;
+        const book = engine.CreateEmptyWorkbook('Report');
+        const sheet = book.Worksheets[0];
+        for (const [address, Value] of Object.entries({ A1: 'City', B1: 'Gross', A2: 'East', A3: 'West', B2: 12, B3: 66 })) {
+            engine.SetCell(book, sheet.SheetID, address, { Value }, false);
+        }
+        sheet.Charts.push({ ChartID: 'sales', ChartType: 'bar', Title: 'Sales', SheetID: sheet.SheetID,
+            PositionCell: 'E2', SourceRange: 'A1:B2,A3:B3', IncludedSeriesIndices: [1] });
+        if (address === 'D1') {
+            engine.SetCell(book, sheet.SheetID, 'D1', { Value: 66 }, false);
+            engine.SetCell(book, sheet.SheetID, 'B3', { Formula: '=D1' }, false);
+            await engine.EvaluateWorkbookIsolated(book);
+        }
+        const original = (await transfer(engine.SerializeWorkbook(book), 'xlsx')).Bytes;
+        engine.SetCell(book, sheet.SheetID, address, { Value: 77 }, false);
+        const { Bytes, Report } = await transfer(engine.SerializeWorkbook(book), 'xlsx', original);
+        expect(Report.UsedLosslessPatch).toBe(false);
+        expect(Report.Warnings[0]).toMatchObject({ Code: 'xlsx_regenerated', Message: expect.stringMatching(/chart data/i) });
+        expect(new TextDecoder().decode(ExtractSafeZipArchive(Bytes).get('xl/charts/chart1.xml'))).toContain('<c:v>77</c:v>');
+    });
+
+    it.each([
+        { Cells: { A1: 42 }, coordinate: 'A1' },
+        { Cells: { foo: { RawValue: 42 } }, coordinate: 'foo' },
+        { Cells: 'not-cells', coordinate: '' },
+        { Cells: [], coordinate: '' },
+        { Cells: null, coordinate: '' },
+        { Cells: { B2: null }, coordinate: 'B2' },
+        { Cells: { C3: [] }, coordinate: 'C3' },
+        { Cells: { XFE1: { RawValue: 12 } }, coordinate: 'XFE1' },
+    ])('rejects malformed CSV worksheet cells $Cells before normalization', async ({ Cells, coordinate }) => {
+        const json = JSON.stringify({ Worksheets: [{ Name: 'Cover' }, { Name: 'Data', Cells }] });
+        await expect(transfer(json, 'csv')).rejects.toThrow(new RegExp('Invalid workbook JSON.*Data.*Cells.*' + coordinate, 'i'));
+    });
+
+    it.each([
+        { Cells: { A1: { RawValue: 42 }, a1: { RawValue: 43 } }, diagnostic: /duplicate.*A1/i },
+        { Cells: { A1: { RawValue: 42 }, B1: { Address: 'A1', RawValue: 66 } }, diagnostic: /B1.*A1/ },
+        { Cells: { A1: { RawValue: { amount: 42 } } }, diagnostic: /A1.*RawValue.*scalar/ },
+        { Cells: { A1: { ComputedValue: [42] } }, diagnostic: /A1.*ComputedValue.*scalar/ },
+        { Cells: { A1: { Value: 42 } }, diagnostic: /A1.*recognized/i },
+        { Cells: { A1: { Formula: 42 } }, diagnostic: /A1.*Formula.*string/i },
+    ])('refuses corrupt CSV cell data $Cells', async ({ Cells, diagnostic }) => {
+        const json = JSON.stringify({ Worksheets: [{ Name: 'Data', Cells }] });
+        await expect(transfer(json, 'csv')).rejects.toThrow(diagnostic);
+    });
+
+    it('rejects distinct keys resolving to the same stable worksheet cell in CSV', async () => {
+        const Cells = { A1: { RawValue: 42 }, B1: { RowID: 'row', ColumnID: 'column', RawValue: 66 } };
+        const sheet = { Name: 'Data', Rows: [{ RowID: 'row' }], Columns: [{ ColumnID: 'column' }], Cells };
+        await expect(transfer(JSON.stringify({ Worksheets: [sheet] }), 'csv')).rejects.toThrow(/duplicate.*A1/i);
+    });
+
+    it('normalizes partial JSON for CSV and rejects invalid input explicitly', async () => {
+        const partial = { Worksheets: [{ SheetID: 's', Name: 'Data', Cells: { A1: { RawValue: 'head' } } }] };
+        expect(new TextDecoder().decode((await transfer(JSON.stringify(partial), 'csv')).Bytes)).toBe('head');
+        for (const invalid of ['{broken', '{}', '{"Worksheets":[null]}']) {
+            await expect(transfer(invalid, 'csv')).rejects.toThrow(/invalid workbook JSON/i);
+        }
+    });
+
+    it('exports the active sheet through the same computed, escaped CSV path as the viewer', async () => {
+        const engine = SpreadsheetEngine.Instance;
+        const wb = engine.CreateEmptyWorkbook('Forecast', ['Cover', 'Data']);
+        wb.ActiveSheetID = wb.Worksheets[1].SheetID;
+        engine.SetCell(wb, wb.Worksheets[0].SheetID, 'A1', { Value: 'Cover' }, false);
+        engine.SetCell(wb, wb.ActiveSheetID, 'A1', { Value: 'line one\nline two' }, false);
+        engine.SetCell(wb, wb.ActiveSheetID, 'A2', { Value: 'quoted,"text"\rmore' }, false);
+        engine.SetCell(wb, wb.ActiveSheetID, 'B1', { Formula: '=SUM(B2:B3)' }, false);
+        engine.SetCell(wb, wb.ActiveSheetID, 'B2', { Value: 10 }, false);
+        engine.SetCell(wb, wb.ActiveSheetID, 'B3', { Value: 25 }, false);
+        const result = await OfficeArchiveRoundTripEngine.Instance['generateExportBytes']({
+            OriginalBytes: null, TypeName: 'Excel Spreadsheet', TargetFormat: 'csv',
+            FileName: 'forecast.csv', Title: wb.Title, Author: 'Owner', Content: engine.SerializeWorkbook(wb),
+            ExportMode: 'clean', Comments: [], Suggestions: [], IncludeHiddenSlides: false,
+            ContextUser: OWNER_USER, Provider: currentProvider, HostArtifactID: ARTIFACT_ID,
+        });
+        const csv = new TextDecoder().decode(result.Bytes);
+        expect(csv).toBe('"line one\nline two",35\n"quoted,""text""\rmore",10\n,25');
+        await engine.EvaluateWorkbookIsolated(wb);
+        expect(csv).toBe(engine.ExportToCsv(wb, wb.ActiveSheetID, { SkipEvaluate: true }));
+    });
+
+    it('H03 projects the same signed snapshot in both PPTX paths', async () => {
+        const e = SlideDeckEngine.Instance;
+        const d = e.CreateDefaultDeck();
+        d.Slides = [e.CreateSlide('TitleAndBody')];
+        const original = e.ExportDeckToPptxBytes(d);
+
+        const source = {
+            Kind: 'SavedQuery',
+            BlockID: 'b',
+            QueryName: 'Sales',
+        } as const;
+
+        const snap = {
+            FrozenAt: '2026-01-01T00:00:00Z',
+            FrozenByUserID: OWNER_ID,
+            FrozenByUserName: 'Owner',
+            Columns: [{ Name: 'Data', DisplayName: 'Data' }],
+            Rows: [{ Data: 'SALESDATA' }],
+            TotalRowCount: 1,
+            SecurityWarningAcknowledged: true,
+            Binding: BuildBlockIdentityBinding(source, ARTIFACT_ID),
+        };
+
+        const r = d.Slides[0].Regions[0];
+        r.Kind = 'mj-block';
+        r.MarkdownContent = '';
+        r.BlockSpec = {
+            ...source,
+            Mode: 'Frozen',
+            FrozenSnapshot: {
+                ...snap,
+                SnapshotContentHash: ComputeFrozenSnapshotHash(snap),
+            },
+        };
+
+        const read = async (OriginalBytes: Uint8Array | null) =>
+            e.ImportDeckFromPptxBytes(
+                (await OfficeArchiveRoundTripEngine.Instance['generateExportBytes']({
+                    OriginalBytes,
+                    TypeName: 'Presentation',
+                    TargetFormat: 'pptx',
+                    FileName: 'a.pptx',
+                    Title: d.Title,
+                    Author: 'Owner',
+                    Content: e.SerializeDeckSpec(d),
+                    ExportMode: 'clean',
+                    Comments: [],
+                    Suggestions: [],
+                    IncludeHiddenSlides: false,
+                    ContextUser: OWNER_USER,
+                    Provider: currentProvider,
+                    HostArtifactID: ARTIFACT_ID,
+                })).Bytes
+            ).Slides[0].Regions[0].MarkdownContent;
+
+        const projection = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ProjectFrozenSnapshotForViewer');
+        const clean = await read(null);
+        expect(clean).toEqual(await read(original));
+        expect(clean).toContain('SALESDATA');
+        expect(projection).toHaveBeenCalledTimes(2);
+        for (const [, user, provider] of projection.mock.calls) {
+            expect(user).toBe(OWNER_USER);
+            expect(provider).toBe(currentProvider);
+        }
+        snap.Rows[0].Data = 'TAMPERED';
+        for (const bytes of [null, original]) {
+            expect(await read(bytes)).not.toContain('TAMPERED');
+            expect(await read(bytes)).toMatch(/unverified/i);
+        }
+    });
+
+    it('C01 keeps malformed legacy decks intact instead of collapsing duplicate identities into maps', async () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Duplicate');
+        deck.Slides[1].SlideID = deck.Slides[0].SlideID;
+        const content = JSON.stringify(deck);
+        versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
+        const room = await ArtifactCollaborationServer.Instance.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
+        expect(room!.Doc.getMap('slidesById').size).toBe(0);
+        expect(room!.Doc.getText('content').toString()).toBe(content);
+    });
+
+    it('H05 repairs a stale or concatenated legacy text mirror under the server compaction lease', async () => {
+        const server = ArtifactCollaborationServer.Instance;
+        const engine = SlideDeckEngine.Instance;
+        const deck = engine.CreateDefaultDeck('Concurrent Slides');
+        const content = engine.SerializeDeckSpec(deck);
+        const deckTypeId = '33333333-3333-4333-8333-333333333333';
+        const mockDeckType = Object.defineProperties(
+            Object.create(MJArtifactTypeEntity.prototype) as MJArtifactTypeEntity,
+            {
+                ID: { value: deckTypeId, enumerable: true },
+                Name: { value: 'Presentation', enumerable: true },
+                DriverClass: { value: 'SlideDeckArtifactViewerPlugin', enumerable: true },
+            },
+        );
+        const existingTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
+        artTypesSpy.mockReturnValue([...existingTypes, mockDeckType]);
+        currentArtifactTypeId = deckTypeId;
+        versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
+        const room = await server.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
+        const mirror = room!.Doc.getText('content');
+        mirror.insert(mirror.length, content);
+        await server.CompactRoomToArtifactVersion(ARTIFACT_ID, OWNER_USER, { Provider: currentProvider });
+        expect(JSON.parse(mirror.toString())).toEqual(JSON.parse(content));
+    });
+
     it('records compliance audit events and enforces CanRead on Artifact.LogComplianceAudit', async () => {
         const helperRes = await WriteArtifactComplianceAudit(currentProvider, OWNER_USER, {
             AuditLogTypeName: 'Artifact Block Frozen',
@@ -553,6 +838,29 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         );
         expect(editDenied.Success).toBe(false);
         expect(editDenied.ResultCode).toBe('ACCESS_DENIED');
+    });
+
+    it('M01 binds server provenance to each independently signed slide directive', () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        const slide = SlideDeckEngine.Instance.CreateSlide('TitleAndBody');
+        deck.Slides = [slide];
+        const region = slide.Regions[0];
+        region.MarkdownContent = ['a', 'b'].map(BlockID => {
+            const source = { BlockID, Kind: 'EntityView', EntityName: 'MJ: Users' } as const;
+            const snapshot = {
+                FrozenAt: '2026-01-01T00:00:00.000Z', FrozenByUserID: OWNER_ID, FrozenByUserName: 'Owner',
+                Columns: [{ Name: 'Name', DisplayName: 'Name' }], Rows: [{ Name: 'Alice' }], TotalRowCount: 1,
+                SecurityWarningAcknowledged: true, Binding: BuildBlockIdentityBinding(source, ARTIFACT_ID),
+            };
+            return DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective({
+                ...source, Mode: 'Frozen', FrozenSnapshot: { ...snapshot, SnapshotContentHash: ComputeFrozenSnapshotHash(snapshot) },
+            });
+        }).join('\n');
+        const inspected = InspectFrozenGuestShareContent(JSON.stringify(deck), null, 'Text', ARTIFACT_ID);
+        expect(inspected.UnfrozenReason).toBeNull();
+        expect(inspected.FrozenProvenance.map(item => item.TargetID)).toEqual(
+            ['a', 'b'].map(id => [slide.SlideID, region.RegionID, id].join(':'))
+        );
     });
 
     it('issues Frozen-only guest share links, rejects Live blocks, resolves valid tokens, and honors revocation', async () => {
@@ -1225,5 +1533,282 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         expect(await relaySelf.HasRoomPeers('room-1')).toBe(false);
         zsetMembers.set('node-peer-live', Date.now() + 30_000);
         expect(await relaySelf.HasRoomPeers('room-1')).toBe(true);
+    });
+
+    it('PR1-S22 (§2.7.4): enforces host-bound frozen Diagram/Workflow projection, blanks denied snapshots, and rejects tampered scenes on export', async () => {
+        const testSecret = 'icf-mjserver-frozen-hmac-secret-at-least-32-utf8-bytes-2026!';
+        DocumentLiveBlockEngine.Instance.SetSigningSecret(testSecret);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+        });
+
+        const wfId = '66666666-6666-4666-8666-666666666666';
+        const wfVerId = '77777777-7777-4777-8777-777777777777';
+        const wfDraftJson = JSON.stringify({
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Board Motion Review', Description: 'SENTINEL_SERVER_DESC' },
+            Base: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            TriggersByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            StepsByID: {
+                's-1': {
+                    Name: 'Motion Intake',
+                    StepType: 'Human',
+                    StartingStep: true,
+                    Sequence: 1,
+                    PositionX: 80,
+                    PositionY: 60,
+                    Width: 220,
+                    Height: 80,
+                    PromptText: 'SENTINEL_SERVER_PROMPT',
+                    ActionInputMapping: { secret: 'SENTINEL_SERVER_INPUT' },
+                    ActionOutputMapping: { out: 'SENTINEL_SERVER_OUTPUT' },
+                },
+                's-2': {
+                    Name: 'Record Outcome',
+                    StepType: 'Human',
+                    StartingStep: false,
+                    Sequence: 2,
+                    PositionX: 80,
+                    PositionY: 220,
+                    Width: 220,
+                    Height: 80,
+                },
+            },
+            PathsByID: {
+                'p-1': {
+                    OriginStepID: 's-1',
+                    DestinationStepID: 's-2',
+                    Priority: 1,
+                    Sequence: 1,
+                    Condition: 'SENTINEL_SERVER_CONDITION',
+                },
+            },
+        });
+
+        const serverProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return { Success: true, Results: [{ ID: wfId, Name: 'ICF Board Motion Review', Type: 'Workflow', UserID: OWNER_ID }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: wfVerId, ArtifactID: wfId, VersionNumber: 1, ContentMode: 'Text', Content: wfDraftJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn(async (batch: Array<{ EntityName: string }>) =>
+                Promise.all(batch.map((p) => (serverProvider.RunView as (x: { EntityName: string }) => Promise<unknown>)(p))),
+            ),
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(serverProvider as unknown as RunView);
+
+        const freeze = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'srv-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            },
+            OWNER_USER,
+            true,
+            serverProvider,
+            testSecret,
+            ARTIFACT_ID,
+        );
+        expect(freeze.Success).toBe(true);
+        const frozenSpec = freeze.UpdatedSpec!;
+        expect(JSON.stringify(frozenSpec)).not.toContain('SENTINEL_SERVER_');
+        expect(JSON.stringify(frozenSpec)).toContain('Motion Intake');
+
+        // Export projection succeeds with matching hostArtifactId, and blocks with mismatched hostArtifactId
+        const md = `# ICF Briefing\n\n${DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenSpec)}`;
+        const exportedOk = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(md, EDITOR_USER, serverProvider, ARTIFACT_ID);
+        expect(exportedOk).toContain('Motion Intake');
+        expect(exportedOk).not.toContain('Unverified frozen snapshot');
+
+        const exportedWrongHost = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(
+            md,
+            EDITOR_USER,
+            serverProvider,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(exportedWrongHost).toContain('Unverified frozen snapshot');
+        expect(exportedWrongHost).not.toContain('Motion Intake');
+
+        // Missing hostArtifactId fails closed on direct ProjectFrozenSnapshotForViewer
+        const deniedNoHost = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(frozenSpec, EDITOR_USER, serverProvider);
+        expect(deniedNoHost.Allowed).toBe(false);
+        expect(deniedNoHost.Snapshot?.ArtifactContentSnapshot).toBe('');
+
+        // Direct DocumentLiveBlockEngine.ExecuteBlock enforces trusted hostArtifactId (correct / wrong / missing)
+        const execOk = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider, undefined, ARTIFACT_ID);
+        expect(execOk.Success).toBe(true);
+        expect(execOk.AccessDenied).toBeFalsy();
+        expect(execOk.ArtifactContent).toContain('Motion Intake');
+        expect(execOk.ArtifactContent).not.toContain('SENTINEL_SERVER_');
+
+        const execWrongHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            frozenSpec,
+            EDITOR_USER,
+            serverProvider,
+            undefined,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(execWrongHost.Success).toBe(false);
+        expect(execWrongHost.AccessDenied).toBe(true);
+
+        const execNoHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider);
+        expect(execNoHost.Success).toBe(false);
+        expect(execNoHost.AccessDenied).toBe(true);
+
+        // Real DocumentCollaborationResolver: FreezeDocumentLiveBlock, VerifyFrozenBlockSnapshot,
+        // live ExecuteDocumentLiveBlock (projected scene, zero sentinels), and wrong/no-host denial!
+        const collabResolver = new DocumentCollaborationResolver();
+        vi.spyOn(collabResolver as unknown as { GetUserFromPayload: () => UserInfo }, 'GetUserFromPayload').mockReturnValue(OWNER_USER);
+        vi.spyOn(
+            collabResolver as unknown as { CheckAPIKeyScopeAuthorization: () => Promise<void> },
+            'CheckAPIKeyScopeAuthorization',
+        ).mockResolvedValue(undefined);
+        vi.spyOn(
+            collabResolver as unknown as { resolveProvider: () => IMetadataProvider },
+            'resolveProvider',
+        ).mockReturnValue(serverProvider);
+
+        const mockCtx = { userPayload: { email: OWNER_USER.Email } } as unknown as AppContext;
+
+        // 1. FreezeDocumentLiveBlock produces a scene passing VerifyProtectedFrozenBlockSpec (aligned root allowlist!)
+        const resolverFreeze = await collabResolver.FreezeDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            }),
+            true,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(resolverFreeze.Success).toBe(true);
+        expect(resolverFreeze.UpdatedSpecJSON).toBeTruthy();
+        expect(resolverFreeze.UpdatedSpecJSON!).toContain('Motion Intake');
+        expect(resolverFreeze.UpdatedSpecJSON!).not.toContain('SENTINEL_SERVER_');
+
+        // 2. VerifyFrozenBlockSnapshot succeeds with matching host, fails with wrong host / missing host / tampered PageID
+        const verifyOk = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, ARTIFACT_ID, mockCtx);
+        expect(verifyOk.Valid).toBe(true);
+        expect(verifyOk.SnapshotVerified).toBe(true);
+
+        const verifyWrongHost = await collabResolver.VerifyFrozenBlockSnapshot(
+            resolverFreeze.UpdatedSpecJSON!,
+            '99999999-9999-4999-8999-999999999999',
+            mockCtx,
+        );
+        expect(verifyWrongHost.Valid).toBe(false);
+        expect(verifyWrongHost.SnapshotVerified).toBe(false);
+
+        const verifyNoHost = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, '', mockCtx);
+        expect(verifyNoHost.Valid).toBe(false);
+
+        // 3. ExecuteDocumentLiveBlock for LIVE Workflow returns projected closed scene with ZERO sentinels (F-5)
+        const liveExec = await collabResolver.ExecuteDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-live-wf',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                PageID: 'flow',
+                EmbedMode: 'Link',
+            }),
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(liveExec.Success).toBe(true);
+        expect(liveExec.ResultJSON).toContain('Motion Intake');
+        expect(liveExec.ResultJSON).not.toContain('SENTINEL_SERVER_');
+
+        // 3b. ExecuteDocumentLiveBlock for frozen block with the CORRECT host succeeds (PR1-M06 F-1)
+        const frozenCorrectHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(frozenCorrectHostExec.Success).toBe(true);
+        expect(frozenCorrectHostExec.AccessDenied).not.toBe(true);
+        expect(frozenCorrectHostExec.ResultJSON).toContain("Motion Intake");
+        expect(frozenCorrectHostExec.ResultJSON).not.toContain("SENTINEL_SERVER_");
+
+        // 4. ExecuteDocumentLiveBlock for frozen block with wrong host or no host fails closed
+        const frozenWrongHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(frozenWrongHostExec.Success).toBe(false);
+        expect(frozenWrongHostExec.AccessDenied).toBe(true);
+
+        const frozenNoHostExec = await collabResolver.ExecuteDocumentLiveBlock(resolverFreeze.UpdatedSpecJSON!, mockCtx, '');
+        expect(frozenNoHostExec.Success).toBe(false);
+        expect(frozenNoHostExec.AccessDenied).toBe(true);
+
+        // 5. Sheet EmbeddedArtifacts with Kind:'EmbeddedArtifact' validation passes against Artifact-signed snapshot (F-2)
+        const frozenSpecObj = JSON.parse(resolverFreeze.UpdatedSpecJSON!) as {
+            BlockID: string;
+            ArtifactID: string;
+            VersionID: string;
+            PageID: string;
+            FrozenSnapshot: FrozenBlockSnapshot;
+        };
+        const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Guest Share Sheet');
+        wb.Worksheets[0].EmbeddedArtifacts.push({
+            EmbedID: frozenSpecObj.BlockID,
+            Title: 'ICF Board Motion Review',
+            ArtifactID: frozenSpecObj.ArtifactID,
+            ArtifactVersionID: frozenSpecObj.VersionID,
+            VersionID: frozenSpecObj.VersionID,
+            Mode: 'Frozen',
+            ArtifactTypeName: 'Workflow',
+            AnchorCell: 'F2',
+            WidthPx: 480,
+            HeightPx: 300,
+            AllowInlineEdit: false,
+            PageID: frozenSpecObj.PageID,
+            EmbedMode: 'Link',
+            DisplayMode: 'snapshot',
+            FrozenSnapshot: frozenSpecObj.FrozenSnapshot,
+        });
+        const guestInspect = InspectFrozenGuestShareContent(
+            SpreadsheetEngine.Instance.SerializeWorkbook(wb),
+            null,
+            null,
+            ARTIFACT_ID,
+        );
+        expect(guestInspect.UnfrozenReason).toBeNull();
+        expect(
+            guestInspect.FrozenProvenance.some(
+                (p) =>
+                    p.TargetType === 'EmbeddedArtifact' &&
+                    p.TargetID === frozenSpecObj.BlockID &&
+                    p.SnapshotVerified === true,
+            ),
+        ).toBe(true);
     });
 });

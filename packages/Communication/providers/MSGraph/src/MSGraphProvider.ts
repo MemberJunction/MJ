@@ -56,6 +56,7 @@ import {
     DownloadAttachmentResult,
     MessageFolder,
     MessageAttachment,
+    OutboundMessageAttachment,
     ProviderOperation,
     MessageResult,
     ProcessedMessage,
@@ -75,7 +76,15 @@ import {
     NormalizedNotification,
     BaseMessageResult,
     CalendarEventChange,
+    CalendarAttendeeResponse,
+    CalendarCapabilities,
+    CalendarEventAttendee,
     CalendarEventResult,
+    CalendarOnlineMeetingProvider,
+    CalendarShowAs,
+    CalendarSummary,
+    ListCalendarsParams,
+    ListCalendarsResult,
     CalendarTarget,
     CalendarTargetError,
     CalendarUpdateError,
@@ -240,6 +249,9 @@ const MSGRAPH_FOLDER_PAGE_SIZE = 100;
 
 /** Short TTL (5 minutes) for cached mailbox folder indexes so newly created folders become visible quickly. */
 const MSGRAPH_FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Graph Prefer header value requesting immutable item IDs that stay stable across folder moves. */
+const MSGRAPH_IMMUTABLE_ID_HEADER = 'IdType="ImmutableId"';
 
 /** Normalized metadata for a single Graph mail folder in the per-mailbox folder index. */
 interface CachedGraphFolder {
@@ -426,6 +438,154 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Returns true when the caller explicitly opted into Graph immutable message IDs via
+     * `ContextData.UseImmutableId === true`. Opt-in so existing callers remain unaffected.
+     */
+    private shouldUseImmutableId(contextData?: Record<string, unknown>): boolean {
+        return contextData?.UseImmutableId === true;
+    }
+
+    /**
+     * Returns true when the caller explicitly opted into Graph draft-then-send
+     * (`createReply`/`createReplyAll`/`createForward`/`POST /messages` + `PATCH` + `/send`)
+     * so stable `id`, `conversationId`, and `internetMessageId` are captured at send time and
+     * edited subjects/recipients are sent verbatim. Opt-in so existing callers are unaffected.
+     */
+    private shouldUseDraftSend(contextData?: Record<string, unknown>): boolean {
+        return contextData?.UseDraftSend === true;
+    }
+
+    private escapeHtmlForDraftBody(text: string): string {
+        return text
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/\r?\n/g, '<br/>');
+    }
+
+    private buildGraphRecipientList(addresses: ReadonlyArray<string>): Array<{ emailAddress: { address: string } }> {
+        return addresses
+            .map((a) => a.trim())
+            .filter((a) => a.length > 0)
+            .map((address) => ({ emailAddress: { address } }));
+    }
+
+    private mergeDraftBody(
+        existingBody: { contentType?: string; content?: string } | undefined,
+        plainText: string,
+        htmlText?: string
+    ): { contentType: 'HTML' | 'Text'; content: string } {
+        const existingContent = existingBody?.content ?? '';
+        if (existingContent.length > 0) {
+            const existingIsHtml = (existingBody?.contentType ?? '').trim().toLowerCase() === 'html';
+            if (existingIsHtml || htmlText) {
+                const existingHtml = existingIsHtml
+                    ? existingContent
+                    : `<pre>${this.escapeHtmlForDraftBody(existingContent)}</pre>`;
+                const newHtml = htmlText && htmlText.length > 0
+                    ? htmlText
+                    : `<div>${this.escapeHtmlForDraftBody(plainText)}</div>`;
+                return { contentType: 'HTML', content: `${newHtml}<br/>${existingHtml}` };
+            }
+            return {
+                contentType: 'Text',
+                content: plainText.length > 0 ? `${plainText}\n\n${existingContent}` : existingContent,
+            };
+        }
+        if (htmlText && htmlText.length > 0) {
+            return { contentType: 'HTML', content: htmlText };
+        }
+        return { contentType: 'Text', content: plainText };
+    }
+
+    private async cleanupUnsentDraft(
+        client: Client,
+        userBaseUri: string,
+        draftId: string,
+        useImmutableId: boolean
+    ): Promise<void> {
+        try {
+            const safeDraftId = this.encodeSafeGraphSegment(draftId, 'DraftID');
+            let deleteReq = client.api(`${userBaseUri}/messages/${safeDraftId}`);
+            if (useImmutableId) {
+                deleteReq = deleteReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            await deleteReq.delete();
+        } catch (cleanupErr) {
+            LogError(`MSGraphProvider failed to delete unsent draft '${draftId}': ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`);
+        }
+    }
+
+    private buildGraphFileAttachments(
+        attachments: ReadonlyArray<OutboundMessageAttachment> | undefined
+    ): Array<Record<string, unknown>> {
+        if (!attachments || attachments.length === 0) {
+            return [];
+        }
+        return attachments.map((att) => ({
+            '@odata.type': '#microsoft.graph.fileAttachment',
+            name: att.FileName,
+            contentType: att.ContentType,
+            contentBytes: att.ContentBase64,
+        }));
+    }
+
+    private async patchAndSendDraft(
+        client: Client,
+        userBaseUri: string,
+        draft: { id?: string; conversationId?: string; internetMessageId?: string } | undefined,
+        patchPayload: Record<string, unknown>,
+        useImmutableId: boolean,
+        attachments?: ReadonlyArray<OutboundMessageAttachment>
+    ): Promise<{ MessageID: string; ThreadID?: string; InternetMessageID?: string }> {
+        const draftId = draft?.id?.trim();
+        if (!draftId) {
+            throw new Error('Microsoft Graph draft creation did not return a message ID.');
+        }
+        const safeDraftId = this.encodeSafeGraphSegment(draftId, 'DraftID');
+        let patched: { id?: string; conversationId?: string; internetMessageId?: string } | undefined;
+        try {
+            let patchReq = client.api(`${userBaseUri}/messages/${safeDraftId}`);
+            if (useImmutableId) {
+                patchReq = patchReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            patched = (await patchReq.patch(patchPayload)) as
+                | { id?: string; conversationId?: string; internetMessageId?: string }
+                | undefined;
+
+            const graphAttachments = this.buildGraphFileAttachments(attachments);
+            for (const att of graphAttachments) {
+                let attReq = client.api(`${userBaseUri}/messages/${safeDraftId}/attachments`);
+                if (useImmutableId) {
+                    attReq = attReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                await attReq.post(att);
+            }
+        } catch (patchErr) {
+            await this.cleanupUnsentDraft(client, userBaseUri, draftId, useImmutableId);
+            throw patchErr;
+        }
+
+        let sendReq = client.api(`${userBaseUri}/messages/${safeDraftId}/send`);
+        if (useImmutableId) {
+            sendReq = sendReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+        }
+        await sendReq.post({});
+
+        const finalMessageId = patched?.id?.trim() || draftId;
+        const finalThreadId = patched?.conversationId?.trim() || draft?.conversationId?.trim() || undefined;
+        const finalInternetMessageId =
+            patched?.internetMessageId?.trim() || draft?.internetMessageId?.trim() || undefined;
+        return {
+            MessageID: finalMessageId,
+            ThreadID: finalThreadId,
+            InternetMessageID: finalInternetMessageId,
+        };
+    }
+
+    /**
      * Gets or creates a Graph client for the given credentials.
      * Uses cached client if credentials match environment (default case).
      */
@@ -604,13 +764,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                         contentType: message.ProcessedHTMLBody ? 'HTML' : 'Text',
                         content: message.ProcessedHTMLBody || message.ProcessedBody
                     },
-                    toRecipients: [
-                        {
-                            emailAddress: {
-                                address: message.To
-                            }
+                    toRecipients: (message.ToRecipients && message.ToRecipients.length > 0
+                        ? message.ToRecipients
+                        : message.To
+                          ? [message.To]
+                          : []
+                    ).map((address) => ({
+                        emailAddress: {
+                            address
                         }
-                    ],
+                    })),
                     ccRecipients: message.CCRecipients?.map((recipient) => ({
                         emailAddress: {
                             address: recipient
@@ -632,9 +795,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     value: value
                 }));
             }
+            const graphAttachments = this.buildGraphFileAttachments(message.Attachments);
+            if (graphAttachments.length > 0) {
+                (sendMail.message as Record<string, unknown>).attachments = graphAttachments;
+            }
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
-            const sendMessagePath: string = `${this.getUserBaseUri(creds, senderEmail)}/sendMail`;
+            const userBaseUri: string = this.getUserBaseUri(creds, senderEmail);
+            const sendMessagePath: string = `${userBaseUri}/sendMail`;
+            const useDraftSend = this.shouldUseDraftSend(message.ContextData);
+            const useImmutableId = this.shouldUseImmutableId(message.ContextData);
 
             // DRY RUN: full pipeline ran (credential resolution/validation, sender selection,
             // complete Graph sendMail payload + headers + API path construction above) — stop at
@@ -649,6 +819,34 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 };
             }
 
+            if (useDraftSend) {
+                let createReq = client.api(`${userBaseUri}/messages`);
+                if (useImmutableId) {
+                    createReq = createReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                const draft = (await createReq.post(sendMail.message)) as
+                    | { id?: string; conversationId?: string; internetMessageId?: string }
+                    | undefined;
+                const draftId = draft?.id?.trim();
+                if (!draftId) {
+                    throw new Error('Microsoft Graph draft creation did not return a message ID.');
+                }
+                const safeDraftId = this.encodeSafeGraphSegment(draftId, 'DraftID');
+                let sendReq = client.api(`${userBaseUri}/messages/${safeDraftId}/send`);
+                if (useImmutableId) {
+                    sendReq = sendReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                await sendReq.post({});
+                return {
+                    Message: message,
+                    Success: true,
+                    Error: '',
+                    ProviderMessageID: draftId,
+                    ProviderThreadID: draft?.conversationId?.trim() || undefined,
+                    InternetMessageID: draft?.internetMessageId?.trim() || undefined,
+                };
+            }
+
             await client.api(sendMessagePath).post(sendMail);
 
             return {
@@ -659,10 +857,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
         catch (ex) {
             LogError(ex);
+            const isDraftSend = this.shouldUseDraftSend(message?.ContextData);
             return {
                 Message: message,
                 Success: false,
-                Error: 'Error sending message'
+                Error: isDraftSend
+                    ? `Error sending message: ${ex instanceof Error ? ex.message : String(ex)}`
+                    : 'Error sending message'
             };
         }
     }
@@ -689,13 +890,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
             const reply: Record<string, unknown> = {
                 message: {
-                    toRecipients: [
-                        {
-                            emailAddress: {
-                                address: params.Message.To
-                            }
+                    toRecipients: (params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                        ? params.Message.ToRecipients
+                        : params.Message.To
+                          ? [params.Message.To]
+                          : []
+                    ).map((address) => ({
+                        emailAddress: {
+                            address
                         }
-                    ],
+                    })),
                     ccRecipients: params.Message.CCRecipients?.map((recipient) => ({
                         emailAddress: {
                             address: recipient
@@ -716,8 +920,68 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // the environment source for. Reply was therefore unreachable on exactly the stored
             // credential the mailbox rework exists to support.
             const mailbox = this.resolveMailbox('ReplyToMessage', creds, params.ContextData?.Email as string);
-            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/reply`;
-            const result = await client.api(sendMessagePath).post(reply);
+            const userBaseUri = this.getUserBaseUri(creds, mailbox);
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+
+            if (this.shouldUseDraftSend(params.ContextData)) {
+                const actionSegment = params.ContextData?.ReplyAll === true ? 'createReplyAll' : 'createReply';
+                let createReq = client.api(`${userBaseUri}/messages/${safeMessageId}/${actionSegment}`);
+                if (useImmutableId) {
+                    createReq = createReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                const draft = (await createReq.post({})) as
+                    | {
+                          id?: string;
+                          conversationId?: string;
+                          internetMessageId?: string;
+                          body?: { contentType?: string; content?: string };
+                      }
+                    | undefined;
+                const toList =
+                    params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                        ? params.Message.ToRecipients
+                        : params.Message.To
+                          ? [params.Message.To]
+                          : [];
+                const patchPayload: Record<string, unknown> = {
+                    toRecipients: this.buildGraphRecipientList(toList),
+                    ccRecipients: this.buildGraphRecipientList(params.Message.CCRecipients ?? []),
+                    bccRecipients: this.buildGraphRecipientList(params.Message.BCCRecipients ?? []),
+                    body: this.mergeDraftBody(
+                        draft?.body,
+                        params.Message.ProcessedBody || params.Message.Body || '',
+                        params.Message.ProcessedHTMLBody || params.Message.HTMLBody || undefined
+                    ),
+                };
+                const explicitSubject = (params.Message.ProcessedSubject || params.Message.Subject || '').trim();
+                if (explicitSubject) {
+                    patchPayload.subject = explicitSubject;
+                }
+                const sent = await this.patchAndSendDraft(
+                    client,
+                    userBaseUri,
+                    draft,
+                    patchPayload,
+                    useImmutableId,
+                    params.Message.Attachments
+                );
+                return {
+                    Success: true,
+                    Result: sent,
+                };
+            }
+
+            const replyAttachments = this.buildGraphFileAttachments(params.Message.Attachments);
+            if (replyAttachments.length > 0) {
+                (reply.message as Record<string, unknown>).attachments = replyAttachments;
+            }
+
+            const sendMessagePath: string = `${userBaseUri}/messages/${safeMessageId}/reply`;
+            let replyRequest = client.api(sendMessagePath);
+            if (useImmutableId) {
+                replyRequest = replyRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const result = await replyRequest.post(reply);
 
             return {
                 Success: true,
@@ -825,6 +1089,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         if (expand) {
             request = request.expand(expand);
         }
+        const useImmutableId = this.shouldUseImmutableId(contextData);
+        if (useImmutableId) {
+            request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+        }
         const response = await request.get();
 
         if (!response) {
@@ -850,7 +1118,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         // and then apply that in the mapped message below.
         if (params.IncludeHeaders) {
             const headersPromises = sourceMessages.map((message) =>
-                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined, userBaseUri)
+                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined, userBaseUri, useImmutableId)
             );
             headers = await Promise.all(headersPromises);
         }
@@ -894,7 +1162,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
         if (contextData && contextData.MarkAsRead) {
             for (const message of messages) {
-                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID, userBaseUri);
+                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID, userBaseUri, useImmutableId);
             }
         }
 
@@ -951,8 +1219,57 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // Same resolution as ReplyToMessage: a stored Azure Service Principal credential has no
             // accountEmail, so the caller names the mailbox through ContextData.Email (#4322).
             const mailbox = this.resolveMailbox('ForwardMessage', creds, params.ContextData?.Email as string | undefined);
-            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/forward`;
-            const forwardResult = await client.api(sendMessagePath).post(forward);
+            const userBaseUri = this.getUserBaseUri(creds, mailbox);
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+
+            if (this.shouldUseDraftSend(params.ContextData)) {
+                let createReq = client.api(`${userBaseUri}/messages/${safeMessageId}/createForward`);
+                if (useImmutableId) {
+                    createReq = createReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                const draft = (await createReq.post({})) as
+                    | {
+                          id?: string;
+                          conversationId?: string;
+                          internetMessageId?: string;
+                          body?: { contentType?: string; content?: string };
+                      }
+                    | undefined;
+                const patchPayload: Record<string, unknown> = {
+                    toRecipients: this.buildGraphRecipientList(params.ToRecipients),
+                    ccRecipients: this.buildGraphRecipientList(params.CCRecipients ?? []),
+                    bccRecipients: this.buildGraphRecipientList(params.BCCRecipients ?? []),
+                    body: this.mergeDraftBody(draft?.body, params.Message ?? '', params.HTMLMessage),
+                };
+                const explicitSubject = (params.Subject ?? '').trim();
+                if (explicitSubject) {
+                    patchPayload.subject = explicitSubject;
+                }
+                const sent = await this.patchAndSendDraft(
+                    client,
+                    userBaseUri,
+                    draft,
+                    patchPayload,
+                    useImmutableId,
+                    params.Attachments
+                );
+                return {
+                    Success: true,
+                    Result: sent,
+                };
+            }
+
+            const fwdAttachments = this.buildGraphFileAttachments(params.Attachments);
+            if (fwdAttachments.length > 0) {
+                forward.message = { attachments: fwdAttachments };
+            }
+
+            const sendMessagePath: string = `${userBaseUri}/messages/${safeMessageId}/forward`;
+            let forwardRequest = client.api(sendMessagePath);
+            if (useImmutableId) {
+                forwardRequest = forwardRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const forwardResult = await forwardRequest.post(forward);
 
             return {
                 Success: true,
@@ -980,13 +1297,18 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         emailAddress: string,
         params: GetMessagesParams,
         messageID: string | undefined,
-        userBaseUri?: string
+        userBaseUri?: string,
+        useImmutableId: boolean = false
     ): Promise<Record<string, string>> {
         if (params.IncludeHeaders && messageID) {
             const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
             const messageHeaderPath = `${base}/messages/${safeMessageId}?$select=internetMessageHeaders`;
-            const messageHeaderResponse = await client.api(messageHeaderPath).get();
+            let headerRequest = client.api(messageHeaderPath);
+            if (useImmutableId) {
+                headerRequest = headerRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const messageHeaderResponse = await headerRequest.get();
             return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
                 [header.name]: header.value
             })) || {};
@@ -1001,7 +1323,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
-    protected async MarkMessageAsReadWithEmail(client: Client, emailAddress: string, messageID: string, userBaseUri?: string): Promise<boolean> {
+    protected async MarkMessageAsReadWithEmail(
+        client: Client,
+        emailAddress: string,
+        messageID: string,
+        userBaseUri?: string,
+        useImmutableId: boolean = false
+    ): Promise<boolean> {
         try {
             const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
@@ -1010,7 +1338,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 isRead: true
             };
 
-            await client.api(updatePath).update(updatedMessage);
+            let updateRequest = client.api(updatePath);
+            if (useImmutableId) {
+                updateRequest = updateRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            await updateRequest.update(updatedMessage);
             LogStatus(`Message ${messageID} marked as read`);
             return true;
         }
@@ -1159,9 +1491,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     contentType: params.Message.ProcessedHTMLBody ? 'HTML' : 'Text',
                     content: params.Message.ProcessedHTMLBody || params.Message.ProcessedBody
                 },
-                toRecipients: [{
-                    emailAddress: { address: params.Message.To }
-                }],
+                toRecipients: (params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                    ? params.Message.ToRecipients
+                    : params.Message.To
+                      ? [params.Message.To]
+                      : []
+                ).map(address => ({
+                    emailAddress: { address }
+                })),
                 ccRecipients: params.Message.CCRecipients?.map(recipient => ({
                     emailAddress: { address: recipient }
                 })),
@@ -1226,6 +1563,90 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * return them once filtered - so `IncludeCancelled` is honoured before the `$top` cap rather
      * than by discarding rows after the fetch, which would silently shrink the page.
      */
+    public override GetCalendarCapabilities(): CalendarCapabilities {
+        return {
+            SupportsCalendarRead: true,
+            SupportsCalendarWrite: true,
+            SupportsFreeBusy: true,
+            SupportsFindMeetingTimes: true,
+            SupportsRSVP: true,
+            SupportsRecurrence: true,
+            SupportsOnlineMeetingCreation: true,
+            OnlineMeetingProvider: 'teams',
+            SupportsMultipleCalendars: true,
+            SupportsRoomResources: true,
+            SupportsIncrementalSync: true,
+        };
+    }
+
+    /**
+     * Lists calendars in the target Microsoft 365 mailbox via `GET /me/calendars` or `/users/{id}/calendars`.
+     * @requires MS Graph Scope: Calendars.Read (Delegated or Application)
+     */
+    public override async ListCalendars(
+        params: ListCalendarsParams,
+        credentials?: MSGraphCredentials
+    ): Promise<ListCalendarsResult> {
+        const creds = this.resolveCredentials(credentials);
+        const client = this.getGraphClient(creds);
+        const mailbox = creds.isExplicitDelegatedToken
+            ? 'me'
+            : (params.Identifier || creds.accountEmail || (creds.useDelegatedMeEndpoint ? 'me' : undefined));
+        if (!mailbox) {
+            return {
+                Success: false,
+                Calendars: [],
+                ErrorMessage: 'ListCalendars needs an Identifier (mailbox) or credentials scoped to one.',
+            };
+        }
+        try {
+            const maxCalendarPages = 10; // bounded OData pagination ceiling to discover secondary calendars without unbounded Graph paging
+            const base = this.getUserBaseUri(creds, mailbox);
+            type RawGraphCalendar = {
+                id?: string;
+                name?: string;
+                color?: string;
+                isDefaultCalendar?: boolean;
+                canEdit?: boolean;
+                owner?: { address?: string };
+            };
+            const rawList: RawGraphCalendar[] = [];
+            let nextLink: string | undefined;
+            let pageCount = 0;
+            do {
+                const response: { value?: RawGraphCalendar[]; '@odata.nextLink'?: string } = nextLink
+                    ? await client.api(nextLink).get()
+                    : await client
+                          .api(`${base}/calendars`)
+                          .select('id,name,color,isDefaultCalendar,canEdit,owner')
+                          .get();
+                if (Array.isArray(response?.value)) {
+                    rawList.push(...response.value);
+                }
+                nextLink = typeof response?.['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+                pageCount++;
+            } while (nextLink && pageCount < maxCalendarPages);
+
+            const calendars: CalendarSummary[] = rawList
+                .filter((c) => Boolean(c.id))
+                .map((c) => ({
+                    CalendarID: c.id ?? '',
+                    Name: c.name ?? 'Calendar',
+                    Color: c.color && c.color !== 'auto' ? c.color : undefined,
+                    IsPrimary: c.isDefaultCalendar === true,
+                    CanEdit: c.canEdit !== false,
+                    OwnerEmail: c.owner?.address?.trim().toLowerCase() || undefined,
+                }));
+            return { Success: true, Calendars: calendars, HasMore: Boolean(nextLink) };
+        } catch (err) {
+            return {
+                Success: false,
+                Calendars: [],
+                ErrorMessage: `Graph ListCalendars failed for ${mailbox}: ${err instanceof Error ? err.message : String(err)}`,
+            };
+        }
+    }
+
     public async GetEvents(
         params: GetEventsParams,
         credentials?: MSGraphCredentials
@@ -1248,16 +1669,20 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const expand = !!params.StartDateTime && !!params.EndDateTime;
         const base = this.getUserBaseUri(creds, mailbox);
 
+        const calendarPathPrefix = params.CalendarID?.trim()
+            ? `${base}/calendars/${encodeURIComponent(params.CalendarID.trim())}`
+            : base;
+
         try {
             let request = expand
                 ? client
-                      .api(`${base}/calendarView`)
+                      .api(`${calendarPathPrefix}/calendarView`)
                       .query({
                           startDateTime: params.StartDateTime!.toISOString(),
                           endDateTime: params.EndDateTime!.toISOString()
                       })
                       .orderby('start/dateTime')
-                : client.api(`${base}/events`).orderby('lastModifiedDateTime desc');
+                : client.api(`${calendarPathPrefix}/events`).orderby('lastModifiedDateTime desc');
 
             // Ask for UTC explicitly rather than relying on it. Graph returns start/end in UTC when no
             // `Prefer: outlook.timezone` is sent, so this changes nothing today — but the default is
@@ -1280,17 +1705,41 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 request = request.filter('isCancelled eq false');
             }
 
-            const response = await request.top(params.NumEvents).get();
-            if (!response) {
-                return { Success: false, Events: [], ErrorMessage: 'Graph returned no response for the calendar read.' };
-            }
+            const maxEventPages = 5; // bounded pagination ceiling to cover busy windows while bounding Graph latency
+            const sourceEvents: Record<string, unknown>[] = [];
+            let nextLink: string | undefined;
+            let pageCount = 0;
+            const limit = params.NumEvents && params.NumEvents > 0 ? params.NumEvents : 0;
+            let truncated = false;
+            do {
+                const response: { value?: Record<string, unknown>[]; '@odata.nextLink'?: string } | null | undefined = nextLink
+                    ? await client.api(nextLink).header('Prefer', 'outlook.timezone="UTC"').get()
+                    : await request.top(params.NumEvents).get();
+                if (!response) {
+                    if (pageCount === 0) {
+                        return { Success: false, Events: [], ErrorMessage: 'Graph returned no response for the calendar read.' };
+                    }
+                    truncated = true;
+                    break;
+                }
+                const pageItems = Array.isArray(response.value) ? response.value : [];
+                sourceEvents.push(...pageItems);
+                nextLink = typeof response['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+                pageCount++;
+                if (limit > 0 && sourceEvents.length >= limit) {
+                    if (sourceEvents.length > limit || nextLink) truncated = true;
+                    sourceEvents.length = limit;
+                    break;
+                }
+            } while (nextLink && pageCount < maxEventPages);
+            if (nextLink) truncated = true;
 
-            const sourceEvents: Record<string, unknown>[] = response.value ?? [];
             return {
                 Success: true,
                 SourceData: sourceEvents,
                 RecurrenceExpanded: expand,
-                Events: sourceEvents.map((e) => this.toGetEventsEvent(e))
+                HasMore: truncated,
+                Events: sourceEvents.map((e) => this.toGetEventsEvent(e, params.CalendarID))
             };
         } catch (err) {
             // Surfaced, not swallowed into an empty list: a caller advancing a watermark must be able
@@ -1310,18 +1759,33 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * naive local strings plus a separate timeZone, so a value with neither a zone suffix nor a UTC
      * marker genuinely has no instant here, and inventing one would file a meeting at the wrong time.
      */
-    private toGetEventsEvent(raw: Record<string, unknown>): GetEventsEvent {
+    private toGetEventsEvent(raw: Record<string, unknown>, calendarId?: string): GetEventsEvent {
         const event = raw as {
             id?: string;
             seriesMasterId?: string;
+            iCalUId?: string;
             subject?: string;
             bodyPreview?: string;
             start?: { dateTime?: string; timeZone?: string };
             end?: { dateTime?: string; timeZone?: string };
+            isAllDay?: boolean;
             location?: { displayName?: string };
-            organizer?: { emailAddress?: { address?: string } };
-            attendees?: { emailAddress?: { address?: string } }[];
+            organizer?: { emailAddress?: { address?: string; name?: string } };
+            attendees?: Array<{
+                emailAddress?: { address?: string; name?: string };
+                type?: string;
+                status?: { response?: string };
+            }>;
             isCancelled?: boolean;
+            onlineMeeting?: { joinUrl?: string };
+            onlineMeetingUrl?: string;
+            onlineMeetingProvider?: string;
+            showAs?: string;
+            responseStatus?: { response?: string };
+            webLink?: string;
+            sensitivity?: string;
+            recurrence?: { pattern?: { type?: string; interval?: number } };
+            lastModifiedDateTime?: string;
         };
 
         const organizer = event.organizer?.emailAddress?.address?.trim().toLowerCase() || undefined;
@@ -1329,18 +1793,121 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             .map((a) => a.emailAddress?.address?.trim().toLowerCase())
             .filter((a): a is string => !!a && a !== organizer);
 
+        const attendeeDetails: CalendarEventAttendee[] = (event.attendees ?? [])
+            .map((a): CalendarEventAttendee | null => {
+                const email = a.emailAddress?.address?.trim();
+                if (!email) return null;
+                return {
+                    Email: email,
+                    Name: a.emailAddress?.name?.trim() || undefined,
+                    Type: a.type?.toLowerCase() === 'optional' ? 'Optional' : 'Required',
+                    Response: this.mapGraphResponseStatus(a.status?.response),
+                };
+            })
+            .filter((a): a is CalendarEventAttendee => a !== null);
+
+        const joinUrl = event.onlineMeeting?.joinUrl?.trim() || event.onlineMeetingUrl?.trim() || null;
+        const onlineProvider = this.mapGraphOnlineMeetingProvider(event.onlineMeetingProvider, joinUrl);
+        const sensitivityLower = (event.sensitivity ?? '').toLowerCase();
+        const isPrivate = sensitivityLower === 'private' || sensitivityLower === 'confidential';
+        const lastModified = event.lastModifiedDateTime ? new Date(event.lastModifiedDateTime) : null;
+        const recurrenceSummary = this.formatGraphRecurrenceSummary(event.recurrence?.pattern);
+
         return {
             ExternalSystemRecordID: event.id ?? '',
             SeriesID: event.seriesMasterId ?? null,
+            ICalUID: event.iCalUId ?? null,
+            CalendarID: calendarId?.trim() || undefined,
             Subject: event.subject ?? '',
             Body: event.bodyPreview ?? '',
             StartTime: GraphInstant(event.start),
             EndTime: GraphInstant(event.end),
+            IsAllDay: event.isAllDay === true,
             Location: event.location?.displayName ?? null,
             Organizer: organizer,
+            OrganizerName: event.organizer?.emailAddress?.name?.trim() || undefined,
             Attendees: [...new Set(attendees)],
-            IsCancelled: event.isCancelled === true
+            AttendeeDetails: attendeeDetails.length > 0 ? attendeeDetails : undefined,
+            IsCancelled: event.isCancelled === true,
+            OnlineMeetingUrl: joinUrl,
+            OnlineMeetingProvider: onlineProvider,
+            ShowAs: this.mapGraphShowAs(event.showAs),
+            ResponseStatus: this.mapGraphResponseStatus(event.responseStatus?.response),
+            WebLink: event.webLink ?? null,
+            IsPrivate: isPrivate || undefined,
+            RecurrenceSummary: recurrenceSummary,
+            LastModified: lastModified && !Number.isNaN(lastModified.getTime()) ? lastModified : null,
         };
+    }
+
+    private mapGraphShowAs(raw: string | undefined): CalendarShowAs | undefined {
+        switch ((raw ?? '').toLowerCase()) {
+            case 'free': return 'free';
+            case 'tentative': return 'tentative';
+            case 'busy': return 'busy';
+            case 'oof': return 'oof';
+            case 'workingelsewhere': return 'workingElsewhere';
+            case 'unknown': return 'unknown';
+            default: return undefined;
+        }
+    }
+
+    private mapGraphResponseStatus(raw: string | undefined): CalendarAttendeeResponse {
+        switch ((raw ?? '').toLowerCase()) {
+            case 'accepted':
+            case 'organizer':
+                return 'Accepted';
+            case 'tentativelyaccepted':
+                return 'Tentative';
+            case 'declined':
+                return 'Declined';
+            default:
+                return 'None';
+        }
+    }
+
+    private mapGraphOnlineMeetingProvider(
+        providerRaw: string | undefined,
+        joinUrl: string | null
+    ): CalendarOnlineMeetingProvider | null {
+        const lower = (providerRaw ?? '').toLowerCase();
+        if (lower.includes('teams')) return 'teams';
+        if (joinUrl) {
+            let host = '';
+            try {
+                const parsed = new URL(joinUrl);
+                if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+                host = parsed.hostname.toLowerCase();
+            } catch {
+                return 'other';
+            }
+            if (
+                host === 'teams.microsoft.com' ||
+                host.endsWith('.teams.microsoft.com') ||
+                host === 'teams.live.com' ||
+                host.endsWith('.teams.live.com')
+            ) {
+                return 'teams';
+            }
+            if (host === 'meet.google.com') return 'google_meet';
+            if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
+            return 'other';
+        }
+        return null;
+    }
+
+    private formatGraphRecurrenceSummary(pattern: { type?: string; interval?: number } | undefined): string | null {
+        if (!pattern?.type) return null;
+        const interval = pattern.interval && pattern.interval > 1 ? pattern.interval : 1;
+        switch (pattern.type.toLowerCase()) {
+            case 'daily': return interval === 1 ? 'Daily' : `Every ${interval} days`;
+            case 'weekly': return interval === 1 ? 'Weekly' : `Every ${interval} weeks`;
+            case 'absolutemonthly':
+            case 'relativemonthly': return interval === 1 ? 'Monthly' : `Every ${interval} months`;
+            case 'absoluteyearly':
+            case 'relativeyearly': return interval === 1 ? 'Yearly' : `Every ${interval} years`;
+            default: return 'Recurring';
+        }
     }
 
     /**
@@ -1397,6 +1964,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 const errorObj = raw.error as { message?: string } | undefined;
                 const rawItems = (raw.scheduleItems as Array<Record<string, unknown>> | undefined) ?? [];
                 const slots: FreeBusyScheduleSlot[] = [];
+                let unparseableCount = 0;
 
                 for (const item of rawItems) {
                     const start = GraphInstant(
@@ -1405,7 +1973,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     const end = GraphInstant(
                         item.end as { dateTime?: string; timeZone?: string } | undefined
                     );
-                    if (!start || !end) continue;
+                    if (!start || !end) {
+                        unparseableCount++;
+                        continue;
+                    }
 
                     slots.push({
                         StartTime: start,
@@ -1415,11 +1986,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     });
                 }
 
+                const unparseableError = unparseableCount > 0
+                    ? `${unparseableCount} schedule item(s) had unparseable timestamps; availability coverage may be incomplete.`
+                    : undefined;
+                const combinedError = [errorObj?.message, unparseableError].filter(Boolean).join('; ') || undefined;
+
                 return {
                     ScheduleID: scheduleId,
                     AvailabilityView: typeof raw.availabilityView === 'string' ? raw.availabilityView : undefined,
                     Slots: slots,
-                    Error: errorObj?.message
+                    Error: combinedError
                 };
             });
 
@@ -1779,7 +2355,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 return { Success: true, DryRun: true };
             }
 
-            const path = `${this.getUserBaseUri(creds, mailbox)}/events/${encodeURIComponent(params.EventID)}/${actionSegment}`;
+            const explicitCalId = params.CalendarID?.trim();
+            const calPrefix =
+                explicitCalId && explicitCalId !== 'primary'
+                    ? `${this.getUserBaseUri(creds, mailbox)}/calendars/${encodeURIComponent(explicitCalId)}`
+                    : this.getUserBaseUri(creds, mailbox);
+            const path = `${calPrefix}/events/${encodeURIComponent(params.EventID)}/${actionSegment}`;
             await client.api(path).post(body);
             return { Success: true };
         } catch (ex) {
@@ -1954,6 +2535,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             'DeleteSubscription',
             'ParseNotification',
             'GetEvents',
+            'ListCalendars',
             'CreateEvent',
             'UpdateEvent',
             'CancelEvent',
@@ -3349,7 +3931,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
             const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const attachmentsPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments`;
-            const response = await client.api(attachmentsPath).get();
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+            let request = client.api(attachmentsPath);
+            if (useImmutableId) {
+                request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const response = await request.get();
 
             if (!response?.value) {
                 return {
@@ -3399,7 +3986,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const safeAttachmentId = this.encodeSafeGraphSegment(params.AttachmentID, 'AttachmentID');
             const attachmentPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments/${safeAttachmentId}`;
-            const response = await client.api(attachmentPath).get();
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+            let request = client.api(attachmentPath);
+            if (useImmutableId) {
+                request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const response = await request.get();
 
             if (!response) {
                 return {

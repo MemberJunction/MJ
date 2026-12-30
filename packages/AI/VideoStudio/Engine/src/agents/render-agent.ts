@@ -204,7 +204,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                 ...(workingSpec.Output?.PosterFileID
                     ? { PosterFileID: workingSpec.Output.PosterFileID }
                     : {}),
-                ...(workingSpec.Output?.CaptionsFileID
+                ...(workingSpec.Output?.CaptionsFileID && workingSpec.Audio?.Captions !== 'None'
                     ? { CaptionsFileID: workingSpec.Output.CaptionsFileID }
                     : {}),
                 ...(workingSpec.Output?.Source ? { Source: workingSpec.Output.Source } : {}),
@@ -312,6 +312,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                                 ContextUser: contextUser,
                                 Provider: this.ProviderToUse,
                                 StorageAccountID: storageAccountId,
+                                AgentRunID: this.AgentRun?.ID || undefined,
                             })) ?? StoreEphemeralFile(posterBytes, posterMime, 'poster.png');
                         workingSpec.Output.PosterFileID = storedPosterFileId;
                         posterStoredForFirstFormat = true;
@@ -360,6 +361,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                             ContextUser: contextUser,
                             Provider: this.ProviderToUse,
                             StorageAccountID: storageAccountId,
+                            AgentRunID: this.AgentRun?.ID || undefined,
                         })) ?? StoreEphemeralFile(sheetBytes, sheetMime, sheetFileName);
                     formatSheetFileIDs.push(storedSheetFileId);
                     allSheetFileIDs.push(storedSheetFileId);
@@ -439,6 +441,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                     ContextUser: contextUser,
                     Provider: this.ProviderToUse,
                     StorageAccountID: storageAccountId,
+                    AgentRunID: this.AgentRun?.ID || undefined,
                 });
                 if (!storedVideoFileId) {
                     if (

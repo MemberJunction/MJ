@@ -745,7 +745,8 @@ Some records need two passes. A score model can only be Active once its factors 
 - `folder` is the earlier folder, by its name under the metadata root, as in `directoryOrder`. Push must run it before the folder that lists it.
 - `fields` are fields of the folder's entity. Names match without regard to case.
 - Only the listed fields, and only against the named folder, are exempt. Two entries in the later folder that disagree, or a third folder that sets the field again without its own `overrides`, are still errors.
-- Push needs no setting for this: it runs the folders in `directoryOrder`, so the later folder's value is the one saved.
+- Push runs the folders in `directoryOrder`, so the later folder's value is the one saved.
+- When a row already holds the later folder's value, push does not save the earlier folder's value over it, so pushing the same files again writes nothing. If something else in that record or its related records changed, push saves the earlier value first (Draft), then the change, and the later folder sets its value again (Active). This needs the later folder in the same push and a plain value in its file, not a reference such as `@lookup:`.
 - Validation reports an entry that is not `{ "folder", "fields" }`, a field the entity does not have, a folder that is not an entity folder under the root, the folder itself, and a folder that push runs later. When `--dir` names one entity folder, the folder checks are skipped.
 
 ### First-Class Composition Axes (`collections`, `embeds`, `extension`)
@@ -1909,6 +1910,7 @@ mj sync pull --entity="AI Prompts" --no-validate
 - Field names exist on the entity
 - Virtual properties (getter/setter methods) are automatically detected
 - Fields are settable: a `__mj_` field or the primary key in `fields` is an error. Another read-only field (such as a joined display field that pull writes) is a warning, because push ignores it. For a virtual field, the warning says to set `pull.ignoreVirtualFields: true`; for another read-only field, it says to add the field to `pull.excludeFields`. Field names match the entity's fields without regard to case. A name that is not an entity field must match an entity property exactly (for example `TemplateText`); validation reports another spelling as an unknown field.
+- An `MJ: AI Agents` record does not contradict itself: some settings live both in a column and in `Configuration` (for example `AllowMemoryWrite` and `memory.allowMemoryWrite`). If a record sets both to different values, validation gives a warning, because push stores only one of them. Values that contain a reference are not compared.
 - Field values match expected data types
 - Required fields are checked intelligently (skips fields with defaults, computed fields, ReadOnly fields)
 - Foreign key relationships are valid

@@ -9,8 +9,7 @@ import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-cor
 
 /**
  * A design-token color reference: `var(--token-name)`.
- * Any other value (hex, named color, a bare `--token`) is logged once and
- * replaced by the series' default `var(--mj-viz-N)`.
+ * The shared chart controller falls back to its semantic palette for invalid tokens.
  */
 export type ChartColor = string;
 
@@ -19,6 +18,8 @@ export interface ChartSeries {
     Name: string;
     /** Aligned index-for-index with `Categories`. `null`, `NaN` and `±Infinity` are missing values; how each chart draws them is in the README's Data rules table. */
     Values: ReadonlyArray<number | null>;
+    /** Format this measure independently when units differ across a shared axis. */
+    ValueFormatter?: ChartValueFormatter;
     Color?: ChartColor;
 }
 

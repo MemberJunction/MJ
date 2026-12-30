@@ -33,6 +33,11 @@ import {
     UserCanReadLinkedRecord,
     UserMayDeleteConversation
 } from '@memberjunction/core-entities';
+import {
+    CheckRestrictedFileIdReuseForEntityRecordLink,
+    RecordRestrictedEntitlementDenial,
+} from '@memberjunction/core-entities';
+import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     CheckAnonymousOwnershipKeyChange,
@@ -243,6 +248,41 @@ export class MJConversationEntityServer extends MJConversationEntity {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const isNewConversation = !this.IsSaved;
+        const convActor = this.ContextCurrentUser;
+        const convProvider = ResolveMetadataProvider(this.ProviderToUse, convActor);
+        if (convProvider?.ProviderType === 'Database' && !IsServerSystemUser(convActor)) {
+            const rawRecFileId = typeof this.RecordingFileID === 'string' ? this.RecordingFileID.trim() : '';
+            if (rawRecFileId.length > 0) {
+                const recField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RecordingFileID') : null;
+                const oldVal = recField?.OldValue;
+                const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
+                const recChanged =
+                    isNewConversation ||
+                    !recField ||
+                    recField.OldValue === undefined ||
+                    oldStr === null ||
+                    !(UUIDsEqual(oldStr, rawRecFileId));
+                if (recChanged) {
+                    const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(convProvider, {
+                        FileID: rawRecFileId,
+                        TargetEntityName: 'MJ: Conversations',
+                        TargetRecordID: this.ID ?? '',
+                        Actor: convActor,
+                    });
+                    if (!reuseGuard.Allowed) {
+                        return RecordRestrictedEntitlementDenial(
+                            this,
+                            'MJConversationEntityServer',
+                            convActor,
+                            reuseGuard.Reason ??
+                                'Cannot bind a restricted rendition FileID as a conversation RecordingFileID.',
+                            isNewConversation ? 'create' : 'update',
+                        );
+                    }
+                }
+            }
+        }
         const typeIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('TypeID') : undefined;
         const shouldDefaultAnchoredToComment =
             !this.IsSaved &&

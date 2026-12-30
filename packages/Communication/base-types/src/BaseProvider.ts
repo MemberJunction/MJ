@@ -14,7 +14,14 @@ import type {
 } from "./DispatchTypes";
 import type {
     CalendarEventResult,
+    CalendarAttendeeResponse,
+    CalendarCapabilities,
+    CalendarEventAttendee,
+    CalendarOnlineMeetingProvider,
+    CalendarShowAs,
     CalendarTarget,
+    ListCalendarsParams,
+    ListCalendarsResult,
     CancelEventParams,
     CreateEventParams,
     GetEventParams,
@@ -23,6 +30,17 @@ import type {
     UpdateEventParams
 } from "./Calendar";
 import type { CommunicationStructuredError } from "./StructuredError";
+
+/**
+ * Attachment payload supplied when composing, replying to, or forwarding an outbound message.
+ */
+export type OutboundMessageAttachment = {
+    ID?: string;
+    FileName: string;
+    ContentType: string;
+    ContentBase64: string;
+    SizeBytes?: number;
+};
 
 /**
  * Information about a single recipient
@@ -77,6 +95,13 @@ export class Message {
     public To: string;
 
     /**
+     * Optional full list of primary `To` recipients when sending to multiple `To` addresses.
+     * Providers that support multiple `To` recipients deliver to every address in this list
+     * (falling back to `[To]` when unset or empty).
+     */
+    public ToRecipients?: string[];
+
+    /**
      * Recipients to send a copy of the message to, typically an email address
      */
     public CCRecipients?: string[];
@@ -85,6 +110,11 @@ export class Message {
      * Recipients to send a copy of the message to without revealing their email addresses to the other recipients, typically an email address
      */
     public BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include when dispatching the message.
+     */
+    public Attachments?: OutboundMessageAttachment[];
 
     /**
      * The date and time to send the message, if not provided the message will be sent immediately
@@ -229,6 +259,14 @@ export class MessageResult {
      * persisted to CommunicationLog.ProviderMessageID for webhook correlation.
      */
     public ProviderMessageID?: string;
+    /**
+     * Optional provider-assigned thread/conversation identifier (for example Microsoft Graph `conversationId`).
+     */
+    public ProviderThreadID?: string;
+    /**
+     * Optional RFC 5322 Message-ID (for example Microsoft Graph `internetMessageId`) captured at send time.
+     */
+    public InternetMessageID?: string;
     /**
      * ID of the `MJ: Communication Logs` row created for this send, when logging was performed.
      */
@@ -401,6 +439,26 @@ export type GetMessageMessage = {
     Direction?: 'Inbound' | 'Outbound';
     Body: string;
     /**
+     * Optional HTML body when the inbound transport delivers both plain text and HTML.
+     */
+    HTMLBody?: string;
+    /**
+     * RFC 5322 Message-ID header value (e.g. `<abc@example.com>`) when supplied by the transport.
+     */
+    InternetMessageID?: string;
+    /**
+     * RFC 5322 In-Reply-To header value for email reply threading.
+     */
+    InReplyTo?: string;
+    /**
+     * Ordered RFC 5322 References message-ID chain for email thread reconstruction.
+     */
+    References?: string[];
+    /**
+     * Parsed RFC 5322 headers (lower-cased keys; scalar or string[] for repeated headers).
+     */
+    Headers?: Record<string, string | string[]>;
+    /**
      * In some providers, such as MS Graph, replies can be sent to multiple other recipients
      * rather than just the original sender
      */
@@ -497,6 +555,8 @@ export type GetEventsParams<T = Record<string, any>> = {
      * noise, but a system that logs history needs it, and it cannot be recovered after the fact.
      */
     IncludeCancelled?: boolean;
+    /** Optional calendar ID within the mailbox/account; defaults to the primary calendar. */
+    CalendarID?: string;
     /** Provider-specific escape hatch, matching `GetMessagesParams.ContextData`. */
     ContextData?: T;
 };
@@ -523,6 +583,32 @@ export type GetEventsEvent = {
     /** Bare addresses, organizer excluded. */
     Attendees: string[];
     IsCancelled: boolean;
+    /** Calendar ID within the account that owns this occurrence, when known. */
+    CalendarID?: string;
+    /** True when the event spans whole calendar days (date-only bounds). */
+    IsAllDay?: boolean;
+    /** RFC 5545 iCalendar UID shared across attendee copies. */
+    ICalUID?: string | null;
+    /** Online meeting join URL (Teams, Google Meet, Zoom, MJ Meet). */
+    OnlineMeetingUrl?: string | null;
+    /** Normalized online meeting provider kind when known. */
+    OnlineMeetingProvider?: CalendarOnlineMeetingProvider | null;
+    /** Availability status (free/tentative/busy/oof/workingElsewhere/unknown). */
+    ShowAs?: CalendarShowAs;
+    /** Acting user's response status on this event. */
+    ResponseStatus?: CalendarAttendeeResponse;
+    /** Organizer display name when reported by the provider. */
+    OrganizerName?: string;
+    /** Full attendee records with display names, required/optional flags, and RSVP status. */
+    AttendeeDetails?: CalendarEventAttendee[];
+    /** Deep link to view the event in the provider's web client. */
+    WebLink?: string | null;
+    /** True when the event is marked private or confidential by the provider. */
+    IsPrivate?: boolean;
+    /** Human-readable recurrence summary when the event is part of a recurring series. */
+    RecurrenceSummary?: string | null;
+    /** Last modified timestamp reported by the provider. */
+    LastModified?: Date | null;
 };
 
 export type GetEventsResult<T = Record<string, any>> = BaseMessageResult & {
@@ -538,6 +624,8 @@ export type GetEventsResult<T = Record<string, any>> = BaseMessageResult & {
      * caller logging attendance needs occurrences; one listing "what meetings exist" may not.
      */
     RecurrenceExpanded?: boolean;
+    /** True when additional pages/events exist beyond the returned slice (coverage is truncated). */
+    HasMore?: boolean;
 };
 
 /**
@@ -648,6 +736,8 @@ export type UpdateCalendarEventResult<T = Record<string, unknown>> = BaseMessage
 export type RespondToCalendarEventParams<T = Record<string, unknown>> = {
     /** Attendee mailbox identifier (e.g., contextUser.Email). */
     Identifier?: string;
+    /** Optional specific calendar ID when responding to an event on a secondary/shared calendar. */
+    CalendarID?: string;
     EventID: string;
     Response: 'Accept' | 'TentativelyAccept' | 'Decline';
     Comment?: string;
@@ -700,6 +790,14 @@ export type ForwardMessageParams = {
      * An optional message to go along with the forwarded message
      */
     Message?: string;
+    /**
+     * Optional HTML message body to prepend when forwarding.
+     */
+    HTMLMessage?: string;
+    /**
+     * Optional subject override for the forwarded message.
+     */
+    Subject?: string;
     /*
     * The recipients to forward the message to
     */
@@ -714,6 +812,11 @@ export type ForwardMessageParams = {
     * The recipients to send a blind copy of the forwarded message to
     */
     BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include on the forwarded message.
+     */
+    Attachments?: OutboundMessageAttachment[];
 
     /**
      * Provider-specific context data, as on the other message operations. MS Graph reads
@@ -1443,6 +1546,11 @@ export type WebhookNotificationInput = {
      */
     RawBody: string;
     /**
+     * Optional raw request body bytes (preserving binary multipart payloads without UTF-8 coercion).
+     * Providers parsing multipart/form-data MUST prefer this over `RawBody` when supplied.
+     */
+    RawBodyBuffer?: Uint8Array;
+    /**
      * The full public URL the notification was received on (used by signature schemes
      * such as Twilio's, which sign the URL plus params).
      */
@@ -1483,6 +1591,46 @@ export type WebhookNotificationInput = {
  * (SendGrid Inbound Parse) rely on the consumer's URL secret / network controls; this is
  * documented per-provider.
  */
+/**
+ * Ephemeral binary attachment extracted during inbound webhook parsing (e.g. SendGrid Inbound Parse).
+ * Ingress handlers persist these bytes to file storage and strip them before queueing work items.
+ */
+export type InboundBinaryAttachment = {
+    /** Original filename reported by the MIME Content-Disposition header. */
+    FileName: string;
+    /** Declared MIME content type (e.g. `application/pdf`). */
+    ContentType: string;
+    /** Exact raw attachment bytes without UTF-8 decoding. */
+    ContentBytes: Uint8Array;
+    /** Optional Content-ID for inline MIME parts. */
+    ContentID?: string;
+    /** Optional multipart form field name (e.g. `attachment1`). */
+    FieldName?: string;
+};
+
+/**
+ * Opaque storage reference for an inbound attachment persisted to MJ File Storage at ingress.
+ * Placed on `NormalizedNotification.StoredAttachments` so queued payloads stay compact and binary-free.
+ */
+export type StoredInboundAttachmentRef = {
+    /** `MJ: Files` ID when persisted to FileStorageEngine, or null when blocked/unpersisted. */
+    FileID: string | null;
+    /** Sanitized filename safe for display and storage paths. */
+    FileName: string;
+    /** Safe MIME content type (active HTML/SVG forced to `application/octet-stream`). */
+    ContentType: string;
+    /** Exact byte length of the attachment. */
+    SizeBytes: number;
+    /** Lowercase SHA-256 hex digest of the raw binary bytes. */
+    Sha256Hex: string;
+    /** Optional Content-ID for inline MIME parts. */
+    ContentID?: string;
+    /** True when attachment was rejected by count, size, or blocked executable/MIME policy. */
+    Blocked?: boolean;
+    /** Diagnostic reason when Blocked is true or storage was unavailable. */
+    BlockedReason?: string;
+};
+
 export type NormalizedNotification = {
     /**
      * `'message'` for a content-change notification, `'lifecycle'` for a subscription
@@ -1533,6 +1681,20 @@ export type NormalizedNotification = {
      * For `Kind: 'activity'`: normalized delivery and engagement events extracted from the webhook payload.
      */
     ActivityEvents?: NormalizedActivityEvent[];
+    /**
+     * All SMTP delivery recipient addresses (e.g. SendGrid `envelope.to`) normalized to bare emails.
+     * Used for multi-recipient agent routing while preserving RFC 5322 `To`/`CC` headers on `Message`.
+     */
+    DeliveryRecipients?: string[];
+    /**
+     * Ephemeral binary attachments extracted from `WebhookNotificationInput.RawBodyBuffer`.
+     * Stripped by HTTP ingress after persisting into MJ File Storage as `StoredAttachments`.
+     */
+    BinaryAttachments?: InboundBinaryAttachment[];
+    /**
+     * Opaque MJ File Storage references for persisted inbound attachments (safe for WorkQueue JSON).
+     */
+    StoredAttachments?: StoredInboundAttachmentRef[];
     /**
      * The raw provider payload for this item, for consumer needs beyond the normalized
      * fields above.
@@ -1600,6 +1762,7 @@ export type ProviderOperation =
     | 'DeleteSubscription'
     | 'ParseNotification'
     | 'GetEvents'
+    | 'ListCalendars'
     | 'CreateEvent'
     | 'UpdateEvent'
     | 'CancelEvent'
@@ -1817,6 +1980,43 @@ export abstract class BaseCommunicationProvider {
      * @param params - which calendar, what window, how many
      * @param credentials - optional per-request credentials override
      */
+    /**
+     * Declares the provider's metadata-driven calendar capabilities.
+     * Subclasses with calendar support should override this to expose provider-specific capabilities
+     * (e.g., Teams vs Google Meet creation, room resources, multi-calendar listing).
+     */
+    public GetCalendarCapabilities(): CalendarCapabilities {
+        return {
+            SupportsCalendarRead: this.SupportsOperation('GetEvents'),
+            SupportsCalendarWrite:
+                this.SupportsOperation('CreateCalendarEvent') || this.SupportsOperation('CreateEvent'),
+            SupportsFreeBusy: this.SupportsOperation('GetFreeBusy'),
+            SupportsFindMeetingTimes: this.SupportsOperation('FindMeetingTimes'),
+            SupportsRSVP: this.SupportsOperation('RespondToCalendarEvent'),
+            SupportsRecurrence: this.SupportsOperation('GetEvents'),
+            SupportsOnlineMeetingCreation: false,
+            OnlineMeetingProvider: null,
+            SupportsMultipleCalendars: this.SupportsOperation('ListCalendars'),
+            SupportsRoomResources: false,
+            SupportsIncrementalSync: this.SupportsOperation('SyncEvents'),
+        };
+    }
+
+    /**
+     * Lists calendars accessible to the mailbox/account. Providers that support multi-calendar
+     * discovery override this and include `'ListCalendars'` in `getSupportedOperations()`.
+     */
+    public async ListCalendars(
+        params: ListCalendarsParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<ListCalendarsResult> {
+        return {
+            Success: false,
+            Calendars: [],
+            ErrorMessage: `${this.ProviderName} does not support ListCalendars (Identifier: ${params.Identifier || 'none'}, credentials provided: ${!!credentials})`,
+        };
+    }
+
     public async GetEvents(
         params: GetEventsParams,
         credentials?: ProviderCredentialsBase

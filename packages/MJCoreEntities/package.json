@@ -33,7 +33,9 @@
   },
   "dependencies": {
     "@memberjunction/ai": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/diagram-core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/theme-engine": "6.3.0-edge.7",

@@ -120,6 +120,14 @@ const WIDGET_TOOLS_RETURN_STATE: Readonly<Record<string, 'state'>> = Object.from
   WHITEBOARD_WIDGET_TOOL_NAMES.map(name => [name, 'state' as const]));
 
 /**
+ * Whiteboard tool definitions annotated with realtime channel metadata (`ReadsOnly: true` on
+ * purely read-only inspection tools so calling them does not auto-reveal the Whiteboard panel).
+ */
+export const WHITEBOARD_CHANNEL_TOOL_DEFINITIONS: RealtimeToolDefinition[] =
+  WHITEBOARD_TOOL_DEFINITIONS.map((tool) =>
+    tool.Name === WHITEBOARD_TOOL_NAMES.InspectWidget ? { ...tool, ReadsOnly: true } : tool);
+
+/**
  * Per-widget throttle window for "widget offers actions" perception notes (same leading +
  * trailing, latest-wins shape as the ambient interaction notes).
  */
@@ -290,7 +298,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** Output subscriptions on the bound surface (SceneDelta / AgentUndo / FocusModeChange). */
   private surfaceSubs: Subscription[] = [];
   /** Board-mutation subscription driving the debounced state-of-record save. */
-  private stateChangedSub: Subscription | null = null;
+  private stateChangedSub: { unsubscribe(): void } | null = null;
   /** Per-widget ambient-interaction note throttles (ItemID → window state). */
   private interactionThrottles = new KeyedNoteThrottle<WhiteboardWidgetInteractionEvent>(
     WHITEBOARD_INTERACTION_NOTE_THROTTLE_MS, (interaction) => this.sendInteractionNote(interaction));
@@ -302,7 +310,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** The parsed `ChannelConfig` (defaults until {@link OnInitialize}). */
   private config: WhiteboardChannelConfig = { ...DEFAULT_WHITEBOARD_CHANNEL_CONFIG };
   /** Widget-state subscription driving the throttled save. */
-  private widgetStateSub: Subscription | null = null;
+  private widgetStateSub: { unsubscribe(): void } | null = null;
   /** Trailing timer of the widget-state save throttle, or null when idle. */
   private widgetStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the widget-state path last requested a save (epoch ms). */
@@ -373,9 +381,9 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   public GetToolDefinitions(): RealtimeToolDefinition[] {
     const max = this.MaxWidgetAccess;
     if (max === 'full') {
-      return WHITEBOARD_TOOL_DEFINITIONS;
+      return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS;
     }
-    return WHITEBOARD_TOOL_DEFINITIONS.filter(tool => !IsWhiteboardWidgetToolName(tool.Name) || IsWhiteboardWidgetToolAllowed(max, tool.Name));
+    return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS.filter(tool => !IsWhiteboardWidgetToolName(tool.Name) || IsWhiteboardWidgetToolAllowed(max, tool.Name));
   }
 
   // ────────────────────────────────────────────── widget access policy (extension points)

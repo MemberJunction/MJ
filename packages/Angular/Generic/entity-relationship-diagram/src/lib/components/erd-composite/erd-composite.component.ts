@@ -1,13 +1,15 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, ViewChild, ChangeDetectorRef, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { FilterByUUIDs, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJEntityERDComponent } from '../mj-entity-erd.component';
 import { EntitySelectedEvent, OpenEntityRecordEvent } from '../mj-entity-erd.component';
-import { ERDConfig, ERDState } from '../../interfaces/erd-types';
+import { ERDConfig, ERDExportFormat, ERDExportOutput, ERDState } from '../../interfaces/erd-types';
 import { EntityFilter } from '../entity-filter-panel/entity-filter-panel.component';
+import { BuildNormalizedDeniedFieldsMap, DeriveDeniedFieldsByEntityId } from '../../utils/entity-to-erd-adapter';
+import { BuildAuthorizedErdCaptureScope, type SaveAsEditableDiagramRequestEvent } from '../../utils/erd-editable-capture';
 
 /**
  * State object for the ERD composite component.
@@ -74,8 +76,19 @@ export interface ERDCompositeState {
   templateUrl: './erd-composite.component.html',
   styleUrls: ['./erd-composite.component.css']
 })
-export class ERDCompositeComponent extends BaseAngularComponent implements OnInit, OnDestroy {
-  @ViewChild(MJEntityERDComponent) MjEntityErd!: MJEntityERDComponent;
+export class ERDCompositeComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private _mjEntityErd!: MJEntityERDComponent;
+  private _deniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+
+  @ViewChild(MJEntityERDComponent)
+  public set MjEntityErd(value: MJEntityERDComponent) {
+    this._mjEntityErd = value;
+    this.syncSecurityToEntityErd();
+  }
+  public get MjEntityErd(): MJEntityERDComponent {
+    return this._mjEntityErd;
+  }
 
   /** @deprecated Use {@link MjEntityErd}. */
   get mjEntityErd(): MJEntityERDComponent {
@@ -84,6 +97,24 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link MjEntityErd}. */
   set mjEntityErd(value: MJEntityERDComponent) {
     this.MjEntityErd = value;
+  }
+
+  /**
+   * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
+   * When omitted, `<mj-entity-erd>` derives denied fields automatically from
+   * `EntityInfo.GetDeniedReadFields(this.ProviderToUse.CurrentUser)`.
+   */
+  @Input()
+  public set DeniedFieldsByEntityId(value: ReadonlyMap<string, ReadonlySet<string>> | undefined) {
+    if (value !== this._deniedFieldsByEntityId) {
+      this._deniedFieldsByEntityId = value;
+      this.rebuildAuthorizedEntityFields();
+      this.syncSecurityToEntityErd();
+      this.cdr.markForCheck();
+    }
+  }
+  public get DeniedFieldsByEntityId(): ReadonlyMap<string, ReadonlySet<string>> | undefined {
+    return this._deniedFieldsByEntityId;
   }
 
   /** Whether the ERD is in a refreshing state */
@@ -148,6 +179,9 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
    * Whether to show the ERD header bar.
    */
   @Input() ShowHeader = true;
+
+  /** When true, displays the `Save as Editable Diagram` action button in the ERD chrome. */
+  @Input() ShowSaveAsEditableDiagram = false;
 
   /** @deprecated Use {@link ShowHeader}. */
   @Input() set showHeader(value: ERDCompositeComponent['ShowHeader']) {
@@ -220,6 +254,12 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
 
   /** Emitted when requesting to open an entity record (for navigation) */
   @Output() OpenRecord = new EventEmitter<{EntityName: string, RecordID: string}>();
+
+  /** Cancelable event fired right before emitting {@link SaveAsEditableDiagramRequested}. */
+  @Output() BeforeSaveAsEditableDiagram = new EventEmitter<SaveAsEditableDiagramRequestEvent>();
+
+  /** Emitted when the user confirms saving the current ERD scope as an editable Library Diagram. */
+  @Output() SaveAsEditableDiagramRequested = new EventEmitter<SaveAsEditableDiagramRequestEvent>();
 
   /**
    * @deprecated Use {@link OpenRecord}.
@@ -344,9 +384,18 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
     }
 
     this.IsDataLoaded = true;
+    this.syncSecurityToEntityErd();
+    this.cdr.markForCheck();
 
     // Notify parent that data is loaded and ready for state loading
     this.emitStateChange();
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['Provider'] || changes['DeniedFieldsByEntityId'] || changes['FocusEntities'] || changes['focusEntities']) {
+      this.rebuildAuthorizedEntityFields();
+      this.syncSecurityToEntityErd();
+    }
   }
 
   ngOnDestroy(): void {
@@ -358,14 +407,41 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   private async loadData(): Promise<void> {
     // Load entities from metadata (always needed for allEntityFields and relationship lookups)
     const md = this.ProviderToUse;
-    this.Entities = md.Entities;
+    this.Entities = md?.Entities ?? [];
+    this.rebuildAuthorizedEntityFields();
+  }
 
-    // Load all entity fields from entities
-    this.AllEntityFields = this.Entities
+  private rebuildAuthorizedEntityFields(): void {
+    const sourceEntities = this.Entities.length > 0
+      ? this.Entities
+      : (this.FocusEntities ?? []);
+    const effectiveDenied = this._deniedFieldsByEntityId !== undefined
+      ? BuildNormalizedDeniedFieldsMap(this._deniedFieldsByEntityId)
+      : DeriveDeniedFieldsByEntityId(sourceEntities, this.ProviderToUse?.CurrentUser);
+
+    this.AllEntityFields = sourceEntities
       .map((entity) => {
-        return entity.Fields;
+        const denied = effectiveDenied.get(NormalizeUUID(entity.ID));
+        if (!denied || denied.size === 0) return entity.Fields;
+        return entity.Fields.filter((f) => !denied.has(f.Name.trim().toLowerCase()));
       })
       .flat();
+  }
+
+  private syncSecurityToEntityErd(): void {
+    if (!this._mjEntityErd) return;
+    let needsRefresh = false;
+    if (this.Provider && this._mjEntityErd.Provider !== this.Provider) {
+      this._mjEntityErd.Provider = this.Provider;
+      needsRefresh = true;
+    }
+    if (this._mjEntityErd.DeniedFieldsByEntityId !== this._deniedFieldsByEntityId) {
+      this._mjEntityErd.DeniedFieldsByEntityId = this._deniedFieldsByEntityId;
+      needsRefresh = false; // Setter already rebuilds ERD nodes when Entities are present
+    }
+    if (needsRefresh && this._mjEntityErd.Entities.length > 0) {
+      this._mjEntityErd.Refresh();
+    }
   }
 
   private setupStateManagement(): void {
@@ -682,6 +758,15 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * Export the authorized visible ERD in any supported diagram-core format
+   * (`.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone SVG, PNG, or JSON).
+   */
+  public async ExportDiagram(format: ERDExportFormat): Promise<ERDExportOutput | null> {
+    if (!this.MjEntityErd) return null;
+    return this.MjEntityErd.ExportDiagram(format);
+  }
+
+  /**
    * Get the current state for external use.
    */
   public GetState(): ERDCompositeState {
@@ -691,5 +776,113 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link GetState}. */
   public getState(): ERDCompositeState {
     return this.GetState();
+  }
+
+  // ============================================================================
+  // SAVE AS EDITABLE DIAGRAM MODAL (Feature A)
+  // ============================================================================
+
+  public SaveEditableDiagramModalOpen = false;
+  public SaveEditableDiagramTitle = '';
+  public SaveEditableDiagramIncludeZones = true;
+  public SaveEditableDiagramEntityCount = 0;
+  public SaveEditableDiagramRelationCount = 0;
+  private capturedErdStateSnapshot: ERDState | null = null;
+  private capturedScopeEntities: EntityInfo[] = [];
+
+  /**
+   * Opens the `Save as Editable Diagram` confirmation modal pre-populated with
+   * the currently visible authorized entity scope and measured rendered layout.
+   * Refuses empty selections instead of silently falling back to all entities (H1).
+   */
+  public OpenSaveAsEditableDiagramModal(defaultTitle?: string): void {
+    const visibleNodeIds = this.MjEntityErd?.GetVisibleNodeIds() ?? null;
+    const scopeEntities = visibleNodeIds !== null
+      ? FilterByUUIDs(this.FilteredEntities, visibleNodeIds)
+      : [...this.FilteredEntities];
+    this.capturedScopeEntities = scopeEntities;
+    this.capturedErdStateSnapshot = this.MjEntityErd?.GetState() ?? null;
+
+    if (scopeEntities.length === 0) {
+      this.SaveEditableDiagramTitle = defaultTitle?.trim() || 'Editable ERD';
+      this.SaveEditableDiagramEntityCount = 0;
+      this.SaveEditableDiagramRelationCount = 0;
+      this.SaveEditableDiagramModalOpen = true;
+      return;
+    }
+
+    const preview = BuildAuthorizedErdCaptureScope(
+      scopeEntities,
+      this.Entities,
+      this.ProviderToUse.CurrentUser,
+      this.buildEditableCaptureOptions(defaultTitle),
+    );
+    this.SaveEditableDiagramTitle = defaultTitle?.trim() || preview.Document.Title || 'Editable ERD';
+    this.SaveEditableDiagramEntityCount = preview.AuthorizedEntityCount;
+    this.SaveEditableDiagramRelationCount = preview.AuthorizedForeignKeyCount;
+    this.SaveEditableDiagramModalOpen = true;
+  }
+
+  /** Closes the `Save as Editable Diagram` confirmation modal without mutating the ERD view. */
+  public CloseSaveAsEditableDiagramModal(): void {
+    this.SaveEditableDiagramModalOpen = false;
+    this.capturedErdStateSnapshot = null;
+    this.capturedScopeEntities = [];
+  }
+
+  /** Builds the authorized v2 DiagramDocument preserving measured geometry and emits cancelable + request events. */
+  public ConfirmSaveAsEditableDiagram(): void {
+    const cleanTitle = this.SaveEditableDiagramTitle.trim();
+    const scopeEntities =
+      this.capturedScopeEntities.length > 0 ? this.capturedScopeEntities : [...this.FilteredEntities];
+    if (!cleanTitle || scopeEntities.length === 0) return;
+
+    const capture = BuildAuthorizedErdCaptureScope(
+      scopeEntities,
+      this.Entities,
+      this.ProviderToUse.CurrentUser,
+      this.buildEditableCaptureOptions(cleanTitle),
+    );
+    if (capture.AuthorizedEntityCount === 0) return;
+
+    const requestEvent: SaveAsEditableDiagramRequestEvent = {
+      Title: cleanTitle,
+      IncludeSchemaZones: this.SaveEditableDiagramIncludeZones,
+      Entities: scopeEntities,
+      AllEntities: this.Entities,
+      Document: capture.Document,
+      AuthorizedEntityCount: capture.AuthorizedEntityCount,
+      AuthorizedForeignKeyCount: capture.AuthorizedForeignKeyCount,
+      Cancel: false,
+    };
+
+    this.BeforeSaveAsEditableDiagram.emit(requestEvent);
+    if (requestEvent.Cancel) {
+      return;
+    }
+
+    this.SaveEditableDiagramModalOpen = false;
+    this.capturedErdStateSnapshot = null;
+    this.capturedScopeEntities = [];
+    this.SaveAsEditableDiagramRequested.emit(requestEvent);
+  }
+
+  private buildEditableCaptureOptions(title?: string) {
+    const state = this.capturedErdStateSnapshot ?? this.MjEntityErd?.GetState() ?? null;
+    const zoom = state && Number.isFinite(state.zoomLevel) && state.zoomLevel > 0 ? state.zoomLevel : 1;
+    const initialViewport = state
+      ? {
+          PageID: 'page_erd_1',
+          Center: { X: Math.round(-(state.translateX ?? 0) / zoom), Y: Math.round(-(state.translateY ?? 0) / zoom) },
+          Zoom: zoom,
+        }
+      : undefined;
+    return {
+      Title: title,
+      IncludeSchemaZones: this.SaveEditableDiagramIncludeZones,
+      NodePositions: state?.nodePositions,
+      InitialViewport: initialViewport,
+      ShowFieldDetails: this.ErdConfig?.showFieldDetails !== false,
+    };
   }
 }

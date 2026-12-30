@@ -1,6 +1,7 @@
 import { IMetadataProvider, IRunViewProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import type { ICompanyIntegrationEntityMap, ICompanyIntegrationFieldMap } from '../entity-types.js';
+import { SelectPullKeyFieldMaps } from '../FieldMapEligibility.js';
 import { MatchEngine, ParseMatchStrategy } from '../MatchEngine.js';
 import type { MappedRecord } from '../types.js';
 import type {
@@ -205,10 +206,7 @@ export class PeerIdentityGate {
         options: PeerIdentityResolveOptions,
         onAmbiguous: 'SkipAndQuarantine' | 'FirstMatch' | 'PickHighestScore'
     ): Promise<PeerIdentityResolution | null> {
-        const hasKeyFields = options.FieldMaps.some(
-            fm => fm.IsKeyField && fm.Status === 'Active'
-        );
-        if (!hasKeyFields) return null;
+        if (SelectPullKeyFieldMaps(options.FieldMaps).length === 0) return null;
 
         const mappedRecord: MappedRecord = {
             ExternalRecord: {

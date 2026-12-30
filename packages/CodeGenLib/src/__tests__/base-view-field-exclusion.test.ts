@@ -165,6 +165,34 @@ describe('base view emission — the star survives unless something is excluded'
         configInfo.baseViewExcludedFields = ['ID', 'Number', 'Total', SNAPSHOT];
         expect(new SQLServerCodeGenProvider().generateBaseView(emptyContext(invoices()))).toContain('    i.*');
     });
+
+    it('M11: retains stored computed columns (IsVirtual=true, IsComputed=true) in explicit base-table projection when another field is excluded', () => {
+        SetBaseViewExclusionsPermitted(true);
+        configInfo.baseViewExcludedFields = [SNAPSHOT];
+        const entityWithComputed = new EntityInfo({
+            ID: 'e-comp', Name: 'Invoices', SchemaName: 'app', BaseTable: 'Invoice',
+            BaseTableCodeName: 'Invoice', BaseView: 'vwInvoices', VirtualEntity: false,
+            EntityFields: [
+                field('ID', 1, { IsPrimaryKey: true, Type: 'uniqueidentifier' }),
+                field('Number', 2),
+                field('TotalWithTax', 3, { IsVirtual: true, IsComputed: true }),
+                field(SNAPSHOT, 4),
+                field('CustomerName', 5, { IsVirtual: true, IsComputed: false }),
+            ],
+        });
+
+        const pgSQL = new PostgreSQLCodeGenProvider().generateBaseView(emptyContext(entityWithComputed));
+        expect(pgSQL).not.toContain('i.*');
+        expect(pgSQL).not.toContain(SNAPSHOT);
+        expect(pgSQL).toContain('i."TotalWithTax"');
+        expect(pgSQL).not.toContain('i."CustomerName"');
+
+        const ssSQL = new SQLServerCodeGenProvider().generateBaseView(emptyContext(entityWithComputed));
+        expect(ssSQL).not.toContain('i.*');
+        expect(ssSQL).not.toContain(SNAPSHOT);
+        expect(ssSQL).toContain('i.[TotalWithTax]');
+        expect(ssSQL).not.toContain('i.[CustomerName]');
+    });
 });
 
 describe('the prune interlock — protected field names reach the routine call', () => {

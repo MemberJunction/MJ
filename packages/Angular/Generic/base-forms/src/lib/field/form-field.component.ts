@@ -343,9 +343,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this.recordRefresh.RemoteUpdated$.subscribe(evt => {
           if (!this.Record || evt.record !== this.Record) return;
           // Invalidate cached FK label & rich-text format so refreshed values render immediately
-          this._resolvedFKName = undefined;
-          this._resolvedFKValue = undefined;
-          this._resolvedFKEntityRef = undefined;
+          this.invalidateFKNameCache();
           this._detectCacheValue = null;
           this.sectionHost?.NotifyFieldChanged(this);
           const ownFieldLower = (this.FieldName || '').trim().toLowerCase();
@@ -399,9 +397,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         }),
         this.recordRefresh.VersionPreviewChanged$.subscribe(preview => {
           this.ActiveVersionPreview = preview;
-          this._resolvedFKName = undefined;
-          this._resolvedFKValue = undefined;
-          this._resolvedFKEntityRef = undefined;
+          this.invalidateFKNameCache();
           this._detectCacheValue = null;
           this.sectionHost?.NotifyFieldChanged(this);
           this.cdr.markForCheck();
@@ -1245,8 +1241,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     }
     field.Value = originalValue;
     this._fkInputText = null;
-    this._resolvedFKName = undefined;
-    this._resolvedFKValue = undefined;
+    this._fkSelectSeq++;
+    this.invalidateFKNameCache();
     this.closeOriginalValuePopover();
     this.runFieldValidation();
     this.ValueChange.emit({
@@ -1306,8 +1302,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       field.ResetOldValue?.();
     }
     this._fkInputText = null;
-    this._resolvedFKName = undefined;
-    this._resolvedFKValue = undefined;
+    this._fkSelectSeq++;
+    this.invalidateFKNameCache();
     this.ActiveConflict = null;
     this.runFieldValidation();
     this.ValueChange.emit({
@@ -1658,7 +1654,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // (the joined name field may still hold a stale cached value from the view)
     const fkValue = this.Value;
     if (fkValue == null || fkValue === '') {
-      this.resetFKNameState();
+      this.invalidateFKNameCache();
       return null;
     }
 
@@ -1667,7 +1663,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
 
     if (valueChanged) {
-      this.resetFKNameState();
+      this.invalidateFKNameCache();
       this._resolvedFKValue = fkValue;
       this._resolvedFKEntityRef = currentEntityRef;
     }
@@ -1756,13 +1752,25 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Monotonic request sequence so out-of-order FK name completions never overwrite newer values */
   private _fkResolveSeq = 0;
 
-  private resetFKNameState(): void {
+  /** Monotonic selection sequence so stale async selections never mutate newer records or states */
+  private _fkSelectSeq = 0;
+
+  private invalidateFKNameCache(): void {
     this._fkResolveSeq++;
-    this._resolvedFKName = undefined;
-    this._fkNameFailed = false;
     this._fkNameLoading = false;
+    this._fkNameFailed = false;
+    this._resolvedFKName = undefined;
     this._resolvedFKValue = undefined;
     this._resolvedFKEntityRef = undefined;
+  }
+
+  private setResolvedFKName(value: unknown, displayName: string | null): void {
+    this._fkResolveSeq++;
+    this._fkNameLoading = false;
+    this._fkNameFailed = false;
+    this._resolvedFKValue = value;
+    this._resolvedFKName = displayName;
+    this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
   }
 
   private sameFKValue(a: unknown, b: unknown): boolean {
@@ -1814,7 +1822,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const md = this.ProviderToUse;
     md.GetEntityRecordName(relatedEntityName, pk)
       .then(name => {
-        if (this._destroyed || seq !== this._fkResolveSeq) return;
+        if (this._destroyed || seq !== this._fkResolveSeq || !this.sameFKValue(this.Value, fkValue)) return;
         this._resolvedFKName = name || null;
         this._fkNameLoading = false;
         this.cdr.markForCheck();
@@ -1825,7 +1833,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         });
       })
       .catch(() => {
-        if (this._destroyed || seq !== this._fkResolveSeq) return;
+        if (this._destroyed || seq !== this._fkResolveSeq || !this.sameFKValue(this.Value, fkValue)) return;
         this._resolvedFKName = null;
         this._fkNameFailed = true;
         this._fkNameLoading = false;
@@ -1847,7 +1855,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkStrategyIsRegistered = false;
     this._fkPrefKey = null;
     this._fkColWidths = {};
-    this.resetFKNameState();
+    this._fkSelectSeq++;
+    this.invalidateFKNameCache();
     this.FKSuggestions = [];
     this._fkSuggestionsNatural = [];
     this.FKGroups = [];
@@ -3209,6 +3218,10 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * pick first — that is how a field asks the user to confirm a consequential choice.
    */
   private async selectFKSuggestion(suggestion: FKSuggestion): Promise<void> {
+    const capturedRecord = this.Record;
+    if (this._destroyed || !this.EditMode || !capturedRecord) return;
+    const selectSeq = ++this._fkSelectSeq;
+
     const plan = this.buildColumnPlan();
     const context = plan ? this.buildLookupContext(plan, this._fkQuery) : null;
     if (plan && context) {
@@ -3228,18 +3241,23 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       } catch (err) {
         LogError(`FK lookup strategy BeforeSelect failed for ${this.FieldName}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      if (this._destroyed || !this.EditMode || this.Record !== capturedRecord || selectSeq !== this._fkSelectSeq) {
+        return;
+      }
       if (vetoed) {
         this.cdr.markForCheck();
         return;
       }
     }
 
+    if (this._destroyed || !this.EditMode || this.Record !== capturedRecord || selectSeq !== this._fkSelectSeq) {
+      return;
+    }
+
     this._fkInputText = suggestion.DisplayName;
     this.Value = suggestion.PrimaryKeyValue;
     this.FKIsMatched = true;
-    this._resolvedFKName = suggestion.DisplayName;
-    this._resolvedFKValue = suggestion.PrimaryKeyValue;
-    this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    this.setResolvedFKName(suggestion.PrimaryKeyValue, suggestion.DisplayName);
     this.closeFKDropdown();
 
     // Update virtual name field for visual consistency after save
@@ -3312,27 +3330,39 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       }
     }
 
+    const capturedRecord = this.Record;
+    if (this._destroyed || !this.EditMode || !capturedRecord) return;
+    const selectSeq = ++this._fkSelectSeq;
+
     this.Navigate.emit({
       Kind: 'create-related',
       EntityName: relatedEntity,
       NewRecordValues: Object.keys(newRecordValues).length ? newRecordValues : undefined,
       Presentation: this.FKCreatePresentation,
       Provider: this.Provider ?? undefined,
-      Complete: (created: BaseEntity | null) => { if (created) this.selectCreatedFKRecord(created, plan); },
+      Complete: (created: BaseEntity | null) => {
+        if (created) this.selectCreatedFKRecord(created, plan, capturedRecord, selectSeq);
+      },
     });
   }
 
   /** Select a freshly-created related record as this field's value. */
-  private selectCreatedFKRecord(created: BaseEntity, plan: FKColumnPlan): void {
+  private selectCreatedFKRecord(
+    created: BaseEntity,
+    plan: FKColumnPlan,
+    capturedRecord: BaseEntity,
+    selectSeq: number
+  ): void {
+    if (this._destroyed || !this.EditMode || this.Record !== capturedRecord || selectSeq !== this._fkSelectSeq) {
+      return;
+    }
     const pk = created.Get(plan.PkFieldName);
     if (pk == null) return;
     const name = this.formatCell(created.Get(plan.NameFieldName), plan.NameFieldName);
     this._fkInputText = name;
     this.Value = pk;
     this.FKIsMatched = true;
-    this._resolvedFKName = name;
-    this._resolvedFKValue = pk;
-    this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    this.setResolvedFKName(pk, name);
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap) this.Record.Set(nameFieldMap, name);
     this.rememberPick(pk);
@@ -3345,11 +3375,11 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // preventDefault keeps focus on the input (the button never steals it), so the
     // freshly-opened dropdown stays open for the user to pick a replacement.
     event.preventDefault();
+    this._fkSelectSeq++;
     this.Value = null;
     this._fkInputText = null;
     this.FKIsMatched = false;
-    this._resolvedFKName = undefined;
-    this._resolvedFKValue = undefined;
+    this.invalidateFKNameCache();
 
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap) {
@@ -3564,7 +3594,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   OnValueListInput(event: Event): void {
     const input = event.target as HTMLInputElement;
     this._valueListFilter = input.value;
-    this.Value = input.value;
+    this.Value = this.emptyInputToValue(input.value);
     this.updateDropdownPosition(input);
     if (!this._scrollCleanup) this.startScrollListener();
     this.ShowValueListDropdown = true;
@@ -3986,6 +4016,10 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       this._isReadableByUser = undefined;
       this._isWritableByUser = undefined;
       this._isWritableForSavedState = undefined;
+      if (changes['FieldName'] && !changes['Record']) {
+        this._fkSelectSeq++;
+        this.invalidateFKNameCache();
+      }
     }
     if (changes['FormContext'] || changes['EditMode'] || changes['Record']) {
       // Reset FK state when record changes
@@ -4020,11 +4054,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this.FKGroups = [];
         this.FKScopeLabels = null;
         this.FKScope = 'primary';
-        this._resolvedFKName = undefined;
-        this._resolvedFKValue = undefined;
-        this._resolvedFKEntityRef = undefined;
+        this._fkSelectSeq++;
+        this.invalidateFKNameCache();
         this._lastPolymorphicEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : undefined;
-        this._fkNameLoading = false;
         // Reset validation state for new record
         this._touched = false;
         this._fieldErrors = [];
@@ -4037,6 +4069,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       }
       // Reset validation state when exiting edit mode
       if (changes['EditMode'] && !this.EditMode) {
+        this._fkSelectSeq++;
         this._touched = false;
         this._fieldErrors = [];
         this.closeOriginalValuePopover();
@@ -4054,6 +4087,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   ngOnDestroy(): void {
     this._destroyed = true;
+    this._fkSelectSeq++;
+    this._fkResolveSeq++;
+    this._fkNameLoading = false;
     for (const sub of this._coordinatorSubs) {
       sub.unsubscribe();
     }
@@ -4117,7 +4153,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     });
     const updatedName = ApplyQuickEditToHostRecord(this.Record, target, event.UpdatedFields);
     if (updatedName) {
-      this._resolvedFKName = updatedName;
+      this.setResolvedFKName(this.Value, updatedName);
     }
     this.cdr.markForCheck();
   }
@@ -4240,7 +4276,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   OnInputChange(event: Event): void {
     const input = event.target as HTMLInputElement;
     this.imageUploadError = null;
-    this.Value = input.value;
+    this.Value = this.emptyInputToValue(input.value);
+  }
+
+  /**
+   * Maps the text of a cleared input to the value the field stores. An empty string is a
+   * valid value only for a text column; for a `uniqueidentifier`, date, number or boolean
+   * column the server cannot convert `''`, so the save fails. Those fields get `null`.
+   * A UUID column reports `TSType` String, so it is checked by its SQL type as well.
+   * Non-empty text is returned unchanged.
+   */
+  private emptyInputToValue(text: string): string | null {
+    if (text !== '') return text;
+    const fieldInfo = this.FieldInfo;
+    if (fieldInfo && (fieldInfo.IsUniqueIdentifier || fieldInfo.TSType !== EntityFieldTSType.String)) return null;
+    return text;
   }
 
   OnImageUrlInput(event: Event): void {

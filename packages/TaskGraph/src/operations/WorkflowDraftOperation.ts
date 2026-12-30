@@ -185,18 +185,7 @@ function toDraftOutputTask(task: TaskGraphSpecNode): DraftOutputTask {
         case 'External': return { ...base, kind: 'External', configuration: ConfigOf(task, 'External')! };
         case 'Wait': return { ...base, kind: 'Wait', configuration: ConfigOf(task, 'Wait')! };
         case 'Decision': return { ...base, kind: 'Decision', configuration: ConfigOf(task, 'Decision')! };
-        case 'Enqueue': {
-            const cfg = ConfigOf(task, 'Enqueue')!;
-            return {
-                ...base,
-                kind: 'External',
-                configuration: {
-                    domain: cfg.domain ?? 'work-queue',
-                    ...(cfg.correlationKey ? { correlationKey: cfg.correlationKey } : {}),
-                    ...(cfg.expiresInHours ? { expiresInHours: cfg.expiresInHours } : {}),
-                },
-            };
-        }
+        case 'Enqueue': return { ...base, kind: 'Enqueue', configuration: ConfigOf(task, 'Enqueue')! };
     }
 }
 

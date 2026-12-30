@@ -5,11 +5,16 @@
  */
 
 import type * as DocxModule from 'docx';
+import { IsProtectedDiagramArtifactBlock } from '@memberjunction/artifacts-core';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
+import {
+  BuildLabeledDiagramStructuralFallback,
+  BuildOoxmlSvgFallbackPng,
+  ResolveProtectedDiagramEmbedForExport,
+} from './diagram-embed-export.js';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import { IsHtmlCommentLine } from './markdown-export';
 import {
-  IsFrozenSnapshotVerified,
   IsHorizontalRuleLine,
   IsMarkdownTableStart,
   ParseMarkdownDocumentLines,
@@ -17,7 +22,8 @@ import {
   ParseMarkdownListItem,
   ReadFencedCode,
   ReadMarkdownTable,
-  ResolveExportFrozenSnapshot,
+  PrepareViewerExport,
+  type ViewerBlockResolver,
   SplitInlineMarkdown,
   type BlockRows,
   type FrozenSnapshotViewerOptions,
@@ -27,13 +33,11 @@ import {
 /** Options for pictures, live block rows, snapshot checks and live block notes in a `.docx` export. */
 export interface DocxExportOptions extends FrozenSnapshotViewerOptions {
   /** Supplies the PNG bytes of a chart or whiteboard block. Without it, or when it returns nothing, a built-in drawing is used. */
-  RasterizeBlockToPng?: (block: DocumentBlockSpec) => Promise<Uint8Array | null>;
-  /** Live execution results keyed by `BlockID`, so live blocks include their current rows. */
-  LiveBlockResults?: ReadonlyMap<string, DocumentBlockExecutionResult>;
-  /** Returns whether a frozen block's snapshot signature is valid. */
-  VerifyFrozenSnapshot?: (block: DocumentBlockSpec) => boolean;
+  RasterizeBlockToPng?: (block: DocumentBlockSpec, result?: DocumentBlockExecutionResult) => Promise<Uint8Array | null>;
   /** Text written under a live block that has no rows in `LiveBlockResults`. */
   LiveBlockNote?: string;
+  /** Refuse to write Word bytes if the document fails preflight. */
+  Strict?: boolean;
 }
 
 type Docx = typeof DocxModule;
@@ -80,11 +84,12 @@ export async function ConvertMarkdownToDocxBytes(
   title = 'Document',
   options?: DocxExportOptions,
 ): Promise<Uint8Array> {
-  const docx = await loadDocxModule();
   const safeMarkdown = sanitizeXmlText(markdown);
+  const prepared = PrepareViewerExport(safeMarkdown, options);
+  const docx = await loadDocxModule();
   const safeTitle = sanitizeXmlText(title);
   const safeOptions = options?.LiveBlockNote ? { ...options, LiveBlockNote: sanitizeXmlText(options.LiveBlockNote) } : options;
-  const children = await buildDocumentChildren(docx, safeMarkdown, safeOptions);
+  const children = await buildDocumentChildren(docx, prepared.Markdown, prepared.Resolve, safeOptions);
   const doc = new docx.Document({
     title: safeTitle,
     sections: [{ properties: {}, children: children.length > 0 ? children : [new docx.Paragraph({ text: '' })] }],
@@ -93,14 +98,14 @@ export async function ConvertMarkdownToDocxBytes(
 }
 
 /** The paragraphs and tables of the document, in order. */
-async function buildDocumentChildren(docx: Docx, markdown: string, options?: DocxExportOptions): Promise<DocxChild[]> {
+async function buildDocumentChildren(docx: Docx, markdown: string, resolve: ViewerBlockResolver, options?: DocxExportOptions): Promise<DocxChild[]> {
   const { Lines: lines, BlockByStartLine: blockByStartLine } = ParseMarkdownDocumentLines(markdown);
   const children: DocxChild[] = [];
   let lineIdx = 0;
   while (lineIdx < lines.length) {
     const blockSeg = blockByStartLine.get(lineIdx + 1);
     if (blockSeg?.BlockSpec) {
-      children.push(...(await buildBlockChildren(docx, blockSeg.BlockSpec, options)));
+      children.push(...(await buildBlockChildren(docx, blockSeg.BlockSpec, resolve, options)));
       lineIdx = blockSeg.EndLine;
       continue;
     }
@@ -110,62 +115,88 @@ async function buildDocumentChildren(docx: Docx, markdown: string, options?: Doc
 }
 
 /** The heading line of a block, then its picture, then its rows or the live block note. */
-async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, options?: DocxExportOptions): Promise<DocxChild[]> {
+async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, resolve: ViewerBlockResolver, options?: DocxExportOptions): Promise<DocxChild[]> {
   const { Paragraph, TextRun } = docx;
+  const { Block: safe, Issue, Result } = resolve(block);
+  const snap = safe.FrozenSnapshot;
+  const mode = snap ? `Frozen snapshot (${snap.FrozenAt} by ${snap.FrozenByUserName || snap.FrozenByUserID})`
+    : block.Mode === 'Frozen' ? 'Frozen snapshot restricted.' : 'Live MJ Block';
+  const title = safe.Title ?? safe.EntityName ?? safe.QueryName ?? safe.ArtifactType ?? safe.BlockID;
   const children: DocxChild[] = [
     new Paragraph({
-      children: [new TextRun({ text: `[MJ ${block.Kind} Block: ${blockTitle(block)}] (${blockModeText(block, options)})`, bold: true })],
+      children: [new TextRun({ text: `[MJ ${safe.Kind} Block: ${title}] (${mode})`, bold: true })],
       spacing: { before: 160, after: 80 },
     }),
   ];
-  const resolved = ResolveExportFrozenSnapshot(block, options);
-  if (resolved.Restricted) {
-    children.push(new Paragraph({ children: [new TextRun({ text: 'Frozen snapshot restricted.', italics: true })], spacing: { after: 120 } }));
-    return children;
+  if (Issue) children.push(new Paragraph({ text: Issue.Message }));
+  if (IsProtectedDiagramArtifactBlock(block)) {
+    const resolved = ResolveProtectedDiagramEmbedForExport(safe, Result, {
+      HostArtifactID: options?.HostArtifactID,
+      Strict: options?.Strict,
+      VerifyFrozenSnapshot: options?.VerifyFrozenSnapshot,
+    });
+    if (resolved.SvgMarkup && docx.ImageRun) {
+      const svgBytes = new TextEncoder().encode(resolved.SvgMarkup);
+      const fallbackPng = BuildOoxmlSvgFallbackPng(resolved.Scene);
+      children.push(
+        new Paragraph({
+          children: [
+            new docx.ImageRun({
+              type: 'svg',
+              data: svgBytes,
+              fallback: {
+                type: 'png',
+                data: fallbackPng,
+              },
+              transformation: { width: BLOCK_PICTURE_WIDTH, height: BLOCK_PICTURE_HEIGHT },
+            }),
+          ],
+          spacing: { before: 80, after: 80 },
+        }),
+      );
+      for (const summaryLine of resolved.SummaryLines) {
+        children.push(
+          new Paragraph({
+            children: [new TextRun({ text: sanitizeXmlText(summaryLine), italics: true })],
+            spacing: { after: 60 },
+          }),
+        );
+      }
+    } else if (resolved.Scene) {
+      const fallback = BuildLabeledDiagramStructuralFallback(resolved, 'docx', safe);
+      children.push(new Paragraph({ children: [new TextRun({ text: sanitizeXmlText(fallback.Heading), bold: true })] }));
+      for (const line of fallback.Lines) {
+        children.push(new Paragraph({ text: sanitizeXmlText(line) }));
+      }
+      children.push(new Paragraph({ children: [new TextRun({ text: sanitizeXmlText(fallback.Warning), italics: true })] }));
+    } else if (!Issue && resolved.BlockedReason) {
+      children.push(new Paragraph({ text: sanitizeXmlText(resolved.BlockedReason) }));
+    }
+  } else if (Result) {
+    const picture = await buildBlockPicture(docx, safe, Result, options);
+    if (picture) children.push(picture);
   }
-  const effectiveBlock: DocumentBlockSpec = resolved.Snapshot ? { ...block, FrozenSnapshot: resolved.Snapshot } : block;
-  const picture = await buildBlockPicture(docx, effectiveBlock, options);
-  if (picture) {
-    children.push(picture);
-  }
-  const table = buildBlockTable(docx, effectiveBlock, resolved.Snapshot, options);
-  if (table) {
-    children.push(table);
+  if (Result?.Columns.length && Result.Rows.length) {
+    children.push(buildDocxTable(docx, Result.Columns.map((c) => sanitizeXmlText(c.Name)), Result.Rows));
   } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
     children.push(new Paragraph({ children: [new TextRun({ text: options.LiveBlockNote, italics: true })], spacing: { after: 120 } }));
   }
   return children;
 }
 
-function blockTitle(block: DocumentBlockSpec): string {
-  return block.Title ?? block.EntityName ?? block.QueryName ?? block.ArtifactType ?? block.BlockID;
-}
-
-/** "Live MJ Block", or the frozen snapshot's date, with who froze it when the snapshot is verified. */
-function blockModeText(block: DocumentBlockSpec, options?: DocxExportOptions): string {
-  if (block.Mode !== 'Frozen') {
-    return 'Live MJ Block';
-  }
-  const frozenAt = block.FrozenSnapshot?.FrozenAt ?? 'recorded';
-  if (!IsFrozenSnapshotVerified(block, options?.VerifyFrozenSnapshot)) {
-    return `Frozen snapshot (${frozenAt}) — Unverified Snapshot (signature missing or invalid)`;
-  }
-  const frozenBy = block.FrozenSnapshot?.FrozenByUserName || block.FrozenSnapshot?.FrozenByUserID;
-  return `Frozen snapshot (${frozenAt}${frozenBy ? ` by ${frozenBy}` : ''})`;
-}
-
 /** The picture of a chart or whiteboard block, or `null` for other blocks. */
 async function buildBlockPicture(
   docx: Docx,
   block: DocumentBlockSpec,
+  result: DocumentBlockExecutionResult,
   options?: DocxExportOptions,
 ): Promise<DocxModule.Paragraph | null> {
   if (!IsVisualDiagramOrChartBlock(block)) {
     return null;
   }
-  let pngBytes = (await options?.RasterizeBlockToPng?.(block)) ?? null;
+  let pngBytes = (await options?.RasterizeBlockToPng?.(block, result)) ?? null;
   if (!pngBytes || pngBytes.byteLength === 0) {
-    pngBytes = RasterizeBlockDiagramToPng(block);
+    pngBytes = RasterizeBlockDiagramToPng(block, undefined, result);
   }
   if (!pngBytes || pngBytes.byteLength === 0 || !docx.ImageRun) {
     return null;
@@ -180,24 +211,6 @@ async function buildBlockPicture(
     ],
     spacing: { before: 80, after: 120 },
   });
-}
-
-/** The rows of a projected frozen snapshot, or of a live result, as a table. `null` when there are none. */
-function buildBlockTable(
-  docx: Docx,
-  block: DocumentBlockSpec,
-  snapshot: DocumentBlockSpec['FrozenSnapshot'] | null,
-  options?: DocxExportOptions,
-): DocxModule.Table | null {
-  if (snapshot && Array.isArray(snapshot.Columns) && snapshot.Columns.length > 0) {
-    const rows = Array.isArray(snapshot.Rows) ? snapshot.Rows : [];
-    return buildDocxTable(docx, snapshot.Columns.map((c) => sanitizeXmlText(c.Name)), rows);
-  }
-  const liveResult = block.Mode !== 'Frozen' ? options?.LiveBlockResults?.get(block.BlockID) : undefined;
-  if (liveResult?.Success && Array.isArray(liveResult.Columns) && liveResult.Columns.length > 0 && Array.isArray(liveResult.Rows) && liveResult.Rows.length > 0) {
-    return buildDocxTable(docx, liveResult.Columns.map((c) => sanitizeXmlText(c.Name)), liveResult.Rows);
-  }
-  return null;
 }
 
 /**

@@ -93,6 +93,7 @@ export interface ChartSeriesConfig {
   DateBucket?: ChartDateBucket;
   SortBy?: ChartCategorySort;
   MaxCategories?: number;
+  GroupOther?: boolean;
   GroupOverflowLabel?: string;
   HiddenSeries?: readonly string[];
   ComputeTrendline?: boolean;

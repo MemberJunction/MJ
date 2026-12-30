@@ -40,7 +40,10 @@ export class MJRoleFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
             { sectionKey: 'mJTourOverrides', sectionName: 'Tour Overrides', isExpanded: false },
             { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false },
-            { sectionKey: 'mJTourSurfaces', sectionName: 'Tour Surfaces', isExpanded: false }
+            { sectionKey: 'mJTourSurfaces', sectionName: 'Tour Surfaces', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypesReaderRoleID', sectionName: 'Record Digest Types (Reader Role ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypesBuilderRoleID', sectionName: 'Record Digest Types (Builder Role ID)', isExpanded: false }
         ]);
     }
 }

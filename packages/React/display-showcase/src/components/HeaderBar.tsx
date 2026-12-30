@@ -1,5 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
+export type ShowcaseSurfaceTab = 'displays' | 'inbox' | 'scheduling' | 'media' | 'record-digests';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -8,11 +9,17 @@ export interface HeaderBarProps {
   EntityCount: number;
   QueryCount: number;
   Theme: ShowcaseTheme;
+  ActiveSurfaceTab?: ShowcaseSurfaceTab;
   ShowConnectionBar: boolean;
   ShowPropertySheet: boolean;
+  OnSelectSurfaceTab?: (tab: ShowcaseSurfaceTab) => void;
+  ShowBindingRequestDemo?: boolean;
+  OnToggleBindingRequestDemo?: () => void;
+  ShowHtmlEditor: boolean;
   OnToggleConnectionBar: () => void;
   OnToggleTheme: () => void;
   OnTogglePropertySheet: () => void;
+  OnToggleHtmlEditor: () => void;
 }
 
 function getStatusLabel(
@@ -46,11 +53,17 @@ export function HeaderBar(props: HeaderBarProps) {
     EntityCount,
     QueryCount,
     Theme,
+    ActiveSurfaceTab = 'displays',
     ShowConnectionBar,
     ShowPropertySheet,
+    OnSelectSurfaceTab,
+    ShowBindingRequestDemo,
+    OnToggleBindingRequestDemo,
+    ShowHtmlEditor,
     OnToggleConnectionBar,
     OnToggleTheme,
     OnTogglePropertySheet,
+    OnToggleHtmlEditor,
   } = props;
 
   const statusLabel = getStatusLabel(Status, UserName, EntityCount, QueryCount);
@@ -71,6 +84,56 @@ export function HeaderBar(props: HeaderBarProps) {
       </div>
 
       <div className="showcase-header-actions">
+        {OnSelectSurfaceTab ? (
+          <div className="showcase-segmented" role="group" aria-label="Showcase surface">
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'displays'}
+              onClick={() => OnSelectSurfaceTab('displays')}
+              data-testid="showcase-tab-displays-btn"
+            >
+              Displays
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'inbox'}
+              onClick={() => OnSelectSurfaceTab('inbox')}
+              data-testid="showcase-tab-inbox-btn"
+            >
+              Inbox
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'scheduling'}
+              onClick={() => OnSelectSurfaceTab('scheduling')}
+              data-testid="showcase-tab-scheduling-btn"
+            >
+              Scheduling
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'media'}
+              onClick={() => OnSelectSurfaceTab('media')}
+              data-testid="showcase-tab-media-btn"
+            >
+              Media Studio
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'record-digests'}
+              onClick={() => OnSelectSurfaceTab('record-digests')}
+              data-testid="showcase-tab-record-digests-btn"
+            >
+              Record Digests
+            </button>
+          </div>
+        ) : null}
+
         <span
           className="showcase-status-pill"
           data-state={pillState}
@@ -81,6 +144,28 @@ export function HeaderBar(props: HeaderBarProps) {
           <span className="showcase-status-dot" aria-hidden="true" />
           {statusLabel}
         </span>
+
+        {OnToggleBindingRequestDemo ? (
+          <button
+            type="button"
+            className="showcase-btn"
+            aria-pressed={Boolean(ShowBindingRequestDemo)}
+            onClick={OnToggleBindingRequestDemo}
+            data-testid="toggle-brc-demo-btn"
+          >
+            {ShowBindingRequestDemo ? 'Display Modalities' : 'Binding Request Card'}
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className="showcase-btn"
+          aria-pressed={ShowHtmlEditor}
+          onClick={OnToggleHtmlEditor}
+          data-testid="toggle-html-editor-btn"
+        >
+          HTML Editor
+        </button>
 
         <button
           type="button"

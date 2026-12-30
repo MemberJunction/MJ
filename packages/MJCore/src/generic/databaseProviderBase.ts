@@ -1,8 +1,8 @@
 import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, MarkClientSafeRefusal, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
-import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
+import { BaseEntity, BaseEntityResult, CloneContext, EntityField, type EntityFieldState, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, ProviderType, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -279,6 +279,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return DatabaseProviderBase.sanitizeConnectionKeyValues(trimmed);
     }
 
+    /** The database without the login, so every login on one database counts as the same backend. */
+    public override get BackendIdentifier(): string {
+        return this.GetSafeConnectionIdentifier();
+    }
+
     private static sanitizeConnectionUri(uri: string): string {
         const schemeSep = uri.indexOf('://');
         const scheme = uri.slice(0, schemeSep + 3);
@@ -483,6 +488,16 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * True only when the calling async scope is a member of an open transaction on this provider
+     * instance (`_affinity.IsCallerMember` in `GenericDatabaseProvider`). Unlike instance-wide
+     * {@link TransactionDepth}, returns `false` for unrelated concurrent requests executing on a
+     * shared provider while another request holds an open transaction (#4786).
+     */
+    public get IsCallerInTransaction(): boolean {
+        return this.IsCallerInAmbientTransaction() && (this.IsInTransaction || this.CurrentTransactionDepth > 0);
+    }
+
+    /**
      * Independent instance that **shares the connection pool and metadata cache**
      * but has its own transaction stack. Same pattern MJAPI uses for per-request
      * providers. Used by an entity directory that `mj sync push` writes with isolated
@@ -497,23 +512,37 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Drop this instance's transaction handle. Must not close the shared pool.
+     * Drains all nested transaction frames (falling back to a hard reset if a
+     * rollback throws or fails to reduce depth) so no outer transaction leaks.
      */
     public async ReleaseIndependentInstance(): Promise<void> {
         try {
-            if (this.TransactionDepth > 0) {
+            while (this.TransactionDepth > 0) {
+                const prevDepth = this.TransactionDepth;
                 try {
                     await this.RollbackTransaction();
                 } catch {
                     await this.ResetTransactionState();
+                    break;
+                }
+                if (this.TransactionDepth >= prevDepth) {
+                    await this.ResetTransactionState();
+                    break;
                 }
             }
         } finally {
             // Belt and braces: whatever route the rollback took — even a reset that threw on a dead
-            // connection — this instance is going away, so it must not leave an entity-event batch
-            // behind. A batch whose owner is collected is unreachable while its entities keep
-            // counting as pending, which makes every cached read of them miss for the life of the
-            // process. The reset's error still reaches the caller.
-            await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+            // connection — this instance is going away, so it must not leave an entity-event batch or
+            // invalidation-target WeakRef behind. A batch whose owner is collected is unreachable while
+            // its entities keep counting as pending, which makes every cached read of them miss for the
+            // life of the process. The reset's error still reaches the caller.
+            try {
+                await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+            } finally {
+                if (typeof this.DetachInvalidationListeners === 'function') {
+                    this.DetachInvalidationListeners();
+                }
+            }
         }
     }
 
@@ -2519,10 +2548,28 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (!options) options = new EntitySaveOptions();
             const bReplay = !!options.ReplayOnly;
 
-            if (!bReplay && !bNewRecord && !entity.EntityInfo.AllowUpdateAPI)
-                throw new Error(`UPDATE not allowed for entity ${entity.EntityInfo.Name}`);
-            if (!bReplay && bNewRecord && !entity.EntityInfo.AllowCreateAPI)
-                throw new Error(`CREATE not allowed for entity ${entity.EntityInfo.Name}`);
+            const isDatabaseProvider = this.ProviderType === ProviderType.Database;
+            const allowInternalDbUpdate =
+                !bNewRecord &&
+                options.AllowServerInternalUpdate === true &&
+                isDatabaseProvider &&
+                !entity.EntityInfo.VirtualEntity;
+            const allowInternalDbCreate =
+                bNewRecord &&
+                options.AllowServerInternalCreate === true &&
+                isDatabaseProvider &&
+                !entity.EntityInfo.VirtualEntity;
+
+            if (!bReplay && !bNewRecord && !entity.EntityInfo.AllowUpdateAPI) {
+                if (!allowInternalDbUpdate || !user || !entity.EntityInfo.GetUserRolePermissions(user).CanUpdate) {
+                    throw new Error(`UPDATE not allowed for entity ${entity.EntityInfo.Name}`);
+                }
+            }
+            if (!bReplay && bNewRecord && !entity.EntityInfo.AllowCreateAPI) {
+                if (!allowInternalDbCreate || !user || !entity.EntityInfo.GetUserRolePermissions(user).CanCreate) {
+                    throw new Error(`CREATE not allowed for entity ${entity.EntityInfo.Name}`);
+                }
+            }
 
             if (entity.Dirty || options.IgnoreDirtyState || options.ReplayOnly) {
                 entityResult.StartedAt = new Date();
@@ -2698,6 +2745,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 delete snapshot[f.Name];
                             }
                         }
+                        for (const field of entity.Fields) {
+                            if (field.CreateSuppressed) {
+                                delete snapshot[field.Name];
+                            }
+                        }
                     }
                     return snapshot;
                 };
@@ -2706,6 +2758,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     // ---- Transaction Group path ----
                     // Captured before GenerateSaveSQL, matching the direct path, which checks
                     // before it generates the update.
+                    const entityCheck = entity.PrepareQueuedWriteCheck(entityResult);
                     const concurrencyCheck = bNewRecord
                         ? null
                         : this.PrepareQueuedUpdateConcurrencyCheck(entity, user, options, entityResult);
@@ -2724,6 +2777,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     extraData.entityName = entity.EntityInfo.Name;
 
                     type TransactionRowValue = string | number | boolean | Date | Uint8Array | object | null | undefined;
+                    let hydratedPkSnapshots: Array<{ field: EntityField; state: EntityFieldState }> = [];
+                    let saveCallbackSucceeded = false;
                     const txItem = new TransactionItem(
                         entity,
                         entityResult.Type === 'create' ? 'Create' : 'Update',
@@ -2732,10 +2787,12 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                         extraData,
                         async (transactionResult: Record<string, TransactionRowValue>, success: boolean) => {
                             resumeRefresh();
+                            saveCallbackSucceeded = false;
                             entityResult.EndedAt = new Date();
                             if (success && transactionResult) {
                                 if (bNewRecord) {
                                     let hydratedPk = false;
+                                    hydratedPkSnapshots = [];
                                     for (const pkField of entity.EntityInfo.PrimaryKeys) {
                                         const fieldObj = entity.Fields.find((f) => f.Name === pkField.Name);
                                         if (
@@ -2743,6 +2800,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                             (fieldObj.Value === null || fieldObj.Value === undefined) &&
                                             transactionResult[pkField.Name] != null
                                         ) {
+                                            hydratedPkSnapshots.push({ field: fieldObj, state: fieldObj.GetState() });
+                                            fieldObj.ResetNeverSetFlag();
                                             fieldObj.Value = transactionResult[pkField.Name];
                                             hydratedPk = true;
                                         }
@@ -2770,20 +2829,12 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 if (patches) {
                                     Object.assign(transactionResult, patches);
                                 }
-                                CrossEntityPolicyEngine.Instance.NotifyEntityMutated(
-                                    this,
-                                    entity,
-                                    bNewRecord ? 'Create' : 'Update',
-                                );
-                                this.OnAfterSaveExecute(entity, user, options, saveContext);
+                                saveCallbackSucceeded = true;
                                 entityResult.Success = true;
                                 entityResult.NewValues = this.MapTransactionResultToNewValues(transactionResult);
                             } else {
                                 entityResult.Success = false;
                                 if (!entityResult.Message) {
-                                    // The group's failure carries the database message of whichever
-                                    // item failed, so it gets the same treatment as a direct save.
-                                    // TransactionGroupBase.Submit() logs the original.
                                     if (transactionResult instanceof Error) {
                                         this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'save', true);
                                     } else {
@@ -2793,6 +2844,31 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             }
                         },
                     );
+                    txItem.OnCancel = (): void => {
+                        resumeRefresh();
+                        entityResult.EndedAt = new Date();
+                    };
+                    txItem.OnAfterCommit = (): void => {
+                        if (!saveCallbackSucceeded) {
+                            return;
+                        }
+                        hydratedPkSnapshots = [];
+                        CrossEntityPolicyEngine.Instance.NotifyEntityMutated(
+                            this,
+                            entity,
+                            bNewRecord ? 'Create' : 'Update',
+                        );
+                        this.OnAfterSaveExecute(entity, user, options, saveContext);
+                    };
+                    const revertHydratedPks = (): void => {
+                        if (hydratedPkSnapshots.length > 0) {
+                            for (const snap of hydratedPkSnapshots) {
+                                snap.field.RestoreState(snap.state);
+                            }
+                            hydratedPkSnapshots = [];
+                            entity.PrimaryKey.LoadFromEntityFields(entity.PrimaryKeys);
+                        }
+                    };
                     if (deferAutoNumberToGroup) {
                         let groupAssignedFields: string[] = [];
                         txItem.PrepareBeforeSubmit = async (): Promise<void> => {
@@ -2807,11 +2883,17 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             }
                         };
                         txItem.RevertAfterRollback = (): void => {
+                            revertHydratedPks();
                             if (groupAssignedFields.length > 0) {
                                 DocumentNumberingEngine.Instance.RevertAssignedNumbers(entity, groupAssignedFields);
                                 groupAssignedFields = [];
                             }
                         };
+                    } else {
+                        txItem.RevertAfterRollback = revertHydratedPks;
+                    }
+                    if (entityCheck) {
+                        txItem.EntityCheckBeforeSubmit = entityCheck;
                     }
                     if (concurrencyCheck) {
                         txItem.CheckBeforeSubmit = concurrencyCheck;
@@ -2955,10 +3037,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
             resumeRefresh();
             entityResult.EndedAt = new Date();
-            // The caller gets the failure without the executed SQL (and, under field-level
-            // security, without echoed constraint values). logSaveFailure writes the original to
-            // the server log, except for a duplicate key, which it logs as one line without the
-            // key values.
             this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'save');
             this.logSaveFailure(e, entity);
             throw e;
@@ -3083,43 +3161,54 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 }
                 extraData.entityName = entity.EntityInfo.Name;
 
-                entity.TransactionGroup.AddTransaction(
-                    new TransactionItem(
-                        entity,
-                        'Delete',
-                        sqlDetails.literalSQL ?? sqlDetails.fullSQL,
-                        sqlDetails.literalSQL ? null : (sqlDetails.parameters ?? null),
-                        extraData,
-                        (transactionResult: Record<string, unknown>, success: boolean) => {
-                            entityResult.EndedAt = new Date();
-                            if (success && transactionResult) {
-                                // Same key check as the direct path, through the provider's own override
-                                // (PostgreSQL accepts its legacy `_result_id` shape there).
-                                if (!this.ValidateDeleteResult(entity, [transactionResult], entityResult)) {
-                                    entityResult.Success = false;
-                                    throw new Error(
-                                        entityResult.Message ||
-                                            `Failed to delete ${entity.EntityInfo.Name}: record not found or primary key mismatch`,
-                                    );
-                                }
-                                CrossEntityPolicyEngine.Instance.NotifyEntityMutated(this, entity, 'Delete');
-                                this.OnAfterDeleteExecute(entity, user, options);
-                                entityResult.NewValues = this.MapTransactionResultToNewValues(transactionResult);
-                                entityResult.Success = true;
-                            } else {
+                let deleteCallbackSucceeded = false;
+                const deleteTxItem = new TransactionItem(
+                    entity,
+                    'Delete',
+                    sqlDetails.literalSQL ?? sqlDetails.fullSQL,
+                    sqlDetails.literalSQL ? null : (sqlDetails.parameters ?? null),
+                    extraData,
+                    (transactionResult: Record<string, unknown>, success: boolean) => {
+                        deleteCallbackSucceeded = false;
+                        entityResult.EndedAt = new Date();
+                        if (success && transactionResult) {
+                            // Same key check as the direct path, through the provider's own override
+                            // (PostgreSQL accepts its legacy `_result_id` shape there).
+                            if (!this.ValidateDeleteResult(entity, [transactionResult], entityResult)) {
                                 entityResult.Success = false;
-                                if (!entityResult.Message) {
-                                    // TransactionGroupBase.Submit() logs the original.
-                                    if (transactionResult instanceof Error) {
-                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
-                                    } else {
-                                        entityResult.Message = 'Transaction failed to commit';
-                                    }
+                                throw new Error(
+                                    entityResult.Message ||
+                                        `Failed to delete ${entity.EntityInfo.Name}: record not found or primary key mismatch`,
+                                );
+                            }
+                            deleteCallbackSucceeded = true;
+                            entityResult.NewValues = this.MapTransactionResultToNewValues(transactionResult);
+                            entityResult.Success = true;
+                        } else {
+                            entityResult.Success = false;
+                            if (!entityResult.Message) {
+                                // TransactionGroupBase.Submit() logs the original.
+                                if (transactionResult instanceof Error) {
+                                    this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
+                                } else {
+                                    entityResult.Message = 'Transaction failed to commit';
                                 }
                             }
-                        },
-                    ),
+                        }
+                    },
                 );
+                const entityCheck = entity.PrepareQueuedWriteCheck(entityResult);
+                if (entityCheck) {
+                    deleteTxItem.EntityCheckBeforeSubmit = entityCheck;
+                }
+                deleteTxItem.OnAfterCommit = (): void => {
+                    if (!deleteCallbackSucceeded) {
+                        return;
+                    }
+                    CrossEntityPolicyEngine.Instance.NotifyEntityMutated(this, entity, 'Delete');
+                    this.OnAfterDeleteExecute(entity, user, options);
+                };
+                entity.TransactionGroup.AddTransaction(deleteTxItem);
                 return true;
             } else {
                 // ---- Direct execution path ----
@@ -3155,8 +3244,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
         } catch (e) {
             LogError(e);
-            // A delete's SQL writes the full record to the audit trail, and a constraint error can
-            // echo stored values, so the caller gets the same treatment as a failed save.
             this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'delete');
             entityResult.Success = false;
             entityResult.EndedAt = new Date();
@@ -3206,6 +3293,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         user: UserInfo,
         type: EntityPermissionType
     ): Promise<boolean>;
+
+    /**
+     * Public wrapper around {@link CheckCreateRLS} for trusted server-side engines
+     * that must evaluate application-level Create row-level security before performing
+     * a controlled persistence write outside `BaseEntity.Save()`.
+     */
+    public async VerifyCreateRLS(
+        entity: BaseEntity,
+        user: UserInfo
+    ): Promise<boolean> {
+        return this.CheckCreateRLS(entity, user);
+    }
 
     /**
      * Checks whether a new record's field values pass the Create RLS filter.

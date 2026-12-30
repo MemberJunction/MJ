@@ -6,7 +6,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DatabaseProviderBase, type EntityTransactionScope, type ExecuteSQLOptions } from '@memberjunction/core';
+import { AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
 import {
+    ENROLLMENT_LOCK_TIMEOUT_MS,
     EnrollmentLockTimeoutError,
     EnrollmentRowLockResource,
     EnrollmentSubjectLockResource,
@@ -58,15 +60,22 @@ describe('RunUnderEnrollmentLock — transactional SQL providers', () => {
         expect(db.Settled).toEqual(['Commit']);
     });
 
-    it('PostgreSQL: bounds the wait with SET LOCAL lock_timeout and takes pg_advisory_xact_lock', async () => {
+    it('PostgreSQL: bounds the wait for this transaction and takes pg_advisory_xact_lock', async () => {
         const db = sqlDouble('postgresql');
         const resource = EnrollmentRowLockResource('A0000000-0000-4000-8000-0000000000EE');
         await RunUnderEnrollmentLock(db.Provider, TEST_USER, resource, async () => undefined);
-        expect(db.Statements.map((s) => s.SQL)).toEqual([
-            expect.stringMatching(/^SET LOCAL lock_timeout = '\d+ms'$/),
-            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        expect(db.Statements).toEqual([
+            { SQL: "SELECT set_config('lock_timeout', $1, true)", Params: [`${ENROLLMENT_LOCK_TIMEOUT_MS}ms`] },
+            { SQL: 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', Params: [resource] },
         ]);
-        expect(db.Statements[1].Params).toEqual([resource]);
+    });
+
+    it('PostgreSQL: the provider sends the lock statements unchanged', async () => {
+        const db = sqlDouble('postgresql');
+        await RunUnderEnrollmentLock(db.Provider, TEST_USER, 'r', async () => undefined);
+        for (const { SQL } of db.Statements) {
+            expect(AutoQuotePostgreSQLIdentifiers(SQL)).toBe(SQL);
+        }
     });
 
     it('rolls the whole unit back when the work throws (no consumed key, no orphan graph)', async () => {

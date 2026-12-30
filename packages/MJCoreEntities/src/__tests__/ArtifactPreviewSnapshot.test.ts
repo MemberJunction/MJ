@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BuildArtifactPreviewSnapshot,
   BuildArtifactVersionConfigurationWithPreview,
+  GetPosterFileIdFromConfig,
   IsValidThumbnailDataUrl,
   ParseArtifactVersionConfiguration,
   ResolveArtifactTypeThumbnailPolicy,
@@ -164,4 +165,20 @@ describe('ArtifactPreviewSnapshot & Thumbnail Policy', () => {
     const parsedFallback = ParseArtifactVersionConfiguration(unsafeOut);
     expect(parsedFallback?.thumbnailDataUrl?.startsWith('data:image/svg+xml;base64,')).toBe(true);
   });
+});
+
+it('summarizes ICF workflows without exposing step content', () => {
+  const content = JSON.stringify({SchemaVersion: 1, Kind: 'Flow', Agent: {Name: 'ICF'}, StepsByID: {a: {PromptText: 'Claire Dubois'}}, TriggersByID: {t: {Type: 'Schedule'}}});
+  const card = BuildArtifactPreviewSnapshot(content, 'WorkflowArtifactViewerPlugin');
+  expect(card).toEqual({Kind: 'doc', Heading: 'ICF', Excerpt: '1 step · Schedule', Callout: 'Draft'});
+  expect(BuildArtifactPreviewSnapshot(content)).toEqual(card);
+  expect(BuildArtifactPreviewSnapshot('{', 'WorkflowArtifactViewerPlugin')).toBeNull();
+});
+
+it('extracts only valid UUID posterFileId values via GetPosterFileIdFromConfig', () => {
+  const validId = '11111111-1111-4111-8111-111111111111';
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: validId }))).toBe(validId);
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: `inline:${validId}` }))).toBeNull();
+  expect(GetPosterFileIdFromConfig(JSON.stringify({ posterFileId: 'not-a-uuid' }))).toBeNull();
+  expect(GetPosterFileIdFromConfig(null)).toBeNull();
 });

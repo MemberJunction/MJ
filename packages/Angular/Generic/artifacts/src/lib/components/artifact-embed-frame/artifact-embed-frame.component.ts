@@ -2,16 +2,38 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   Input,
   OnDestroy,
   OnInit,
   Output,
+  ViewChild,
   inject,
 } from '@angular/core';
+import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
+import {
+  IsProtectedDiagramArtifactBlock,
+  IsProtectedDiagramLeafType,
+  NormalizeProtectedDiagramLeafType,
+  RenderProjectedFrozenSceneToSvg,
+  ValidateProjectedFrozenDiagramScene,
+  WORKFLOW_CANONICAL_PAGE_ID,
+  type EmbedChrome,
+  type PreparedMediaPlayback,
+  type ProjectedFrozenDiagramScene,
+  type ProtectedDiagramLeafType,
+} from '@memberjunction/artifacts-core';
+import {
+  EnsureMediaPlaybackControls,
+  PauseAndDetachMediaElements,
+  SanitizeSvgForSandboxedFrame,
+} from '@memberjunction/artifacts-core/dom';
+import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
+import { MJChartController, MJPivotController } from '@memberjunction/display-core/dom';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { CompositeKey, EntityInfo, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, EntityInfo, type IMetadataProvider, LogError, RunView, UserInfo, type RunQueryResult } from '@memberjunction/core';
+import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ArtifactPermissionEngine,
   DocumentLiveBlockEngine,
@@ -19,17 +41,22 @@ import {
   MJUserViewEntityExtended,
   QueryEngine,
   type BlockRecord,
+  type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
   type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import {
   BUILT_IN_VIEW_TYPE_NAMES,
   ChartSeriesEngine,
+  EntitySchemaAdapter,
+  ToDisplayRecord,
   KanbanGroupingEngine,
   NormalizeBuiltInViewTypeName,
+  NormalizeViewTypeConfigs,
+  type NormalizedViewTypeConfigEntry,
   PivotAggregatorEngine,
   type BuiltInViewTypeName,
-  type ChartAggregateOp,
   type ChartSeriesConfig,
   type ChartViewConfigSpec,
   type EmbedContractSpec,
@@ -40,7 +67,6 @@ import {
   type PivotAggregateOp,
   type PivotConfig,
   type PivotShowAs,
-  type PivotValueConfig,
   type PivotViewConfigSpec,
   type ViewingRecord,
 } from '@memberjunction/viewing-core';
@@ -55,12 +81,30 @@ import {
 } from '../artifact-type-plugin-viewer.component';
 import type { NavigationRequest } from '../base-artifact-viewer.component';
 
+/** Only a successful load carries provenance. Pagination and retries reuse the mounted generation. */
+type ViewerLoadState =
+  | { Loading: true; ErrorMessage?: never; RowCount?: never; RefreshedAt?: never }
+  | { Loading?: never; ErrorMessage: string; RowCount?: never; RefreshedAt?: never }
+  | { Loading?: never; ErrorMessage?: never; RowCount: number; RefreshedAt: string };
+
+export type EmbedViewerCompletion = ViewerLoadState & { Generation: number };
+
 /** Event emitted when a user requests opening the embedded source in its own tab. */
 export interface EmbedOpenInTabEvent {
   SourceKind: EmbedSourceKind;
+  DashboardID?: string;
+  DashboardPartID?: string;
   TargetId: string;
   EntityName?: string;
   ArtifactTypeName?: string;
+}
+
+/** Payload emitted when a live embedded Diagram or Workflow resolves (or clears) a viewer-authorized projected scene. */
+export interface EmbedLiveDiagramSceneEvent {
+  Scene: ProjectedFrozenDiagramScene | null;
+  ArtifactType: ProtectedDiagramLeafType | null;
+  AccessDenied?: boolean;
+  ErrorMessage?: string;
 }
 
 /** Static chart bar item computed from a frozen snapshot without live network calls. */
@@ -106,7 +150,41 @@ const MAX_FROZEN_PIVOT_COLUMNS = 6; // Prevents horizontal overflow in compact e
 /** Maximum displayed pivot rows in a compact frozen pivot preview. */
 const MAX_FROZEN_PIVOT_ROWS = 10; // Bounds DOM size for compact frozen pivot thumbnails
 
+/** Default timeout (ms) guarding live embedded artifact fetches against hung network/provider calls (§2.7). */
+const DEFAULT_EMBED_LIVE_TIMEOUT_MS = 15_000; // 15s fallback live embed timeout before surfacing a retryable error
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const EXECUTE_DOCUMENT_LIVE_BLOCK_EMBED_QUERY = `
+  query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+    ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+      Success
+      AccessDenied
+      ErrorMessage
+      ResultJSON
+    }
+  }
+`;
+
+interface GraphQLProviderWithExecuteGQL extends IMetadataProvider {
+  ExecuteGQL: (
+    query: string,
+    variables?: Record<string, unknown>,
+  ) => Promise<{
+    ExecuteDocumentLiveBlock?: {
+      Success: boolean;
+      AccessDenied?: boolean;
+      ErrorMessage?: string;
+      ResultJSON?: string;
+    } | null;
+  }>;
+}
+
+function isGraphQLEmbedProvider(
+  provider: IMetadataProvider | null | undefined,
+): provider is GraphQLProviderWithExecuteGQL {
+  return Boolean(provider && typeof (provider as Partial<GraphQLProviderWithExecuteGQL>).ExecuteGQL === 'function');
+}
 
 type RawDisplayStateRecord = Record<string, unknown>;
 
@@ -136,6 +214,7 @@ interface DisplayStateEntry {
 })
 export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly sanitizer = inject(DomSanitizer);
   private readonly parentAncestors = inject(MJ_EMBEDDED_ARTIFACT_ANCESTORS, {
     optional: true,
     skipSelf: true,
@@ -160,13 +239,22 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   private _showHeader = true;
   private _compact = false;
   private _ancestorArtifactIDs: ReadonlySet<string> | null = null;
+  private _hostArtifactID: string | null = null;
+  private _pageID: string | null = null;
+  private _liveLoadTimeoutMs = DEFAULT_EMBED_LIVE_TIMEOUT_MS;
   private _queryParameters: BlockRecord | null = null;
   private _serializedQueryParams = '';
   private _effectiveQueryParameters: QueryParameterValues | null = null;
+  private _effectiveComponentProps: Record<string, unknown> = {};
 
+  private frozenRevision = '';
+  private projectionGeneration = 0;
+  private projectedProvider?: IMetadataProvider;
   private cachedProjectedSnapKey = '';
   private cachedProjectedSnap: FrozenBlockSnapshot | null = null;
   private cachedSnapshotProjectionError: string | null = null;
+  private cachedFrozenDiagramScene: ProjectedFrozenDiagramScene | null = null;
+  private cachedFrozenDiagramSvgHtml: SafeHtml | null = null;
   private cachedChildAncestorsKey = '';
   private cachedChildAncestors: ReadonlySet<string> = new Set<string>();
 
@@ -187,6 +275,83 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     gridSelectionMode: 'none',
   };
 
+  /** The embedding block can provide its own signature, provenance and refresh controls. */
+  private refreshTrigger = 0;
+
+  @Input()
+  public set RefreshTrigger(value: number) {
+    if (this.refreshTrigger === value) return;
+    this.refreshTrigger = value;
+    if (this.initialized && this.EffectiveDisplayMode === 'live') this.loadTargetIfNeeded(true);
+  }
+
+  @Output() public readonly LiveDataCompleted = new EventEmitter<EmbedViewerCompletion>();
+  /** Preserve the original output for existing hosts. */
+  @Output() public readonly ViewerCompleted = this.LiveDataCompleted;
+
+  /** Remount even when resolution finishes between two change detection passes. */
+  public get ViewerGeneration(): number {
+    return this.loadGeneration;
+  }
+
+  private emitViewerState(generation: number, state: ViewerLoadState): void {
+    if (this.destroyed || generation !== this.loadGeneration || this.EffectiveDisplayMode !== 'live') return;
+    this.LiveDataCompleted.emit({ Generation: this.refreshTrigger, ...state });
+  }
+
+  public OnViewerStarted(generation: number): void {
+    this.emitViewerState(generation, { Loading: true });
+  }
+
+  public OnViewerFailed(generation: number, error: Error): void {
+    this.emitViewerState(generation, { ErrorMessage: error?.message || 'Refresh failed' });
+  }
+
+  public OnQueryCompleted(generation: number, result: RunQueryResult): void {
+    if (result?.Success === false || !Array.isArray(result?.Results)) {
+      this.emitViewerState(generation, { ErrorMessage: result?.ErrorMessage || 'Refresh failed' });
+      return;
+    }
+    this.OnViewerCompleted(generation, result.Results.length);
+  }
+
+  public OnViewerCompleted(generation: number, rowCount: number): void {
+    this.emitViewerState(generation, { RowCount: rowCount, RefreshedAt: new Date().toISOString() });
+  }
+
+  @Input() public ShowSnapshotBar = true;
+  @Input() public EmbedChrome: EmbedChrome | null = null;
+  @Input() public DefaultEmbedChrome: EmbedChrome = 'full';
+  @Input() public PreparedMedia: PreparedMediaPlayback | null = null;
+  @Output() public EmbedChromeChanged = new EventEmitter<EmbedChrome>();
+
+  public get EffectiveEmbedChrome(): EmbedChrome {
+    return this.EmbedChrome ?? this.Spec?.EmbedChrome ?? (this.IsSlideSlot ? 'content-only' : this.DefaultEmbedChrome);
+  }
+
+  /** A prepared source is ephemeral and can never turn a data block into a media block. */
+  public get PresentationMedia(): PreparedMediaPlayback | null {
+    const media = this.PreparedMedia;
+    if (!this.PresentationMode || !this.IsArtifactSource || !media || !UUIDsEqual(this.Spec?.TargetId, media.ArtifactID) ||
+        (this.Spec?.VersionId && !UUIDsEqual(this.Spec.VersionId, media.ArtifactVersionID)) ||
+        this.SnapshotProjectionError || (this.FrozenSnapshot && this.SnapshotVerified !== true)) return null;
+    return media;
+  }
+
+  public readonly EnsureControls = EnsureMediaPlaybackControls;
+  private player?: HTMLMediaElement;
+  @ViewChild('preparedPlayer')
+  private set preparedPlayer(value: ElementRef<HTMLMediaElement> | undefined) {
+    if (this.player && this.player !== value?.nativeElement) PauseAndDetachMediaElements(this.player);
+    this.player = value?.nativeElement;
+  }
+
+  public OnPlaybackError(): void {
+    this.ErrorMessage = 'Media unavailable or access denied.';
+  }
+
+  public EmbeddedViewTypeConfigs: NormalizedViewTypeConfigEntry[] | null = null;
+
   public IsLoading = false;
   public ErrorMessage: string | null = null;
   public AccessDenied = false;
@@ -204,6 +369,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   public ResolvedArtifactTypeName: string = '';
   public ResolvedTitle: string = '';
   public ResolvedVersionNumber: number | null = null;
+  /** Viewer-authorized server-projected closed scene for live Diagram/Workflow embeds (zero raw Content, §2.7.1). */
+  public LiveProjectedDiagramScene: ProjectedFrozenDiagramScene | null = null;
+  /** Sanitized standalone SVG markup for live Diagram/Workflow embeds rendered read-only inside the embed frame. */
+  public LiveProjectedDiagramSvgHtml: SafeHtml | null = null;
 
   private viewTypeIdByName = new Map<string, string>();
   private viewTypeNameById = new Map<string, BuiltInViewTypeName>();
@@ -215,7 +384,6 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   set Spec(value: EmbedContractSpec | null) {
     const changed = JSON.stringify(this._spec) !== JSON.stringify(value);
     this._spec = value;
-    this.invalidateSnapshotProjectionCache();
     if (this.initialized && changed) {
       this.loadTargetIfNeeded();
     }
@@ -277,11 +445,14 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this._artifactTypeName;
   }
   set ArtifactTypeName(value: string | null) {
-    this._artifactTypeName = value;
-    if (value) {
-      this.ResolvedArtifactTypeName = value;
+    if (this._artifactTypeName !== value) {
+      this._artifactTypeName = value;
+      if (value) {
+        this.ResolvedArtifactTypeName = value;
+      }
+      this.invalidateSnapshotProjectionCache();
+      this.cdr.markForCheck();
     }
-    this.cdr.markForCheck();
   }
 
   @Input()
@@ -298,8 +469,12 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this._frozenSnapshot;
   }
   set FrozenSnapshot(value: FrozenBlockSnapshot | null) {
-    if (this._frozenSnapshot !== value) {
-      this._frozenSnapshot = value;
+    // Compare the actual viewer projection once per input change. Its signed hash alone
+    // cannot distinguish two different field projections of the same source snapshot.
+    const revision = JSON.stringify(value);
+    this._frozenSnapshot = value;
+    if (this.frozenRevision !== revision) {
+      this.frozenRevision = revision;
       this.invalidateSnapshotProjectionCache();
       this.cdr.markForCheck();
     }
@@ -312,6 +487,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   set SnapshotVerified(value: boolean | null) {
     if (this._snapshotVerified !== value) {
       this._snapshotVerified = value;
+      this.invalidateSnapshotProjectionCache();
       this.cdr.markForCheck();
     }
   }
@@ -346,6 +522,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
   set ShowHeader(value: boolean) {
     this._showHeader = Boolean(value);
+    this.updateEmbeddedViewConfigs();
     this.cdr.markForCheck();
   }
 
@@ -355,7 +532,47 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
   set Compact(value: boolean) {
     this._compact = Boolean(value);
+    this.updateEmbeddedViewConfigs();
     this.cdr.markForCheck();
+  }
+
+  @Input()
+  get HostArtifactID(): string | null {
+    return this._hostArtifactID;
+  }
+  set HostArtifactID(value: string | null) {
+    const next = value?.trim() || null;
+    if (this._hostArtifactID !== next) {
+      this._hostArtifactID = next;
+      this.invalidateSnapshotProjectionCache();
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get PageID(): string | null {
+    return this._pageID;
+  }
+  set PageID(value: string | null) {
+    const next = value?.trim() || null;
+    if (this._pageID !== next) {
+      this._pageID = next;
+      this.invalidateSnapshotProjectionCache();
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get LiveLoadTimeoutMs(): number {
+    return this._liveLoadTimeoutMs;
+  }
+  set LiveLoadTimeoutMs(value: number) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      this._liveLoadTimeoutMs = value;
+    }
   }
 
   @Input()
@@ -384,6 +601,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this._queryParameters = value;
     this._serializedQueryParams = serialized;
     this._effectiveQueryParameters = this.convertToQueryParameterValues(value);
+    this._effectiveComponentProps = value ? { Parameters: value, Input: value } : {};
     if (this.initialized) {
       this.loadTargetIfNeeded();
     }
@@ -399,6 +617,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() NavigationRequested = new EventEmitter<NavigationRequest>();
   @Output() ContentCommitted = new EventEmitter<string>();
+  @Output() LiveDiagramSceneResolved = new EventEmitter<EmbedLiveDiagramSceneEvent>();
 
   ngOnInit(): void {
     this.initialized = true;
@@ -406,6 +625,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
 
   ngOnDestroy(): void {
+    if (this.player) PauseAndDetachMediaElements(this.player);
+    this.frozenWidget?.Destroy();
     this.destroyed = true;
     this.loadGeneration++;
   }
@@ -413,6 +634,11 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   /** Normalized `MappedParameters` object forwarded to `<mj-query-viewer>`. */
   public get EffectiveQueryParameters(): QueryParameterValues | null {
     return this._effectiveQueryParameters;
+  }
+
+  /** Normalized `ComponentProps` object forwarded to `<mj-react-component>` for `component_spec` embeds. */
+  public get EffectiveComponentProps(): Record<string, unknown> {
+    return this._effectiveComponentProps;
   }
 
   /**
@@ -467,6 +693,59 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this.ResolvedViewTypeID ?? this._viewEntity?.ViewTypeID ?? this.EffectiveFrozenSnapshot?.ViewTypeID ?? null;
   }
 
+  /** Verified, sanitized SVG markup for a frozen Diagram or Workflow scene (zero source requests, §2.7.3). */
+  public get FrozenDiagramSvgHtml(): SafeHtml | null {
+    this.ensureSnapshotProjected();
+    return this.cachedFrozenDiagramSvgHtml;
+  }
+
+  /** Validated closed scene DTO for a frozen Diagram or Workflow embed, or `null` when unavailable/unverified. */
+  public get FrozenDiagramScene(): ProjectedFrozenDiagramScene | null {
+    this.ensureSnapshotProjected();
+    return this.cachedFrozenDiagramScene;
+  }
+
+  /** True when the embedded artifact is a `Workflow` (strictly read-only visual preview + Open in Studio, §2.7.1). */
+  public get IsWorkflowArtifactSource(): boolean {
+    const t = (
+      this.ResolvedArtifactTypeName ||
+      this._artifactTypeName ||
+      this._frozenSnapshot?.ArtifactTypeSnapshot ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    return this.IsArtifactSource && t === 'workflow';
+  }
+
+  /** True when the embedded artifact is a `Diagram` leaf type. */
+  public get IsDiagramArtifactSource(): boolean {
+    const t = (
+      this.ResolvedArtifactTypeName ||
+      this._artifactTypeName ||
+      this._frozenSnapshot?.ArtifactTypeSnapshot ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    return this.IsArtifactSource && t === 'diagram';
+  }
+
+  /** True when this embed targets a protected `Diagram` or `Workflow` leaf type. */
+  public get IsProtectedDiagramOrWorkflowSource(): boolean {
+    return (
+      this.IsDiagramArtifactSource ||
+      this.IsWorkflowArtifactSource ||
+      IsProtectedDiagramLeafType(this._artifactTypeName) ||
+      IsProtectedDiagramLeafType(this._frozenSnapshot?.ArtifactTypeSnapshot)
+    );
+  }
+
+  /** Effective read-only flag for nested plugin viewers: Workflows are NEVER editable inside embeds (§2.7.1). */
+  public get EffectiveArtifactViewerReadOnly(): boolean {
+    return !this.Editable || this.IsWorkflowArtifactSource;
+  }
+
   /** Display title rendered in the calm chrome header. */
   public get HeaderTitle(): string {
     const snap = this.EffectiveFrozenSnapshot;
@@ -495,7 +774,17 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (kind === 'component_spec') {
       return 'fa-solid fa-bolt';
     }
+    if (kind === 'dashboard_part') return 'fa-solid fa-gauge';
     const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
+    if (artType === 'diagram') return 'fa-solid fa-shapes';
+    if (artType === 'workflow') return 'fa-solid fa-diagram-project';
+    if (artType === 'image production') return 'fa-solid fa-wand-magic-sparkles';
+    if (artType === 'video production') return 'fa-solid fa-clapperboard';
+    if (artType === 'audio production') return 'fa-solid fa-microphone-lines';
+    if (artType === 'media') return 'fa-solid fa-photo-film';
+    if (artType === 'image') return 'fa-solid fa-image';
+    if (artType === 'video') return 'fa-solid fa-video';
+    if (artType === 'audio') return 'fa-solid fa-volume-high';
     if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
     if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
     if (artType.includes('whiteboard')) return 'fa-solid fa-chalkboard';
@@ -515,6 +804,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (kind === 'component_spec') {
       return 'Component';
     }
+    if (kind === 'dashboard_part') return 'Dashboard Part';
     return this.ResolvedArtifactTypeName || this._artifactTypeName || 'Artifact';
   }
 
@@ -587,6 +877,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this.cachedChildAncestors;
   }
 
+  /** Fit within a logical slide rectangle even when it is shorter than a regular embed. */
+  @Input() public IsSlideSlot = false;
+
   /** Effective container body height in pixels. */
   public get EffectiveHeightPx(): number {
     if (this._spec?.HeightPx && this._spec.HeightPx > 0) {
@@ -601,78 +894,106 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return rows.slice(0, MAX_FROZEN_TABLE_ROWS);
   }
 
-  /**
-   * Static bar chart preview computed from FLS-projected frozen snapshot rows via
-   * {@link ChartSeriesEngine}, honoring signed `DisplayState` configuration before heuristics.
-   */
+  /** Guard both the mounted controllers and the compact compatibility summaries. */
+  public get FrozenAnalyticsWarning(): string | null {
+    const snap = this.EffectiveFrozenSnapshot;
+    const visual = this.EffectiveVisualTypeName;
+    if (!snap || (visual !== 'Chart' && visual !== 'Pivot')) return null;
+    if (snap.TotalRowCount != null && snap.TotalRowCount > snap.Rows.length) {
+      return `Snapshot contains ${snap.Rows.length} of ${snap.TotalRowCount} rows — partial datasets cannot compute complete chart/pivot totals. Switch to Live or capture a complete snapshot.`;
+    }
+    if (!snap.Rows.length) return null;
+    const required = this.requiredAnalyticsFields(snap, visual);
+    // Hidden keys can be present in rows. An explicit null is valid, a missing property is not.
+    const missing = required.filter(field => field && field !== '*' &&
+      !snap.Rows.every(row => Object.prototype.hasOwnProperty.call(row, field)));
+    return missing.length
+      ? `Required measure or dimension unavailable in this snapshot (${missing.join(', ')}). Switch to Live or capture a complete snapshot.`
+      : null;
+  }
+
+  private requiredAnalyticsFields(snap: FrozenBlockSnapshot, visual: 'Chart' | 'Pivot'): Array<string | undefined> {
+    if (visual === 'Chart') {
+      const cfg = this.frozenChartConfig(snap);
+      return [cfg.categoryField, cfg.seriesField, cfg.valueField, cfg.secondaryValueField];
+    }
+    const cfg = this.frozenPivotConfig(snap);
+    return [...(cfg.rowFields ?? []), ...(cfg.columnFields ?? []), ...(cfg.values ?? []).map(metric => metric.field)];
+  }
+
+  private frozenWidget?: MJChartController | MJPivotController;
+
+  public get FrozenVisualKey(): string {
+    const visual = this.EffectiveVisualTypeName;
+    return visual + ':' + this.projectionGeneration;
+  }
+
+  /** The keyed host changes with the projected snapshot, including a change of viewer or visual type. */
+  @ViewChild('frozenVisual')
+  public set FrozenVisual(host: ElementRef<HTMLElement> | undefined) {
+    this.frozenWidget?.Destroy();
+    this.frozenWidget = undefined;
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!host || !snap || this.SnapshotProjectionError || this.FrozenAnalyticsWarning) return;
+    const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
+    const options = {
+      Container: host.nativeElement,
+      Records: snap.Rows.map(ToDisplayRecord),
+      Schema: entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null,
+      DeniedFields: entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined,
+      AriaLabel: this.Spec?.TitleOverride || this.EffectiveVisualTypeName,
+      HideTableToggle: true,
+    };
+    this.frozenWidget = this.EffectiveVisualTypeName === 'Chart'
+      ? new MJChartController({ ...options, Config: this.frozenChartConfig(snap) })
+      : new MJPivotController({ ...options, Config: this.frozenPivotConfig(snap) });
+  }
+
+  private frozenChartConfig(snap: FrozenBlockSnapshot): ChartViewConfigSpec {
+    const cfg = this.extractSignedDisplayStateConfig<ChartViewConfigSpec & { groupByField?: string }>(snap, 'Chart');
+    const categoryField = cfg?.categoryField || cfg?.groupByField ||
+      snap.Columns.find(c => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey)?.Name || snap.Columns[0]?.Name;
+    const valueField = cfg?.valueField || snap.Columns.find(c => c.Type === 'number')?.Name ||
+      snap.Columns.find(c => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+    return {
+      hideSummaryVisually: true,
+      legendPosition: 'top',
+      ...(cfg?.chartType === 'combo' ? { showPeakCallouts: true, showReferenceLine: true } : {}),
+      ...cfg,
+      categoryField,
+      valueField,
+      op: cfg?.op ?? (valueField ? 'sum' : 'count'),
+      maxCategories: cfg?.maxCategories ?? cfg?.topN,
+      secondarySeriesLabel: cfg?.secondarySeriesLabel ?? cfg?.secondaryLabel,
+    };
+  }
+
+  /** Compatibility summary for callers that only consume the primary measure. The widget renders all series. */
   public get FrozenChartBars(): FrozenChartBarItem[] {
     const snap = this.EffectiveFrozenSnapshot;
-    if (!snap || snap.Rows.length === 0 || snap.Columns.length === 0) {
-      return [];
-    }
-    const cfg = this.extractSignedDisplayStateConfig<ChartViewConfigSpec & { groupByField?: string }>(snap, 'Chart');
-    const fallbackLabelCol =
-      snap.Columns.find((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey)?.Name ??
-      snap.Columns[0]?.Name;
-    const fallbackValueCol =
-      snap.Columns.find((c) => c.Type === 'number')?.Name ??
-      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
-
-    const categoryField = cfg?.categoryField || cfg?.groupByField || fallbackLabelCol;
-    if (!categoryField) {
-      return [];
-    }
-    const op: ChartAggregateOp = cfg?.op ?? (cfg?.valueField || fallbackValueCol ? 'sum' : 'count');
-    const valueField = op === 'count' ? cfg?.valueField : cfg?.valueField || fallbackValueCol;
-    const configuredLimit =
-      typeof cfg?.topN === 'number' && cfg.topN > 0
-        ? cfg.topN
-        : typeof cfg?.maxCategories === 'number' && cfg.maxCategories > 0
-          ? cfg.maxCategories
-          : MAX_FROZEN_CHART_BARS;
-    const shouldGroupOther = cfg?.groupOther !== false;
-
-    const hiddenSeries: string[] | undefined = Array.isArray(cfg?.hiddenSeries)
-      ? cfg.hiddenSeries.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : undefined;
-
+    if (!snap?.Rows.length || this.FrozenAnalyticsWarning) return [];
+    const cfg = this.frozenChartConfig(snap);
+    if (!cfg.categoryField) return [];
     const chartConfig: ChartSeriesConfig = {
-      ChartType: cfg?.chartType && cfg.chartType !== 'scatter' ? cfg.chartType : 'bar',
-      CategoryField: categoryField,
-      ValueField: valueField,
-      SeriesField: cfg?.seriesField,
-      Op: op,
-      DateBucket: cfg?.dateBucket,
-      SortBy: cfg?.sortBy ?? 'value_desc',
-      ...(hiddenSeries && hiddenSeries.length > 0 ? { HiddenSeries: hiddenSeries } : {}),
-      ...(shouldGroupOther ? { MaxCategories: configuredLimit, GroupOverflowLabel: cfg?.groupOverflowLabel ?? 'Other' } : {}),
+      ChartType: cfg.chartType ?? 'bar', CategoryField: cfg.categoryField,
+      ValueField: cfg.valueField, SeriesField: cfg.seriesField, Op: cfg.op,
+      SecondaryValueField: cfg.secondaryValueField, SecondaryOp: cfg.secondaryOp,
+      SecondarySeriesLabel: cfg.secondarySeriesLabel, DateBucket: cfg.dateBucket,
+      HiddenSeries: cfg.hiddenSeries, SortBy: cfg.sortBy,
+      MaxCategories: cfg.maxCategories ?? undefined, GroupOther: cfg.groupOther, GroupOverflowLabel: cfg.groupOverflowLabel,
     };
-
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
     const projection = ChartSeriesEngine.Build(snap.Rows as ViewingRecord[], chartConfig, entityInfo, user);
-    if (projection.RestrictedByFls || projection.Categories.length === 0 || projection.Series.length === 0) {
-      return [];
-    }
-
-    const barLimit = Math.min(configuredLimit, MAX_FROZEN_CHART_BARS);
-    const categories = projection.Categories.slice(0, shouldGroupOther ? MAX_FROZEN_CHART_BARS : barLimit);
-    const totals = categories.map((label, idx) => {
-      let val = 0;
-      for (const s of projection.Series) {
-        const cell = s.Data[idx];
-        if (typeof cell === 'number' && Number.isFinite(cell)) {
-          val += cell;
-        }
-      }
-      return { label, val };
+    const primary = projection.Series.find(series => series.AxisIndex !== 1);
+    if (projection.RestrictedByFls || !primary) return [];
+    const bars = projection.Categories.slice(0, MAX_FROZEN_CHART_BARS).flatMap((Label, index) => {
+      const Value = primary.Data[index];
+      return Value == null ? [] : [{ Label, Value }];
     });
-
-    const maxVal = totals.reduce((m, item) => Math.max(m, Math.abs(item.val)), 0) || 1;
-    return totals.map(({ label, val }) => ({
-      Label: label,
-      Value: val,
-      PercentHeight: Math.max(8, Math.round((Math.abs(val) / maxVal) * 100)),
-      FormattedValue: this.formatCompactNumber(val),
+    const max = Math.max(...bars.map(bar => Math.abs(bar.Value))) || 1;
+    return bars.map(bar => ({
+      ...bar, PercentHeight: Math.round(Math.abs(bar.Value) / max * 100),
+      FormattedValue: this.formatCompactNumber(bar.Value),
     }));
   }
 
@@ -737,51 +1058,40 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     });
   }
 
-  /**
-   * Static Pivot cross-tab matrix computed from FLS-projected frozen snapshot rows via
-   * {@link PivotAggregatorEngine}, honoring signed `DisplayState` and computing 100% of
-   * `RowTotals`, `ColumnTotals`, and `GrandTotals` BEFORE capping displayed columns.
-   */
+  private frozenPivotConfig(snap: FrozenBlockSnapshot): PivotViewConfigSpec {
+    const cfg = this.extractSignedDisplayStateConfig<
+      PivotViewConfigSpec & { rows?: string[]; columns?: string[]; measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
+    >(snap, 'Pivot');
+    const dimensions = snap.Columns.filter(c => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
+    const measure = cfg?.measureField || snap.Columns.find(c => c.Type === 'number')?.Name ||
+      snap.Columns.find(c => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+    return {
+      hideToolbarTitle: true,
+      ...cfg,
+      rowFields: cfg?.rowFields ?? cfg?.rows ?? dimensions.slice(0, 1).map(c => c.Name),
+      columnFields: cfg?.columnFields ?? cfg?.columns ?? dimensions.slice(1, 2).map(c => c.Name),
+      values: cfg?.values?.length ? cfg.values : [{
+        field: measure || '*', op: cfg?.op ?? (measure ? 'sum' : 'count'), showAs: cfg?.showAs,
+      }],
+    };
+  }
+
+  /** Compact summary for existing consumers. The Core widget itself has no row or column cap. */
   public get FrozenPivotMatrix(): FrozenPivotPreview | null {
     const snap = this.EffectiveFrozenSnapshot;
-    if (!snap || snap.Rows.length === 0 || snap.Columns.length < 2) {
-      return null;
-    }
-    const cfg = this.extractSignedDisplayStateConfig<
-      PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
-    >(snap, 'Pivot');
-
-    const stringCols = snap.Columns.filter((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
-    const fallbackNumCol =
-      snap.Columns.find((c) => c.Type === 'number')?.Name ??
-      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
-
-    const rowFields =
-      cfg?.rowFields && cfg.rowFields.length > 0
-        ? cfg.rowFields
-        : stringCols[0]?.Name
-          ? [stringCols[0].Name]
-          : [];
-    const columnFields: string[] = Array.isArray(cfg?.columnFields)
-      ? cfg.columnFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-      : stringCols[1]?.Name
-        ? [stringCols[1].Name]
-        : [];
-
-    if (rowFields.length === 0 && columnFields.length === 0) {
-      return null;
-    }
-
-    const values: PivotValueConfig[] = this.resolveFrozenPivotValues(cfg, fallbackNumCol);
+    if (!snap?.Rows.length || this.FrozenAnalyticsWarning) return null;
+    const cfg = this.frozenPivotConfig(snap);
+    const rowFields = cfg.rowFields ?? [];
     const pivotConfig: PivotConfig = {
-      RowFields: rowFields,
-      ColumnFields: columnFields,
-      Values: values,
-      BlankLabel: cfg?.blankLabel,
-      DateBuckets: cfg?.dateBuckets,
-      SortDirection: cfg?.sortDirection,
+      RowFields: rowFields, ColumnFields: cfg.columnFields ?? [],
+      Values: (cfg.values ?? []).map(value => ({
+        Field: value.field, Op: value.op, ShowAs: value.showAs, Label: value.label,
+        Format: value.format, CurrencyCode: value.currencyCode, Decimals: value.decimals,
+      })),
+      BlankLabel: cfg.blankLabel,
+      DateBuckets: cfg.dateBuckets, SortDirection: cfg.sortDirection,
+      HideEmptyRows: cfg.hideEmptyRows, ShowSubtotals: cfg.showSubtotals,
     };
-
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
     const projection = PivotAggregatorEngine.Build(snap.Rows as ViewingRecord[], pivotConfig, entityInfo, user);
     if (projection.Rows.length === 0 || projection.MetricLabels.length === 0) {
@@ -793,15 +1103,15 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const totalColCount = projection.ColumnKeys.length;
     const visibleColKeys = projection.ColumnKeys.slice(0, MAX_FROZEN_PIVOT_COLUMNS);
     const truncatedColumnCount = Math.max(0, totalColCount - visibleColKeys.length);
-    const colHeaders = projection.ColumnHeaders.slice(0, MAX_FROZEN_PIVOT_COLUMNS).map((parts) =>
-      parts.length > 0 ? parts.join(' / ') : 'Total',
-    );
-
+    const colHeaders = projection.ColumnHeaders.slice(0, MAX_FROZEN_PIVOT_COLUMNS).flatMap(parts => {
+      const title = parts.join(' / ') || 'Total';
+      return projection.MetricLabels.map(metric => projection.MetricLabels.length > 1 ? `${title} · ${metric}` : title);
+    });
     const rows = projection.Rows.slice(0, MAX_FROZEN_PIVOT_ROWS).map((pivotRow) => {
-      const cells = visibleColKeys.map((colKey) => {
-        const displayVal = pivotRow.DisplayCells.get(colKey)?.[primaryMetricLabel] ?? 0;
-        return this.formatPivotMetricValue(displayVal, primaryMetricCfg);
-      });
+      const cells = visibleColKeys.flatMap(colKey => projection.MetricConfigs.map((metric, index) => {
+        const value = pivotRow.DisplayCellValues.get(colKey)?.[index];
+        return value == null ? '—' : DisplayPivotAggregator.FormatValue(value, metric);
+      }));
       // Use PivotAggregatorEngine's full RowTotals computed over 100% of columns BEFORE column cap!
       const rawTotal = pivotRow.RowTotals[primaryMetricLabel] ?? null;
       const displayTotal =
@@ -811,7 +1121,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return {
         Label: pivotRow.RowLabels.join(' / ') || 'Total',
         Cells: cells,
-        Total: displayTotal != null ? this.formatPivotMetricValue(displayTotal, primaryMetricCfg) : '—',
+        Total: displayTotal != null ? DisplayPivotAggregator.FormatValue(displayTotal, primaryMetricCfg) : '—',
         RawTotal: rawTotal,
       };
     });
@@ -829,14 +1139,15 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       ColHeaders: colHeaders,
       TruncatedColumnCount: truncatedColumnCount,
       Rows: rows,
-      GrandTotal: displayGrandTotal != null ? this.formatPivotMetricValue(displayGrandTotal, primaryMetricCfg) : '—',
+      GrandTotal: displayGrandTotal != null ? DisplayPivotAggregator.FormatValue(displayGrandTotal, primaryMetricCfg) : '—',
       RawGrandTotal: rawGrandTotal,
     };
   }
 
   public OnRefreshClick(): void {
+    const delegated = this.refreshTrigger > 0 && this.RefreshRequested.observed;
     this.RefreshRequested.emit();
-    if (this.EffectiveDisplayMode === 'live') {
+    if (!delegated && this.EffectiveDisplayMode === 'live') {
       this.loadTargetIfNeeded(true);
     }
   }
@@ -868,6 +1179,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     this.OpenInTabRequested.emit({
       SourceKind: this._spec.SourceKind,
+      ...(this._spec.SourceKind === 'dashboard_part' ? { DashboardID: this._spec.DashboardID, DashboardPartID: this._spec.DashboardPartID } : {}),
       TargetId: this._spec.TargetId,
       EntityName: this.ResolvedEntityInfo?.Name ?? this._entityName ?? this.EffectiveFrozenSnapshot?.EntityName ?? undefined,
       ArtifactTypeName: this.ResolvedArtifactTypeName || this._artifactTypeName || undefined,
@@ -977,6 +1289,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.IsLoading = false;
       this.ErrorMessage = null;
       this.AccessDenied = false;
+      this.LiveProjectedDiagramScene = null;
+      this.LiveProjectedDiagramSvgHtml = null;
+      this.LiveDiagramSceneResolved?.emit({ Scene: null, ArtifactType: null });
       this.cdr.markForCheck();
       return;
     }
@@ -995,8 +1310,12 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const s = this._spec;
     return [
       s?.SourceKind ?? '',
+      s?.DashboardID ?? '',
+      s?.DashboardPartID ?? '',
       (s?.TargetId ?? '').trim().toLowerCase(),
       (s?.VersionId ?? '').trim().toLowerCase(),
+      (this._pageID ?? '').trim().toLowerCase(),
+      (this._hostArtifactID ?? '').trim().toLowerCase(),
       this.EffectiveDisplayMode,
       s?.ViewTypeOverride ?? '',
       (this._entityName ?? '').trim().toLowerCase(),
@@ -1014,14 +1333,22 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.IsLoading = true;
       this.cdr.markForCheck();
 
-      if (this.IsEntityViewSource) {
-        await this.loadEntityViewSource(gen);
-      } else if (this.IsComponentSpecSource) {
-        await this.loadComponentSpecSource(gen);
-      } else if (this.IsArtifactSource) {
-        await this.loadArtifactSource(gen);
-      } else if (this.IsSavedQuerySource) {
-        await this.loadSavedQuerySource(gen);
+      switch (this._spec.SourceKind) {
+        case 'entity_records':
+        case 'user_view':
+          await this.loadEntityViewSource(gen);
+          if (gen === this.loadGeneration && !this.destroyed) this.updateEmbeddedViewConfigs();
+          return;
+        case 'component_spec': return await this.loadComponentSpecSource(gen);
+        case 'artifact': return await this.loadArtifactSource(gen);
+        case 'saved_query': return await this.loadSavedQuerySource(gen);
+        case 'dashboard_part':
+          this.ErrorMessage = 'Live dashboard parts are unsupported in this frame. Use a verified snapshot.';
+          return;
+        default: {
+          const exhaustive: never = this._spec.SourceKind;
+          throw new Error(`Unsupported embed source ${exhaustive}`);
+        }
       }
     } catch (err) {
       if (gen !== this.loadGeneration || this.destroyed) {
@@ -1032,8 +1359,45 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     } finally {
       if (gen === this.loadGeneration && !this.destroyed) {
         this.IsLoading = false;
+        // Missing metadata or permission failures prevent the data viewer from mounting at all.
+        const missingViewer = (this.IsEntityViewSource && !this.ResolvedEntityInfo) ||
+          (this.IsSavedQuerySource && !this.ResolvedQueryId);
+        if (missingViewer || this.ErrorMessage) {
+          this.emitViewerState(gen, { ErrorMessage: this.ErrorMessage || 'Live data source unavailable.' });
+        }
         this.cdr.markForCheck();
       }
+    }
+  }
+
+  /** Supply a stable input between loads. Never write presentation defaults into a saved view. */
+  private updateEmbeddedViewConfigs(): void {
+    if (!this.initialized || !this.IsEntityViewSource || this.EffectiveDisplayMode !== 'live') return;
+    const compact = this.Compact || !this.ShowHeader;
+    if (!compact && !this.EmbeddedViewTypeConfigs) return;
+
+    const types = ['Chart', 'Pivot'].flatMap(type => {
+      const id = this.viewTypeIdByName.get(type.toLowerCase());
+      return id ? [{ CanonicalId: id, Aliases: [type, `${type}ViewType`] }] : [];
+    });
+    const entries = NormalizeViewTypeConfigs(this.ResolvedViewEntity?.DisplayStateObject?.viewTypeConfigs, types);
+    this.EmbeddedViewTypeConfigs = entries;
+    if (!compact) return;
+
+    const byId = new UUIDMap(entries.map(entry => [entry.viewTypeId, entry] as const));
+    for (const { CanonicalId: id, Aliases: [type] } of types) {
+      const active = byId.Get(id);
+      const saved = active?.config ?? {};
+      const defaults: ChartViewConfigSpec | PivotViewConfigSpec = type === 'Pivot'
+        ? { hideToolbarTitle: true, hideEmptyRows: true }
+        : {
+            hideSummaryVisually: true,
+            legendPosition: 'top',
+            ...(saved['chartType'] === 'combo' ? { showPeakCallouts: true, showReferenceLine: true } : {}),
+          };
+      const config = { ...defaults, ...saved };
+      if (active) active.config = config;
+      else entries.push({ viewTypeId: id, config });
     }
   }
 
@@ -1050,6 +1414,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return;
     }
 
+    this.ResolvedViewEntity = null;
+    this.ResolvedViewTypeID = null;
+    this.ResolvedViewTypeName = null;
+    this.ResolvedEntityInfo = null;
     if (this._viewEntity) {
       this.ResolvedViewEntity = this._viewEntity;
       this.ResolvedTitle = this._viewEntity.Name || this.ResolvedTitle;
@@ -1178,7 +1546,14 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (!this._spec) {
       return;
     }
-    if (this._artifactVersion) {
+    this.LiveProjectedDiagramScene = null;
+    this.LiveProjectedDiagramSvgHtml = null;
+    this.LiveDiagramSceneResolved?.emit({ Scene: null, ArtifactType: null });
+
+    // Never hand raw Workflow or Diagram MJArtifactVersionEntity content into a live plugin viewer;
+    // always render protected leaf embeds through a viewer-authorized projected scene (§2.7.1).
+    const hintProtectedLeaf = NormalizeProtectedDiagramLeafType(this._artifactTypeName);
+    if (this._artifactVersion && !hintProtectedLeaf) {
       this.ResolvedArtifactVersion = this._artifactVersion;
       this.ResolvedArtifactTypeName = this._artifactTypeName || 'Artifact';
       this.ResolvedVersionNumber = this._artifactVersion.VersionNumber ?? null;
@@ -1191,24 +1566,31 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return;
     }
     const user = provider.CurrentUser;
-    const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, this._spec.TargetId, user);
+    const permPromise = ArtifactPermissionEngine.Instance.ResolvePermissions(provider, this._spec.TargetId, user);
+    const perms = await this.raceWithTimeout(permPromise, 'Timed out checking permissions for embedded artifact.');
     if (gen !== this.loadGeneration || this.destroyed) {
       return;
     }
     if (!perms.CanRead) {
+      this.ResolvedArtifactVersion = null;
       this.AccessDenied = true;
       this.ErrorMessage = perms.Reason || 'You do not have permission to view this embedded artifact.';
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: hintProtectedLeaf,
+        AccessDenied: true,
+        ErrorMessage: this.ErrorMessage,
+      });
       return;
     }
 
     const rv = RunView.FromMetadataProvider(provider);
     const safeId = EscapeSQLString(this._spec.TargetId);
-    const versionFilter = this._spec.VersionId
-      ? `ArtifactID='${safeId}' AND ID='${EscapeSQLString(this._spec.VersionId)}'`
-      : `ArtifactID='${safeId}'`;
 
-    const [artRes, verRes] = await rv.RunViews(
-      [
+    // Query ONLY non-content artifact metadata first so raw `MJ: Artifact Versions.Content`
+    // is NEVER requested over the network for protected Diagram or Workflow embeds (§2.7.1).
+    const artRes = await this.raceWithTimeout(
+      rv.RunView<{ ID: string; Name?: string; Type?: string }>(
         {
           EntityName: 'MJ: Artifacts',
           ExtraFilter: `ID='${safeId}'`,
@@ -1216,6 +1598,34 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
           MaxRows: 1,
           ResultType: 'simple',
         },
+        user,
+      ),
+      'Timed out loading embedded artifact metadata.',
+    );
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+
+    const artRow = artRes.Success ? artRes.Results?.[0] : undefined;
+    if (!artRow) {
+      this.ResolvedArtifactVersion = null;
+      this.ErrorMessage = 'Embedded artifact was not found.';
+      return;
+    }
+
+    const resolvedType = artRow.Type || this._artifactTypeName || 'Artifact';
+    const protectedLeaf = NormalizeProtectedDiagramLeafType(resolvedType);
+    if (protectedLeaf) {
+      await this.loadProtectedDiagramOrWorkflowScene(gen, protectedLeaf, provider, user, artRow.Name);
+      return;
+    }
+
+    const versionFilter = this._spec.VersionId
+      ? `ArtifactID='${safeId}' AND ID='${EscapeSQLString(this._spec.VersionId)}'`
+      : `ArtifactID='${safeId}'`;
+
+    const verRes = await this.raceWithTimeout(
+      rv.RunView<MJArtifactVersionEntity>(
         {
           EntityName: 'MJ: Artifact Versions',
           ExtraFilter: versionFilter,
@@ -1223,24 +1633,180 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
           MaxRows: 1,
           ResultType: 'entity_object',
         },
-      ],
-      user,
+        user,
+      ),
+      'Timed out loading embedded artifact content.',
     );
     if (gen !== this.loadGeneration || this.destroyed) {
       return;
     }
 
-    const artRow = artRes.Results?.[0] as { ID: string; Name?: string; Type?: string } | undefined;
-    const verEntity = verRes.Results?.[0] as MJArtifactVersionEntity | undefined;
-    if (!artRow || !verEntity) {
+    const verEntity = verRes.Success ? verRes.Results?.[0] : undefined;
+    if (!verEntity) {
+      this.ResolvedArtifactVersion = null;
       this.ErrorMessage = 'Embedded artifact or version was not found.';
       return;
     }
 
     this.ResolvedTitle = artRow.Name || verEntity.Name || 'Embedded Artifact';
-    this.ResolvedArtifactTypeName = artRow.Type || this._artifactTypeName || 'Artifact';
+    this.ResolvedArtifactTypeName = resolvedType;
     this.ResolvedVersionNumber = verEntity.VersionNumber ?? null;
     this.ResolvedArtifactVersion = verEntity;
+  }
+
+  /**
+   * Loads a viewer-authorized server-projected closed scene for live Diagram and Workflow embeds
+   * without ever requesting raw `MJ: Artifact Versions.Content` from the browser (§2.7.1).
+   */
+  private async loadProtectedDiagramOrWorkflowScene(
+    gen: number,
+    leaf: ProtectedDiagramLeafType,
+    provider: IMetadataProvider,
+    user: UserInfo,
+    artifactName?: string,
+  ): Promise<void> {
+    if (!this._spec?.TargetId) {
+      return;
+    }
+    this.ResolvedArtifactVersion = null;
+    const requestedPageId =
+      leaf === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (this._pageID ?? undefined);
+    const liveBlockSpec: DocumentBlockSpec = {
+      BlockID: `embed-${this._spec.TargetId}`,
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: this._spec.TitleOverride || artifactName || leaf,
+      ArtifactID: this._spec.TargetId,
+      ArtifactType: leaf,
+      VersionID: this._spec.VersionId ?? null,
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+      EmbedMode: 'Link',
+    };
+
+    let execResult: DocumentBlockExecutionResult | null = null;
+    if (isGraphQLEmbedProvider(provider)) {
+      if (!this._hostArtifactID) {
+        this.ErrorMessage = `Host artifact binding is required to load live ${leaf} preview from server.`;
+        return;
+      }
+      const gqlRes = await this.raceWithTimeout(
+        provider.ExecuteGQL(EXECUTE_DOCUMENT_LIVE_BLOCK_EMBED_QUERY, {
+          specJson: JSON.stringify(liveBlockSpec),
+          hostArtifactId: this._hostArtifactID,
+        }),
+        `Timed out loading projected ${leaf} preview from server.`,
+      );
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+      const payload = gqlRes?.ExecuteDocumentLiveBlock;
+      if (!payload) {
+        this.ErrorMessage = `Server did not return a projected ${leaf} preview.`;
+        return;
+      }
+      if (payload.AccessDenied) {
+        this.AccessDenied = true;
+        this.ErrorMessage = payload.ErrorMessage || `Access denied reading embedded ${leaf}.`;
+        this.LiveDiagramSceneResolved?.emit({
+          Scene: null,
+          ArtifactType: leaf,
+          AccessDenied: true,
+          ErrorMessage: this.ErrorMessage,
+        });
+        return;
+      }
+      if (!payload.Success) {
+        this.ErrorMessage = payload.ErrorMessage || `Failed to load projected ${leaf} preview.`;
+        this.LiveDiagramSceneResolved?.emit({
+          Scene: null,
+          ArtifactType: leaf,
+          ErrorMessage: this.ErrorMessage,
+        });
+        return;
+      }
+      execResult = payload.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+    } else {
+      execResult = await this.raceWithTimeout(
+        DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          liveBlockSpec,
+          user,
+          provider,
+          undefined,
+          this._hostArtifactID,
+        ),
+        `Timed out projecting embedded ${leaf} preview.`,
+      );
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+    }
+
+    if (!execResult) {
+      this.ErrorMessage = `Projected ${leaf} preview payload was empty.`;
+      return;
+    }
+    if (execResult.AccessDenied) {
+      this.AccessDenied = true;
+      this.ErrorMessage = execResult.ErrorMessage || `You do not have permission to view this embedded ${leaf}.`;
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: leaf,
+        AccessDenied: true,
+        ErrorMessage: this.ErrorMessage,
+      });
+      return;
+    }
+    if (!execResult.Success || !execResult.ArtifactContent) {
+      this.ErrorMessage = execResult.ErrorMessage || `Unable to project embedded ${leaf} preview.`;
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: leaf,
+        ErrorMessage: this.ErrorMessage,
+      });
+      return;
+    }
+
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(execResult.ArtifactContent, {
+      SourceType: leaf,
+      SourceArtifactID: this._spec.TargetId,
+      ...(this._spec.VersionId ? { SourceVersionID: this._spec.VersionId } : {}),
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+      this.ErrorMessage =
+        sceneCheck.ErrorMessage || `Embedded ${leaf} projection failed closed scene validation.`;
+      return;
+    }
+
+    this.ResolvedTitle =
+      this._spec.TitleOverride || execResult.ArtifactName || artifactName || sceneCheck.Scene.Title || leaf;
+    this.ResolvedArtifactTypeName = sceneCheck.Scene.SourceType;
+    this.ResolvedVersionNumber = execResult.ArtifactVersionNumber ?? null;
+    this.LiveProjectedDiagramScene = sceneCheck.Scene;
+    this.LiveDiagramSceneResolved?.emit({
+      Scene: sceneCheck.Scene,
+      ArtifactType: sceneCheck.Scene.SourceType,
+    });
+    const safeSvg = SanitizeSvgForSandboxedFrame(
+      RenderProjectedFrozenSceneToSvg(sceneCheck.Scene, { IncludeDimensions: false }),
+    );
+    this.LiveProjectedDiagramSvgHtml = this.sanitizer.bypassSecurityTrustHtml(safeSvg);
+    this.OnViewerCompleted(gen, sceneCheck.Scene.Nodes.length);
+  }
+
+  private raceWithTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
+    const ms = this._liveLoadTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]).finally(() => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    });
   }
 
   /**
@@ -1353,25 +1919,101 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const snap = this._frozenSnapshot;
     const provider = this.ProviderToUse;
     const user = provider?.CurrentUser;
-    const key = [
-      snap ? snap.FrozenAt : 'null',
-      snap?.SnapshotContentHash ?? '',
-      snap?.EntityName ?? '',
-      snap?.Rows?.length ?? 0,
-      snap?.Columns?.length ?? 0,
-      this._entityName ?? '',
-      this._spec?.SourceKind ?? '',
-      this._spec?.TargetId ?? '',
-      user?.ID ?? '',
-    ].join('|');
+    const entityName = snap?.EntityName || this._entityName;
+    const entity = entityName && snap ? provider?.EntityByName?.(entityName) : undefined;
+    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const key = JSON.stringify([
+      this._entityName,
+      this._spec?.SourceKind,
+      this._spec?.TargetId,
+      this._spec?.VersionId,
+      this._pageID,
+      this._hostArtifactID,
+      this._artifactTypeName,
+      this._snapshotVerified,
+      user?.ID,
+      entity?.Name,
+      denied,
+    ]);
 
-    if (key === this.cachedProjectedSnapKey) {
+    if (key === this.cachedProjectedSnapKey && provider === this.projectedProvider) {
       return;
     }
+    this.projectedProvider = provider;
     this.cachedProjectedSnapKey = key;
+    this.projectionGeneration++;
+    this.cachedFrozenDiagramScene = null;
+    this.cachedFrozenDiagramSvgHtml = null;
 
     if (!snap) {
       this.cachedProjectedSnap = null;
+      this.cachedSnapshotProjectionError = null;
+      return;
+    }
+
+    const isProtectedDiagram = IsProtectedDiagramArtifactBlock({
+      Kind: this.IsArtifactSource ? 'Artifact' : 'EntityView',
+      ArtifactType: this._artifactTypeName ?? snap.ArtifactTypeSnapshot ?? undefined,
+      FrozenSnapshot: snap,
+    });
+    if (isProtectedDiagram) {
+      // Never treat browser-side parse as proof: require server verification (`SnapshotVerified === true`)
+      // and valid closed projected scene matching pinned outer selectors (§2.7.3).
+      if (this._snapshotVerified !== true) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot requires server HMAC verification before rendering.';
+        return;
+      }
+      if (!this._hostArtifactID) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Host artifact binding is required to display a frozen Diagram or Workflow snapshot.';
+        return;
+      }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, this._hostArtifactID)) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot host binding does not match the current host artifact.';
+        return;
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot carries unexpected tabular data and requires refreeze.';
+        return;
+      }
+      const expectedLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot ?? this._artifactTypeName);
+      if (!expectedLeaf) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot is missing authoritative type metadata.';
+        return;
+      }
+      const sceneValidation = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: expectedLeaf,
+        SourceArtifactID: this._spec?.TargetId || undefined,
+        SourceVersionID: this._spec?.VersionId || undefined,
+        PageID: this._pageID || undefined,
+      });
+      if (!sceneValidation.Valid || !sceneValidation.Scene) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          sceneValidation.ErrorMessage ?? 'Frozen Diagram/Workflow scene is invalid or unprojected and requires authorized refreeze.';
+        return;
+      }
+      this.cachedProjectedSnap = {
+        ...snap,
+        Columns: [],
+        Rows: [],
+        TotalRowCount: 0,
+        ArtifactContentSnapshot: JSON.stringify(sceneValidation.Scene),
+      };
+      this.cachedFrozenDiagramScene = sceneValidation.Scene;
+      const safeSvg = SanitizeSvgForSandboxedFrame(
+        RenderProjectedFrozenSceneToSvg(sceneValidation.Scene, { IncludeDimensions: false }),
+      );
+      this.cachedFrozenDiagramSvgHtml = this.sanitizer.bypassSecurityTrustHtml(safeSvg);
       this.cachedSnapshotProjectionError = null;
       return;
     }
@@ -1392,6 +2034,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       },
       user,
       provider,
+      this._hostArtifactID,
     );
     this.cachedProjectedSnap = projection.Snapshot;
     this.cachedSnapshotProjectionError = projection.Allowed
@@ -1432,38 +2075,37 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
 
     const vtc = parsed['viewTypeConfigs'];
+    const entries: DisplayStateEntry[] = [];
     if (Array.isArray(vtc)) {
-      const entries = vtc as DisplayStateEntry[];
-      const matched =
-        (snap.ViewTypeID
-          ? entries.find((e) => e?.viewTypeId && UUIDsEqual(e.viewTypeId, snap.ViewTypeID!))
-          : undefined) ??
-        entries.find(
-          (e) =>
-            typeof e?.viewTypeName === 'string' &&
-            e.viewTypeName.trim().toLowerCase() === viewType.toLowerCase(),
-        ) ??
-        entries.find((e) => this.matchesViewTypeConfigShape(e?.config, viewType));
-      if (matched?.config && typeof matched.config === 'object') {
-        return matched.config as T;
+      for (const entry of vtc) {
+        if (entry && typeof entry === 'object') entries.push(entry as DisplayStateEntry);
       }
     } else if (vtc && typeof vtc === 'object') {
-      const keyed = vtc as Record<string, unknown>;
-      const candidates = [
-        snap.ViewTypeID,
-        snap.ViewTypeID?.toLowerCase(),
-        viewType,
-        viewType.toLowerCase(),
-        `${viewType}ViewType`,
-      ].filter((k): k is string => Boolean(k));
-      for (const key of candidates) {
-        const val = keyed[key];
-        if (val && typeof val === 'object' && !Array.isArray(val)) {
-          const rec = val as DisplayStateEntry;
-          return (rec.config && typeof rec.config === 'object' ? rec.config : rec) as T;
-        }
+      for (const [key, value] of Object.entries(vtc)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const entry = value as DisplayStateEntry;
+        entries.push({
+          viewTypeId: entry.viewTypeId ?? key,
+          viewTypeName: entry.viewTypeName ?? key.replace(/ViewType$/i, ''),
+          config: entry.config ?? (value as RawDisplayStateRecord),
+        });
       }
     }
+
+    // An override retains the original view ID. Only prefer that ID when its
+    // saved type matches, and never let an empty Grid config mask a real metric.
+    const mappedId = this.viewTypeIdByName.get(viewType.toLowerCase());
+    const targetId = mappedId ?? (NormalizeBuiltInViewTypeName(snap.ViewTypeName) === viewType ? snap.ViewTypeID : undefined);
+    const candidates = entries.filter(entry => this.matchesViewTypeConfigShape(entry?.config, viewType));
+    // A fresh frozen frame has no ID map. Prefer a canonical config over legacy name aliases.
+    const canonical = !mappedId && viewType !== 'Kanban'
+      ? candidates.find(entry => typeof entry.viewTypeId === 'string' && UUID_PATTERN.test(entry.viewTypeId))
+      : undefined;
+    const exact = candidates.find(entry => targetId && typeof entry.viewTypeId === 'string' && UUIDsEqual(entry.viewTypeId, targetId));
+    const matched = (exact && targetId && UUID_PATTERN.test(targetId) ? exact : canonical) ?? exact ??
+      candidates.find(entry => typeof entry.viewTypeName === 'string' && NormalizeBuiltInViewTypeName(entry.viewTypeName) === viewType) ??
+      candidates[0];
+    if (matched?.config) return matched.config as T;
 
     if (this.matchesViewTypeConfigShape(parsed, viewType)) {
       return parsed as T;
@@ -1479,59 +2121,14 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return false;
     }
     if (viewType === 'Chart') {
-      return 'chartType' in obj || 'categoryField' in obj || 'valueField' in obj || 'groupByField' in obj;
+      return 'chartType' in obj || 'categoryField' in obj || 'valueField' in obj || 'secondaryValueField' in obj ||
+        ('groupByField' in obj && 'op' in obj);
     }
     if (viewType === 'Kanban') {
       return 'groupByField' in obj || 'wipLimits' in obj || 'swimlaneField' in obj;
     }
-    return 'rowFields' in obj || 'columnFields' in obj || 'values' in obj || 'measureField' in obj;
-  }
-
-  private resolveFrozenPivotValues(
-    cfg: (PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }) | null,
-    fallbackNumCol: string | undefined,
-  ): PivotValueConfig[] {
-    if (Array.isArray(cfg?.values) && cfg.values.length > 0) {
-      return cfg.values
-        .filter((v) => v && typeof v.field === 'string' && v.field.trim().length > 0)
-        .map((v) => ({
-          Field: v.field,
-          Op: v.op ?? 'sum',
-          Label: v.label,
-          ShowAs: v.showAs,
-          Format: v.format,
-          CurrencyCode: v.currencyCode,
-          Decimals: v.decimals,
-        }));
-    }
-    if (cfg?.measureField && cfg.measureField.trim().length > 0) {
-      return [
-        {
-          Field: cfg.measureField.trim(),
-          Op: cfg.op ?? 'sum',
-          ShowAs: cfg.showAs,
-        },
-      ];
-    }
-    return [
-      {
-        Field: fallbackNumCol ?? '*',
-        Op: fallbackNumCol ? 'sum' : 'count',
-      },
-    ];
-  }
-
-  private formatPivotMetricValue(val: number, cfg: PivotValueConfig): string {
-    if (cfg.ShowAs && cfg.ShowAs !== 'value') {
-      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
-    }
-    if (cfg.Format === 'percent') {
-      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
-    }
-    if (cfg.Format === 'integer') {
-      return Math.round(val).toLocaleString();
-    }
-    return this.formatCompactNumber(val);
+    return Array.isArray(obj['rowFields']) || Array.isArray(obj['columnFields']) || Array.isArray(obj['rows']) ||
+      Array.isArray(obj['values']) || 'measureField' in obj;
   }
 
   private areNormalizedSetsEqual(

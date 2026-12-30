@@ -66,6 +66,22 @@ function documentText(docx: Uint8Array): string[] {
 }
 
 describe('ConvertMarkdownToDocxBytes', () => {
+    it('rejects unsigned frozen rows in strict mode and withholds them even without a viewer context', async () => {
+        const block: DocumentBlockSpec = {
+            BlockID: 'unverified', Kind: 'SavedQuery', Mode: 'Frozen', DisplayMode: 'chart',
+            FrozenSnapshot: {
+                FrozenAt: '2026-12-10T00:00:00.000Z', FrozenByUserID: 'author', FrozenByUserName: 'Author',
+                Columns: [{ Name: 'Name', DisplayName: 'Name' }], Rows: [{ Name: 'PROBE_ONLY_41' }],
+                TotalRowCount: 1, SecurityWarningAcknowledged: true,
+            },
+        };
+        const markdown = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block);
+        await expect(ConvertMarkdownToDocxBytes(markdown, 'Report', { Strict: true })).rejects.toThrow(/unverified/i);
+        const bytes = await ConvertMarkdownToDocxBytes(markdown, 'Report');
+        expect(readZipEntry(bytes, 'word/document.xml')).not.toContain('PROBE_ONLY_41');
+        expect(readZipEntry(bytes, 'word/document.xml')).toContain('Unverified frozen snapshot');
+    });
+
     it('writes headings, table cells and record links as Word text', async () => {
         const link = ConversationUtility.CreateRecordLink('MJ: Artifacts', 'Pricing Policy', { ID: 'art-1' });
         const markdown = ['# Overview', '', `See ${link}.`, '', '| Region | Sales |', '| --- | --- |', '| East | 12 |'].join('\n');
@@ -142,6 +158,7 @@ describe('ConvertMarkdownToDocxBytes', () => {
         const markdown = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block);
         const docx = await ConvertMarkdownToDocxBytes(markdown, 'Members', {
             ContextUser: viewer,
+            VerifyFrozenSnapshot: () => true,
             Provider: provider,
         });
         const xml = readZipEntry(docx, 'word/document.xml') ?? '';
@@ -207,19 +224,22 @@ describe('ConvertMarkdownToDocxBytes', () => {
             },
         };
         const expectedPng = RasterizeBlockDiagramToPng(projectedBlock);
-        const unprojectedPng = RasterizeBlockDiagramToPng(blockA);
+        const unprojectedPng = RasterizeBlockDiagramToPng(blockA, undefined, {
+            BlockID: blockA.BlockID, Kind: blockA.Kind, Mode: blockA.Mode, Success: true,
+            Columns: blockA.FrozenSnapshot!.Columns, Rows: blockA.FrozenSnapshot!.Rows, TotalRowCount: 2,
+        });
         expect(Buffer.from(expectedPng).equals(Buffer.from(unprojectedPng))).toBe(false);
 
         const rasterizeSpy = vi.fn(async () => null);
         const docxA = await ConvertMarkdownToDocxBytes(
             DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockA),
             'Members',
-            { ContextUser: viewer, Provider: provider, RasterizeBlockToPng: rasterizeSpy },
+            { ContextUser: viewer, VerifyFrozenSnapshot: () => true, Provider: provider, RasterizeBlockToPng: rasterizeSpy },
         );
         const docxB = await ConvertMarkdownToDocxBytes(
             DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockB),
             'Members',
-            { ContextUser: viewer, Provider: provider },
+            { ContextUser: viewer, VerifyFrozenSnapshot: () => true, Provider: provider },
         );
 
         const mediaA = findZipEntriesByPrefix(docxA, 'word/media/');
@@ -264,7 +284,7 @@ describe('ConvertMarkdownToDocxBytes', () => {
         const docx = await ConvertMarkdownToDocxBytes(
             DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block),
             'Secret',
-            { ContextUser: viewer, Provider: emptyProvider, RasterizeBlockToPng: rasterizeSpy },
+            { ContextUser: viewer, VerifyFrozenSnapshot: () => true, Provider: emptyProvider, RasterizeBlockToPng: rasterizeSpy },
         );
         const xml = readZipEntry(docx, 'word/document.xml') ?? '';
 

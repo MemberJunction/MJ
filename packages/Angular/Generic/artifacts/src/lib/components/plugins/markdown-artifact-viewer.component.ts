@@ -1,8 +1,8 @@
-import { Component, ChangeDetectionStrategy, HostListener, Input, Output, EventEmitter, OnInit, OnDestroy, DoCheck, ChangeDetectorRef, ViewChild, ElementRef, NgZone, Renderer2, Type, inject } from '@angular/core';
+import { Component, ChangeDetectionStrategy, HostListener, Input, Output, EventEmitter, OnInit, AfterViewInit, OnDestroy, DoCheck, ChangeDetectorRef, ViewChild, ElementRef, NgZone, Renderer2, Type, inject } from '@angular/core';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import { CompositeKey, DataSnapshot, LogError, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MentionSuggestion } from '@memberjunction/ng-composer';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UserScopedCacheKey, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ApplyDocumentDesignConfigToMarkdown,
   ArtifactMetadataEngine,
@@ -39,6 +39,19 @@ import {
   type MJConversationDetailEntity,
   QueryEngine,
 } from '@memberjunction/core-entities';
+import {
+  CompareDiagramFrozenScenes,
+  CompareSnapshotRows,
+  ComposeDocumentSegments,
+  EditDocumentFence,
+  IsMediaArtifactTypeName,
+  IsProtectedDiagramArtifactBlock,
+  IsValidEmbedChrome,
+  NormalizeProtectedDiagramLeafType,
+  ValidateProjectedFrozenDiagramScene,
+  type EmbedChrome,
+  type SnapshotComparison,
+} from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { PdfOrientation } from '@memberjunction/ng-react';
 import { Subscription } from 'rxjs';
@@ -49,7 +62,7 @@ import {
   IArtifactVersionDiffViewer,
   type ArtifactExportOption,
   type PreVerifiedFrozenSnapshotEntry,
-} from '../base-artifact-viewer.component';
+  type NavigationRequest } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
   ApplyThreadResolvedState,
@@ -74,7 +87,7 @@ import {
   UpsertArtifactSuggestionInVersionConfiguration,
 } from '../../utils/artifact-suggestion-normalizer.util';
 import { MJ_EMBEDDED_ARTIFACT_ANCESTORS, MJ_MAX_EMBED_DEPTH } from '../artifact-type-plugin-viewer.component';
-import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { EmbedOpenInTabEvent, EmbedViewerCompletion } from '../artifact-embed-frame/artifact-embed-frame.component';
 import type {
   UniversalEmbedPickerTab,
   UniversalEmbedSelectionEvent,
@@ -115,6 +128,7 @@ import {
   type DocumentExportPreflightReport,
   type DocxImportFidelityReport,
 } from '../../services/document-import-export.service';
+import { CanonicalDocumentBlockKey, MatchesDocumentExecution, MergeDocumentBlockChanges, PatchDocumentBlockSpec, ParseDocumentBlocks, ParseRangeAddress, PrepareDocumentExport, ResolveDocumentExportBlock, ResolveInlineDocumentArtifact, ValidateDocumentBlockSource, type DocumentExportDataOptions } from '@memberjunction/artifacts-core';
 import { CleanMarkdownForExport } from '@memberjunction/export-engine';
 import { ArtifactLinkTriggerProvider } from '../../services/artifact-link-trigger.provider';
 import {
@@ -261,22 +275,13 @@ export interface DocsPermissionEntry {
   IsOwner: boolean;
 }
 
-export interface FrozenBlockDriftComparison {
+export interface FrozenBlockDriftComparison extends SnapshotComparison {
   BlockID: string;
+  FrozenAt?: string;
+  SnapshotHash?: string;
   Loading: boolean;
   ErrorMessage?: string;
   CheckedAt?: string;
-  AddedRows: number;
-  RemovedRows: number;
-  ModifiedCells: number;
-  UnchangedRows: number;
-  SampleDiffs: Array<{
-    Kind: 'added' | 'removed' | 'modified';
-    RowLabel: string;
-    Summary: string;
-  }>;
-  LiveRowCount: number;
-  FrozenRowCount: number;
 }
 
 export interface DocsMarginCardGroup {
@@ -339,6 +344,7 @@ interface DocsInlineToken {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
+      #docsWorkspace
       class="mj-docs-workspace"
       [class.mj-docs-workspace--compact]="CompactMode"
       [ngClass]="cssClass"
@@ -348,6 +354,12 @@ interface DocsInlineToken {
       <!-- Tier 1: Calm Progressive Disclosure Collaboration & Mode Toolbar -->
       @if (!CompactMode) {
       <div class="mj-docs-toolbar" data-testid="mj-docs-toolbar">
+        @if (!IsToolbarItemPinned('outline')) {
+          <button type="button" class="mj-docs-btn mj-docs-outline-toggle" data-testid="toggle-outline-btn"
+            [attr.aria-expanded]="IsOutlineRailVisible" title="Toggle Document Outline" (click)="ToggleOutlineRail()">
+            <i class="fa-solid fa-list-ul"></i> Outline
+          </button>
+        }
         <div class="mj-docs-toolbar__left">
           <div class="mj-docs-mode-group" role="tablist" aria-label="Document Mode">
             <button
@@ -371,6 +383,14 @@ interface DocsInlineToken {
               >
                 <i class="fa-solid fa-pen-to-square"></i> Write
               </button>
+              @if (!IsToolbarItemPinned('suggest-mode')) {
+                <button type="button" class="mj-docs-mode-btn"
+                  [class.mj-docs-mode-btn--active]="ViewMode === 'suggest'" title="Suggest changes"
+                  data-testid="mode-suggest-btn" (click)="SetViewMode('suggest')">
+                  <i class="fa-solid fa-code-pull-request"></i>
+                  <span [attr.data-testid]="ViewMode === 'suggest' || PendingSuggestionsCount ? 'active-mode-chip-suggest' : null">Suggest</span>
+                </button>
+              }
             }
           </div>
 
@@ -421,27 +441,6 @@ interface DocsInlineToken {
           </button>
 
           <!-- Active Non-Default Mode / Editing Style Chips (revealed only when active & not pinned) -->
-          @if (CanUserEdit && (ViewMode === 'suggest' || PendingSuggestionsCount > 0) && !IsToolbarItemShownOnBar('suggest-mode')) {
-            <button
-              type="button"
-              class="mj-docs-active-mode-chip"
-              [class.mj-docs-active-mode-chip--active]="ViewMode === 'suggest'"
-              [title]="ViewMode === 'suggest' ? 'Suggest Mode active — click to return to Write mode' : 'View pending suggestions'"
-              data-testid="active-mode-chip-suggest"
-              (mousedown)="OnToolbarActionMousedown($event)"
-              (click)="SetViewMode(ViewMode === 'suggest' ? 'edit' : 'suggest')"
-            >
-              <i class="fa-solid fa-code-pull-request"></i>
-              <span>Suggest</span>
-              @if (PendingSuggestionsCount > 0) {
-                <span class="mj-docs-badge mj-docs-badge--brand">{{ PendingSuggestionsCount }}</span>
-              }
-              @if (ViewMode === 'suggest') {
-                <i class="fa-solid fa-xmark mj-docs-active-mode-chip__close"></i>
-              }
-            </button>
-          }
-
           @if (CanUserEdit && EditingStyle === 'blocks' && (ViewMode === 'edit' || ViewMode === 'suggest') && !IsToolbarItemShownOnBar('blocks-mode')) {
             <button
               type="button"
@@ -574,6 +573,12 @@ interface DocsInlineToken {
             (change)="OnImportFileSelected($event)"
           />
 
+          @if (!IsToolbarItemPinned('comments') && IsCompactRailHost) {
+            <button type="button" class="mj-docs-btn" data-testid="toggle-comments-btn"
+              [attr.aria-expanded]="IsCommentsRailVisible" (click)="ToggleCommentsDrawer()">
+              Review <span class="mj-docs-badge">{{ OpenThreadsCount + PendingSuggestionsCount }}</span>
+            </button>
+          }
           <!-- User-Pinned Right Toolbar Actions (via UserInfoEngine; defaults to Comments) -->
           @for (item of PinnedRightToolbarItems; track item.Key) {
             <button
@@ -588,10 +593,8 @@ interface DocsInlineToken {
               (click)="ExecuteToolbarItem(item, false, $event)"
             >
               <i class="fa-solid" [ngClass]="item.Icon"></i>
-              @if (item.Key !== 'comments') {
-                <span>{{ item.Label }}</span>
-              }
-              @if (item.Badge != null && (typeof item.Badge !== 'number' || item.Badge > 0)) {
+              <span>{{ item.Label }}</span>
+              @if (item.Badge != null) {
                 <span class="mj-docs-badge" [class.mj-docs-badge--brand]="item.Active">{{ item.Badge }}</span>
               }
             </button>
@@ -1203,8 +1206,12 @@ interface DocsInlineToken {
 
       <!-- 3-Column Body: Left Outline Rail + Center Canvas + Right Comments Drawer -->
       <div class="mj-docs-body">
+        @if (HasRailOverlay) {
+          <button type="button" class="mj-docs-rail-backdrop" data-testid="docs-rail-backdrop"
+            aria-label="Dismiss document panel" (click)="DismissRailOverlay()"></button>
+        }
         <!-- Left Collapsible Table of Contents & Block Outline Rail -->
-        @if (ShowOutlineRail && !CompactMode) {
+        @if (IsOutlineRailVisible) {
           <aside class="mj-docs-outline-rail" data-testid="docs-outline-rail">
             <div class="mj-docs-outline-rail__header">
               <div class="mj-docs-outline-rail__title-row">
@@ -1220,7 +1227,7 @@ interface DocsInlineToken {
                 </button>
               </div>
               <span class="mj-docs-outline-stats" data-testid="docs-outline-stats">
-                {{ WordStats.Words }} words · {{ EstimatedReadingMinutes }} min read · {{ WordStats.Lines }} lines
+                {{ WordCountLabel }} · {{ ReadTimeLabel }} · {{ PageCountLabel }}
               </span>
             </div>
 
@@ -1262,7 +1269,7 @@ interface DocsInlineToken {
         }
 
         <!-- Center Document Canvas -->
-        <main class="mj-docs-canvas" #printableCanvas data-testid="docs-main-canvas">
+        <main class="mj-docs-canvas" #printableCanvas data-testid="docs-main-canvas" [attr.inert]="HasRailOverlay ? '' : null">
           @if (ViewMode === 'source') {
             <!-- Raw Markdown Source Mode -->
             <div class="mj-docs-source-container" data-testid="docs-source-editor">
@@ -1345,6 +1352,8 @@ interface DocsInlineToken {
               [class.mj-docs-page--a4]="ActiveDesignConfig.PageSize === 'a4'"
               [class.mj-docs-page--landscape]="ActiveDesignConfig.Orientation === 'landscape'"
               [attr.data-doc-preset]="ActiveDesignConfig.PresetID"
+              [attr.data-doc-paper]="PaperMode"
+              [attr.data-theme]="PaperMode"
               data-testid="docs-canvas-page"
             >
               @if (PageLayoutMode === 'paginated') {
@@ -1534,8 +1543,43 @@ interface DocsInlineToken {
                     </div>
 
                     <div class="mj-docs-segment__body">
+                      @let chrome = seg.Descriptor?.EmbedChrome ?? 'full';
+                      @if (seg.Descriptor; as embed) {
+                        @if (CanEditSegment(seg)) {
+                          <select class="mj-input mj-docs-chrome-select" aria-label="Embed chrome"
+                                  [attr.data-testid]="'docs-embed-chrome-' + embed.BlockID"
+                                  [ngModel]="chrome" (ngModelChange)="OnBlockChromeChanged(embed, $event)">
+                            <option value="content-only">Content-Only</option>
+                            <option value="minimal">Minimal</option>
+                            <option value="full">Full</option>
+                          </select>
+                        }
+                        @if (chrome === 'minimal') {
+                          <div class="mj-docs-minimal-header">
+                            <strong>{{ embed.Title || embed.EntityName || embed.QueryName || embed.Kind }}</strong>
+                            <span class="mj-docs-badge">{{ embed.ArtifactType || embed.Kind }}</span>
+                            @if (!isGuestSnapshotMode && embed.Kind !== 'DashboardPart' && embed.Kind !== 'InteractiveComponent') {
+                              <button type="button" mjButton variant="icon" size="sm" aria-label="Open in Tab"
+                                      title="Open in Tab" (click)="OpenEmbeddedSource(embed)">
+                                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                              </button>
+                            }
+                          </div>
+                        }
+                      }
                       @if (seg.Kind === 'markdown') {
-                        @if (ShouldRenderInlineRedlineInBlock(seg)) {
+                        @let svg = IsSvgSegment(seg);
+                        @if (svg && (!IsInteractiveCanvasMode || EditingSvgSegmentID !== seg.SegmentID || !CanEditSegment(seg))) {
+                          <div class="mj-docs-artwork" [attr.data-testid]="'docs-svg-preview-' + seg.SegmentID">
+                            <mj-markdown [Data]="SvgPreviewMarkdown(seg)" [EnableHtml]="false" [EnableCodeCopy]="false"></mj-markdown>
+                            @if (IsInteractiveCanvasMode && CanEditSegment(seg)) {
+                              <button type="button" class="mj-docs-btn" [attr.data-testid]="'docs-edit-svg-' + seg.SegmentID"
+                                (click)="EditingSvgSegmentID = seg.SegmentID">
+                                <i class="fa-solid fa-pen"></i> Edit SVG
+                              </button>
+                            }
+                          </div>
+                        } @else if (!svg && ShouldRenderInlineRedlineInBlock(seg)) {
                           @let activeSug = GetPrimaryPendingSuggestionForBlock(seg.SegmentID)!;
                           @if (GetInlineRedlineDisplayForSegment(seg, activeSug); as inlineRedline) {
                             <div
@@ -1692,7 +1736,7 @@ interface DocsInlineToken {
                               </div>
                             }
                             @case ('table') {
-                              @if (GetParsedTable(seg); as table) {
+                              @if (GetDisplayTable(seg); as table) {
                                 <div
                                   class="mj-docs-editable-table-wrap"
                                   [attr.data-testid]="'editable-table-' + seg.SegmentID"
@@ -1855,7 +1899,12 @@ interface DocsInlineToken {
                                   [attr.data-testid]="'editable-code-' + seg.SegmentID"
                                 >
                                   <div class="mj-docs-editable-code__header">
-                                    <span><i class="fa-solid fa-code"></i> Code Block</span>
+                                    @if (svg) {
+                                      <button type="button" class="mj-docs-btn" data-testid="docs-preview-svg"
+                                        (click)="EditingSvgSegmentID = null">Preview SVG</button>
+                                    } @else {
+                                      <span><i class="fa-solid fa-code"></i> Code Block</span>
+                                    }
                                     <input
                                       type="text"
                                       class="mj-docs-code-lang-input"
@@ -1907,7 +1956,7 @@ interface DocsInlineToken {
                             (keydown.enter)="OnDocRecordLinkClick($event)"
                           >
                             <mj-markdown
-                              [Data]="RenderPreviewMarkdown(seg.RawMarkdown)"
+                              [Data]="RenderPreviewMarkdown(seg.BlockKind === 'table' ? GetTablePreview(seg) : seg.RawMarkdown)"
                               [EnableCollapsibleHeadings]="true"
                               [EnableLineNumbers]="false"
                               [EnableHighlight]="true"
@@ -1918,15 +1967,17 @@ interface DocsInlineToken {
                             ></mj-markdown>
                           </div>
                         }
-                      } @else if (seg.Descriptor && seg.Descriptor.Kind === 'Artifact') {
+                      } @else if (seg.Descriptor && seg.Descriptor.Kind === 'Artifact' && seg.Descriptor.Mode !== 'Frozen') {
                         <!-- Embedded Artifact Block (Whiteboard, Child Document, etc. per § 3.4.1 / D12) -->
                         <div
                           class="mj-docs-ole-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-ole-block--editing]="IsInlineEditingBlock(seg.Descriptor.BlockID)"
                           [class.mj-docs-ole-block--expanded]="ExpandedOleBlockID === seg.Descriptor.BlockID"
                           [class.mj-docs-ole-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'ole-artifact-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-ole-block__header">
                             <div class="mj-docs-ole-block__title">
                               <button
@@ -1943,15 +1994,13 @@ interface DocsInlineToken {
                               </button>
                               <i
                                 class="fa-solid"
-                                [ngClass]="
-                                  seg.Descriptor.ArtifactType === 'Whiteboard' ? 'fa-chalkboard' : 'fa-cube'
-                                "
+                                [ngClass]="GetEmbeddedArtifactIcon(seg.Descriptor)"
                               ></i>
                               <strong>{{
-                                seg.Descriptor.Title || seg.Descriptor.ArtifactType || 'Embedded Artifact'
+                                seg.Descriptor.Title || GetEmbeddedArtifactTypeName(seg.Descriptor) || 'Embedded Artifact'
                               }}</strong>
                               <span class="mj-docs-badge mj-docs-badge--brand">
-                                Embedded · {{ seg.Descriptor.ArtifactType || 'Artifact' }}
+                                {{ IsMediaEmbeddedArtifact(seg.Descriptor) ? 'Playable Media' : 'Embedded' }} · {{ GetEmbeddedArtifactTypeName(seg.Descriptor) }}
                               </span>
                               @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embHeaderVer) {
                                 <span class="mj-docs-badge">
@@ -2053,12 +2102,15 @@ interface DocsInlineToken {
                               </button>
                             </div>
                           </div>
+                          }
 
                           <div
                             class="mj-docs-ole-block__viewport"
-                            [hidden]="IsBlockCollapsed(seg.Descriptor)"
+                            [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)"
                             [style.height.px]="
-                              ExpandedOleBlockID === seg.Descriptor.BlockID ? 680 : seg.Descriptor.HeightPx || 420
+                              ExpandedOleBlockID === seg.Descriptor.BlockID
+                                ? 680
+                                : GetEmbeddedArtifactViewportHeight(seg.Descriptor)
                             "
                           >
                             @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embeddedVer) {
@@ -2069,6 +2121,8 @@ interface DocsInlineToken {
                                 [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                 [readonly]="!CanEditSegment(seg) || !IsInlineEditingBlock(seg.Descriptor.BlockID)"
                                 (ContentCommitted)="OnEmbeddedArtifactContentCommitted(seg.Descriptor, $event)"
+                                (navigationRequest)="navigationRequest.emit($event)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               ></mj-artifact-type-plugin-viewer>
                             } @else {
                               <div
@@ -2088,10 +2142,12 @@ interface DocsInlineToken {
                         <!-- Live MJ Data Block (EntityView, SavedQuery, DashboardPart, InteractiveComponent) -->
                         <div
                           class="mj-docs-live-block"
+                          [class.mj-docs-clean-embed]="chrome !== 'full'"
                           [class.mj-docs-live-block--frozen]="seg.Descriptor.Mode === 'Frozen'"
                           [class.mj-docs-live-block--collapsed]="IsBlockCollapsed(seg.Descriptor)"
                           [attr.data-testid]="'live-mj-block-' + seg.Descriptor.BlockID"
                         >
+                          @if (chrome === 'full') {
                           <div class="mj-docs-live-block__header">
                             <div class="mj-docs-live-block__title">
                               <button
@@ -2110,13 +2166,10 @@ interface DocsInlineToken {
                                   [ngClass]="IsBlockCollapsed(seg.Descriptor) ? 'fa-chevron-right' : 'fa-chevron-down'"
                                 ></i>
                               </button>
-                              <i class="fa-solid" [ngClass]="GetLiveBlockIcon(seg.Descriptor.Kind)"></i>
-                              <strong>{{
-                                seg.Descriptor.Title ||
-                                  seg.Descriptor.EntityName ||
-                                  seg.Descriptor.QueryName ||
-                                  seg.Descriptor.Kind
-                              }}</strong>
+                              @let title = seg.Descriptor.Title || seg.Descriptor.EntityName || seg.Descriptor.QueryName || seg.Descriptor.Kind;
+                              <strong [title]="title">{{ title }}</strong>
+                            </div>
+                            <div class="mj-docs-live-block__actions">
                               <span
                                 class="mj-docs-badge"
                                 [class.mj-docs-badge--live]="seg.Descriptor.Mode === 'Live'"
@@ -2125,44 +2178,7 @@ interface DocsInlineToken {
                               >
                                 {{ seg.Descriptor.Mode === 'Live' ? '● Live' : '❄ Frozen Snapshot' }}
                               </span>
-                              <span class="mj-docs-badge">{{ GetBlockKindDisplayLabel(seg.Descriptor) }}</span>
-                              @if (seg.Descriptor.EntityName) {
-                                <span class="mj-docs-badge">
-                                  {{ seg.Descriptor.EntityName }}{{ seg.Descriptor.ViewName ? ' · ' + seg.Descriptor.ViewName : ' · Default View' }}
-                                </span>
-                              } @else if (seg.Descriptor.QueryName) {
-                                <span class="mj-docs-badge">{{ seg.Descriptor.QueryName }}</span>
-                              }
-                            </div>
-
-                            <div class="mj-docs-live-block__actions">
-                              @if (CanUserEdit) {
-                                <button
-                                  type="button"
-                                  class="mj-docs-btn"
-                                  [disabled]="!CanEditSegment(seg)"
-                                  [title]="
-                                    seg.Descriptor.Kind === 'EntityView'
-                                      ? 'Change Entity, View, Filter, or Display Settings'
-                                      : seg.Descriptor.Kind === 'SavedQuery'
-                                        ? 'Change Query or Display Settings'
-                                        : 'Configure Block Properties'
-                                  "
-                                  [attr.data-testid]="'configure-block-btn-' + seg.Descriptor.BlockID"
-                                  (click)="OpenConfigureBlockModal(seg.Descriptor)"
-                                >
-                                  <i class="fa-solid fa-sliders"></i>
-                                  <span>
-                                    {{
-                                      seg.Descriptor.Kind === 'EntityView'
-                                        ? 'Change View'
-                                        : seg.Descriptor.Kind === 'SavedQuery'
-                                          ? 'Change Query'
-                                          : 'Configure'
-                                    }}
-                                  </span>
-                                </button>
-                              }
+                              <span class="mj-docs-block-rule" aria-hidden="true"></span>
                               @if (seg.Descriptor.Mode === 'Live') {
                                 <button
                                   type="button"
@@ -2170,7 +2186,7 @@ interface DocsInlineToken {
                                   title="Refresh Live Data"
                                   (click)="RefreshLiveBlock(seg.Descriptor)"
                                 >
-                                  <i class="fa-solid fa-arrows-rotate"></i> Refresh
+                                  <i class="fa-solid fa-arrows-rotate"></i><span>Refresh</span>
                                 </button>
                                 @if (CanUserEdit) {
                                   <button
@@ -2181,7 +2197,7 @@ interface DocsInlineToken {
                                     [attr.data-testid]="'freeze-block-btn-' + seg.Descriptor.BlockID"
                                     (click)="PromptFreezeBlock(seg.Descriptor)"
                                   >
-                                    <i class="fa-solid fa-snowflake"></i> Freeze Snapshot
+                                    <i class="fa-solid fa-snowflake"></i><span>Freeze</span>
                                   </button>
                                 }
                               } @else {
@@ -2193,7 +2209,7 @@ interface DocsInlineToken {
                                   (click)="CompareFrozenBlockWithLive(seg.Descriptor)"
                                 >
                                   <i class="fa-solid fa-code-compare"></i>
-                                  {{ OpenDriftPanelBlockID === seg.Descriptor.BlockID ? 'Hide Drift' : 'Compare with Live' }}
+                                  <span>{{ OpenDriftPanelBlockID === seg.Descriptor.BlockID ? 'Hide drift' : 'Compare' }}</span>
                                 </button>
                                 @if (CanUserEdit) {
                                   <button
@@ -2204,49 +2220,23 @@ interface DocsInlineToken {
                                     [attr.data-testid]="'unfreeze-block-btn-' + seg.Descriptor.BlockID"
                                     (click)="UnfreezeLiveBlock(seg.Descriptor)"
                                   >
-                                    <i class="fa-solid fa-bolt"></i> Switch to Live
+                                    <i class="fa-solid fa-bolt"></i><span>Go live</span>
                                   </button>
                                 }
                               }
+                              @if (CanUserEdit) {
+                                <button type="button" class="mj-docs-btn" title="Configure block"
+                                  aria-label="Configure block" [disabled]="!CanEditSegment(seg)"
+                                  [attr.data-testid]="'configure-block-btn-' + seg.Descriptor.BlockID"
+                                  (click)="OpenConfigureBlockModal(seg.Descriptor)">
+                                  <i class="fa-solid fa-sliders"></i>
+                                </button>
+                              }
                             </div>
                           </div>
+                          }
 
                           @if (seg.Descriptor.Mode === 'Frozen' && seg.Descriptor.FrozenSnapshot) {
-                            @if (IsSnapshotVerified(seg.Descriptor)) {
-                              @let preVerifiedSnap = GetBlockPreVerifiedSnapshot(seg.Descriptor);
-                              <div class="mj-docs-live-block__provenance" data-testid="frozen-provenance-banner">
-                                <i class="fa-solid fa-shield-halved"></i>
-                                <span>
-                                  Verified Snapshot captured at
-                                  <strong>{{ seg.Descriptor.FrozenSnapshot.FrozenAt || preVerifiedSnap?.FrozenAt }}</strong>
-                                  @if (
-                                    seg.Descriptor.FrozenSnapshot.FrozenByUserName ||
-                                    preVerifiedSnap?.FrozenByUserName ||
-                                    seg.Descriptor.FrozenSnapshot.FrozenByUserID
-                                  ) {
-                                    by
-                                    <strong>{{
-                                      seg.Descriptor.FrozenSnapshot.FrozenByUserName ||
-                                        preVerifiedSnap?.FrozenByUserName ||
-                                        seg.Descriptor.FrozenSnapshot.FrozenByUserID
-                                    }}</strong>
-                                  }
-                                </span>
-                              </div>
-                            } @else {
-                              <div
-                                class="mj-docs-live-block__error"
-                                data-testid="unverified-snapshot-banner"
-                                [attr.data-block-id]="seg.Descriptor.BlockID"
-                              >
-                                <i class="fa-solid fa-triangle-exclamation"></i>
-                                <span>
-                                  Unverified Snapshot — signature missing or invalid (captured at
-                                  {{ seg.Descriptor.FrozenSnapshot.FrozenAt }})
-                                </span>
-                              </div>
-                            }
-
                             @if (OpenDriftPanelBlockID === seg.Descriptor.BlockID) {
                               @if (GetFrozenDriftComparison(seg.Descriptor.BlockID); as drift) {
                                 <div
@@ -2278,6 +2268,12 @@ interface DocsInlineToken {
                                       <span class="mj-docs-badge mj-docs-badge--brand">{{ drift.ModifiedCells }} updated cells</span>
                                       <span class="mj-docs-badge">{{ drift.UnchangedRows }} unchanged</span>
                                     </div>
+                                    @if (drift.SchemaChanged) {
+                                      <div>Live columns differ from the frozen schema.</div>
+                                    }
+                                    @if (!drift.Complete) {
+                                      <div>Partial results. The comparison covers only the available data.</div>
+                                    }
                                     @if (drift.SampleDiffs.length > 0) {
                                       <ul class="mj-docs-drift-panel__list">
                                         @for (item of drift.SampleDiffs; track $index) {
@@ -2288,7 +2284,7 @@ interface DocsInlineToken {
                                           </li>
                                         }
                                       </ul>
-                                    } @else {
+                                    } @else if (HasZeroDrift(seg.Descriptor.BlockID)) {
                                       <div class="mj-docs-picker-muted">Frozen snapshot matches current live rows cleanly.</div>
                                     }
                                     @if (CanUserEdit) {
@@ -2331,15 +2327,24 @@ interface DocsInlineToken {
                               </div>
                             }
 
-                            <div class="mj-docs-live-block__body" [hidden]="IsBlockCollapsed(seg.Descriptor)">
+                            <div class="mj-docs-live-block__body" [hidden]="chrome === 'full' && IsBlockCollapsed(seg.Descriptor)">
                               @if (!execResult.Success) {
                                 <div class="mj-docs-live-block__error">
                                   <i class="fa-solid fa-triangle-exclamation"></i>
                                   <span>{{ execResult.ErrorMessage }}</span>
                                 </div>
-                              } @else {
+                              } @else if (seg.Descriptor.Kind === 'DashboardPart' && seg.Descriptor.Mode !== 'Frozen') {
+                                @for (row of execResult.Rows; track $index) {
+                                  <p>{{ row['Name'] }} · {{ row['PartID'] }}</p>
+                                }
+                              } @else if (seg.Descriptor.Mode === 'Frozen' || RefreshGeneration(execResult) || seg.Descriptor.Kind === 'Artifact') {
                                 <mj-artifact-embed-frame
+                                  [RefreshTrigger]="RefreshGeneration(execResult)"
+                                  (LiveDataCompleted)="OnViewerCompleted(execResult, $event)"
                                   [Provider]="Provider"
+                                  [HostArtifactID]="artifactVersion.ArtifactID || null"
+                                  [PageID]="seg.Descriptor.PageID || null"
+                                  [ArtifactTypeName]="seg.Descriptor.ArtifactType || execResult.ArtifactType || null"
                                   [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
                                   [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
                                   [ExtraFilter]="seg.Descriptor.ExtraFilter || null"
@@ -2348,16 +2353,63 @@ interface DocsInlineToken {
                                   [SnapshotVerified]="IsSnapshotVerified(seg.Descriptor)"
                                   [Editable]="CanUserEdit && CanEditSegment(seg)"
                                   [ShowHeader]="false"
+                                  [EmbedChrome]="chrome"
+                                  (EmbedChromeChanged)="OnBlockChromeChanged(seg.Descriptor, $event)"
+                                  [Compact]="true"
+                                  [ShowSnapshotBar]="false"
                                   [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                   (RefreshRequested)="RefreshLiveBlock(seg.Descriptor)"
                                   (DisplayModeChanged)="OnBlockEmbedDisplayModeChanged(seg.Descriptor, $event)"
                                   (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
                                   (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
                                   (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
                                 ></mj-artifact-embed-frame>
                               }
                             </div>
+                            @if (seg.Descriptor.Mode === 'Live') {
+                              @let refreshed = LiveRefreshLabel(execResult);
+                              @if (chrome === 'full' || LiveRefreshError(execResult)) {
+                              <footer class="mj-docs-live-block__provenance" data-testid="live-provenance-banner">
+                                <span>
+                                  Source: {{ seg.Descriptor.EntityName || execResult.EntityName || seg.Descriptor.QueryName || seg.Descriptor.Kind }}
+                                  @if (refreshed) {
+                                    · Refreshed {{ refreshed }} · {{ DisplayedRowCount(execResult) }} rows
+                                  } @else if (LiveRefreshError(execResult); as error) {
+                                    · <span role="alert">{{ error }}</span>
+                                  } @else {
+                                    · {{ execResult.Success ? 'Awaiting live data' : 'Refresh failed' }}
+                                  }
+                                </span>
+                                @if (refreshed && (execResult.Kind === 'EntityView' || execResult.Kind === 'SavedQuery')) {
+                                  <span class="mj-docs-badge mj-docs-badge--live"><i class="fa-solid fa-shield-halved"></i> FLS Verified</span>
+                                }
+                              </footer>
+                              }
+                            } @else if (execResult.FrozenMetadata?.SnapshotVerified) {
+                              @if (chrome === 'full') {
+                              @let metadata = execResult.FrozenMetadata;
+                              <footer class="mj-docs-live-block__provenance" data-testid="frozen-provenance-banner">
+                                <span>
+                                  <i class="fa-solid fa-snowflake"></i> HMAC-SHA256 Signed
+                                  @if (metadata?.FrozenByUserName || metadata?.FrozenByUserID) {
+                                    · {{ metadata?.FrozenByUserName || metadata?.FrozenByUserID }}
+                                  }
+                                  · {{ FormattedFrozenAt(metadata?.FrozenAt) }}
+                                </span>
+                                <span class="mj-docs-badge mj-docs-badge--frozen">
+                                  <i class="fa-solid fa-shield-halved"></i>
+                                  {{ HasZeroDrift(seg.Descriptor.BlockID) ? '0 Drift' : 'Verified' }}
+                                </span>
+                              </footer>
+                              }
+                            } @else {
+                              <footer class="mj-docs-live-block__provenance mj-docs-live-block__provenance--warning"
+                                data-testid="unverified-snapshot-banner" [attr.data-block-id]="seg.Descriptor.BlockID">
+                                <i class="fa-solid fa-triangle-exclamation"></i>
+                                <span>Unverified Snapshot — signature missing or invalid</span>
+                              </footer>
+                            }
                           }
                         </div>
                       }
@@ -2419,12 +2471,12 @@ interface DocsInlineToken {
           }
         </main>
 
-        <!-- Right Floating Anchored Margin Rail (Desktop ≥1100px) / Graceful Drawer (Narrow) -->
+        <!-- Right anchored rail becomes an overlay when the two rails would crowd the page. -->
         @if (IsCommentsRailVisible) {
           <aside class="mj-docs-comments-drawer mj-docs-margin-rail" data-testid="docs-comments-drawer">
             <div class="mj-docs-comments-drawer__header">
               <div class="mj-docs-comments-drawer__title-row">
-                <h4><i class="fa-solid fa-comments"></i> Comments &amp; Edits</h4>
+                <h4><i class="fa-solid fa-comments"></i> Comments &amp; Suggestions</h4>
                 <button
                   type="button"
                   class="mj-docs-rail-close-btn"
@@ -3001,7 +3053,7 @@ interface DocsInlineToken {
                               type="button"
                               class="mj-docs-saved-view-item"
                               [class.mj-docs-saved-view-item--active]="
-                                IsSameUuid(NewBlockViewID, viewOpt.ID) || NewBlockViewName === viewOpt.Name
+                                NewBlockViewID ? IsSameUuid(NewBlockViewID, viewOpt.ID) : NewBlockViewName === viewOpt.Name
                               "
                               (click)="SelectSavedViewOption(viewOpt)"
                               [attr.data-testid]="'saved-view-option-' + viewOpt.ID"
@@ -3013,7 +3065,7 @@ interface DocsInlineToken {
                                   <span>{{ viewOpt.Description }}</span>
                                 }
                               </div>
-                              @if (IsSameUuid(NewBlockViewID, viewOpt.ID) || NewBlockViewName === viewOpt.Name) {
+                              @if (NewBlockViewID ? IsSameUuid(NewBlockViewID, viewOpt.ID) : NewBlockViewName === viewOpt.Name) {
                                 <i class="fa-solid fa-circle-check mj-docs-picker-option__check"></i>
                               }
                             </button>
@@ -3029,7 +3081,8 @@ interface DocsInlineToken {
                         <span>Selected View Name</span>
                         <input
                           type="text"
-                          [(ngModel)]="NewBlockViewName"
+                          [ngModel]="NewBlockViewName"
+                          (ngModelChange)="OnSavedViewNameInput($event)"
                           placeholder="Choose from list above or enter a saved View name…"
                           data-testid="new-block-view-name-input"
                         />
@@ -3057,7 +3110,7 @@ interface DocsInlineToken {
                         <button
                           type="button"
                           class="mj-docs-saved-view-item"
-                          [class.mj-docs-saved-view-item--active]="NewBlockQueryName === qOpt.Name"
+                          [class.mj-docs-saved-view-item--active]="IsQueryOptionSelected(qOpt)"
                           (click)="SelectQueryOption(qOpt)"
                         >
                           <i class="fa-solid fa-database"></i>
@@ -3257,6 +3310,9 @@ interface DocsInlineToken {
                         <select [(ngModel)]="NewBlockDisplayMode" class="mj-docs-select">
                           <option value="table">Data Table</option>
                           <option value="kpi">KPI Summary Cards</option>
+                          @if (NewBlockDisplayMode !== 'table' && NewBlockDisplayMode !== 'kpi') {
+                            <option [value]="NewBlockDisplayMode">{{ NewBlockDisplayMode }}</option>
+                          }
                         </select>
                       </label>
                       <label class="mj-docs-field">
@@ -3289,6 +3345,7 @@ interface DocsInlineToken {
                 type="button"
                 class="mj-docs-btn mj-docs-btn--primary"
                 data-testid="confirm-insert-block-btn"
+                [disabled]="!CanConfirmBlockInsert"
                 (click)="ConfirmBlockInsertModal()"
               >
                 {{ GetInsertConfirmButtonLabel() }}
@@ -3426,14 +3483,20 @@ interface DocsInlineToken {
             </button>
             <span class="mj-docs-footer-sep" aria-hidden="true">·</span>
             <span class="mj-docs-footer-meta" data-testid="docs-read-time-stat">
-              ~{{ LiveDocumentStats.EstimatedReadMinutes }} min read
+              {{ ReadTimeLabel }}
             </span>
             <span class="mj-docs-footer-sep" aria-hidden="true">·</span>
             <span class="mj-docs-footer-meta" data-testid="docs-est-pages-stat">
-              ~{{ LiveDocumentStats.EstimatedPages }} {{ LiveDocumentStats.EstimatedPages === 1 ? 'page' : 'pages' }}
+              {{ PageCountLabel }}
             </span>
           </div>
           <div class="mj-docs-status-footer__right">
+            <button type="button" class="mj-docs-footer-pill" data-testid="docs-paper-mode-toggle"
+              [attr.aria-pressed]="PaperMode === 'dark'" aria-label="Dark paper"
+              (click)="PaperMode = PaperMode === 'light' ? 'dark' : 'light'">
+              <i class="fa-solid" [ngClass]="PaperMode === 'light' ? 'fa-sun' : 'fa-moon'"></i>
+              Paper: {{ PaperMode === 'light' ? 'Light' : 'Dark' }}
+            </button>
             <button
               type="button"
               class="mj-docs-footer-pill"
@@ -3745,6 +3808,8 @@ interface DocsInlineToken {
   styles: [
     `
       .mj-docs-workspace {
+        container-type: inline-size;
+        container-name: mj-docs;
         display: flex;
         flex-direction: column;
         height: 100%;
@@ -3760,13 +3825,17 @@ interface DocsInlineToken {
         align-items: center;
         flex-wrap: nowrap;
         gap: 6px;
-        min-height: 40px;
-        padding: 4px 10px;
+        height: 40px;
+        flex: 0 0 40px;
+        box-sizing: border-box;
+        white-space: nowrap;
+        padding: 0 10px;
         background: var(--mj-bg-surface);
         border-bottom: 1px solid var(--mj-border-default);
         overflow-x: auto;
         scrollbar-width: none;
       }
+      .mj-docs-toolbar__left { margin-right: auto; }
       .mj-docs-toolbar::-webkit-scrollbar {
         display: none;
       }
@@ -3830,8 +3899,16 @@ interface DocsInlineToken {
       .mj-docs-btn--active,
       .mj-docs-btn--primary {
         background: var(--mj-brand-primary);
-        color: var(--mj-text-inverse);
+        color: var(--mj-brand-on-primary, var(--mj-text-inverse));
         border-color: var(--mj-brand-primary);
+      }
+
+      .mj-docs-mode-btn--active:hover:not(:disabled),
+      .mj-docs-btn--active:hover:not(:disabled),
+      .mj-docs-btn--primary:hover:not(:disabled) {
+        background: var(--mj-brand-primary-hover);
+        color: var(--mj-brand-on-primary, var(--mj-text-inverse));
+        border-color: var(--mj-brand-primary-hover);
       }
 
       .mj-docs-btn--accent {
@@ -4007,18 +4084,20 @@ interface DocsInlineToken {
 
       .mj-docs-badge--brand {
         background: var(--mj-brand-primary);
-        color: var(--mj-text-inverse);
+        color: var(--mj-brand-on-primary, var(--mj-text-inverse));
         border-color: var(--mj-brand-primary);
       }
 
       .mj-docs-badge--live {
-        color: var(--mj-status-success);
-        border-color: var(--mj-status-success);
+        color: var(--mj-status-success-text);
+        background: var(--mj-status-success-bg);
+        border-color: var(--mj-status-success-border);
       }
 
       .mj-docs-badge--frozen {
-        color: var(--mj-status-warning);
-        border-color: var(--mj-status-warning);
+        color: var(--mj-status-info-text);
+        background: var(--mj-status-info-bg);
+        border-color: var(--mj-status-info-border);
       }
 
       .mj-docs-slash-popover {
@@ -4185,6 +4264,7 @@ interface DocsInlineToken {
       }
 
       .mj-docs-body {
+        position: relative;
         flex: 1;
         min-height: 0;
         display: flex;
@@ -4192,7 +4272,8 @@ interface DocsInlineToken {
       }
 
       .mj-docs-outline-rail {
-        width: 250px;
+        width: min(224px, 90%);
+        box-sizing: border-box;
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
@@ -4292,6 +4373,7 @@ interface DocsInlineToken {
       }
 
       .mj-docs-canvas {
+        --mj-docs-brand: var(--mj-brand-primary);
         flex: 1;
         min-width: 0;
         overflow-y: auto;
@@ -4303,15 +4385,131 @@ interface DocsInlineToken {
         height: 100%;
       }
 
+      /* Resolve widget aliases here as inherited CSS variables already contain the outer theme's colors. */
+      .mj-docs-page[data-doc-paper="light"],
+      .mj-docs-page[data-doc-paper="dark"] {
+        --mj-display-bg: var(--mj-bg-surface);
+        --mj-display-bg-subtle: var(--mj-bg-surface-sunken);
+        --mj-display-bg-elevated: var(--mj-bg-surface-elevated);
+        --mj-display-border: var(--mj-border-default);
+        --mj-display-border-strong: var(--mj-border-strong);
+        --mj-display-text: var(--mj-text-primary);
+        --mj-display-text-muted: var(--mj-text-secondary);
+        --mj-display-accent: var(--mj-brand-primary);
+        --mj-display-grid-row-bg-hover: var(--mj-bg-surface-hover);
+        --mj-display-grid-detail-bg: var(--mj-bg-surface-sunken);
+        --mj-display-grid-footer-bg: var(--mj-bg-surface-elevated);
+        --mj-display-pivot-subtotal-bg: var(--mj-bg-surface-hover);
+        --mj-display-pivot-heatmap-high: var(--mj-bg-surface-active);
+        --mj-status-success-border: var(--mj-status-success-text);
+        --mj-status-info-border: var(--mj-status-info-text);
+        --mj-status-warning-border: var(--mj-status-warning-text);
+        --mj-status-error-border: var(--mj-status-error-text);
+      }
+
+      .mj-docs-page[data-doc-paper="dark"] {
+        color-scheme: dark;
+        --mj-bg-surface: color-mix(in srgb, black 86%, var(--mj-docs-brand));
+        --mj-bg-surface-elevated: color-mix(in srgb, var(--mj-bg-surface) 94%, white);
+        --mj-bg-surface-card: var(--mj-bg-surface-elevated);
+        --mj-bg-page: var(--mj-bg-surface-card);
+        --mj-bg-surface-hover: color-mix(in srgb, var(--mj-bg-surface) 88%, white);
+        --mj-bg-surface-sunken: color-mix(in srgb, var(--mj-bg-surface) 75%, black);
+        --mj-bg-surface-active: color-mix(in srgb, var(--mj-bg-surface) 80%, white);
+        --mj-text-primary: color-mix(in srgb, white 96%, var(--mj-docs-brand));
+        --mj-text-secondary: color-mix(in srgb, var(--mj-text-primary) 88%, black);
+        --mj-text-muted: color-mix(in srgb, var(--mj-text-primary) 78%, black);
+        --mj-text-inverse: var(--mj-bg-surface);
+        --mj-border-subtle: color-mix(in srgb, var(--mj-text-primary) 20%, var(--mj-bg-surface));
+        --mj-border-default: color-mix(in srgb, var(--mj-text-primary) 32%, var(--mj-bg-surface));
+        --mj-border-strong: color-mix(in srgb, var(--mj-text-primary) 46%, var(--mj-bg-surface));
+        --mj-brand-primary: color-mix(in srgb, var(--mj-docs-brand) 42%, white);
+        --mj-brand-primary-hover: color-mix(in srgb, var(--mj-docs-brand) 32%, white);
+        --mj-brand-on-primary: var(--mj-bg-surface);
+        --mj-status-success-text: color-mix(in srgb, var(--mj-status-success) 45%, white);
+        --mj-status-success-bg: color-mix(in srgb, var(--mj-status-success) 16%, var(--mj-bg-surface));
+        --mj-status-error-text: color-mix(in srgb, var(--mj-status-error) 45%, white);
+        --mj-status-error-bg: color-mix(in srgb, var(--mj-status-error) 16%, var(--mj-bg-surface));
+        --mj-status-info-text: color-mix(in srgb, var(--mj-status-info) 45%, white);
+        --mj-status-info-bg: color-mix(in srgb, var(--mj-status-info) 16%, var(--mj-bg-surface));
+        --mj-status-warning-text: color-mix(in srgb, var(--mj-status-warning) 45%, white);
+        --mj-status-warning-bg: color-mix(in srgb, var(--mj-status-warning) 16%, var(--mj-bg-surface));
+      }
+
+      .mj-docs-page[data-doc-paper="light"] {
+        color-scheme: light;
+        --mj-bg-surface: color-mix(in srgb, white 100%, transparent);
+        --mj-bg-surface-elevated: var(--mj-bg-surface);
+        --mj-bg-surface-card: color-mix(in srgb, var(--mj-docs-brand) 4%, white);
+        --mj-bg-page: var(--mj-bg-surface-card);
+        --mj-bg-surface-hover: color-mix(in srgb, var(--mj-docs-brand) 8%, white);
+        --mj-bg-surface-sunken: var(--mj-bg-surface-hover);
+        --mj-bg-surface-active: color-mix(in srgb, var(--mj-docs-brand) 15%, white);
+        --mj-text-primary: color-mix(in srgb, black 84%, var(--mj-docs-brand));
+        --mj-text-secondary: color-mix(in srgb, var(--mj-text-primary) 82%, white);
+        --mj-text-muted: color-mix(in srgb, var(--mj-text-primary) 78%, white);
+        --mj-text-inverse: var(--mj-bg-surface);
+        --mj-border-subtle: color-mix(in srgb, var(--mj-text-primary) 10%, white);
+        --mj-border-default: color-mix(in srgb, var(--mj-text-primary) 16%, white);
+        --mj-border-strong: color-mix(in srgb, var(--mj-text-primary) 26%, white);
+        --mj-brand-primary: color-mix(in srgb, var(--mj-docs-brand) 65%, black);
+        --mj-brand-primary-hover: color-mix(in srgb, var(--mj-docs-brand) 55%, black);
+        --mj-brand-on-primary: var(--mj-bg-surface);
+        --mj-status-success-text: color-mix(in srgb, var(--mj-status-success) 46%, black);
+        --mj-status-success-bg: color-mix(in srgb, var(--mj-status-success) 10%, white);
+        --mj-status-error-text: color-mix(in srgb, var(--mj-status-error) 55%, black);
+        --mj-status-error-bg: color-mix(in srgb, var(--mj-status-error) 10%, white);
+        --mj-status-info-text: color-mix(in srgb, var(--mj-status-info) 55%, black);
+        --mj-status-info-bg: color-mix(in srgb, var(--mj-status-info) 10%, white);
+        --mj-status-warning-text: color-mix(in srgb, var(--mj-status-warning) 42%, black);
+        --mj-status-warning-bg: color-mix(in srgb, var(--mj-status-warning) 12%, white);
+      }
+
       .mj-docs-page {
+        color: var(--mj-text-primary);
         max-width: 920px;
         margin: 20px auto;
         padding: 28px 36px;
         background: var(--mj-bg-surface);
         border: 1px solid var(--mj-border-default);
-        border-radius: 10px;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+        border-radius: 6px;
+        box-shadow: var(--mj-shadow-sm);
       }
+
+      .mj-docs-artwork { position: relative; }
+      .mj-docs-artwork .mj-docs-btn {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        opacity: 0;
+      }
+      .mj-docs-artwork:hover .mj-docs-btn,
+      .mj-docs-artwork:focus-within .mj-docs-btn { opacity: 1; }
+      :host ::ng-deep .mj-docs-artwork .mj-markdown-container .svg-rendered {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+      }
+
+      .mj-docs-page .mj-docs-data-table,
+      :host ::ng-deep .mj-docs-page .markdown-preview table {
+        font-variant-numeric: tabular-nums lining-nums;
+        color: var(--mj-text-primary);
+      }
+      .mj-docs-page .mj-docs-data-table :is(th, td),
+      :host ::ng-deep .mj-docs-page .markdown-preview :is(th, td) {
+        border: 0;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+      }
+      .mj-docs-page .mj-docs-data-table th,
+      :host ::ng-deep .mj-docs-page .markdown-preview th {
+        background: var(--mj-bg-surface-card);
+        font-weight: 600;
+      }
+      :host ::ng-deep .mj-docs-page .markdown-preview [align="right"] { text-align: right; }
+      :host ::ng-deep .mj-docs-page .markdown-preview [align="center"] { text-align: center; }
 
       /* Targeted modern typography wrapping (balanced headings, orphan-free prose) */
       .mj-docs-page h1,
@@ -5224,9 +5422,94 @@ interface DocsInlineToken {
         color: var(--mj-text-secondary);
       }
 
-      .mj-docs-live-block__body {
-        padding: 12px;
+      .mj-docs-live-block {
+        container: doc-block / inline-size;
+        border-top: 2px solid var(--mj-status-success);
+      }
+      .mj-docs-live-block--frozen { border-top-color: var(--mj-status-info); }
+      .mj-docs-live-block__header {
+        box-sizing: border-box;
+        height: 44px;
+        flex-wrap: nowrap;
+        white-space: nowrap;
+        padding: 0 10px;
+      }
+      .mj-docs-live-block__title { min-width: 0; }
+      .mj-docs-live-block__title strong,
+      .mj-docs-live-block__provenance > span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mj-docs-live-block__actions { gap: 4px; }
+      .mj-docs-live-block__actions .mj-docs-btn {
+        padding-inline: 6px;
+        background: transparent;
+        border-color: transparent;
+      }
+      .mj-docs-block-rule {
+        height: 18px;
+        margin-inline: 4px;
+        border-left: 1px solid var(--mj-border-strong);
+      }
+      .mj-docs-live-block .mj-docs-badge {
+        font-size: 11px;
+        gap: 4px;
+        flex-shrink: 0;
+        padding: 3px 8px;
+      }
+      .mj-docs-live-block__provenance {
+        justify-content: space-between;
+        white-space: nowrap;
+        border-bottom: 0;
+        border-top: 1px solid var(--mj-border-default);
+        font-variant-numeric: tabular-nums;
+      }
+      .mj-docs-live-block__provenance--warning {
+        justify-content: flex-start;
+        color: var(--mj-status-warning-text);
+        background: var(--mj-status-warning-bg);
         overflow-x: auto;
+      }
+      @container doc-block (max-width: 620px) {
+        .mj-docs-live-block__actions .mj-docs-btn span { display: none; }
+        .mj-docs-live-block__header { padding-inline: 6px; }
+      }
+
+      .mj-docs-live-block__body {
+        padding: 8px;
+        overflow-x: auto;
+      }
+
+      .mj-docs-live-block.mj-docs-clean-embed,
+      .mj-docs-ole-block.mj-docs-clean-embed,
+      .mj-docs-clean-embed .mj-docs-live-block__body {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .mj-docs-minimal-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--mj-text-secondary);
+        font-size: 13px;
+      }
+      .mj-docs-segment__body:has(.mj-docs-chrome-select) { position: relative; }
+      .mj-docs-chrome-select {
+        position: absolute;
+        top: 0;
+        right: 0;
+        z-index: 1;
+        width: auto;
+        pointer-events: none;
+        font-size: 12px;
+        opacity: 0;
+      }
+      .mj-docs-segment:is(:hover,:focus-within) .mj-docs-chrome-select { opacity: 1; pointer-events: auto; }
+      @media (hover: none) {
+        .mj-docs-chrome-select { position: static; opacity: 1; pointer-events: auto; }
       }
 
       .mj-docs-ole-block__viewport {
@@ -5349,8 +5632,8 @@ interface DocsInlineToken {
       }
 
       .mj-docs-wysiwyg-ins {
-        color: var(--mj-status-success);
-        background: color-mix(in srgb, var(--mj-status-success) 10%, transparent);
+        color: var(--mj-status-success-text);
+        background: var(--mj-status-success-bg);
         text-decoration: underline;
         text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, transparent);
         text-decoration-thickness: 1.5px;
@@ -5362,13 +5645,12 @@ interface DocsInlineToken {
       }
 
       .mj-docs-wysiwyg-del {
-        color: var(--mj-text-muted);
+        color: var(--mj-status-error-text);
+        background: var(--mj-status-error-bg);
         text-decoration: line-through;
-        text-decoration-color: color-mix(in srgb, var(--mj-text-muted) 80%, transparent);
         text-decoration-thickness: 1.5px;
-        opacity: 0.88;
-        padding: 0 1px;
-        transition: opacity 180ms ease;
+        border-radius: 3px;
+        padding: 0 2px;
       }
 
       .mj-docs-wysiwyg-anchor-hl {
@@ -5772,7 +6054,7 @@ interface DocsInlineToken {
       }
 
       .mj-docs-comments-drawer {
-        width: 356px;
+        width: min(312px, 92%);
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
@@ -5784,23 +6066,73 @@ interface DocsInlineToken {
         box-sizing: border-box;
       }
 
-      @media (max-width: 1099px) {
-        .mj-docs-comments-drawer {
-          width: min(320px, 100%);
-          padding: 10px;
-        }
+      .mj-docs-rail-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 35;
+        border: 0;
+        cursor: pointer;
+        background: color-mix(in srgb, black 32%, transparent);
       }
 
-      @media (max-width: 767px) {
-        .mj-docs-body {
-          flex-direction: column;
-        }
+      @container mj-docs (max-width: 1180px) {
         .mj-docs-comments-drawer {
-          width: 100%;
-          max-height: 45vh;
-          border-left: 0;
-          border-top: 1px solid var(--mj-border-default);
+          position: absolute;
+          inset: 0 0 0 auto;
+          z-index: 36;
+          padding: 10px;
+          box-shadow: var(--mj-shadow-lg);
         }
+        .mj-docs-drift-banner {
+          flex-wrap: nowrap;
+          white-space: nowrap;
+          padding: 3px 10px;
+        }
+        .mj-docs-drift-banner__main {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+        }
+        .mj-docs-drift-banner__actions { flex-shrink: 0; }
+        .mj-docs-toolbar .mj-docs-btn { padding-inline: 6px; }
+        .mj-docs-toolbar .mj-docs-btn--ai,
+        .mj-docs-toolbar .mj-docs-cmdk-btn { display: none; }
+      }
+
+      @container mj-docs (max-width: 960px) {
+        .mj-docs-outline-rail {
+          position: absolute;
+          inset: 0 auto 0 0;
+          z-index: 36;
+          box-shadow: var(--mj-shadow-lg);
+        }
+        .mj-docs-canvas { padding: 12px 26px; }
+        .mj-docs-canvas .mj-docs-page {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 20px 24px;
+          margin: 0 auto;
+          border-radius: 4px;
+        }
+        .mj-docs-toolbar { padding-inline: 7px; }
+        .mj-docs-toolbar__left, .mj-docs-toolbar__right { gap: 3px; }
+        .mj-docs-toolbar .mj-docs-mode-btn { padding: 5px 7px; }
+        .mj-docs-toolbar .mj-docs-mode-btn i,
+        .mj-docs-toolbar__left > .mj-docs-btn:not([data-testid="toggle-outline-btn"]) span,
+        .mj-docs-toolbar [data-testid="docs-open-embed-picker-btn"] span,
+        .mj-docs-toolbar .mj-docs-active-mode-chip span,
+        .mj-docs-toolbar .mj-docs-redlines-toggle span:last-child,
+        .mj-docs-status-footer__right .mj-docs-footer-pill span { display: none; }
+        .mj-docs-toolbar .mj-docs-redlines-toggle { padding-inline: 8px; }
+        .mj-docs-status-footer { white-space: nowrap; overflow-x: auto; }
+      }
+
+      @container mj-docs (max-width: 780px) {
+        .mj-docs-toolbar .mj-docs-presence-pill { display: none; }
+      }
+
+      @container mj-docs (max-width: 580px) {
+        .mj-docs-canvas { padding: 6px; }
+        .mj-docs-canvas .mj-docs-page { padding: 14px; }
       }
 
       .mj-docs-comments-drawer__header {
@@ -7075,7 +7407,7 @@ interface DocsInlineToken {
 @RegisterClass(BaseArtifactViewerPluginComponent, 'MarkdownArtifactViewerPlugin')
 export class MarkdownArtifactViewerComponent
   extends BaseArtifactViewerPluginComponent
-  implements OnInit, DoCheck, OnDestroy
+  implements OnInit, AfterViewInit, DoCheck, OnDestroy
 {
   @ViewChild('fileImportInput') public FileImportInput?: ElementRef<HTMLInputElement>;
   @ViewChild('printableCanvas') public PrintableCanvas?: ElementRef<HTMLElement>;
@@ -7088,6 +7420,7 @@ export class MarkdownArtifactViewerComponent
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
    * Picked up by `ArtifactTypePluginViewerComponent` and bubbled up to MJ Explorer to open the target entity record.
    */
+  @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() public ToolbarPinChanged = new EventEmitter<{ Key: DocsToolbarItemKey; Pinned: boolean }>();
   @Output() public DraftContentChanged = new EventEmitter<string>();
@@ -7170,6 +7503,12 @@ export class MarkdownArtifactViewerComponent
     this.ViewMode = value;
   }
 
+  @ViewChild('docsWorkspace') private docsWorkspace?: ElementRef<HTMLElement>;
+  private workspaceObserver?: ResizeObserver;
+  private outlineOverlayOpen = false;
+  public IsNarrowHost = false;
+  public IsCompactRailHost = false;
+  public PaperMode: 'light' | 'dark' = 'light';
   public ShowOutlineRail = true;
   public ShowCommentsDrawer = false;
   public ShowInlineRedlines = true;
@@ -7303,10 +7642,12 @@ export class MarkdownArtifactViewerComponent
     ) {
       return this.visibleSegmentsCache.result;
     }
-    const result =
-      this.frontmatterEndLine > 0
-        ? this.DocumentSegments.filter((seg) => !this.IsYamlFrontmatterSegment(seg))
-        : this.DocumentSegments;
+    // Hide authoring markers only on the canvas. Editing, saving and collaboration
+    // must retain the original segments, including the whitespace inside each marker.
+    const result = this.DocumentSegments.filter((seg) =>
+      !(this.frontmatterEndLine > 0 && this.IsYamlFrontmatterSegment(seg)) &&
+      seg.Kind !== 'comment',
+    );
     this.visibleSegmentsCache = {
       source: this.DocumentSegments,
       frontmatterEndLine: this.frontmatterEndLine,
@@ -7316,7 +7657,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public get EstimatedReadingMinutes(): number {
-    return Math.max(1, Math.ceil((this.WordStats.Words || 0) / 200));
+    return this.LiveDocumentStats.EstimatedReadMinutes;
   }
 
   // Real-time Yjs session state
@@ -7481,7 +7822,17 @@ export class MarkdownArtifactViewerComponent
   public IsSavingPermission = false;
 
   // Live block execution cache, pagination, collapse overrides & inline editing state
-  private blockResults = new Map<string, DocumentBlockExecutionResult>();
+  private blockResults = new Map<string, {
+    Key: string;
+    Provider: IMetadataProvider;
+    Generation: number;
+    Result?: DocumentBlockExecutionResult;
+  }>();
+  private providerIds = new WeakMap<IMetadataProvider, number>();
+  private providerSequence = 0;
+  private refreshSequence = 0;
+  private readonly completedRequests = new WeakMap<DocumentBlockExecutionResult, number>();
+  private readonly displayedResults = new WeakMap<DocumentBlockExecutionResult, EmbedViewerCompletion>();
   private blockPageNumbers = new Map<string, number>();
   private blockPageSizes = new Map<string, number>();
   private userCollapsedBlockOverrides = new Map<string, boolean>();
@@ -7513,6 +7864,10 @@ export class MarkdownArtifactViewerComponent
 
   // Insert / Configure Block Modal & Linked Entity/View/Query/Artifact Pickers
   public PendingBlockInsertType: DocumentBlockKind | null = null;
+  private editingOriginalBlockSpec: DocumentBlockSpec | null = null;
+  private editingInitialPageSize = 0;
+  private workbookRequest = 0;
+  private resolvedPickerArtifact = '';
   public PendingBlockIsWhiteboard = false;
   public EditingBlockID: string | null = null;
   public NewBlockLabel = '';
@@ -7521,18 +7876,36 @@ export class MarkdownArtifactViewerComponent
   public NewBlockViewID = '';
   public NewBlockViewName = '';
   public NewBlockExtraFilter = '';
-  public NewBlockDisplayMode: 'table' | 'kpi' = 'table';
+  public NewBlockDisplayMode: NonNullable<DocumentBlockSpec['DisplayMode']> = 'table';
   public NewBlockMaxRows = 50;
   public NewBlockPageSize = 10;
   public NewBlockDefaultCollapsed = false;
   public NewBlockQueryName = '';
+  private selectedQueryOption: DocsQueryPickerOption | null = null;
   public NewBlockArtifactID = '';
   public NewBlockArtifactTypeName = 'Whiteboard';
   public NewBlockSheetMode: 'full' | 'chart' | 'range' = 'full';
   public NewBlockSheetName = '';
   public NewBlockSheetChartID = '';
   public NewBlockSheetRange = 'A1:D8';
-  public NewBlockPinToCurrentVersion = false;
+  private pinWorkbookVersion = false;
+  private originalPickerPin = '';
+
+  public get NewBlockPinToCurrentVersion(): boolean {
+    return this.pinWorkbookVersion;
+  }
+
+  /** Unpinning selects latest, including when the operator then pins that newer version. */
+  public set NewBlockPinToCurrentVersion(pinned: boolean) {
+    if (this.pinWorkbookVersion === pinned) return;
+    this.pinWorkbookVersion = pinned;
+    if (!pinned && this.originalPickerPin) {
+      this.originalPickerPin = '';
+      this.clearWorkbookMetadata();
+      void this.loadSelectedWorkbookSheets(this.NewBlockArtifactID);
+    }
+  }
+
   public SelectedWorkbookSheets: WorksheetSpec[] = [];
   public SelectedArtifactLatestVersionID = '';
   public SelectedArtifactLatestVersionNumber = 0;
@@ -7701,11 +8074,26 @@ export class MarkdownArtifactViewerComponent
     return this.AnchoredThreads;
   }
 
+  public get IsOutlineRailVisible(): boolean {
+    return !this.CompactMode && (this.IsNarrowHost ? this.outlineOverlayOpen && !this.IsCommentsRailVisible : this.ShowOutlineRail);
+  }
+
+  public get HasRailOverlay(): boolean {
+    return (this.IsNarrowHost && this.IsOutlineRailVisible) || (this.IsCompactRailHost && this.IsCommentsRailVisible);
+  }
+
+  public DismissRailOverlay(): void {
+    if (this.IsCompactRailHost && this.IsCommentsRailVisible) {
+      this.CloseCommentsDrawer();
+    }
+    this.outlineOverlayOpen = false;
+  }
+
   public get IsCommentsRailVisible(): boolean {
     if (this.ShowCommentsDrawer) {
       return true;
     }
-    if (this.commentsDrawerUserExplicitlyClosed) {
+    if (this.IsCompactRailHost || this.commentsDrawerUserExplicitlyClosed) {
       return false;
     }
     return this.OpenThreadsCount > 0 || this.PendingSuggestionsCount > 0;
@@ -7809,7 +8197,34 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  public ngAfterViewInit(): void {
+    const workspace = this.docsWorkspace?.nativeElement;
+    if (!workspace || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    this.workspaceObserver = new ResizeObserver(([entry]) => {
+      if (!entry || this.isComponentDestroyed || entry.contentRect.width <= 0) {
+        return;
+      }
+      const narrow = entry.contentRect.width <= 960;
+      const compactRails = entry.contentRect.width <= 1180;
+      if (narrow === this.IsNarrowHost && compactRails === this.IsCompactRailHost) {
+        return;
+      }
+      // Preserve the saved desktop outline preference across temporary drawer transitions.
+      this.outlineOverlayOpen = false;
+      if (compactRails && !this.IsCompactRailHost && !this.NavigationAnchor?.OpenComments) {
+        this.ShowCommentsDrawer = false;
+      }
+      this.IsNarrowHost = narrow;
+      this.IsCompactRailHost = compactRails;
+      this.cdr.markForCheck();
+    });
+    this.workspaceObserver.observe(workspace);
+  }
+
   public ngOnDestroy(): void {
+    this.workspaceObserver?.disconnect();
     this.isComponentDestroyed = true;
     this.sessionInitGeneration++;
     this.docLinkSearchSeq++;
@@ -7911,6 +8326,7 @@ export class MarkdownArtifactViewerComponent
     orientation: PdfOrientation = 'portrait',
     exportMode: DocExportMode = 'clean',
     designOverride?: Partial<DocumentDesignConfig>,
+    strict = false,
   ): Promise<void> {
     this.FlushPendingEdits();
     const designConfig: DocumentDesignConfig = {
@@ -7918,7 +8334,7 @@ export class MarkdownArtifactViewerComponent
       Orientation: orientation === 'landscape' ? 'landscape' : 'portrait',
       ...(designOverride ?? {}),
     };
-    const html = this.renderDocumentPrintableHtml(exportMode, designConfig);
+    const html = this.renderDocumentPrintableHtml(exportMode, designConfig, strict);
     this.importExportService.ExportPrintablePdf(
       html,
       this.getDisplayTitle() || 'Document',
@@ -7926,7 +8342,6 @@ export class MarkdownArtifactViewerComponent
       {
         DesignConfig: designConfig,
         ExportMode: exportMode,
-        MarkdownSource: this.MarkdownContent,
       },
     );
   }
@@ -7966,7 +8381,7 @@ export class MarkdownArtifactViewerComponent
       const changed = blocks.some((b, i) => b !== this.DocumentSegments[i]?.RawMarkdown);
       this.hasUncommittedDomInput = false;
       if (changed) {
-        const nextMd = blocks.filter((b) => b.trim().length > 0).join('\n\n');
+        const nextMd = ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, blocks);
         this.OnMarkdownChanged(nextMd);
       }
       return changed;
@@ -8004,7 +8419,7 @@ export class MarkdownArtifactViewerComponent
     const blocks = this.DocumentSegments.map((s) => s.RawMarkdown);
     this.syncDirtySegmentsFromDomIntoBlocks(blocks);
     const liveMarkdown =
-      blocks.length > 0 ? blocks.filter((b) => b.trim().length > 0).join('\n\n') : this.MarkdownContent;
+      blocks.length > 0 ? ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, blocks) : this.MarkdownContent;
     this.DraftContentChanged.emit(liveMarkdown);
   }
 
@@ -8184,6 +8599,7 @@ export class MarkdownArtifactViewerComponent
     if (markUserExplicit) {
       this.userExplicitlySelectedMode = true;
     }
+    this.EditingSvgSegmentID = null;
     this.ViewMode = mode;
     if (mode === 'diff') {
       this.RecomputeDiff();
@@ -8447,15 +8863,24 @@ export class MarkdownArtifactViewerComponent
       this.lastFocusedSegmentId ??
       (this.SelectedAnchorKey !== 'doc-root' ? this.SelectedAnchorKey : null);
     if (candidateId) {
-      const idx = this.DocumentSegments.findIndex((s) => s.SegmentID === candidateId);
+      const idx = this.DocumentSegments.findIndex((s) => s.SegmentID === candidateId && s.Kind !== 'comment');
       if (idx >= 0) {
         return idx;
       }
     }
-    return this.DocumentSegments.length - 1;
+    for (let i = this.DocumentSegments.length - 1; i >= 0; i--) {
+      if (this.DocumentSegments[i].Kind !== 'comment') return i;
+    }
+    return -1;
   }
 
   public ToggleOutlineRail(): void {
+    if (this.IsNarrowHost) {
+      this.outlineOverlayOpen = !this.IsOutlineRailVisible;
+      this.ShowCommentsDrawer = false;
+      this.cdr.markForCheck();
+      return;
+    }
     this.ShowOutlineRail = !this.ShowOutlineRail;
     this.writeToolbarVisibility({ ShowOutlineRail: this.ShowOutlineRail });
     this.resolveUserInfoEngine()?.SetSettingDebounced(
@@ -8782,8 +9207,8 @@ export class MarkdownArtifactViewerComponent
         Category: 'view',
         Order: 50,
         Visible: true,
-        Active: this.ShowOutlineRail,
-        StatusTag: this.ShowOutlineRail ? 'Shown' : 'Hidden',
+        Active: this.IsOutlineRailVisible,
+        StatusTag: this.IsOutlineRailVisible ? 'Shown' : 'Hidden',
         TestId: 'toggle-outline-btn',
         MenuTestId: 'menu-toggle-outline-btn',
       },
@@ -8862,8 +9287,8 @@ export class MarkdownArtifactViewerComponent
       },
       {
         Key: 'comments',
-        Label: 'Comments',
-        MenuLabel: 'Comments Drawer',
+        Label: 'Review',
+        MenuLabel: 'Comments & Suggestions',
         Description: 'Toggle Anchored Comments & Agent Mentions Drawer',
         Icon: 'fa-comments',
         Placement: 'right',
@@ -8871,7 +9296,7 @@ export class MarkdownArtifactViewerComponent
         Order: 90,
         Visible: true,
         Active: this.IsCommentsRailVisible,
-        Badge: openThreads > 0 ? openThreads : undefined,
+        Badge: openThreads + pendingSuggestions,
         TestId: 'toggle-comments-btn',
         MenuTestId: 'menu-toggle-comments-btn',
       },
@@ -9001,6 +9426,9 @@ export class MarkdownArtifactViewerComponent
   }
 
   public IsToolbarItemShownOnBar(key: DocsToolbarItemKey): boolean {
+    if (key === 'outline' || (key === 'suggest-mode' && this.CanUserEdit) || (key === 'comments' && this.IsCompactRailHost)) {
+      return true;
+    }
     if (!this.IsToolbarItemPinned(key)) {
       return false;
     }
@@ -9164,6 +9592,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public ToggleCommentsDrawer(): void {
+    this.outlineOverlayOpen = false;
     if (this.IsCommentsRailVisible) {
       this.ShowCommentsDrawer = false;
       this.commentsDrawerUserExplicitlyClosed = true;
@@ -9460,7 +9889,7 @@ export class MarkdownArtifactViewerComponent
     if (diffSec < 45) {
       return 'Now';
     }
-    const diffMin = Math.floor(diffSec / 60);
+    const diffMin = Math.max(1, Math.floor(diffSec / 60));
     if (diffMin < 60) {
       return `${diffMin}m`;
     }
@@ -9783,6 +10212,10 @@ export class MarkdownArtifactViewerComponent
   }
 
   public OnEditableBlockKeydown(seg: DocumentRenderSegment, event: KeyboardEvent): void {
+    if (seg.Kind === 'comment') {
+      event.preventDefault();
+      return;
+    }
     // 0. Durable doc-link (`[[`) dropdown owns navigation keys while open
     if (this.ShowDocLinkMenu) {
       if (
@@ -9830,6 +10263,15 @@ export class MarkdownArtifactViewerComponent
     const caret = this.getCaretCharacterOffsetWithin(el);
     const segIdx = this.DocumentSegments.findIndex((s) => s.SegmentID === seg.SegmentID);
     if (segIdx < 0) {
+      return;
+    }
+
+    // A hidden authoring marker is an immutable boundary between editable surfaces.
+    if (caret.collapsed && (
+      (event.key === 'Backspace' && caret.start === 0 && this.DocumentSegments[segIdx - 1]?.Kind === 'comment') ||
+      (event.key === 'Delete' && caret.end >= rawVisibleText.length && this.DocumentSegments[segIdx + 1]?.Kind === 'comment')
+    )) {
+      event.preventDefault();
       return;
     }
 
@@ -10169,6 +10611,32 @@ export class MarkdownArtifactViewerComponent
     return { Headers: headers, Rows: rows, Alignments: alignments };
   }
 
+  /** Infer alignment for display only. Authored GFM alignment wins and is never rewritten on save. */
+  public GetDisplayTable(seg: DocumentRenderSegment) {
+    const table = this.GetParsedTable(seg);
+    table.Alignments.forEach((align, index) => {
+      if (align !== 'none') {
+        return;
+      }
+      const values = table.Rows.map(row => row[index].replace(/[*_]/g, '').trim()).filter(value => value && !/^[-–—]$/.test(value));
+      if (values.length && values.every(value => /^\(?[-+−]?\p{Sc}?\s*\d[\d,.]*(?:%|[KMB])?\)?$/iu.test(value))) {
+        table.Alignments[index] = 'right';
+      }
+    });
+    return table;
+  }
+
+  public GetTablePreview(seg: DocumentRenderSegment): string {
+    const lines = seg.RawMarkdown.split('\n');
+    const separatorLine = (lines[1] ?? '').trim();
+    if (!separatorLine.includes('|') || !separatorLine.includes('-') || /[^\s:|-]/.test(separatorLine)) {
+      return seg.RawMarkdown;
+    }
+    const table = this.GetDisplayTable(seg);
+    lines[1] = this.serializeParsedTable(table.Headers, [], table.Alignments).split('\n')[1];
+    return lines.join('\n');
+  }
+
   public GetColumnTextAlign(
     table: { Alignments: ReadonlyArray<DocsTableAlignment> },
     colIndex: number,
@@ -10427,13 +10895,13 @@ export class MarkdownArtifactViewerComponent
     const allRows = [parsed.Headers, ...parsed.Rows];
     if (format === 'csv') {
       const csv = allRows.map((row) => row.map((cell) => this.escapeCsvCell(cell)).join(',')).join('\n');
-      this.writeClipboardText(csv, 'Copied table as CSV.');
+      this.writeClipboardText(csv, 'Copied table as CSV.', 'literal');
       return;
     }
     const tsv = allRows
       .map((row) => row.map((cell) => cell.replace(/[\t\r\n]+/g, ' ')).join('\t'))
       .join('\n');
-    this.writeClipboardText(tsv, 'Copied table as TSV.');
+    this.writeClipboardText(tsv, 'Copied table as TSV.', 'literal');
   }
 
   public GetParsedListItems(seg: DocumentRenderSegment): Array<{
@@ -10850,18 +11318,19 @@ export class MarkdownArtifactViewerComponent
     this.ApplyInPlaceSegmentChange(seg, nextMd, 'Updated callout content');
   }
 
+  public EditingSvgSegmentID: string | null = null;
+
+  public IsSvgSegment(seg: DocumentRenderSegment): boolean {
+    return seg.Fence?.Language.toLowerCase() === 'svg';
+  }
+
+  /** The sanitized Markdown renderer accepts a bare SVG language identifier. */
+  public SvgPreviewMarkdown(seg: DocumentRenderSegment): string {
+    return ['```svg', seg.Fence?.Code, '```'].join('\n');
+  }
+
   public GetParsedCodeBlock(seg: DocumentRenderSegment): { Language: string; Code: string } {
-    const lines = seg.RawMarkdown.split('\n');
-    const first = lines[0]?.trim() ?? '```';
-    const lang = first.replace(/^```/, '').trim() || 'typescript';
-    const innerLines =
-      lines.length >= 2 && lines[lines.length - 1].trim().startsWith('```')
-        ? lines.slice(1, -1)
-        : lines.slice(1);
-    return {
-      Language: lang,
-      Code: innerLines.join('\n'),
-    };
+    return { Language: seg.Fence?.Language ?? '', Code: seg.Fence?.Code ?? '' };
   }
 
   public UpdateCodeBlockLanguage(seg: DocumentRenderSegment, nextLang: string): void {
@@ -10869,8 +11338,8 @@ export class MarkdownArtifactViewerComponent
       return;
     }
     const safeLang = (nextLang || '').replace(/[`\r\n]/g, '').trim();
-    const parsed = this.GetParsedCodeBlock(seg);
-    const nextMd = ['```' + safeLang, parsed.Code, '```'].join('\n');
+    if (!seg.Fence) return;
+    const nextMd = EditDocumentFence(seg.Fence, seg.Fence.Code, safeLang);
     this.ApplyInPlaceSegmentChange(seg, nextMd, `Changed code block language to ${safeLang || 'plain'}`);
   }
 
@@ -10884,7 +11353,8 @@ export class MarkdownArtifactViewerComponent
     if (nextCode === parsed.Code) {
       return;
     }
-    const nextMd = ['```' + parsed.Language, nextCode, '```'].join('\n');
+    if (!seg.Fence) return;
+    const nextMd = EditDocumentFence(seg.Fence, nextCode);
     this.ApplyInPlaceSegmentChange(seg, nextMd, 'Updated code block');
   }
 
@@ -10922,6 +11392,7 @@ export class MarkdownArtifactViewerComponent
    * preserving any other empty draft paragraph placeholders already present in `DocumentSegments`.
    */
   public ReplaceSegmentMarkdown(seg: DocumentRenderSegment, nextBlockMarkdown: string): void {
+    if (seg.Kind === 'comment') return;
     const previousSegments = this.DocumentSegments;
     const nextBlockMarkdowns = previousSegments.map((s) =>
       s.SegmentID === seg.SegmentID ? nextBlockMarkdown : s.RawMarkdown,
@@ -10944,7 +11415,7 @@ export class MarkdownArtifactViewerComponent
       }
     }
 
-    const nonEmptyJoined = preservedBlocks.filter((md) => md.trim().length > 0).join('\n\n');
+    const nonEmptyJoined = ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, preservedBlocks);
     this.OnMarkdownChanged(nonEmptyJoined);
     if (hasPreservedEmptyDrafts) {
       this.preserveEmptyDraftSegments(preservedBlocks, preservedPrevSegments);
@@ -11100,8 +11571,8 @@ export class MarkdownArtifactViewerComponent
         if (el && this.isDomNode(el)) {
           const parsed = this.GetParsedCodeBlock(seg);
           const domCode = el.textContent ?? '';
-          if (domCode !== parsed.Code) {
-            blocks[i] = ['```' + parsed.Language, domCode, '```'].join('\n');
+          if (seg.Fence && domCode !== parsed.Code) {
+            blocks[i] = EditDocumentFence(seg.Fence, domCode);
           }
         }
       } else if (seg.BlockKind === 'callout') {
@@ -11137,7 +11608,7 @@ export class MarkdownArtifactViewerComponent
     if (!dirtyChanged) {
       return targetSeg;
     }
-    const nonEmpty = blocks.filter((b) => b.trim().length > 0).join('\n\n');
+    const nonEmpty = ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, blocks);
     this.OnMarkdownChanged(nonEmpty);
     if (blocks.some((b) => b.trim().length === 0)) {
       this.preserveEmptyDraftSegments(blocks, previousSegments);
@@ -11244,8 +11715,7 @@ export class MarkdownArtifactViewerComponent
   ): void {
     this.isApplyingBlockTransaction = true;
     try {
-      const nonEmptyBlocks = nextBlockMarkdowns.filter((md) => md.trim().length > 0);
-      const nextMarkdown = nonEmptyBlocks.join('\n\n');
+      const nextMarkdown = ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, nextBlockMarkdowns);
       this.MarkdownContent = nextMarkdown;
       this.refreshParsedStructure();
       if (this.session) {
@@ -11274,7 +11744,7 @@ export class MarkdownArtifactViewerComponent
           Math.min(this.DocumentSegments.length - 1, focusSpec.segmentIndex),
         );
         const targetSeg = this.DocumentSegments[clampedIdx];
-        if (targetSeg) {
+        if (targetSeg && targetSeg.Kind !== 'comment') {
           this.SelectedAnchorKey = targetSeg.SegmentID;
           this.lastFocusedSegmentId = targetSeg.SegmentID;
           this.FocusEditableSegment(
@@ -11353,6 +11823,7 @@ export class MarkdownArtifactViewerComponent
     position: 'start' | 'end' | number = 'start',
     listItemIndex?: number,
   ): void {
+    if (this.findSegmentById(segmentId)?.Kind === 'comment') return;
     this.SelectedAnchorKey = segmentId;
     this.lastFocusedSegmentId = segmentId;
     const attemptFocus = (): boolean => {
@@ -11724,7 +12195,7 @@ export class MarkdownArtifactViewerComponent
     this.syncDirtySegmentsFromDomIntoBlocks(blocks);
     const [moved] = blocks.splice(idx, 1);
     blocks.splice(targetIdx, 0, moved);
-    this.OnMarkdownChanged(blocks.filter((b) => b.trim().length > 0).join('\n\n'));
+    this.OnMarkdownChanged(ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, blocks));
   }
 
   /**
@@ -11751,7 +12222,7 @@ export class MarkdownArtifactViewerComponent
     this.syncDirtySegmentsFromDomIntoBlocks(blocks);
     const idx = this.DocumentSegments.findIndex((s) => s.SegmentID === seg.SegmentID);
     const remaining = blocks.filter((b, i) => i !== idx && b.trim().length > 0);
-    this.OnMarkdownChanged(remaining.join('\n\n'));
+    this.OnMarkdownChanged(ComposeDocumentSegments(this.MarkdownContent, this.DocumentSegments, remaining));
   }
 
   /**
@@ -13268,6 +13739,7 @@ export class MarkdownArtifactViewerComponent
 
     if (cmd.BlockType) {
       this.EditingBlockID = null;
+      this.clearWorkbookSelection();
       this.PendingBlockInsertType = cmd.BlockType;
       this.PendingBlockIsWhiteboard = false;
       this.ShowEntityPickerDropdown = false;
@@ -13290,6 +13762,7 @@ export class MarkdownArtifactViewerComponent
         this.NewBlockLabel = defaultEnt ? `${defaultEnt.DisplayName} — Default View` : 'Artifacts — Default View';
         void this.loadSavedViewsForEntity(this.NewBlockEntityName, defaultEnt?.ID);
       } else if (cmd.BlockType === 'SavedQuery') {
+        this.selectedQueryOption = null;
         this.QueryPickerOptions = this.resolveQueryPickerOptions();
         this.NewBlockQueryName = this.QueryPickerOptions[0]?.Name ?? 'Active Artifacts Overview';
         this.NewBlockLabel = this.NewBlockQueryName;
@@ -13332,17 +13805,21 @@ export class MarkdownArtifactViewerComponent
     if (!this.enforceSegmentLock(seg, 'configure this block')) {
       return;
     }
+    this.clearWorkbookSelection();
+    this.editingOriginalBlockSpec = structuredClone(block);
     this.EditingBlockID = block.BlockID;
     this.PendingBlockInsertType = block.Kind;
-    this.PendingBlockIsWhiteboard = block.Kind === 'Artifact' && block.EmbedMode === 'Inline';
+    this.PendingBlockIsWhiteboard = block.Kind === 'Artifact' && block.EmbedMode === 'Inline'
+      && (block.ArtifactType ?? '').trim().toLowerCase() === 'whiteboard';
     this.ShowEntityPickerDropdown = false;
     this.EntityPickerHighlightIndex = 0;
     this.entitySearchFilteringActive = false;
 
     this.NewBlockLabel = block.Title || block.EntityName || block.QueryName || block.Kind;
-    this.NewBlockDisplayMode = block.DisplayMode === 'kpi' ? 'kpi' : 'table';
+    this.NewBlockDisplayMode = block.DisplayMode ?? 'table';
     this.NewBlockMaxRows = block.MaxRows ?? 50;
     this.NewBlockPageSize = block.PageSize ?? this.GetBlockPageSize(block);
+    this.editingInitialPageSize = this.NewBlockPageSize;
     this.NewBlockDefaultCollapsed = Boolean(block.Collapsed);
     this.ShowAdvancedBlockOptions = Boolean(block.ExtraFilter || block.Collapsed || block.PageSize);
 
@@ -13362,6 +13839,7 @@ export class MarkdownArtifactViewerComponent
       const entOpt = this.SelectedEntityOption;
       void this.loadSavedViewsForEntity(this.NewBlockEntityName, entOpt?.ID);
     } else if (block.Kind === 'SavedQuery') {
+      this.selectedQueryOption = null;
       this.QueryPickerOptions = this.resolveQueryPickerOptions();
       this.NewBlockQueryName = block.QueryName || '';
     } else if (block.Kind === 'Artifact') {
@@ -13370,8 +13848,10 @@ export class MarkdownArtifactViewerComponent
       this.NewBlockSheetMode = block.SheetChartID ? 'chart' : block.SheetRange ? 'range' : 'full';
       this.NewBlockSheetName = block.SheetID || '';
       this.NewBlockSheetChartID = block.SheetChartID || '';
-      this.NewBlockSheetRange = block.SheetRange || 'A1:D8';
-      this.NewBlockPinToCurrentVersion = Boolean(block.VersionID);
+      this.NewBlockSheetRange = block.SheetRange || '';
+      this.SelectedArtifactLatestVersionID = '';
+      this.originalPickerPin = block.VersionID ?? '';
+      this.pinWorkbookVersion = Boolean(block.VersionID);
       this.SelectedWorkbookSheets = [];
       void this.loadAvailableArtifactsForPicker();
       if (this.NewBlockArtifactID && this.IsSpreadsheetArtifactPickerSelected) {
@@ -13383,9 +13863,11 @@ export class MarkdownArtifactViewerComponent
   }
 
   public CancelBlockInsertModal(): void {
+    this.clearWorkbookSelection();
     this.PendingBlockInsertType = null;
     this.PendingBlockIsWhiteboard = false;
     this.EditingBlockID = null;
+    this.editingOriginalBlockSpec = null;
     this.ShowEntityPickerDropdown = false;
     this.ActiveSlashTargetSegmentID = null;
     this.cdr.markForCheck();
@@ -13540,24 +14022,80 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  /** A typed name replaces the prior selection. Only a unique match can supply its ID. */
+  public OnSavedViewNameInput(value: string): void {
+    this.NewBlockViewName = value;
+    const matches = this.matchingSavedViews(value);
+    this.NewBlockViewID = matches.length === 1 ? matches[0].ID : '';
+  }
+
+  private matchingSavedViews(name: string): DocsSavedViewOption[] {
+    const key = name.trim().toLowerCase();
+    return key ? this.AvailableEntityViews.filter(view => view.Name.trim().toLowerCase() === key) : [];
+  }
+
+  private applySavedViewSelection(descriptor: DocumentBlockSpec): boolean {
+    const name = this.NewBlockViewName.trim();
+    let id = this.NewBlockViewID.trim();
+    const original = this.editingOriginalBlockSpec;
+    // Picker options may arrive after the last input event. An unchanged ID cannot
+    // vouch for an edited name because execution prioritizes ID over name.
+    if (name !== (original?.ViewName ?? '').trim() && (!id || UUIDsEqual(id, original?.ViewID))) {
+      const matches = this.matchingSavedViews(name);
+      if (matches.length > 1) {
+        this.notifyError('Multiple saved views have this name. Choose one from the list.');
+        return false;
+      }
+      id = matches[0]?.ID ?? '';
+    }
+    if (!id && !name) {
+      this.notifyError('Enter a saved view name or switch to Default View.');
+      return false;
+    }
+    if (id) descriptor.ViewID = id;
+    if (name) descriptor.ViewName = name;
+    return true;
+  }
+
   public SelectQueryOption(qOpt: DocsQueryPickerOption): void {
+    this.selectedQueryOption = qOpt;
     this.NewBlockQueryName = qOpt.Name;
     this.NewBlockLabel = qOpt.Name;
     this.cdr.markForCheck();
   }
 
+  public IsQueryOptionSelected(option: DocsQueryPickerOption): boolean {
+    const id = this.selectedQueryOption?.ID ?? this.editingOriginalBlockSpec?.QueryID;
+    return this.NewBlockQueryName === option.Name && (!id || UUIDsEqual(id, option.ID));
+  }
+
+  private clearWorkbookSelection(): void {
+    this.originalPickerPin = '';
+    this.NewBlockSheetName = '';
+    this.NewBlockSheetChartID = '';
+    this.NewBlockSheetRange = '';
+    this.clearWorkbookMetadata();
+  }
+
+  private clearWorkbookMetadata(): void {
+    this.workbookRequest++;
+    this.resolvedPickerArtifact = '';
+    this.SelectedWorkbookSheets = [];
+    this.SelectedArtifactLatestVersionID = '';
+    this.SelectedArtifactLatestVersionNumber = 0;
+  }
+
   public OnNewBlockArtifactIdChanged(value: string): void {
-    this.NewBlockArtifactID = value;
     const trimmed = value.trim();
+    if (!UUIDsEqual(trimmed, this.NewBlockArtifactID)) this.clearWorkbookSelection();
+    this.NewBlockArtifactID = trimmed;
     if (IsValidUUID(trimmed) && this.IsSpreadsheetArtifactPickerSelected) {
       void this.loadSelectedWorkbookSheets(trimmed);
-    } else if (!trimmed) {
-      this.SelectedWorkbookSheets = [];
-      this.SelectedArtifactLatestVersionID = '';
     }
   }
 
   public SelectArtifactOption(artOpt: DocsArtifactPickerOption): void {
+    if (!UUIDsEqual(this.NewBlockArtifactID, artOpt.ID)) this.clearWorkbookSelection();
     this.NewBlockArtifactID = artOpt.ID;
     this.NewBlockArtifactTypeName = artOpt.Type || 'Whiteboard';
     if (artOpt.ID && artOpt.Type) {
@@ -13565,14 +14103,37 @@ export class MarkdownArtifactViewerComponent
     }
     this.NewBlockLabel = artOpt.Name;
     if (this.IsSpreadsheetArtifactPickerSelected) {
-      if (this.NewBlockSheetMode === 'full' && !this.EditingBlockID) {
-        this.NewBlockSheetMode = 'chart';
-      }
+      if (this.NewBlockSheetMode === 'full' && !this.EditingBlockID) this.NewBlockSheetMode = 'chart';
       void this.loadSelectedWorkbookSheets(artOpt.ID);
     } else {
-      this.SelectedWorkbookSheets = [];
+      this.NewBlockPinToCurrentVersion = false;
+      this.NewBlockSheetMode = 'full';
     }
     this.cdr.markForCheck();
+  }
+
+  /** An unchanged pin/selection is already stored. New choices must resolve against the selected workbook. */
+  public get CanConfirmBlockInsert(): boolean {
+    if (this.PendingBlockInsertType !== 'Artifact' || !this.IsSpreadsheetArtifactPickerSelected) return true;
+    const original = this.EditingBlockID ? this.editingOriginalBlockSpec : null;
+    const sameBook = original && UUIDsEqual(original.ArtifactID, this.NewBlockArtifactID);
+    const pinChanged = this.NewBlockPinToCurrentVersion ? !sameBook || !this.originalPickerPin
+      : Boolean(sameBook && original.VersionID);
+    const selectionChanged = this.NewBlockSheetMode !== 'full' && (!sameBook
+      || this.NewBlockSheetName !== (original.SheetID ?? '')
+      || (this.NewBlockSheetMode === 'chart'
+        ? !original.SheetChartID || this.NewBlockSheetChartID !== original.SheetChartID
+        : !original.SheetRange || this.NewBlockSheetRange !== original.SheetRange));
+    if (!pinChanged && !selectionChanged) return true;
+    if (!this.resolvedPickerArtifact || !UUIDsEqual(this.resolvedPickerArtifact, this.NewBlockArtifactID)
+      || !this.SelectedArtifactLatestVersionID
+      || (this.originalPickerPin && !UUIDsEqual(this.originalPickerPin, this.SelectedArtifactLatestVersionID))) return false;
+    if (this.NewBlockSheetMode === 'full') return true;
+    const sheet = this.SelectedWorkbookSheets.find(ws => ws.SheetID === this.NewBlockSheetName || ws.Name === this.NewBlockSheetName);
+    if (!sheet) return false;
+    return this.NewBlockSheetMode === 'chart'
+      ? sheet.Charts.some(chart => chart.ChartID === this.NewBlockSheetChartID)
+      : Boolean(ParseRangeAddress(this.NewBlockSheetRange.trim(), sheet.Rows.length, sheet.Columns.length));
   }
 
   public get IsSpreadsheetArtifactPickerSelected(): boolean {
@@ -13601,13 +14162,16 @@ export class MarkdownArtifactViewerComponent
 
   public OnSelectedWorkbookSheetChanged(sheetName: string): void {
     this.NewBlockSheetName = sheetName;
-    if (this.NewBlockSheetMode === 'chart' && this.SelectedWorkbookSheetCharts.length > 0) {
-      this.NewBlockSheetChartID = this.SelectedWorkbookSheetCharts[0].ChartID;
+    if (this.NewBlockSheetMode === 'chart') {
+      this.NewBlockSheetChartID = this.SelectedWorkbookSheetCharts[0]?.ChartID ?? '';
     }
     this.cdr.markForCheck();
   }
 
   private async loadSelectedWorkbookSheets(artifactId: string): Promise<void> {
+    const request = ++this.workbookRequest;
+    const pin = this.originalPickerPin;
+    const scope = this.embeddedViewerScope();
     const provider = this.getSafeProvider();
     const user = this.getSafeCurrentUser();
     if (!provider || !user || !artifactId) {
@@ -13618,24 +14182,27 @@ export class MarkdownArtifactViewerComponent
       const res = await rv.RunView<MJArtifactVersionEntity>(
         {
           EntityName: 'MJ: Artifact Versions',
-          ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+          ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'` + (pin ? ` AND ID='${EscapeSQLString(pin)}'` : ''),
           OrderBy: 'VersionNumber DESC',
           MaxRows: 1,
           ResultType: 'entity_object',
         },
         user,
       );
-      const latest = res.Success ? res.Results?.[0] : undefined;
-      if (!latest) return;
-      this.SelectedArtifactLatestVersionID = latest.ID;
-      this.SelectedArtifactLatestVersionNumber = latest.VersionNumber ?? 1;
-      const wb = SpreadsheetEngine.Instance.ParseWorkbook(latest.Content || '{}');
-      this.SelectedWorkbookSheets = wb.Worksheets ?? [];
-      if (this.SelectedWorkbookSheets.length > 0 && !this.NewBlockSheetName) {
-        this.NewBlockSheetName = this.SelectedWorkbookSheets[0].SheetID;
-      }
-      if (this.NewBlockSheetMode === 'chart' && !this.NewBlockSheetChartID && this.SelectedWorkbookSheetCharts.length > 0) {
-        this.NewBlockSheetChartID = this.SelectedWorkbookSheetCharts[0].ChartID;
+      const version = res.Success ? res.Results?.[0] : undefined;
+      if (request !== this.workbookRequest || this.isComponentDestroyed || !scope || scope !== this.embeddedViewerScope()
+          || !version || (pin && !UUIDsEqual(pin, version.ID)) || !UUIDsEqual(this.NewBlockArtifactID, artifactId)
+          || (version.ArtifactID && !UUIDsEqual(version.ArtifactID, artifactId))) return;
+      const wb = SpreadsheetEngine.Instance.ParseWorkbook(version.Content, version.Configuration, { SkipEvaluate: true, RequireNativeWorkbook: true });
+      this.SelectedWorkbookSheets = wb.Worksheets;
+      this.SelectedArtifactLatestVersionID = version.ID;
+      this.SelectedArtifactLatestVersionNumber = version.VersionNumber ?? 1;
+      this.resolvedPickerArtifact = artifactId;
+      if (!this.EditingBlockID || !UUIDsEqual(artifactId, this.editingOriginalBlockSpec?.ArtifactID)) {
+        if (!this.NewBlockSheetName) this.NewBlockSheetName = wb.Worksheets[0]?.SheetID ?? '';
+        if (this.NewBlockSheetMode === 'chart' && !this.NewBlockSheetChartID) {
+          this.NewBlockSheetChartID = this.SelectedWorkbookSheetCharts[0]?.ChartID ?? '';
+        }
       }
       this.cdr.markForCheck();
     } catch (err) {
@@ -13850,6 +14417,60 @@ export class MarkdownArtifactViewerComponent
     }
   }
 
+  /** Only patch fields the operator changed. Picker defaults are not persisted values. */
+  private patchConfiguredBlock(original: DocumentBlockSpec, candidate: DocumentBlockSpec): DocumentBlockSpec | null {
+    const patch = this.configuredSourceChanges(original, candidate);
+    const changesSource = Object.keys(patch).length > 0;
+    if (this.NewBlockLabel !== (original.Title || original.EntityName || original.QueryName || original.Kind)) {
+      patch.Title = this.NewBlockLabel || undefined;
+    }
+    if (this.NewBlockDisplayMode !== (original.DisplayMode ?? 'table')) patch.DisplayMode = candidate.DisplayMode;
+    if (this.NewBlockDefaultCollapsed !== Boolean(original.Collapsed)) patch.Collapsed = this.NewBlockDefaultCollapsed;
+    if (this.NewBlockPageSize !== this.editingInitialPageSize) patch.PageSize = candidate.PageSize;
+    if (Object.keys(patch).length === 0) {
+      this.CancelBlockInsertModal();
+      return null;
+    }
+    const merged = MergeDocumentBlockChanges(this.MarkdownContent, original, patch, changesSource);
+    if (!merged) this.notifyError('This block changed while Configure was open. Reopen it to review the latest settings.');
+    return merged;
+  }
+
+  private configuredSourceChanges(original: DocumentBlockSpec, candidate: DocumentBlockSpec): Partial<DocumentBlockSpec> {
+    if (original.Kind === 'Artifact') {
+      const patch: Partial<DocumentBlockSpec> = {};
+      const changed = !UUIDsEqual(candidate.ArtifactID, original.ArtifactID);
+      if (changed) {
+        patch.ArtifactID = candidate.ArtifactID;
+        patch.ArtifactType = candidate.ArtifactType;
+      }
+      if (changed || this.NewBlockPinToCurrentVersion !== Boolean(original.VersionID)
+        || (this.NewBlockPinToCurrentVersion && !this.originalPickerPin)) patch.VersionID = candidate.VersionID;
+      const initialMode = original.SheetChartID ? 'chart' : original.SheetRange ? 'range' : 'full';
+      if (changed || this.NewBlockSheetMode !== initialMode || !UUIDsEqual(this.NewBlockSheetName, original.SheetID || '')
+        || this.NewBlockSheetRange !== (original.SheetRange || '')
+        || !UUIDsEqual(this.NewBlockSheetChartID, original.SheetChartID || '')) {
+        patch.SheetID = candidate.SheetID;
+        patch.SheetRange = candidate.SheetRange;
+        patch.SheetChartID = candidate.SheetChartID;
+      }
+      return patch;
+    }
+    if (original.Kind === 'SavedQuery' && (this.NewBlockQueryName.trim() !== (original.QueryName ?? '').trim()
+      || (candidate.QueryID && !UUIDsEqual(candidate.QueryID, original.QueryID)))) {
+      return { QueryName: this.NewBlockQueryName.trim(), QueryID: candidate.QueryID, Parameters: undefined, CategoryPath: undefined };
+    }
+    const patch: Partial<DocumentBlockSpec> = {};
+    if (original.Kind === 'EntityView') {
+      if (this.NewBlockEntityName !== (original.EntityName || 'MJ: Artifacts')) patch.EntityName = candidate.EntityName;
+      if (!UUIDsEqual(candidate.ViewID ?? '', original.ViewID ?? '')) patch.ViewID = candidate.ViewID;
+      if (this.NewBlockViewName !== (original.ViewName || '')) patch.ViewName = candidate.ViewName;
+      if (this.NewBlockExtraFilter !== (original.ExtraFilter || '')) patch.ExtraFilter = candidate.ExtraFilter;
+      if (this.NewBlockMaxRows !== (original.MaxRows ?? 50)) patch.MaxRows = candidate.MaxRows;
+    }
+    return patch;
+  }
+
   /**
    * Inserts a new `:::mj-block` directive or updates an existing block (`EditingBlockID`) in place,
    * creating and saving a real delegated child `MJArtifactEntity` + `MJArtifactVersionEntity` first
@@ -13857,6 +14478,10 @@ export class MarkdownArtifactViewerComponent
    */
   public async ConfirmBlockInsertModal(): Promise<void> {
     if (!this.PendingBlockInsertType) {
+      return;
+    }
+    if (!this.CanConfirmBlockInsert) {
+      this.notifyError('Wait for the selected workbook to load, then choose a valid sheet, chart or range.');
       return;
     }
     const isEditingExisting = Boolean(this.EditingBlockID);
@@ -13873,7 +14498,7 @@ export class MarkdownArtifactViewerComponent
       }
     }
     const blockId = this.EditingBlockID || `blk-${Date.now()}`;
-    const descriptor: DocumentBlockSpec = {
+    let descriptor: DocumentBlockSpec = {
       BlockID: blockId,
       Kind: this.PendingBlockInsertType,
       Mode: 'Live',
@@ -13883,22 +14508,14 @@ export class MarkdownArtifactViewerComponent
 
     if (this.NewBlockPageSize > 0) {
       descriptor.PageSize = this.NewBlockPageSize;
-      this.blockPageSizes.set(blockId, this.NewBlockPageSize);
     }
     if (this.NewBlockDefaultCollapsed) {
       descriptor.Collapsed = true;
     }
 
     if (this.PendingBlockInsertType === 'EntityView') {
-      descriptor.EntityName = this.NewBlockEntityName || 'MJ: Artifacts';
-      if (this.NewBlockViewSelectionMode === 'saved') {
-        if (this.NewBlockViewID.trim()) {
-          descriptor.ViewID = this.NewBlockViewID.trim();
-        }
-        if (this.NewBlockViewName.trim()) {
-          descriptor.ViewName = this.NewBlockViewName.trim();
-        }
-      }
+      descriptor.EntityName = this.NewBlockEntityName.trim();
+      if (this.NewBlockViewSelectionMode === 'saved' && !this.applySavedViewSelection(descriptor)) return;
       if (this.NewBlockExtraFilter.trim()) {
         descriptor.ExtraFilter = this.NewBlockExtraFilter.trim();
       }
@@ -13906,7 +14523,10 @@ export class MarkdownArtifactViewerComponent
         descriptor.MaxRows = this.NewBlockMaxRows;
       }
     } else if (this.PendingBlockInsertType === 'SavedQuery') {
-      descriptor.QueryName = this.NewBlockQueryName || 'Active Artifacts Overview';
+      descriptor.QueryName = this.NewBlockQueryName.trim();
+      if (this.selectedQueryOption && this.selectedQueryOption.Name === descriptor.QueryName) {
+        descriptor.QueryID = this.selectedQueryOption.ID;
+      }
     } else if (this.PendingBlockInsertType === 'Artifact') {
       descriptor.ArtifactType = this.PendingBlockIsWhiteboard
         ? 'Whiteboard'
@@ -13979,9 +14599,30 @@ export class MarkdownArtifactViewerComponent
       }
     }
 
+    if (isEditingExisting && this.editingOriginalBlockSpec) {
+      const merged = this.patchConfiguredBlock(this.editingOriginalBlockSpec, descriptor);
+      if (!merged) return;
+      descriptor = merged;
+    }
+    const sourceError = ValidateDocumentBlockSource(descriptor);
+    if (sourceError) {
+      this.notifyError(sourceError);
+      return;
+    }
+    if (descriptor.Kind === 'EntityView' && descriptor.ViewID && descriptor.ViewName) {
+      const resolved = this.AvailableEntityViews.find(view => UUIDsEqual(view.ID, descriptor.ViewID));
+      if (resolved && resolved.Name.trim().toLowerCase() !== descriptor.ViewName.trim().toLowerCase()) {
+        this.notifyError('The selected view does not match the entered name. Choose the saved view again.');
+        return;
+      }
+    }
+    if (descriptor.PageSize) this.blockPageSizes.set(blockId, descriptor.PageSize);
+
+    this.clearWorkbookSelection();
     this.PendingBlockInsertType = null;
     this.PendingBlockIsWhiteboard = false;
     this.EditingBlockID = null;
+    this.editingOriginalBlockSpec = null;
 
     if (isEditingExisting) {
       this.blockResults.delete(blockId);
@@ -13997,15 +14638,12 @@ export class MarkdownArtifactViewerComponent
         descriptor,
       );
       this.OnMarkdownChanged(updatedRes.Markdown);
-      if (descriptor.Kind === 'Artifact') {
-        void this.GetEmbeddedArtifactVersion(descriptor);
-      } else {
-        void this.RefreshLiveBlock(descriptor);
-      }
+
       this.StatusBannerMessage = `Updated "${descriptor.Title}" configuration.`;
       return;
     }
 
+    descriptor.EmbedChrome ??= 'minimal';
     const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(descriptor);
     this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
     this.StatusBannerMessage = `Inserted ${descriptor.Title} block into document.`;
@@ -14024,8 +14662,98 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void | Promise<void> {
     this.ShowUniversalEmbedPicker = false;
+    const spec = event.Spec;
+    const isDiagram = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'diagram';
+    if (spec.SourceKind === 'artifact' && isDiagram && event.EmbedMode === 'Inline') {
+      return this.insertInlineDelegatedDiagramBlock(event);
+    }
+    this.commitDocumentUniversalEmbedSelection(event, spec.TargetId, spec.VersionId ?? null, event.EmbedMode);
+  }
+
+  private async insertInlineDelegatedDiagramBlock(event: UniversalEmbedSelectionEvent): Promise<void> {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const gqlProvider = provider as (IMetadataProvider & {
+      ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+        CreateInlineDelegatedArtifact?: {
+          Success: boolean;
+          ErrorMessage?: string;
+          ArtifactID?: string;
+          VersionID?: string;
+        } | null;
+      }>;
+    }) | null;
+    if (!hostArtifactId || !provider || !user || typeof gqlProvider?.ExecuteGQL !== 'function') {
+      this.notifyError('Inline delegated diagram copies require a saved host document with server GraphQL access.');
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const sourceId = event.Spec.TargetId;
+      const versionFilter = event.Spec.VersionId
+        ? `ArtifactID='${EscapeSQLString(sourceId)}' AND ID='${EscapeSQLString(event.Spec.VersionId)}'`
+        : `ArtifactID='${EscapeSQLString(sourceId)}'`;
+      const verRes = await rv.RunView<{ ID: string; Content?: string | null }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID', 'Content'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      const initialContent = verRes.Success ? (verRes.Results?.[0]?.Content ?? '') : '';
+      if (!initialContent.trim()) {
+        this.notifyError('Could not load source diagram content to create an inline delegated copy.');
+        return;
+      }
+      const gqlRes = await gqlProvider.ExecuteGQL(
+        `mutation CreateInlineDelegatedArtifact(
+          $hostArtifactId: String!
+          $name: String!
+          $artifactTypeName: String!
+          $initialContent: String!
+        ) {
+          CreateInlineDelegatedArtifact(
+            hostArtifactId: $hostArtifactId
+            name: $name
+            artifactTypeName: $artifactTypeName
+            initialContent: $initialContent
+          ) {
+            Success ErrorMessage ArtifactID VersionID
+          }
+        }`,
+        {
+          hostArtifactId,
+          name: event.Label || 'Embedded Diagram',
+          artifactTypeName: 'Diagram',
+          initialContent,
+        },
+      );
+      if (this.isComponentDestroyed) return;
+      const created = gqlRes?.CreateInlineDelegatedArtifact;
+      if (!created?.Success || !created.ArtifactID) {
+        this.notifyError(created?.ErrorMessage || 'Failed to create inline delegated diagram copy.');
+        return;
+      }
+      this.commitDocumentUniversalEmbedSelection(event, created.ArtifactID, null, 'Inline');
+    } catch (err) {
+      LogError(err);
+      this.notifyError(err instanceof Error ? err.message : 'Failed to create inline delegated diagram copy.');
+    }
+  }
+
+  private commitDocumentUniversalEmbedSelection(
+    event: UniversalEmbedSelectionEvent,
+    resolvedArtifactId: string,
+    resolvedVersionId: string | null,
+    resolvedEmbedMode?: 'Link' | 'Inline',
+  ): void {
     const spec = event.Spec;
     const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
     const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
@@ -14056,6 +14784,16 @@ export class MarkdownArtifactViewerComponent
         QueryName: event.QueryName,
         EmbedDisplayMode: targetDisplayMode,
       };
+    } else if (spec.SourceKind === 'dashboard_part') {
+      descriptor = {
+        BlockID: blockId,
+        Kind: 'DashboardPart',
+        Title: event.Label,
+        Mode: 'Live',
+        DashboardID: spec.DashboardID || spec.TargetId,
+        DashboardPartID: spec.DashboardPartID,
+        EmbedDisplayMode: targetDisplayMode,
+      };
     } else if (spec.SourceKind === 'component_spec') {
       descriptor = {
         BlockID: blockId,
@@ -14066,19 +14804,28 @@ export class MarkdownArtifactViewerComponent
         ComponentName: event.ComponentName || event.Label,
         EmbedDisplayMode: targetDisplayMode,
       };
-    } else {
+    } else if (spec.SourceKind === 'artifact') {
+      const isWorkflow = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
       descriptor = {
         BlockID: blockId,
         Kind: 'Artifact',
         Title: event.Label,
         Mode: 'Live',
-        ArtifactID: spec.TargetId,
+        ArtifactID: resolvedArtifactId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
-        VersionID: spec.VersionId ?? null,
-        EmbedMode: 'Link',
+        VersionID: resolvedVersionId,
+        ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
+        EmbedMode: isWorkflow ? 'Link' : (resolvedEmbedMode ?? 'Link'),
         EmbedDisplayMode: targetDisplayMode,
       };
+    } else {
+      const exhaustive: never = spec.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
     }
+
+    descriptor.EmbedChrome = spec.EmbedChrome ?? 'minimal';
+    descriptor.MediaPlayback = spec.MediaPlayback;
+    descriptor.RenditionID = spec.RenditionID;
 
     // P1 #5: Never write an unsigned/empty Mode:'Frozen' descriptor from the embed picker.
     // Route snapshot insertion through the acknowledged server freeze workflow first.
@@ -14101,7 +14848,8 @@ export class MarkdownArtifactViewerComponent
     execResult?: DocumentBlockExecutionResult | null,
   ): EmbedContractSpec {
     const viewTypeOverride = NormalizeBuiltInViewTypeName(
-      desc.ViewTypeOverride ?? execResult?.ViewTypeOverride ?? execResult?.ViewTypeName ?? desc.ViewTypeName ?? null,
+      desc.ViewTypeOverride ?? desc.FrozenSnapshot?.ViewTypeOverride ?? execResult?.ViewTypeOverride ??
+      desc.FrozenSnapshot?.ViewTypeName ?? execResult?.ViewTypeName ?? desc.ViewTypeName ?? null,
     );
     const displayMode: EmbedDisplayMode =
       desc.Mode === 'Frozen' ? 'snapshot' : desc.EmbedDisplayMode ?? 'live';
@@ -14114,7 +14862,7 @@ export class MarkdownArtifactViewerComponent
           ? 'saved_query'
           : desc.Kind === 'InteractiveComponent'
             ? 'component_spec'
-            : 'artifact';
+            : desc.Kind === 'DashboardPart' ? 'dashboard_part' : 'artifact';
     const targetId =
       sourceKind === 'user_view'
         ? desc.ViewID || execResult?.ViewID || ''
@@ -14124,8 +14872,8 @@ export class MarkdownArtifactViewerComponent
             ? desc.QueryID || desc.QueryName || ''
             : sourceKind === 'component_spec'
               ? desc.ComponentID || desc.ComponentName || ''
-              : desc.ArtifactID || '';
-    const cacheKey = `${sourceKind}|${targetId}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}`;
+              : sourceKind === 'dashboard_part' ? desc.DashboardID || desc.DashboardName || '' : desc.ArtifactID || '';
+    const cacheKey = `${sourceKind}|${targetId}|${desc.DashboardPartID ?? ''}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}|${desc.EmbedChrome ?? ''}`;
     const existing = this.embedSpecCache.get(desc.BlockID);
     if (existing && existing.key === cacheKey) {
       return existing.spec;
@@ -14133,7 +14881,9 @@ export class MarkdownArtifactViewerComponent
     const spec: EmbedContractSpec = {
       SourceKind: sourceKind,
       TargetId: targetId,
+      ...(sourceKind === 'dashboard_part' ? { DashboardID: desc.DashboardID, DashboardPartID: desc.DashboardPartID } : {}),
       VersionId: desc.VersionID ?? null,
+      EmbedChrome: desc.EmbedChrome,
       DisplayMode: displayMode,
       ViewTypeOverride: viewTypeOverride,
       TitleOverride: desc.Title ?? null,
@@ -14143,6 +14893,14 @@ export class MarkdownArtifactViewerComponent
     this.embedSpecCache.set(desc.BlockID, { key: cacheKey, spec });
     return spec;
   }
+
+  // An unrelated Markdown edit may reparse a directive into an equivalent snapshot.
+  private readonly frozenProjections = new Map<string, {
+    source: FrozenBlockSnapshot;
+    key: string;
+    provider: IMetadataProvider | null;
+    projection: ReturnType<DocumentLiveBlockEngine['ProjectFrozenSnapshotForViewer']>;
+  }>();
 
   private projectFrozenBlockForViewer(block: DocumentBlockSpec): {
     Allowed: boolean;
@@ -14160,6 +14918,105 @@ export class MarkdownArtifactViewerComponent
         ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
       };
     }
+    const snap = block.FrozenSnapshot;
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+
+    if (IsProtectedDiagramArtifactBlock(block)) {
+      if (this.isGuestSnapshotMode) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram and Workflow embeds are closed in guest snapshot mode.',
+        };
+      }
+      const verified = this.IsSnapshotVerified(block);
+      const protectedKey = UserScopedCacheKey(user?.ID, JSON.stringify([
+        'protected-diagram',
+        hostArtifactId,
+        block.BlockID,
+        block.Mode,
+        block.Kind,
+        block.ArtifactID,
+        block.ArtifactType,
+        block.VersionID,
+        block.PageID,
+        verified,
+        snap.FrozenAt,
+        snap.SnapshotContentHash,
+        snap.ArtifactTypeSnapshot,
+      ]));
+      const cachedProtected = this.frozenProjections.get(block.BlockID);
+      if (
+        protectedKey &&
+        cachedProtected?.provider === provider &&
+        cachedProtected.key === protectedKey &&
+        (cachedProtected.source === snap || JSON.stringify(cachedProtected.source) === JSON.stringify(snap))
+      ) {
+        cachedProtected.source = snap;
+        return cachedProtected.projection;
+      }
+
+      const failProtected = (ErrorMessage: string) => {
+        this.frozenProjections.delete(block.BlockID);
+        return { Allowed: false, Snapshot: null, Columns: [], Rows: [], ErrorMessage };
+      };
+      if (!hostArtifactId) {
+        return failProtected('Host artifact ID is required to render a frozen Diagram or Workflow snapshot.');
+      }
+      if (!verified) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires host-bound server verification.');
+      }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, hostArtifactId)) {
+        return failProtected('Frozen Diagram/Workflow snapshot host binding mismatch.');
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        return failProtected('Frozen Diagram/Workflow snapshot carries unexpected tabular data.');
+      }
+      const snapLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot);
+      const outerLeaf = block.ArtifactType ? NormalizeProtectedDiagramLeafType(block.ArtifactType) : snapLeaf;
+      if (!snapLeaf || outerLeaf !== snapLeaf) {
+        return failProtected('Frozen Diagram/Workflow snapshot type metadata mismatch.');
+      }
+      if (!block.ArtifactID?.trim() || typeof block.VersionID !== 'string' || !block.VersionID.trim() || typeof block.PageID !== 'string' || !block.PageID.trim()) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires pinned ArtifactID, VersionID, and PageID.');
+      }
+      const sceneCheck = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snapLeaf,
+        SourceArtifactID: block.ArtifactID,
+        SourceVersionID: block.VersionID,
+        PageID: block.PageID,
+      });
+      if (!sceneCheck.Valid || !sceneCheck.Scene) {
+        return failProtected(sceneCheck.ErrorMessage ?? 'Frozen Diagram/Workflow scene validation failed.');
+      }
+      const projectedResult = {
+        Allowed: true,
+        Snapshot: {
+          ...snap,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContentSnapshot: JSON.stringify(sceneCheck.Scene),
+          ArtifactTypeSnapshot: sceneCheck.Scene.SourceType,
+        },
+        Columns: [],
+        Rows: [],
+      };
+      if (protectedKey) {
+        this.frozenProjections.set(block.BlockID, {
+          source: snap,
+          key: protectedKey,
+          provider,
+          projection: projectedResult,
+        });
+      }
+      return projectedResult;
+    }
+
     if (this.isGuestSnapshotMode) {
       return {
         Allowed: true,
@@ -14168,11 +15025,32 @@ export class MarkdownArtifactViewerComponent
         Rows: block.FrozenSnapshot.Rows,
       };
     }
-    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+    const entityName = snap.EntityName || block.EntityName;
+    const entity = entityName ? provider?.EntityByName?.(entityName) : undefined;
+    const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
+    const key = UserScopedCacheKey(user?.ID, JSON.stringify([
+      hostArtifactId, block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride,
+      block.VersionID, block.PageID, block.DisplayState,
+      snap.FrozenAt, snap.SnapshotContentHash, snap.DisplayState, snap.EntityName, snap.ViewID,
+      snap.ViewTypeID, snap.ViewTypeName, snap.ViewTypeOverride, snap.TotalRowCount,
+      entity?.Name, denied,
+    ]));
+    const cached = this.frozenProjections.get(block.BlockID);
+    if (key && cached?.provider === provider && cached.key === key &&
+        (cached.source === snap || JSON.stringify(cached.source) === JSON.stringify(snap))) {
+      cached.source = snap;
+      return cached.projection;
+    }
+
+    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
       block,
-      this.getSafeCurrentUser(),
-      this.getSafeProvider(),
+      user,
+      provider,
+      hostArtifactId || undefined,
     );
+    if (key && projection.Allowed) this.frozenProjections.set(block.BlockID, { source: snap, key, provider, projection });
+    else this.frozenProjections.delete(block.BlockID);
+    return projection;
   }
 
   public GetFrozenSnapshotForBlock(
@@ -14180,7 +15058,9 @@ export class MarkdownArtifactViewerComponent
     execResult?: DocumentBlockExecutionResult | null,
   ): FrozenBlockSnapshot | null {
     if (desc.FrozenSnapshot) {
-      return this.projectFrozenBlockForViewer(desc).Snapshot;
+      if (!this.IsSnapshotVerified(desc) || execResult?.AccessDenied) return null;
+      const projected = this.projectFrozenBlockForViewer(desc);
+      return projected.Allowed ? projected.Snapshot : null;
     }
     if (execResult && execResult.Success && execResult.Columns.length > 0) {
       return {
@@ -14201,6 +15081,22 @@ export class MarkdownArtifactViewerComponent
       };
     }
     return null;
+  }
+
+  public OnBlockChromeChanged(desc: DocumentBlockSpec, chrome: EmbedChrome): void {
+    const segment = this.findSegmentForBlockId(desc.BlockID);
+    if (!IsValidEmbedChrome(chrome) || !segment?.Descriptor || !this.CanEditSegment(segment)) return;
+    const updated = { ...segment.Descriptor, EmbedChrome: chrome };
+    const result = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(this.MarkdownContent, desc.BlockID, updated);
+    if (result.Found) this.OnMarkdownChanged(result.Markdown);
+  }
+
+  public OpenEmbeddedSource(desc: DocumentBlockSpec): void {
+    if (this.isGuestSnapshotMode) return;
+    const spec = this.GetEmbedSpecForBlock(desc, this.GetBlockExecutionResult(desc));
+    if (spec.TargetId) this.OnDocsEmbedOpenInTab({
+      SourceKind: spec.SourceKind, TargetId: spec.TargetId, EntityName: desc.EntityName, ArtifactTypeName: desc.ArtifactType,
+    });
   }
 
   public OnBlockEmbedDisplayModeChanged(desc: DocumentBlockSpec, mode: EmbedDisplayMode): void {
@@ -14247,12 +15143,18 @@ export class MarkdownArtifactViewerComponent
         navItemName: 'Queries',
         queryParams: { queryId: event.TargetId },
       });
-    } else {
+    } else if (event.SourceKind === 'dashboard_part' || event.SourceKind === 'component_spec') {
+      this.StatusBannerMessage = 'Opening this embed in a separate tab is unsupported.';
+      this.cdr.markForCheck();
+    } else if (event.SourceKind === 'artifact') {
       this.navigationRequest?.emit({
         navItemName: 'Artifacts',
         ArtifactID: event.TargetId,
         ArtifactName: event.ArtifactTypeName,
       });
+    } else {
+      const exhaustive: never = event.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
     }
   }
 
@@ -14386,7 +15288,7 @@ export class MarkdownArtifactViewerComponent
    * Returns true if the current user can edit `seg` after checking document lock governance rules.
    */
   public CanEditSegment(seg: DocumentRenderSegment): boolean {
-    if (!this.CanUserEdit) {
+    if (seg.Kind === 'comment' || !this.CanUserEdit) {
       return false;
     }
     const intersecting = this.findLocksForSegment(seg);
@@ -14422,7 +15324,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public get HasUneditableLockedSegments(): boolean {
-    return this.DocumentSegments.some((seg) => this.IsSegmentLocked(seg) && !this.CanEditSegment(seg));
+    return this.DocumentSegments.some((seg) => seg.Kind !== 'comment' && this.IsSegmentLocked(seg) && !this.CanEditSegment(seg));
   }
 
   private findSegmentForBlockId(blockId: string | null | undefined): DocumentRenderSegment | undefined {
@@ -14540,9 +15442,43 @@ export class MarkdownArtifactViewerComponent
     return 'Whiteboard';
   }
 
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetEmbeddedArtifactIcon(block: DocumentBlockSpec | null | undefined): string {
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
+  }
+
+  public GetEmbeddedArtifactViewportHeight(block: DocumentBlockSpec | null | undefined): number {
+    if (block?.HeightPx && block.HeightPx > 0) {
+      return block.HeightPx;
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'audio' || lower === 'audio production') {
+      return 340;
+    }
+    if (IsMediaArtifactTypeName(lower) || lower === 'video' || lower === 'image') {
+      return 480;
+    }
+    return 420;
+  }
+
   private renderDocumentPrintableHtml(
     exportMode: DocExportMode = 'clean',
     designConfig: DocumentDesignConfig = this.ActiveDesignConfig,
+    strict = false,
   ): string {
     const parts: string[] = [];
     const headerTitle = designConfig.RunningHeader || this.getDisplayTitle() || 'Document';
@@ -14553,10 +15489,13 @@ export class MarkdownArtifactViewerComponent
       `<header class="mj-print-header"><span>${EscapeHtml(headerTitle)}</span>${watermarkBadge}</header>`,
     );
 
-    const pendingSuggestions =
-      exportMode === 'markup' ? this.Suggestions.filter((s) => s.Status === 'Pending') : [];
-
-    for (const seg of this.VisibleDocumentSegments) {
+    const prepared = PrepareDocumentExport(this.MarkdownContent, {
+      ...this.documentExportData(), ExportMode: exportMode, Suggestions: this.Suggestions, AnchoredThreads: this.AnchoredThreads,
+      Strict: strict, Orientation: designConfig.Orientation,
+    });
+    const pendingSuggestions = prepared.Suggestions.filter(s => s.Status === 'Pending');
+    for (const seg of this.collabService.ParseDocumentSegments(prepared.Markdown)) {
+      if (this.IsYamlFrontmatterSegment(seg)) continue;
       if (seg.Kind === 'markdown') {
         const raw = seg.RawMarkdown.trim();
         if (!raw) {
@@ -14617,20 +15556,17 @@ export class MarkdownArtifactViewerComponent
       } else if (seg.Kind === 'mj-block' && seg.Descriptor) {
         const desc = seg.Descriptor;
         const title = EscapeHtml(desc.Title || desc.EntityName || desc.QueryName || desc.Kind);
-        if (desc.Kind === 'Artifact') {
+        const { Block, Result: res, Issue } = prepared.Resolve(desc);
+        const notice = Issue ? `<p><em>${EscapeHtml(Issue.Message)}</em></p>` : '';
+        if (desc.Kind === 'Artifact' && !res?.Columns.length) {
           parts.push(
-            `<div class="mj-print-block"><h3>${title}</h3><p>Embedded ${EscapeHtml(this.GetEmbeddedArtifactTypeName(desc))} Artifact</p></div>`,
+            `<div class="mj-print-block"><h3>${title}</h3><p>Embedded ${EscapeHtml(this.GetEmbeddedArtifactTypeName(desc))} Artifact</p>${notice}</div>`,
           );
         } else {
-          const res = this.GetBlockExecutionResult(desc);
-          const verified = desc.Mode === 'Frozen' ? this.IsSnapshotVerified(desc) : true;
-          const badge =
-            desc.Mode === 'Frozen'
-              ? verified
-                ? `<p><em>Frozen snapshot (${EscapeHtml(desc.FrozenSnapshot?.FrozenAt || '')}${desc.FrozenSnapshot?.FrozenByUserName ? ` by ${EscapeHtml(desc.FrozenSnapshot.FrozenByUserName)}` : ''})</em></p>`
-                : `<p><em>WARNING: Unverified frozen snapshot — integrity signature missing or invalid.</em></p>`
-              : `<p><em>Live MJ Block (${EscapeHtml(desc.Kind)})</em></p>`;
-          if (res.Columns.length > 0) {
+          const badge = (Block.FrozenSnapshot
+            ? `<p><em>Frozen snapshot (${EscapeHtml(Block.FrozenSnapshot.FrozenAt)} by ${EscapeHtml(Block.FrozenSnapshot.FrozenByUserName || '')})</em></p>`
+            : Block.Mode === 'Live' ? `<p><em>Live MJ Block (${EscapeHtml(desc.Kind)})</em></p>` : '') + notice;
+          if (res && res.Columns.length > 0) {
             const th = res.Columns.map((c) => `<th>${EscapeHtml(c.DisplayName || c.Name)}</th>`).join('');
             const trs = res.Rows.map(
               (r) =>
@@ -14647,7 +15583,7 @@ export class MarkdownArtifactViewerComponent
     }
 
     if (exportMode === 'markup') {
-      const openThreads = this.AnchoredThreads.filter((t) => t.Status === 'Open' && t.Messages.length > 0);
+      const openThreads = prepared.AnchoredThreads.filter((t) => t.Status === 'Open' && t.Messages.length > 0);
       if (openThreads.length > 0) {
         const commentCards = openThreads
           .map((t) => {
@@ -15270,6 +16206,8 @@ export class MarkdownArtifactViewerComponent
       return null;
     }
 
+    const scope = this.embeddedViewerScope();
+    if (!scope) return null;
     try {
       const artifactsEntityId = this.resolveArtifactsEntityId(provider);
       if (!artifactsEntityId) {
@@ -15339,6 +16277,7 @@ export class MarkdownArtifactViewerComponent
         return null;
       }
 
+      if (scope !== this.embeddedViewerScope() || this.isComponentDestroyed) return null;
       this.cacheEmbeddedVersionEntity(childArt.ID, childVer);
       return { artifact: childArt, version: childVer };
     } catch (err) {
@@ -15389,33 +16328,40 @@ export class MarkdownArtifactViewerComponent
     await this.FreezeLiveBlock(target);
   }
 
-  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<void> {
+  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<boolean> {
     const isNewInsert = this.pendingFreezeInsertNewBlock;
     this.pendingFreezeInsertNewBlock = false;
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
-      return;
+      return false;
     }
     const currentUser = this.getSafeCurrentUser();
     const provider = this.getSafeProvider();
     if (!currentUser || !provider) {
       this.notifyError('Cannot freeze block: metadata provider or user context unavailable.');
-      return;
+      return false;
     }
+
+    // Strip any stale FrozenSnapshot (and restore an unpinned VersionID only when it was pinned
+    // by freezing rather than deliberately pinned by the author, §2.7.3) before freezing.
+    const isRefreeze = block.Mode === 'Frozen' || Boolean(block.FrozenSnapshot);
+    const freezeRequestSpec: DocumentBlockSpec = isRefreeze
+      ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(block)
+      : { ...block, Mode: 'Live', FrozenSnapshot: undefined };
 
     try {
       const freezeRes = await this.collabService.FreezeLiveBlockOnServer(
-        block,
+        freezeRequestSpec,
         true,
         this.artifactVersion?.ArtifactID,
         provider,
       );
       if (this.isComponentDestroyed) {
-        return;
+        return false;
       }
       if (!freezeRes.Success || !freezeRes.UpdatedSpec || !freezeRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(freezeRes.ErrorMessage || 'Failed to freeze live block.');
-        return;
+        return false;
       }
 
       const frozenBlock = freezeRes.UpdatedSpec;
@@ -15424,7 +16370,7 @@ export class MarkdownArtifactViewerComponent
         this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
         this.StatusBannerMessage = `Embedded signed snapshot "${frozenBlock.Title || frozenBlock.BlockID}" into document.`;
         this.cdr.markForCheck();
-        return;
+        return true;
       }
       const updatedRes = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(
         this.MarkdownContent,
@@ -15435,9 +16381,11 @@ export class MarkdownArtifactViewerComponent
       this.frozenBlockDriftMap.delete(frozenBlock.BlockID);
       this.OnMarkdownChanged(updatedRes.Markdown);
       this.StatusBannerMessage = `Block "${frozenBlock.Title || frozenBlock.BlockID}" frozen into document snapshot.`;
+      return true;
     } catch (err) {
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to freeze live block.');
+      return false;
     }
   }
 
@@ -15485,11 +16433,16 @@ export class MarkdownArtifactViewerComponent
       block.ArtifactID,
     ]);
     if (preVerified !== null) {
-      return preVerified.Verified;
+      // Guest provenance is keyed only by ID. It authenticates the exact block
+      // sent by the host, never an edit or a tracked revision reusing that ID.
+      if (!preVerified.Verified) return false;
+      const original = ParseDocumentBlocks(this.initialLoadedMarkdown).filter(s => s.BlockSpec?.BlockID === block.BlockID);
+      return original.length === 1 && Boolean(original[0].BlockSpec &&
+        CanonicalDocumentBlockKey(original[0].BlockSpec) === CanonicalDocumentBlockKey(block));
     }
     return this.collabService.IsFrozenSnapshotVerified(
       block,
-      this.blockResults.get(block.BlockID),
+      this.cachedBlockResult(block),
       this.artifactVersion?.ArtifactID,
     );
   }
@@ -15508,6 +16461,7 @@ export class MarkdownArtifactViewerComponent
    */
   public async RefreezeAllFrozenBlocks(): Promise<void> {
     let updatedCount = 0;
+    let failedCount = 0;
     let skippedLocked = 0;
     for (const block of this.FrozenBlocksInDocument) {
       const seg = this.findSegmentForBlockId(block.BlockID);
@@ -15515,14 +16469,22 @@ export class MarkdownArtifactViewerComponent
         skippedLocked++;
         continue;
       }
-      await this.FreezeLiveBlock(block);
-      if (this.OpenDriftPanelBlockID === block.BlockID) {
-        this.OpenDriftPanelBlockID = null;
+      const succeeded = await this.FreezeLiveBlock(block);
+      if (succeeded) {
+        if (this.OpenDriftPanelBlockID === block.BlockID) {
+          this.OpenDriftPanelBlockID = null;
+        }
+        updatedCount++;
+      } else {
+        failedCount++;
       }
-      updatedCount++;
     }
-    if (skippedLocked > 0 && updatedCount === 0) {
+    if (skippedLocked > 0 && updatedCount === 0 && failedCount === 0) {
       this.StatusBannerMessage = 'Cannot re-freeze: all frozen blocks are in locked sections.';
+    } else if (failedCount > 0 && updatedCount === 0) {
+      this.StatusBannerMessage = `Failed to re-freeze ${failedCount} frozen block(s).`;
+    } else if (failedCount > 0) {
+      this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${failedCount} failed${skippedLocked > 0 ? `, ${skippedLocked} locked skipped` : ''}.`;
     } else if (skippedLocked > 0) {
       this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${skippedLocked} locked block(s) skipped.`;
     } else if (updatedCount > 0) {
@@ -15600,7 +16562,12 @@ export class MarkdownArtifactViewerComponent
    * Returns cached Live-vs-Frozen drift comparison metrics (`NW-1`).
    */
   public GetFrozenDriftComparison(blockId: string): FrozenBlockDriftComparison | undefined {
-    return this.frozenBlockDriftMap.get(blockId);
+    const comparison = this.frozenBlockDriftMap.get(blockId);
+    if (!comparison) return undefined;
+    const block = this.findSegmentForBlockId(blockId)?.Descriptor;
+    return block?.Mode === 'Frozen' &&
+      comparison.FrozenAt === block.FrozenSnapshot?.FrozenAt &&
+      comparison.SnapshotHash === block.FrozenSnapshot?.SnapshotContentHash ? comparison : undefined;
   }
 
   /**
@@ -15618,100 +16585,150 @@ export class MarkdownArtifactViewerComponent
     }
 
     this.OpenDriftPanelBlockID = block.BlockID;
-    const frozenSnapshot = block.FrozenSnapshot;
-    if (!frozenSnapshot) {
-      this.frozenBlockDriftMap.set(block.BlockID, {
-        BlockID: block.BlockID,
-        Loading: false,
-        ErrorMessage: 'This block has no frozen snapshot to compare.',
-        AddedRows: 0,
-        RemovedRows: 0,
-        ModifiedCells: 0,
-        UnchangedRows: 0,
-        SampleDiffs: [],
-        LiveRowCount: 0,
-        FrozenRowCount: 0,
-      });
-      this.cdr.markForCheck();
-      return;
-    }
-
-    const currentUser = this.getSafeCurrentUser();
-    const provider = this.getSafeProvider();
-    if (!currentUser || !provider) {
-      this.frozenBlockDriftMap.set(block.BlockID, {
-        BlockID: block.BlockID,
-        Loading: false,
-        ErrorMessage: 'Metadata provider or user context unavailable for live drift check.',
-        AddedRows: 0,
-        RemovedRows: 0,
-        ModifiedCells: 0,
-        UnchangedRows: 0,
-        SampleDiffs: [],
-        LiveRowCount: 0,
-        FrozenRowCount: frozenSnapshot.Rows.length,
-      });
-      this.cdr.markForCheck();
-      return;
-    }
-
-    this.frozenBlockDriftMap.set(block.BlockID, {
-      BlockID: block.BlockID,
-      Loading: true,
-      AddedRows: 0,
-      RemovedRows: 0,
-      ModifiedCells: 0,
-      UnchangedRows: 0,
-      SampleDiffs: [],
-      LiveRowCount: 0,
-      FrozenRowCount: frozenSnapshot.Rows.length,
-    });
+    const frozen = block.FrozenSnapshot;
+    const pending: FrozenBlockDriftComparison = {
+      BlockID: block.BlockID, FrozenAt: frozen?.FrozenAt, SnapshotHash: frozen?.SnapshotContentHash,
+      Loading: true, Complete: false, SchemaChanged: false, AddedRows: 0, RemovedRows: 0,
+      ModifiedCells: 0, UnchangedRows: 0, SampleDiffs: [], LiveRowCount: 0, FrozenRowCount: 0,
+    };
+    this.frozenBlockDriftMap.set(block.BlockID, pending);
     this.cdr.markForCheck();
 
+    // Object identity also guards overlapping requests against the same snapshot revision.
+    const isCurrent = (): boolean => !this.isComponentDestroyed &&
+      this.GetFrozenDriftComparison(block.BlockID) === pending;
     try {
-      const liveSpec: DocumentBlockSpec = {
-        ...block,
-        Mode: 'Live',
-      };
-      const liveRes = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
-      if (this.isComponentDestroyed) {
-        return;
-      }
-      if (!liveRes.Success) {
+      const currentUser = this.getSafeCurrentUser();
+      const provider = this.getSafeProvider();
+      if (!currentUser || !provider) throw new Error('User context unavailable for comparison.');
+      if (IsProtectedDiagramArtifactBlock(block)) {
+        if (!this.IsSnapshotVerified(block)) {
+          throw new Error('Frozen diagram or workflow snapshot must be verified before comparing with live.');
+        }
+        const leaf =
+          NormalizeProtectedDiagramLeafType(block.FrozenSnapshot?.ArtifactTypeSnapshot ?? block.ArtifactType) ??
+          'Diagram';
+        const frozenSceneCheck = ValidateProjectedFrozenDiagramScene(
+          block.FrozenSnapshot?.ArtifactContentSnapshot,
+          {
+            SourceType: leaf,
+            SourceArtifactID: block.ArtifactID || undefined,
+            SourceVersionID: block.VersionID ?? undefined,
+            PageID: block.PageID ?? undefined,
+          },
+        );
+        if (!frozenSceneCheck.Valid || !frozenSceneCheck.Scene) {
+          throw new Error(frozenSceneCheck.ErrorMessage || 'Frozen projected scene is invalid for comparison.');
+        }
+        const liveSpec = DocumentLiveBlockEngine.Instance.UnfreezeBlock(block);
+        const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
+        const gqlProvider = provider as IMetadataProvider & {
+          ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+            ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+          }>;
+        };
+        let live: DocumentBlockExecutionResult;
+        if (typeof gqlProvider.ExecuteGQL === 'function') {
+          const gqlRes = await gqlProvider.ExecuteGQL(
+            `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+              ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+                Success AccessDenied ErrorMessage ResultJSON
+              }
+            }`,
+            { specJson: JSON.stringify(liveSpec), hostArtifactId },
+          );
+          const payload = gqlRes?.ExecuteDocumentLiveBlock;
+          const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+          live = parsed ?? {
+            BlockID: liveSpec.BlockID,
+            Kind: liveSpec.Kind,
+            Mode: 'Live',
+            Success: Boolean(payload?.Success),
+            AccessDenied: Boolean(payload?.AccessDenied),
+            ErrorMessage: payload?.ErrorMessage,
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+          };
+        } else {
+          live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            liveSpec,
+            currentUser,
+            provider,
+            undefined,
+            hostArtifactId,
+          );
+        }
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied || !live.ArtifactContent) {
+          throw new Error(live.ErrorMessage || 'Live projected scene unavailable for comparison.');
+        }
+        const liveSceneCheck = ValidateProjectedFrozenDiagramScene(live.ArtifactContent, {
+          SourceType: leaf,
+          SourceArtifactID: block.ArtifactID || undefined,
+          PageID: block.PageID ?? undefined,
+        });
+        if (!liveSceneCheck.Valid || !liveSceneCheck.Scene) {
+          throw new Error(liveSceneCheck.ErrorMessage || 'Live projected scene failed validation.');
+        }
+        const cmp = CompareDiagramFrozenScenes(frozenSceneCheck.Scene, liveSceneCheck.Scene);
+        if (!cmp.Valid) {
+          throw new Error(cmp.ErrorMessage || 'Failed to compare frozen and live projected scenes.');
+        }
+        const sampleDiffs: SnapshotComparison['SampleDiffs'] = [];
+        if (cmp.AddedNodes > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Nodes', Summary: `+${cmp.AddedNodes} node(s)` });
+        if (cmp.RemovedNodes > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Nodes', Summary: `-${cmp.RemovedNodes} node(s)` });
+        if (cmp.ModifiedNodes > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Nodes', Summary: `${cmp.ModifiedNodes} node(s) changed` });
+        if (cmp.AddedEdges > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Connectors', Summary: `+${cmp.AddedEdges} connector(s)` });
+        if (cmp.RemovedEdges > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Connectors', Summary: `-${cmp.RemovedEdges} connector(s)` });
+        if (cmp.ModifiedEdges > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Connectors', Summary: `${cmp.ModifiedEdges} connector(s) changed` });
+        if (cmp.AddedGroups > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Groups', Summary: `+${cmp.AddedGroups} group(s)` });
+        if (cmp.RemovedGroups > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Groups', Summary: `-${cmp.RemovedGroups} group(s)` });
+        if (cmp.ModifiedGroups > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Groups', Summary: `${cmp.ModifiedGroups} group(s) changed` });
+        if (cmp.VersionChanged && sampleDiffs.length === 0) {
+          sampleDiffs.push({ Kind: 'modified', RowLabel: 'Version', Summary: 'Source version updated' });
+        }
+        const addedCount = cmp.AddedNodes + cmp.AddedEdges + cmp.AddedGroups;
+        const removedCount = cmp.RemovedNodes + cmp.RemovedEdges + cmp.RemovedGroups;
+        const structuralModified = cmp.ModifiedNodes + cmp.ModifiedEdges + cmp.ModifiedGroups + Math.abs(cmp.CardMaskDelta);
+        const modifiedCount =
+          structuralModified +
+          (cmp.VersionChanged && addedCount === 0 && removedCount === 0 && structuralModified === 0 ? 1 : 0);
         this.frozenBlockDriftMap.set(block.BlockID, {
-          BlockID: block.BlockID,
+          ...pending,
           Loading: false,
-          ErrorMessage: liveRes.ErrorMessage || 'Live execution failed during drift comparison.',
-          AddedRows: 0,
-          RemovedRows: 0,
-          ModifiedCells: 0,
-          UnchangedRows: 0,
-          SampleDiffs: [],
-          LiveRowCount: 0,
-          FrozenRowCount: frozenSnapshot.Rows.length,
+          Complete: true,
+          SchemaChanged: cmp.SourceTypeChanged || cmp.PageChanged,
+          AddedRows: addedCount,
+          RemovedRows: removedCount,
+          ModifiedCells: modifiedCount,
+          UnchangedRows: Math.max(0, frozenSceneCheck.Scene.Nodes.length - cmp.RemovedNodes - cmp.ModifiedNodes),
+          FrozenRowCount: frozenSceneCheck.Scene.Nodes.length,
+          LiveRowCount: liveSceneCheck.Scene.Nodes.length,
+          SampleDiffs: sampleDiffs,
+          CheckedAt: new Date().toLocaleTimeString(),
         });
       } else {
-        const drift = this.computeFrozenBlockDrift(
-          block.BlockID,
-          frozenSnapshot.Columns,
-          frozenSnapshot.Rows,
-          liveRes.Rows,
-        );
-        this.frozenBlockDriftMap.set(block.BlockID, drift);
+        const projected = this.projectFrozenBlockForViewer(block);
+        if (!projected.Allowed || !projected.Snapshot) {
+          throw new Error(projected.ErrorMessage || 'Frozen snapshot unavailable for comparison.');
+        }
+        const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined });
+        const live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
+        this.frozenBlockDriftMap.set(block.BlockID, {
+          ...pending, ...CompareSnapshotRows(
+            projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
+          ),
+          Loading: false, CheckedAt: new Date().toLocaleTimeString(),
+        });
       }
     } catch (err) {
-      LogError(err);
+      if (!isCurrent()) return;
       this.frozenBlockDriftMap.set(block.BlockID, {
-        BlockID: block.BlockID,
-        Loading: false,
-        ErrorMessage: err instanceof Error ? err.message : 'Failed to compute live-vs-frozen drift.',
-        AddedRows: 0,
-        RemovedRows: 0,
-        ModifiedCells: 0,
-        UnchangedRows: 0,
-        SampleDiffs: [],
-        LiveRowCount: 0,
-        FrozenRowCount: frozenSnapshot.Rows.length,
+        ...pending, Loading: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Failed to compare live and frozen data.',
       });
     }
     this.cdr.markForCheck();
@@ -15729,139 +16746,139 @@ export class MarkdownArtifactViewerComponent
     }
   }
 
-  private computeFrozenBlockDrift(
-    blockId: string,
-    columns: DocumentBlockColumn[],
-    frozenRows: BlockRecord[],
-    liveRows: BlockRecord[],
-  ): FrozenBlockDriftComparison {
-    const keyField =
-      columns.find((c) => c.IsPrimaryKey)?.Name ??
-      columns[0]?.Name ??
-      '';
-    const colNames = columns.map((c) => c.Name);
-    const makeRowKey = (row: BlockRecord, idx: number): string => {
-      if (keyField && row[keyField] != null && String(row[keyField]).trim().length > 0) {
-        return String(row[keyField]);
-      }
-      return `row-${idx}`;
-    };
-
-    const frozenMap = new Map<string, BlockRecord>();
-    frozenRows.forEach((r, i) => frozenMap.set(makeRowKey(r, i), r));
-
-    const liveMap = new Map<string, BlockRecord>();
-    liveRows.forEach((r, i) => liveMap.set(makeRowKey(r, i), r));
-
-    let addedRows = 0;
-    let removedRows = 0;
-    let modifiedCells = 0;
-    let unchangedRows = 0;
-    const sampleDiffs: FrozenBlockDriftComparison['SampleDiffs'] = [];
-
-    for (const [k, liveRow] of liveMap.entries()) {
-      const frozenRow = frozenMap.get(k);
-      if (!frozenRow) {
-        addedRows++;
-        if (sampleDiffs.length < 6) {
-          sampleDiffs.push({
-            Kind: 'added',
-            RowLabel: k,
-            Summary: 'Added in live data since snapshot was frozen.',
-          });
-        }
-        continue;
-      }
-      const changedCols: string[] = [];
-      const keysToCheck = colNames.length > 0 ? colNames : Object.keys({ ...frozenRow, ...liveRow });
-      for (const col of keysToCheck) {
-        const prevVal = frozenRow[col] ?? null;
-        const nextVal = liveRow[col] ?? null;
-        if (String(prevVal ?? '') !== String(nextVal ?? '')) {
-          modifiedCells++;
-          changedCols.push(`${col}: "${prevVal ?? ''}" -> "${nextVal ?? ''}"`);
-        }
-      }
-      if (changedCols.length > 0) {
-        if (sampleDiffs.length < 6) {
-          sampleDiffs.push({
-            Kind: 'modified',
-            RowLabel: k,
-            Summary: changedCols.slice(0, 3).join('; '),
-          });
-        }
-      } else {
-        unchangedRows++;
-      }
-    }
-
-    for (const k of frozenMap.keys()) {
-      if (!liveMap.has(k)) {
-        removedRows++;
-        if (sampleDiffs.length < 6) {
-          sampleDiffs.push({
-            Kind: 'removed',
-            RowLabel: k,
-            Summary: 'No longer present in live query results.',
-          });
-        }
-      }
-    }
-
-    return {
-      BlockID: blockId,
-      Loading: false,
-      CheckedAt: new Date().toLocaleTimeString(),
-      AddedRows: addedRows,
-      RemovedRows: removedRows,
-      ModifiedCells: modifiedCells,
-      UnchangedRows: unchangedRows,
-      SampleDiffs: sampleDiffs,
-      LiveRowCount: liveRows.length,
-      FrozenRowCount: frozenRows.length,
-    };
+  public RefreshGeneration(result: DocumentBlockExecutionResult): number {
+    return this.completedRequests.get(result) ?? 0;
   }
 
-  /**
-   * Executes a live MJ block under the viewer's permissions and caches the exact execution result.
-   */
-  public async RefreshLiveBlock(block: DocumentBlockSpec): Promise<void> {
-    if (this.isGuestSnapshotMode) {
-      return;
+  public OnViewerCompleted(result: DocumentBlockExecutionResult, event: EmbedViewerCompletion): void {
+    const entry = this.blockResults.get(result.BlockID);
+    if (entry?.Result !== result ||
+        entry.Generation !== event.Generation ||
+        this.RefreshGeneration(result) !== event.Generation) return;
+    this.displayedResults.set(result, event);
+    this.cdr.markForCheck();
+  }
+
+  public DisplayedRowCount(result: DocumentBlockExecutionResult): number {
+    return this.displayedResults.get(result)?.RowCount ?? 0;
+  }
+
+  public LiveRefreshError(result: DocumentBlockExecutionResult): string | undefined {
+    return this.displayedResults.get(result)?.ErrorMessage;
+  }
+
+  public LiveRefreshLabel(result: DocumentBlockExecutionResult): string {
+    const stamp = this.displayedResults.get(result)?.RefreshedAt;
+    if (!result.Success || result.AccessDenied || !stamp) {
+      return '';
     }
-    const currentUser = this.getSafeCurrentUser();
+    const elapsed = this.GetRelativeTimestamp(stamp);
+    return elapsed === 'Now' ? 'just now' : elapsed + ' ago';
+  }
+
+  public FormattedFrozenAt(value?: string): string {
+    if (!value || !Number.isFinite(Date.parse(value))) {
+      return 'Date unavailable';
+    }
+    return new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  public HasZeroDrift(blockId: string): boolean {
+    const drift = this.GetFrozenDriftComparison(blockId);
+    return !!drift?.CheckedAt && drift.Complete && !drift.SchemaChanged && !drift.Loading && !drift.ErrorMessage &&
+      !drift.AddedRows && !drift.RemovedRows && !drift.ModifiedCells &&
+      drift.FrozenRowCount === drift.LiveRowCount && drift.UnchangedRows === drift.FrozenRowCount;
+  }
+
+  private blockKey(block: DocumentBlockSpec): string | null {
+    return UserScopedCacheKey(this.getSafeCurrentUser()?.ID, this.artifactVersion?.ArtifactID ?? '', CanonicalDocumentBlockKey(block));
+  }
+
+  private cachedBlockResult(block: DocumentBlockSpec): DocumentBlockExecutionResult | undefined {
+    const entry = this.blockResults.get(block.BlockID);
+    return entry && entry.Provider === this.getSafeProvider() && entry.Key === this.blockKey(block)
+      ? entry.Result : undefined;
+  }
+
+  /** Each refresh installs a fresh request identity, even for repeated refreshes of the same descriptor. */
+  public async RefreshLiveBlock(block: DocumentBlockSpec): Promise<void> {
+    if (this.isGuestSnapshotMode) return;
+    if (block.Mode === 'Frozen') return this.verifyFrozenBlockOnServer(block);
+    const prior = this.blockResults.get(block.BlockID)?.Result;
+    if (prior) this.displayedResults.delete(prior);
+    const user = this.getSafeCurrentUser();
     const provider = this.getSafeProvider();
-    if (!currentUser || !provider) {
-      this.blockResults.set(block.BlockID, {
-        BlockID: block.BlockID,
-        Kind: block.Kind,
-        Mode: block.Mode,
-        Success: false,
-        ErrorMessage: 'Metadata provider or user context unavailable.',
-        Columns: [],
-        Rows: [],
-        TotalRowCount: 0,
-      });
+    const key = this.blockKey(block);
+    if (!user || !provider || !key) {
+      this.blockResults.delete(block.BlockID);
       this.cdr.markForCheck();
       return;
     }
-
+    const generation = ++this.refreshSequence;
+    const request = { Key: key, Provider: provider, Generation: generation };
+    this.blockResults.set(block.BlockID, request);
+    this.cdr.markForCheck();
+    const sessionGeneration = this.sessionInitGeneration;
+    let result: DocumentBlockExecutionResult;
     try {
-      const res = await DocumentLiveBlockEngine.Instance.ExecuteBlock(block, currentUser, provider);
-      this.blockResults.set(block.BlockID, res);
+      const gqlProvider = provider as IMetadataProvider & {
+        ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+          ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+        }>;
+      };
+      if (IsProtectedDiagramArtifactBlock(block) && typeof gqlProvider.ExecuteGQL === 'function') {
+        const gqlRes = await gqlProvider.ExecuteGQL(
+          `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+            ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+              Success AccessDenied ErrorMessage ResultJSON
+            }
+          }`,
+          { specJson: JSON.stringify(block), hostArtifactId: this.artifactVersion?.ArtifactID ?? '' },
+        );
+        const payload = gqlRes?.ExecuteDocumentLiveBlock;
+        const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+        result = parsed ?? {
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: block.Mode,
+          Success: Boolean(payload?.Success),
+          AccessDenied: Boolean(payload?.AccessDenied),
+          ErrorMessage: payload?.ErrorMessage,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+        };
+      } else {
+        result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          structuredClone(block),
+          user,
+          provider,
+          undefined,
+          this.artifactVersion?.ArtifactID,
+        );
+      }
     } catch (err) {
+      if (this.isComponentDestroyed || sessionGeneration !== this.sessionInitGeneration || this.blockResults.get(block.BlockID) !== request) {
+        return;
+      }
       LogError(err);
-      this.blockResults.set(block.BlockID, {
-        BlockID: block.BlockID,
-        Kind: block.Kind,
-        Mode: block.Mode,
-        Success: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-        Columns: [],
-        Rows: [],
-        TotalRowCount: 0,
-      });
+      result = {
+        BlockID: block.BlockID, Kind: block.Kind, Mode: block.Mode, Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err), Columns: [], Rows: [], TotalRowCount: 0,
+      };
     }
+    if (this.isComponentDestroyed || sessionGeneration !== this.sessionInitGeneration || this.blockResults.get(block.BlockID) !== request) return;
+    const matches = ParseDocumentBlocks(this.MarkdownContent).filter(s => s.BlockSpec?.BlockID === block.BlockID);
+    const current = matches.length === 1 ? matches[0].BlockSpec : undefined;
+    if (!current || provider !== this.getSafeProvider() || this.blockKey(current) !== key ||
+        !MatchesDocumentExecution(current, result, false)) {
+      this.blockResults.delete(block.BlockID);
+      return;
+    }
+    const freshResult = { ...result };
+    this.completedRequests.set(freshResult, generation);
+    this.blockResults.set(block.BlockID, { ...request, Result: freshResult });
+    if (this.ExportDialogRef?.nativeElement?.open) this.RefreshExportPreflight();
     this.cdr.markForCheck();
   }
 
@@ -15877,6 +16894,10 @@ export class MarkdownArtifactViewerComponent
       const frozenByUserName = verified
         ? block.FrozenSnapshot.FrozenByUserName || preVerified?.FrozenByUserName || ''
         : '';
+      if (!verified) {
+        return { BlockID: block.BlockID, Kind: block.Kind, Mode: 'Frozen', Success: false,
+          ErrorMessage: 'Unverified frozen snapshot. Data blocked.', Columns: [], Rows: [], TotalRowCount: 0 };
+      }
       const projected = this.projectFrozenBlockForViewer(block);
       const cacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
         block,
@@ -15917,6 +16938,10 @@ export class MarkdownArtifactViewerComponent
         Columns: projected.Columns,
         Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
+        ...(projected.Snapshot?.ArtifactContentSnapshot ? { ArtifactContent: projected.Snapshot.ArtifactContentSnapshot } : {}),
+        ...(projected.Snapshot?.ArtifactTypeSnapshot || block.ArtifactType
+          ? { ArtifactType: projected.Snapshot?.ArtifactTypeSnapshot ?? block.ArtifactType }
+          : {}),
         FrozenMetadata: {
           FrozenAt: frozenAt,
           FrozenByUserID: frozenByUserId,
@@ -15934,7 +16959,7 @@ export class MarkdownArtifactViewerComponent
       };
     }
 
-    const cached = this.blockResults.get(block.BlockID);
+    const cached = this.cachedBlockResult(block);
     if (cached) {
       return cached;
     }
@@ -15970,11 +16995,20 @@ export class MarkdownArtifactViewerComponent
     return this.CanUserEdit && this.inlineEditingBlockIds.has(blockId);
   }
 
+  private embeddedViewerScope(): string | null {
+    const provider = this.getSafeProvider();
+    if (!provider) return null;
+    if (!this.providerIds.has(provider)) this.providerIds.set(provider, ++this.providerSequence);
+    return UserScopedCacheKey(this.getSafeCurrentUser()?.ID,
+      String(this.providerIds.get(provider)), String(this.sessionInitGeneration));
+  }
+
   private getEmbeddedVersionCacheKey(artifactId: string, versionId?: string | null): string {
-    return `${artifactId.trim().toLowerCase()}::${(versionId || 'latest').trim().toLowerCase()}`;
+    return `${this.embeddedViewerScope()}::${artifactId.trim().toLowerCase()}::${(versionId || 'latest').trim().toLowerCase()}`;
   }
 
   private cacheEmbeddedVersionEntity(artifactId: string, ver: MJArtifactVersionEntity): void {
+    if (!this.embeddedViewerScope()) return;
     const latestKey = this.getEmbeddedVersionCacheKey(artifactId, undefined);
     this.embeddedArtifactVersions.set(latestKey, ver);
     this.failedEmbeddedVersionMessages.delete(latestKey);
@@ -16013,7 +17047,7 @@ export class MarkdownArtifactViewerComponent
     if (!artifactId || !pinnedVersionId) {
       return null;
     }
-    const latest = this.latestArtifactVersions.get(artifactId);
+    const latest = this.latestArtifactVersions.get(this.getEmbeddedVersionCacheKey(artifactId));
     if (!latest || UUIDsEqual(latest.ID, pinnedVersionId)) {
       return null;
     }
@@ -16048,7 +17082,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public GetEmbeddedArtifactVersion(block: DocumentBlockSpec): MJArtifactVersionEntity | null {
-    if (this.isGuestSnapshotMode) {
+    if (this.isGuestSnapshotMode || block.Mode === 'Frozen' || !this.embeddedViewerScope()) {
       return null;
     }
     const artifactId = block.ArtifactID?.trim();
@@ -16110,6 +17144,12 @@ export class MarkdownArtifactViewerComponent
 
     this.inFlightEmbeddedVersionKeys.add(key);
     try {
+      const access = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, artifactId, user);
+      if (this.isComponentDestroyed || key !== this.getEmbeddedVersionCacheKey(artifactId, versionId)) return;
+      if (!access.CanRead) {
+        this.failedEmbeddedVersionMessages.set(key, 'Embedded artifact unavailable or access denied.');
+        return;
+      }
       const rv = RunView.FromMetadataProvider(provider);
       const filter = versionId
         ? `ID='${EscapeSQLString(versionId)}' AND ArtifactID='${EscapeSQLString(artifactId)}'`
@@ -16138,6 +17178,7 @@ export class MarkdownArtifactViewerComponent
               user,
             ),
       ]);
+      if (this.isComponentDestroyed || key !== this.getEmbeddedVersionCacheKey(artifactId, versionId)) return;
       const resolvedType = metaRes?.Success ? metaRes.Results?.[0]?.Type : undefined;
       if (resolvedType && resolvedType.trim().length > 0) {
         this.embeddedArtifactTypes.set(normalizedArtifactId, resolvedType.trim());
@@ -16148,8 +17189,8 @@ export class MarkdownArtifactViewerComponent
         this.embeddedArtifactVersions.set(key, entity);
         if (!versionId && entity.ID) {
           this.embeddedArtifactVersions.set(this.getEmbeddedVersionCacheKey(artifactId, entity.ID), entity);
-          this.latestArtifactVersions.set(normalizedArtifactId, entity);
-        } else if (versionId && !this.latestArtifactVersions.has(normalizedArtifactId)) {
+          this.latestArtifactVersions.set(this.getEmbeddedVersionCacheKey(artifactId), entity);
+        } else if (versionId && !this.latestArtifactVersions.has(this.getEmbeddedVersionCacheKey(artifactId))) {
           const latestRes = await rv.RunView<MJArtifactVersionEntity>(
             {
               EntityName: 'MJ: Artifact Versions',
@@ -16160,9 +17201,10 @@ export class MarkdownArtifactViewerComponent
             },
             user,
           );
+          if (this.isComponentDestroyed || key !== this.getEmbeddedVersionCacheKey(artifactId, versionId)) return;
           const latestEntity = latestRes.Success ? latestRes.Results?.[0] : undefined;
           if (latestEntity) {
-            this.latestArtifactVersions.set(normalizedArtifactId, latestEntity);
+            this.latestArtifactVersions.set(this.getEmbeddedVersionCacheKey(artifactId), latestEntity);
           }
         }
         this.failedEmbeddedVersionMessages.delete(key);
@@ -16180,6 +17222,7 @@ export class MarkdownArtifactViewerComponent
       );
     } finally {
       this.inFlightEmbeddedVersionKeys.delete(key);
+      if (!this.isComponentDestroyed && this.ExportDialogRef?.nativeElement?.open) this.RefreshExportPreflight();
       this.cdr.markForCheck();
     }
   }
@@ -16205,6 +17248,8 @@ export class MarkdownArtifactViewerComponent
       return;
     }
 
+    const scope = this.embeddedViewerScope();
+    if (!scope) return;
     try {
       const rv = RunView.FromMetadataProvider(provider);
       const maxRes = await rv.RunView<{ ID: string; VersionNumber: number }>(
@@ -16247,6 +17292,7 @@ export class MarkdownArtifactViewerComponent
         return;
       }
 
+      if (scope !== this.embeddedViewerScope() || this.isComponentDestroyed) return;
       this.cacheEmbeddedVersionEntity(childArtifactId, ver);
 
       // Per § 3.4.1: Only advance VersionID on the block descriptor when VersionID was already pinned.
@@ -16403,16 +17449,17 @@ export class MarkdownArtifactViewerComponent
       return { matched: false, markdown: currentMarkdown };
     }
     const targetSeg = segments.find((s) => s.SegmentID === blockId);
+    if (targetSeg?.Kind === 'comment') return { matched: false, markdown: currentMarkdown };
     if (
       targetSeg &&
       (targetSeg.RawMarkdown === originalMarkdown || targetSeg.RawMarkdown.trim() === originalMarkdown.trim())
     ) {
       const nextParts = segments.map((s) => (s.SegmentID === targetSeg.SegmentID ? replacementMarkdown : s.RawMarkdown));
-      const nextMd =
-        replacementMarkdown.trim().length === 0
-          ? nextParts.filter((part) => part.trim().length > 0).join('\n\n')
-          : nextParts.join('\n\n');
+      const nextMd = ComposeDocumentSegments(currentMarkdown, segments, nextParts);
       return { matched: true, markdown: nextMd };
+    }
+    if (segments.some(seg => seg.Kind === 'comment' && seg.RawMarkdown.includes(originalMarkdown))) {
+      return { matched: false, markdown: currentMarkdown };
     }
     if (currentMarkdown.includes(originalMarkdown)) {
       return {
@@ -16659,7 +17706,7 @@ export class MarkdownArtifactViewerComponent
     const trimmedReply = (response.replyMessage ?? '').trim();
     const trimmedProposed = (response.proposedMarkdown ?? '').trim();
     const targetSeg =
-      this.DocumentSegments.find((s) => s.SegmentID === thread.AnchorKey) ?? this.DocumentSegments[0];
+      this.VisibleDocumentSegments.find((s) => s.SegmentID === thread.AnchorKey) ?? this.VisibleDocumentSegments[0];
 
     if (!trimmedReply && !trimmedProposed) {
       this.StatusBannerMessage = `${normalizedAuthor} did not return a reply.`;
@@ -17403,7 +18450,18 @@ export class MarkdownArtifactViewerComponent
         ? serverMention.UpdatedContent
         : undefined;
     if (!serverMention.Success || (!replyMessage && !updatedContent)) {
+      if (replyMessage && serverMention.HandledByServer) {
+        thread.Messages.push({
+          DetailID: this.nextUniqueId('msg-agent'),
+          UserName: `@${firstHandle}`,
+          Role: 'Agent',
+          Message: replyMessage,
+          CreatedAt: new Date().toISOString(),
+          Mentions: [],
+        });
+      }
       const errStatus =
+        serverMention.SuggestionError ||
         serverMention.ErrorMessage ||
         (!serverMention.HandledByServer
           ? `Cannot dispatch @${firstHandle}: live server agent runtime is unavailable.`
@@ -17499,6 +18557,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public SelectOutlineItem(item: DocumentOutlineItem): void {
+    this.outlineOverlayOpen = false;
     this.SelectedAnchorKey = item.ID;
     this.SelectedAnchorLabel = item.Title;
     if (this.session) {
@@ -17797,8 +18856,27 @@ export class MarkdownArtifactViewerComponent
     return GetDocumentDesignPreset(this.ActiveDesignConfig.PresetID);
   }
 
+  private statsCache?: { markdown: string; stats: DocumentStats };
+
   public get LiveDocumentStats(): DocumentStats {
-    return ComputeDocumentStats(this.MarkdownContent);
+    if (!this.statsCache || this.statsCache.markdown !== this.MarkdownContent) {
+      this.statsCache = { markdown: this.MarkdownContent, stats: ComputeDocumentStats(this.MarkdownContent) };
+    }
+    return this.statsCache.stats;
+  }
+
+  public get WordCountLabel(): string {
+    const count = this.LiveDocumentStats.WordCount;
+    return `${count.toLocaleString()} ${count === 1 ? 'word' : 'words'}`;
+  }
+
+  public get ReadTimeLabel(): string {
+    return '~' + this.EstimatedReadingMinutes + ' min read';
+  }
+
+  public get PageCountLabel(): string {
+    const pages = this.LiveDocumentStats.EstimatedPages;
+    return '~' + pages + (pages === 1 ? ' page' : ' pages');
   }
 
   public get PrimaryStatsLabel(): string {
@@ -17809,7 +18887,7 @@ export class MarkdownArtifactViewerComponent
     if (this.StatsMetricMode === 'charsNoSpaces') {
       return `${stats.CharCountNoSpaces.toLocaleString()} chars (no spaces)`;
     }
-    return `${stats.WordCount.toLocaleString()} ${stats.WordCount === 1 ? 'word' : 'words'}`;
+    return this.WordCountLabel;
   }
 
   public CycleStatsMetric(): void {
@@ -17945,12 +19023,42 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  private documentExportData(): DocumentExportDataOptions {
+    const results = new Map<string, DocumentBlockExecutionResult>();
+    const seen = new Set<string>();
+    for (const { BlockSpec: block } of ParseDocumentBlocks(this.MarkdownContent)) {
+      if (!block) continue;
+      if (seen.has(block.BlockID)) {
+        results.delete(block.BlockID);
+        continue;
+      }
+      seen.add(block.BlockID);
+      if (block.Mode === 'Frozen') continue;
+      if (block.Kind === 'Artifact') {
+        if (block.EmbedMode !== 'Inline') continue;
+        const version = this.GetEmbeddedArtifactVersion(block);
+        if (!version || (version.ArtifactID && !UUIDsEqual(version.ArtifactID, block.ArtifactID))
+          || (block.VersionID && !UUIDsEqual(version.ID, block.VersionID))) continue;
+        const descriptor = { ...block, ArtifactType: this.GetEmbeddedArtifactTypeName(block) };
+        results.set(block.BlockID, ResolveInlineDocumentArtifact(SpreadsheetEngine.Instance,
+          descriptor, version.Content ?? '', version.Configuration));
+      } else {
+        const result = this.cachedBlockResult(block);
+        if (result) results.set(block.BlockID, result);
+      }
+    }
+    return {
+      LiveBlockResults: results,
+      VerifyFrozenSnapshot: (block) => this.IsSnapshotVerified(block),
+      ProjectFrozenSnapshot: (block) => this.projectFrozenBlockForViewer(block),
+    };
+  }
+
   public RefreshExportPreflight(): void {
     this.ExportPreflightReport = this.importExportService.RunExportPreflight(this.MarkdownContent, {
-      LiveBlockResults: this.blockResults,
-      VerifyFrozenSnapshot: (block) => this.IsSnapshotVerified(block),
-      Suggestions: this.Suggestions,
-      AnchoredThreads: this.AnchoredThreads,
+      ...this.documentExportData(),
+      Suggestions: this.ExportDialogMode === 'markup' ? this.Suggestions : [],
+      AnchoredThreads: this.ExportDialogMode === 'markup' ? this.AnchoredThreads : [],
       Orientation: this.ExportDialogOrientation,
       Strict: this.ExportStrictPreflight,
     });
@@ -17960,10 +19068,8 @@ export class MarkdownArtifactViewerComponent
     if (this.IsRunningExport) {
       return;
     }
-    this.RefreshExportPreflight();
-    if (this.ExportStrictPreflight && (this.ExportPreflightReport?.ErrorCount ?? 0) > 0) {
-      return;
-    }
+    // Each writer preflights the same immutable capture it renders after
+    // pending edits are flushed. The dialog's earlier report is advisory.
     this.IsRunningExport = true;
     this.cdr.markForCheck();
     try {
@@ -17972,9 +19078,9 @@ export class MarkdownArtifactViewerComponent
         Orientation: this.ExportDialogOrientation,
       };
       if (this.ExportDialogFormat === 'md') {
-        this.OnExportMarkdown();
+        this.OnExportMarkdown(this.ExportStrictPreflight);
       } else if (this.ExportDialogFormat === 'pdf') {
-        await this.ExportPDF(this.ExportDialogOrientation, this.ExportDialogMode, designOverride);
+        await this.ExportPDF(this.ExportDialogOrientation, this.ExportDialogMode, designOverride, this.ExportStrictPreflight);
         this.StatusBannerMessage = `Prepared ${this.ExportDialogMode === 'markup' ? 'Markup ' : ''}PDF print view (${this.ExportDialogPageSize.toUpperCase()} ${this.ExportDialogOrientation}).`;
       } else {
         await this.OnExportDocx({
@@ -18060,10 +19166,10 @@ export class MarkdownArtifactViewerComponent
     }
   }
 
-  public OnExportMarkdown(): void {
+  public OnExportMarkdown(strict = false): void {
     this.FlushPendingEdits();
     const baseTitle = (this.getDisplayTitle() || 'document').replace(/[^a-zA-Z0-9_-]+/g, '-');
-    const exportableMarkdown = CleanMarkdownForExport(this.MarkdownContent);
+    const exportableMarkdown = CleanMarkdownForExport(this.MarkdownContent, { ...this.documentExportData(), Strict: strict });
     this.importExportService.DownloadMarkdownFile(exportableMarkdown, `${baseTitle}.md`);
     this.StatusBannerMessage = `Exported ${baseTitle}.md`;
   }
@@ -18073,6 +19179,7 @@ export class MarkdownArtifactViewerComponent
     DesignConfig?: Partial<DocumentDesignConfig>;
     EmbedLiveBlockMetadata?: boolean;
     Strict?: boolean;
+    AllowSampledData?: boolean;
   }): Promise<void> {
     this.FlushPendingEdits();
     const title = this.getDisplayTitle() || 'Document';
@@ -18083,14 +19190,14 @@ export class MarkdownArtifactViewerComponent
       `${baseTitle}.docx`,
       title,
       {
-        LiveBlockResults: this.blockResults,
-        VerifyFrozenSnapshot: (block) => this.IsSnapshotVerified(block),
+        ...this.documentExportData(),
         ExportMode: mode,
         Suggestions: mode === 'markup' ? this.Suggestions : [],
         AnchoredThreads: mode === 'markup' ? this.AnchoredThreads : [],
         DesignConfig: overrides?.DesignConfig ?? this.ActiveDesignConfig,
         EmbedLiveBlockMetadata: overrides?.EmbedLiveBlockMetadata ?? true,
         Strict: overrides?.Strict ?? false,
+        AllowSampledData: overrides?.AllowSampledData,
       },
     );
     this.StatusBannerMessage = `Exported ${baseTitle}.docx (${mode === 'markup' ? 'with Track Changes & Comments' : 'Clean Final'}).`;
@@ -18098,17 +19205,7 @@ export class MarkdownArtifactViewerComponent
 
   public OnCopy(): void {
     this.FlushPendingEdits();
-    if (this.MarkdownContent && typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard
-        .writeText(this.MarkdownContent)
-        .then(() => {
-          this.StatusBannerMessage = 'Copied Markdown to clipboard.';
-          this.cdr.markForCheck();
-        })
-        .catch((err) => {
-          LogError(err);
-        });
-    }
+    if (this.MarkdownContent) this.writeClipboardText(this.MarkdownContent, 'Copied Markdown to clipboard.');
   }
 
   /** @deprecated Use {@link OnCopy}. */
@@ -18236,8 +19333,12 @@ export class MarkdownArtifactViewerComponent
     const raw = this.getContent();
     this.MarkdownContent = raw;
     this.initialLoadedMarkdown = raw;
+    this.EditingSvgSegmentID = null;
     this.blockResults.clear();
+    this.frozenBlockDriftMap.clear();
+    this.OpenDriftPanelBlockID = null;
     this.embeddedArtifactVersions.clear();
+    this.latestArtifactVersions.clear();
     this.inFlightEmbeddedVersionKeys.clear();
     this.failedEmbeddedVersionMessages.clear();
     this.docLinkAccessEpoch++;
@@ -18301,6 +19402,14 @@ export class MarkdownArtifactViewerComponent
     const previousSegments = this.DocumentSegments;
     const nextSegments = this.collabService.ParseDocumentSegments(this.MarkdownContent);
     this.DocumentSegments = nextSegments;
+    const frozenIds = new Set(nextSegments.filter(segment => segment.Descriptor?.Mode === 'Frozen')
+      .map(segment => segment.Descriptor?.BlockID));
+    for (const id of this.frozenProjections.keys()) {
+      if (!frozenIds.has(id)) this.frozenProjections.delete(id);
+    }
+    for (const id of this.frozenBlockDriftMap.keys()) {
+      if (!this.GetFrozenDriftComparison(id)) this.frozenBlockDriftMap.delete(id);
+    }
     this.reconcileSuggestionsAndAnchorsAcrossSegments(previousSegments, nextSegments);
     this.OutlineItems = this.collabService.ExtractOutline(this.MarkdownContent);
     this.WordStats = this.collabService.ComputeWordStats(this.MarkdownContent);
@@ -18311,18 +19420,29 @@ export class MarkdownArtifactViewerComponent
     if (docLinks.length > 0) {
       this.queueDocRecordLinkAccessChecks(docLinks);
     }
-    for (const seg of this.DocumentSegments) {
-      if (seg.Kind === 'mj-block' && seg.Descriptor) {
-        if (this.isGuestSnapshotMode) {
-          continue;
+    // Both local edits and Yjs updates go through this reconciliation. Duplicate
+    // IDs have no unique owner and cannot share a result or a pending request.
+    const blocks = new Map<string, DocumentBlockSpec | null>();
+    for (const { Descriptor: block } of nextSegments) {
+      if (block) blocks.set(block.BlockID, blocks.has(block.BlockID) ? null : block);
+    }
+    for (const [id, entry] of this.blockResults) {
+      const current = blocks.get(id);
+      if (!current || entry.Provider !== this.getSafeProvider() || entry.Key !== this.blockKey(current)) {
+        if (entry.Result) this.displayedResults.delete(entry.Result);
+        this.blockResults.delete(id);
+      }
+    }
+    for (const block of blocks.values()) {
+      if (!block || this.isGuestSnapshotMode) continue;
+      if (block.Mode === 'Frozen') {
+        void this.verifyFrozenBlockOnServer(block);
+      } else if (block.Kind === 'Artifact') {
+        if (!IsProtectedDiagramArtifactBlock(block)) {
+          this.GetEmbeddedArtifactVersion(block);
         }
-        if (seg.Descriptor.Kind === 'Artifact') {
-          this.GetEmbeddedArtifactVersion(seg.Descriptor);
-        } else if (seg.Descriptor.Mode === 'Frozen') {
-          void this.verifyFrozenBlockOnServer(seg.Descriptor);
-        } else if (!this.blockResults.has(seg.Descriptor.BlockID)) {
-          void this.RefreshLiveBlock(seg.Descriptor);
-        }
+      } else if (!this.blockResults.has(block.BlockID)) {
+        void this.RefreshLiveBlock(block);
       }
     }
     if (this.ViewMode === 'diff') {
@@ -19124,6 +20244,7 @@ export class MarkdownArtifactViewerComponent
         quote: thread.QuotedText,
         agentMode: thread.AgentMode,
         status: thread.Status,
+        ...(thread.AnchorKey && thread.AnchorKey !== 'doc-root' ? { segmentId: thread.AnchorKey } : {}),
       });
       const convSaved = await conv.Save();
       if (!convSaved || !conv.ID) {
@@ -19586,6 +20707,12 @@ export class MarkdownArtifactViewerComponent
   }
 
   public OnDocsWorkspaceKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && this.HasRailOverlay && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.DismissRailOverlay();
+      return;
+    }
     const isMod = event.metaKey || event.ctrlKey;
     if (isMod && !event.altKey && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -19658,8 +20785,8 @@ export class MarkdownArtifactViewerComponent
       this.lastFocusedSegmentId ??
       (this.SelectedAnchorKey !== 'doc-root' ? this.SelectedAnchorKey : null);
     const seg =
-      (segId ? this.DocumentSegments.find((s) => s.SegmentID === segId) : undefined) ??
-      this.DocumentSegments[0];
+      (segId ? this.VisibleDocumentSegments.find((s) => s.SegmentID === segId) : undefined) ??
+      this.VisibleDocumentSegments[0];
     if (!seg) {
       return;
     }
@@ -20073,7 +21200,7 @@ export class MarkdownArtifactViewerComponent
         return;
       }
       case 'preview-copy-link': {
-        this.writeClipboardText(cmd.Url, 'Copied link URL to clipboard.');
+        this.writeClipboardText(cmd.Url, 'Copied link URL to clipboard.', 'literal');
         return;
       }
       case 'preview-open-link': {
@@ -20088,7 +21215,7 @@ export class MarkdownArtifactViewerComponent
         return;
       }
       case 'preview-copy-image': {
-        this.writeClipboardText(cmd.Url, 'Copied image URL to clipboard.');
+        this.writeClipboardText(cmd.Url, 'Copied image URL to clipboard.', 'literal');
         return;
       }
       case 'preview-copy-anchor': {
@@ -20361,7 +21488,7 @@ export class MarkdownArtifactViewerComponent
       return {
         text: parsed.Code,
         isCodeBlock: true,
-        applySubMarkdown: (nextSubMd) => ['```' + parsed.Language, nextSubMd, '```'].join('\n'),
+        applySubMarkdown: (nextSubMd) => seg.Fence ? EditDocumentFence(seg.Fence, nextSubMd) : seg.RawMarkdown,
       };
     }
     return {
@@ -20517,19 +21644,19 @@ export class MarkdownArtifactViewerComponent
 
   public CopyCodeBlockText(seg: DocumentRenderSegment): void {
     const parsed = this.GetParsedCodeBlock(seg);
-    this.writeClipboardText(parsed.Code, 'Copied code to clipboard.');
+    this.writeClipboardText(parsed.Code, 'Copied code to clipboard.', 'literal');
   }
 
   public CopyLiveBlockResultAsCsv(block: DocumentBlockSpec): void {
-    const execResult = this.GetBlockExecutionResult(block);
-    if (execResult.Columns.length === 0 || execResult.Rows.length === 0) {
+    const { Result: execResult } = ResolveDocumentExportBlock(block, this.documentExportData());
+    if (!execResult || execResult.Columns.length === 0 || execResult.Rows.length === 0) {
       return;
     }
     const header = execResult.Columns.map((c) => this.escapeCsvCell(c.DisplayName || c.Name)).join(',');
     const body = execResult.Rows.map((row) =>
       execResult.Columns.map((c) => this.escapeCsvCell(this.FormatCellValue(row[c.Name]))).join(','),
     );
-    this.writeClipboardText([header, ...body].join('\n'), 'Copied live block result as CSV.');
+    this.writeClipboardText([header, ...body].join('\n'), 'Copied live block result as CSV.', 'literal');
   }
 
   public CopyBlockDirectiveJson(block: DocumentBlockSpec): void {
@@ -20559,7 +21686,7 @@ export class MarkdownArtifactViewerComponent
 
   public FocusSegmentByAnchorKey(anchorKey: string): void {
     const seg =
-      this.DocumentSegments.find((s) => s.SegmentID === anchorKey) ?? this.DocumentSegments[0];
+      this.VisibleDocumentSegments.find((s) => s.SegmentID === anchorKey) ?? this.VisibleDocumentSegments[0];
     if (!seg) {
       return;
     }
@@ -20606,9 +21733,12 @@ export class MarkdownArtifactViewerComponent
     return text;
   }
 
-  private writeClipboardText(text: string, successMessage: string): void {
+  /** All document text, including directives in selections and cuts, uses the download projection. */
+  private writeClipboardText(text: string, successMessage: string, format: 'markdown' | 'literal' = 'markdown'): void {
     if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      void navigator.clipboard.writeText(text).catch((err) => {
+      const projected = format === 'literal' ? text
+        : CleanMarkdownForExport(text, text.includes(':::mj-block') ? this.documentExportData() : undefined);
+      void navigator.clipboard.writeText(projected).catch((err) => {
         LogError(err);
       });
     }

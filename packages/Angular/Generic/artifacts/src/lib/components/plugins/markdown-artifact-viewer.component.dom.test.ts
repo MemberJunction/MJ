@@ -1,6 +1,9 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { ComposerModule } from '@memberjunction/ng-composer';
 import { CommentComposerComponent, CommentMentionTextComponent } from '@memberjunction/ng-base-forms';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
@@ -25,9 +28,25 @@ import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agen
 import { DocumentCollaborationService, DocumentCollaborationSession } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
 import {
-  StubArtifactEmbedFrameComponent,
+  StubArtifactEmbedFrameComponent as BaseStubArtifactEmbedFrameComponent,
   StubUniversalEmbedPickerComponent,
 } from '../artifact-embed-frame/embed-test-stubs';
+
+@Component({
+  standalone: true,
+  selector: 'mj-artifact-embed-frame',
+  template: `<div
+    class="stub-artifact-embed-frame"
+    data-testid="stub-artifact-embed-frame"
+    [attr.data-source-kind]="Spec?.SourceKind || ''"
+    [attr.data-display-mode]="PresentationMode ? 'snapshot' : Spec?.DisplayMode || ''"
+    [attr.data-presentation-mode]="PresentationMode"
+  ></div>`,
+})
+class StubArtifactEmbedFrameComponent extends BaseStubArtifactEmbedFrameComponent {
+  @Input() HostArtifactID: string | null = null;
+  @Input() PageID: string | null = null;
+}
 
 @Component({
   standalone: true,
@@ -338,6 +357,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     readonly = false,
     providerOverride?: IMetadataProvider | null,
     isHistoricalVersion = false,
+    useMarkdownModule = false,
   ) {
     const mock = providerOverride === undefined ? createDocsMockProvider().provider : providerOverride;
     const f = renderComponentFixture(MarkdownArtifactViewerComponent, {
@@ -347,7 +367,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         CommentComposerComponent,
         CommentMentionTextComponent,
-        StubMarkdownComponent,
+        useMarkdownModule ? MarkdownModule : StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
       StubUniversalEmbedPickerComponent,
@@ -375,6 +395,446 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     f.detectChanges();
     return f;
   }
+
+  it('validates chart choices against the saved pin until the operator switches to latest', async () => {
+    const { provider } = createDocsMockProvider();
+    const content = [
+      ':::mj-block', JSON.stringify({
+        BlockID: 'picker', Kind: 'Artifact', ArtifactID: 'book', ArtifactType: 'Excel Spreadsheet',
+        Mode: 'Live', EmbedMode: 'Inline', VersionID: 'v1', SheetID: 'Data', SheetChartID: 'original',
+      }), ':::',
+    ].join('\n');
+    const f = await renderDocsViewer(content, false, provider);
+    const originalRunView = provider.RunView.bind(provider);
+    provider.RunView = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+      if (params.EntityName !== 'MJ: Artifact Versions') return originalRunView<T>(params);
+      const pinned = /\bID='v1'/.test(String(params.ExtraFilter));
+      const ID = pinned ? 'v1' : 'v2';
+      const ChartID = pinned ? 'original' : 'addedInV2';
+      const Content = JSON.stringify({ Worksheets: [{ SheetID: 'Data', Name: 'Data',
+        Charts: [{ ChartID, SheetID: 'Data', SourceRange: 'A1:B2', ChartType: 'bar' }] }] });
+      return { Success: true, Results: [{ ID, ArtifactID: 'book', Content }], RowCount: 1, TotalRowCount: 1,
+        ExecutionTime: 0, ErrorMessage: '' } as RunViewResult<T>;
+    };
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    await vi.waitFor(() => expect(viewer.SelectedWorkbookSheets).toHaveLength(1));
+    viewer.NewBlockSheetChartID = 'addedInV2';
+    expect(viewer.CanConfirmBlockInsert).toBe(false);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.SelectedArtifactLatestVersionID).toBe('v1');
+    f.detectChanges();
+    await f.whenStable();
+    const pin = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="sheet-embed-pin-version-checkbox"]')!;
+    pin.click();
+    await vi.waitFor(() => expect(viewer.SelectedArtifactLatestVersionID).toBe('v2'));
+    expect(viewer.CanConfirmBlockInsert).toBe(true);
+    await viewer.ConfirmBlockInsertModal();
+    const updated = viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!;
+    expect(updated.VersionID).toBeUndefined();
+    expect(updated.SheetChartID).toBe('addedInV2');
+  });
+
+  it('clears a previous workbook pin and chart immediately and ignores stale requests after a rapid A/B/A switch', async () => {
+    const { provider } = createDocsMockProvider();
+    const content = [
+      ':::mj-block', JSON.stringify({
+        BlockID: 'picker', Kind: 'Artifact', ArtifactID: 'a', ArtifactType: 'Excel Spreadsheet',
+        Mode: 'Live', EmbedMode: 'Inline', VersionID: 'v1', SheetID: 'old', SheetChartID: 'chart-old',
+      }), ':::',
+    ].join('\n');
+    const f = await renderDocsViewer(content, false, provider);
+    const pending: Array<(version: string) => void> = [];
+    const originalRunView = provider.RunView.bind(provider);
+    provider.RunView = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+      if (params.EntityName !== 'MJ: Artifact Versions') return originalRunView<T>(params);
+      const id = /ArtifactID='([^']+)'/.exec(String(params.ExtraFilter ?? ''))?.[1];
+      const version = await new Promise<string>(resolve => pending.push(resolve));
+      const Content = JSON.stringify({ Worksheets: [{ SheetID: version, Name: version,
+        Charts: [{ ChartID: 'chart-' + version, SheetID: version, SourceRange: 'A1:B2', ChartType: 'bar' }] }] });
+      return { Success: true, Results: [{ ID: version, ArtifactID: id, Content }], RowCount: 1, TotalRowCount: 1,
+        ExecutionTime: 0, ErrorMessage: '' } as RunViewResult<T>;
+    };
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    const select = (id: string) => viewer.SelectArtifactOption({ ID: id, Name: id, Type: 'Excel Spreadsheet' });
+    select('b');
+    f.detectChanges();
+    expect(viewer.SelectedWorkbookSheets).toHaveLength(0);
+    expect([viewer.NewBlockSheetName, viewer.NewBlockSheetChartID, viewer.NewBlockSheetRange,
+      viewer.SelectedArtifactLatestVersionID]).toEqual(['', '', '', '']);
+    const button = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="confirm-insert-block-btn"]')!;
+    expect(button.disabled).toBe(true);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    select('a');
+    select('b');
+    expect(pending).toHaveLength(4);
+    pending[3]('new-b');
+    await vi.waitFor(() => expect(viewer.SelectedArtifactLatestVersionID).toBe('new-b'));
+    pending[0]('stale-a');
+    pending[1]('stale-b');
+    pending[2]('second-a');
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.SelectedArtifactLatestVersionID).toBe('new-b');
+    expect(viewer.NewBlockSheetChartID).toBe('chart-new-b');
+    expect(button.disabled).toBe(false);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor).toMatchObject({
+      ArtifactID: 'b', VersionID: 'new-b', SheetID: 'new-b', SheetChartID: 'chart-new-b',
+    });
+  });
+
+  it.each([680, 702, 760])('keeps the canvas free of inline rails at %ipx and restores desktop rails after resizing', async width => {
+    const disconnect = vi.fn();
+    let resize: (size: number) => void = () => { throw new Error('No Docs workspace observed'); };
+    vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+      constructor(private callback: ResizeObserverCallback) {}
+      public observe(target: Element): void {
+        if (!target.matches('.mj-docs-workspace')) return;
+        resize = size => this.callback([{
+          target, contentRect: new DOMRect(0, 0, size, 800),
+          contentBoxSize: [], borderBoxSize: [], devicePixelContentBoxSize: [],
+        }], this);
+      }
+      public unobserve(): void {}
+      public disconnect = disconnect;
+    });
+    try {
+      const f = await renderDocsViewer('Original paragraph.');
+      const root = f.nativeElement as HTMLElement;
+      const comp = f.componentInstance;
+      const get = (id: string) => root.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+      comp.CreateOrUpdatePendingSuggestion(comp.DocumentSegments[0].SegmentID, 'Original paragraph.', 'Revised.', 'Shorten');
+      resize(width);
+      f.detectChanges();
+      expect(comp.IsNarrowHost && comp.IsCompactRailHost).toBe(true);
+      expect(get('docs-outline-rail')).toBeNull();
+      expect(get('docs-comments-drawer')).toBeNull();
+      expect(get('toggle-comments-btn')?.textContent).toMatch(/Review\s*1/);
+      get('toggle-outline-btn')!.click();
+      f.detectChanges();
+      expect(get('docs-outline-rail')).toBeTruthy();
+      expect(get('docs-main-canvas')?.hasAttribute('inert')).toBe(true);
+      get('docs-rail-backdrop')!.click();
+      f.detectChanges();
+      expect(get('docs-outline-rail')).toBeNull();
+      get('toggle-comments-btn')!.click();
+      f.detectChanges();
+      expect(get('docs-comments-drawer')).toBeTruthy();
+      get('close-comments-drawer-btn')!.click();
+      f.detectChanges();
+      expect(get('docs-rail-backdrop')).toBeNull();
+      resize(1180);
+      f.detectChanges();
+      expect(get('docs-outline-rail')).toBeTruthy();
+      expect(comp.IsCompactRailHost).toBe(true);
+      resize(1280);
+      f.detectChanges();
+      expect(comp.IsCompactRailHost).toBe(false);
+      f.destroy();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a hidden marker on adjacent Backspace', async () => {
+    const source = 'Before\n  <!-- end -->  \nAfter';
+    const f = await renderDocsViewer(source);
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+
+    const root = f.nativeElement as HTMLElement;
+    const paragraphs = root.querySelectorAll('.mj-docs-editable-paragraph');
+    const last = paragraphs[paragraphs.length - 1];
+    window.getSelection()!.collapse(last, 0);
+    last.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Backspace', bubbles: true, cancelable: true,
+    }));
+
+    expect(v.MarkdownContent).toContain('  <!-- end -->  \n');
+    expect(v.MarkdownContent).toBe(source);
+  });
+
+  it('keeps multiline markers out of selection, Delete and Enter while applying adjacent edits', async () => {
+    const marker = '  <!-- begin\n\n# Hidden\nend -->  \n';
+    const f = await renderDocsViewer('Before\n' + marker + 'After');
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+    const root = f.nativeElement as HTMLElement;
+    const paragraphs = root.querySelectorAll('.mj-docs-editable-paragraph');
+    expect(paragraphs).toHaveLength(2);
+    expect(v.CanEditSegment(v.DocumentSegments[1])).toBe(false);
+    expect(v.DocumentSegments[1].RawMarkdown).toBe(marker);
+    const focus = vi.spyOn(v, 'FocusEditableSegment');
+    window.getSelection()!.collapse(paragraphs[1], 0);
+    paragraphs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    expect(focus).toHaveBeenCalledWith(v.DocumentSegments[0].SegmentID, 'end');
+    focus.mockRestore();
+    window.getSelection()!.collapse(paragraphs[0], 1);
+    const deletion = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true });
+    paragraphs[0].dispatchEvent(deletion);
+    expect(deletion.defaultPrevented).toBe(true);
+    v.ReplaceSegmentMarkdown(v.DocumentSegments[2], 'Changed');
+    expect(v.MarkdownContent).toBe('Before\n' + marker + 'Changed');
+    f.detectChanges();
+    window.getSelection()!.collapse(paragraphs[0].firstChild!, 3);
+    paragraphs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(v.MarkdownContent).toBe('Bef\n\nore\n' + marker + 'Changed');
+  });
+
+  it.each(['~~~SVG figure=1', '````svg title'])('previews and edits %s with original fence delimiters', async opening => {
+    const source = [opening, '<svg><circle r="8"/></svg>', opening[0].repeat(5), 'After'].join('\n');
+    const f = await renderDocsViewer(source, false, undefined, false, true);
+    const root = f.nativeElement as HTMLElement;
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+    expect(root.querySelector('.mj-docs-artwork svg circle')).toBeTruthy();
+    root.querySelector<HTMLButtonElement>('[data-testid^="docs-edit-svg-"]')!.click();
+    f.detectChanges();
+    const editor = root.querySelector<HTMLElement>('.mj-docs-editable-code__pre')!;
+    editor.textContent = '<svg><circle r="9"/></svg>';
+    editor.dispatchEvent(new Event('blur'));
+    expect(v.MarkdownContent).toBe(source.replace('r="8"', 'r="9"'));
+    expect(v.LiveDocumentStats.WordCount).toBe(1);
+  });
+
+  it('renders safe SVG in Write and Read, hides marker lines and preserves the source when previewing', async () => {
+    const fence = '```';
+    const source = [
+      '<!-- icf-masthead:start -->', fence + 'svg',
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><circle r="8"/></svg>',
+      fence, '<!-- icf-masthead:end -->', 'Two words',
+    ].join('\n');
+    const f = await renderDocsViewer(source, false, undefined, false, true);
+    const root = f.nativeElement as HTMLElement;
+    const comp = f.componentInstance;
+    comp.SetViewMode('edit');
+    f.detectChanges();
+    const page = root.querySelector<HTMLElement>('.mj-docs-page')!;
+    expect(page.querySelector('.mj-docs-artwork svg circle')).toBeTruthy();
+    expect(page.querySelector('script, [onload], .mj-docs-editable-code')).toBeNull();
+    expect(page.textContent).not.toContain('icf-masthead');
+    expect(page.textContent).not.toContain('<svg');
+    expect(page.textContent).toContain('Two words');
+    page.querySelector<HTMLButtonElement>('[data-testid^="docs-edit-svg-"]')!.click();
+    f.detectChanges();
+    expect(page.querySelector('.mj-docs-editable-code__pre')?.textContent).toContain('<svg');
+    page.querySelector<HTMLButtonElement>('[data-testid="docs-preview-svg"]')!.click();
+    comp.SetViewMode('preview');
+    f.detectChanges();
+    expect(page.querySelector('.mj-docs-artwork svg circle')).toBeTruthy();
+    expect(page.querySelector('[data-testid^="docs-edit-svg-"]')).toBeNull();
+    expect(comp.MarkdownContent).toBe(source);
+    expect(comp.LiveDocumentStats.WordCount).toBe(2);
+    const outline = root.querySelector('[data-testid="docs-outline-stats"]')!.textContent;
+    for (const id of ['docs-stats-cycle-btn', 'docs-read-time-stat', 'docs-est-pages-stat']) {
+      expect(outline).toContain(root.querySelector('[data-testid="' + id + '"]')!.textContent!.trim());
+    }
+  });
+
+  it('keeps paper local to the page, uses contrast-safe hover tokens and aligns financial columns without changing the table', async () => {
+    const md = '| Item | Sales | Region |\n| --- | --- | --- |\n| A | $1,240 | Midwest |\n| B | ($400) | East |';
+    const f = await renderDocsViewer(md);
+    const root = f.nativeElement as HTMLElement;
+    const page = root.querySelector<HTMLElement>('.mj-docs-page')!;
+    expect(page.dataset.docPaper).toBe('light');
+    root.querySelector<HTMLButtonElement>('[data-testid="docs-paper-mode-toggle"]')!.click();
+    f.detectChanges();
+    expect(page.dataset.docPaper).toBe('dark');
+    expect(page.dataset.theme).toBe('dark');
+    expect(root.querySelector('.mj-docs-workspace')?.hasAttribute('data-theme')).toBe(false);
+    expect(page.querySelector<HTMLElement>('td:nth-child(2)')?.style.textAlign).toBe('right');
+    expect(page.querySelector<HTMLElement>('td:nth-child(3)')?.style.textAlign).not.toBe('right');
+    root.querySelector<HTMLButtonElement>('[data-testid="mode-preview-btn"]')!.click();
+    f.detectChanges();
+    expect(page.querySelector('.stub-mj-markdown')?.textContent).toContain('| --- | ---: | --- |');
+    expect(f.componentInstance.MarkdownContent).toBe(md);
+    const css = Array.from(document.querySelectorAll('style'), style => style.textContent).join('\n');
+    expect(css).toContain('@container mj-docs (max-width: 960px)');
+    expect(css).toMatch(/\.mj-docs-mode-btn--active[^{}]*:hover[^{}]*\{[^}]*var\(--mj-brand-primary-hover\)[^}]*var\(--mj-brand-on-primary/);
+    expect(css).toContain('font-variant-numeric: tabular-nums lining-nums');
+  });
+
+  it('discards older live executions and delayed viewer completions after a newer refresh', async () => {
+    const block = { BlockID: 'race', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects' } as const;
+    const result = { ...block, Success: true, Columns: [], Rows: [{ Name: 'New' }], TotalRowCount: 1 };
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
+    try {
+      const f = await renderDocsViewer([':::mj-block', JSON.stringify(block), ':::'].join('\n'));
+      const comp = f.componentInstance;
+      const frame = () => f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      const previous = frame().RefreshTrigger;
+      let release!: (value: typeof result) => void;
+      execute.mockReturnValueOnce(new Promise<typeof result>(resolve => { release = resolve; }));
+      const first = comp.RefreshLiveBlock(block);
+      await comp.RefreshLiveBlock(block);
+      f.detectChanges();
+      expect(frame().RefreshTrigger).toBeGreaterThan(previous);
+      const stamp = new Date().toISOString();
+      frame().ViewerCompleted.emit({ Generation: frame().RefreshTrigger, RowCount: 11, RefreshedAt: stamp });
+      release({ ...result, Rows: [{ Name: 'Stale' }] });
+      await first;
+      frame().ViewerCompleted.emit({ Generation: previous, RowCount: 99, RefreshedAt: stamp });
+      f.detectChanges();
+      expect(comp.GetBlockExecutionResult(block).Rows).toEqual(result.Rows);
+      const footer = (f.nativeElement as HTMLElement).querySelector('[data-testid="live-provenance-banner"]');
+      expect(footer?.textContent).toContain('11 rows');
+      expect(footer?.textContent).toContain('FLS Verified');
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('clears verified provenance on child reload and failure until the active viewer succeeds again', async () => {
+    const block = { BlockID: 'pages', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects' } as const;
+    const result = { ...block, Success: true, Columns: [], Rows: [{ Name: 'West' }], TotalRowCount: 1 };
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
+    try {
+      const f = await renderDocsViewer([':::mj-block', JSON.stringify(block), ':::'].join('\n'));
+      const frame = f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      const footer = () => (f.nativeElement as HTMLElement).querySelector('[data-testid="live-provenance-banner"]')!.textContent;
+      const Generation = frame.RefreshTrigger;
+      const success = { Generation, RowCount: 7, RefreshedAt: new Date().toISOString() };
+      frame.ViewerCompleted.emit(success);
+      f.detectChanges();
+      expect(footer()).toContain('FLS Verified');
+      frame.ViewerCompleted.emit({ Generation, Loading: true });
+      f.detectChanges();
+      expect(footer()).toContain('Awaiting live data');
+      expect(footer()).not.toMatch(/FLS Verified|Refreshed|7 rows/);
+      frame.ViewerCompleted.emit(success);
+      frame.ViewerCompleted.emit({ Generation, ErrorMessage: 'Refresh failed' });
+      f.detectChanges();
+      expect(footer()).toContain('Refresh failed');
+      expect(footer()).not.toMatch(/FLS Verified|Refreshed|7 rows/);
+      frame.ViewerCompleted.emit({ ...success, RowCount: 0 });
+      frame.ViewerCompleted.emit({ Generation: Generation - 1, ErrorMessage: 'Superseded' });
+      f.detectChanges();
+      expect(footer()).toContain('0 rows');
+      expect(footer()).toContain('FLS Verified');
+      expect(footer()).not.toMatch(/Refresh failed|Superseded/);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('distinguishes successful live refreshes, verified snapshots and checked drift from failed comparisons', async () => {
+    const block = { BlockID: 'revenue', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects', Title: 'Revenue' } as const;
+    const result = {
+      ...block, Success: true, Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+      Rows: [{ ID: '123', Name: 'North' }], TotalRowCount: 1,
+    };
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
+    try {
+      const f = await renderDocsViewer([':::mj-block', JSON.stringify(block), ':::'].join('\n'));
+      const comp = f.componentInstance;
+      const root = f.nativeElement as HTMLElement;
+      const header = () => root.querySelector('.mj-docs-live-block__header')!;
+      const footer = () => root.querySelector('.mj-docs-live-block footer')!;
+      expect(header().textContent).toContain('● Live');
+      expect(header().querySelectorAll('.mj-docs-badge')).toHaveLength(1);
+      expect(header().textContent).not.toContain(block.EntityName);
+      expect(footer().textContent).toContain('Source: MJ: Projects');
+      expect(footer().textContent).not.toContain('FLS Verified');
+      const frame = f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      frame.ViewerCompleted.emit({ Generation: frame.RefreshTrigger, RowCount: 7, RefreshedAt: new Date().toISOString() });
+      f.detectChanges();
+      expect(footer().textContent).toContain('Refreshed just now');
+      expect(footer().textContent).toContain('7 rows');
+      expect(footer().textContent).toContain('FLS Verified');
+      execute.mockResolvedValueOnce({ ...result, Success: false, ErrorMessage: 'Access denied' });
+      await comp.RefreshLiveBlock(comp.DocumentSegments[0].Descriptor!);
+      f.detectChanges();
+      expect(footer().textContent).not.toContain('FLS Verified');
+
+      const frozen = {
+        ...block, Mode: 'Frozen', FrozenSnapshot: {
+          EntityName: block.EntityName, FrozenByUserName: 'Alex Author', FrozenByUserID: 'author', FrozenAt: '2026-11-10T12:00:00Z',
+          Columns: result.Columns, Rows: result.Rows, TotalRowCount: 1,
+        },
+      };
+      f.destroy();
+      TestBed.resetTestingModule();
+      const fFrozen = await renderDocsViewer([':::mj-block', JSON.stringify(frozen), ':::'].join('\n'));
+      const frozenComp = fFrozen.componentInstance;
+      const frozenRoot = fFrozen.nativeElement as HTMLElement;
+      const frozenHeader = () => frozenRoot.querySelector('.mj-docs-live-block__header')!;
+      const frozenFooter = () => frozenRoot.querySelector('.mj-docs-live-block footer')!;
+      frozenComp.PreVerifiedFrozenSnapshots = { revenue: { Verified: true } };
+      fFrozen.detectChanges();
+      expect(frozenHeader().textContent).toContain('❄ Frozen Snapshot');
+      expect(frozenFooter().textContent).toContain('HMAC-SHA256 Signed');
+      expect(frozenFooter().textContent).toContain('Alex Author');
+      expect(frozenFooter().textContent).toContain('Verified');
+      expect(frozenFooter().textContent).not.toContain('0 Drift');
+      const descriptor = frozenComp.DocumentSegments[0].Descriptor!;
+      await frozenComp.CompareFrozenBlockWithLive(descriptor);
+      fFrozen.detectChanges();
+      expect(frozenFooter().textContent).toContain('0 Drift');
+      await frozenComp.CompareFrozenBlockWithLive(descriptor);
+      execute.mockResolvedValueOnce({ ...result, Rows: [{ ID: '456', Name: 'North' }] });
+      await frozenComp.CompareFrozenBlockWithLive(descriptor);
+      fFrozen.detectChanges();
+      expect(frozenFooter().textContent).not.toContain('0 Drift');
+      expect(frozenComp.GetFrozenDriftComparison('revenue')?.UnchangedRows).toBe(0);
+      await frozenComp.CompareFrozenBlockWithLive(descriptor);
+      execute.mockResolvedValueOnce({ ...result, Success: false, ErrorMessage: 'Unavailable' });
+      await frozenComp.CompareFrozenBlockWithLive(descriptor);
+      fFrozen.detectChanges();
+      expect(frozenFooter().textContent).not.toContain('0 Drift');
+      expect(frozenRoot.querySelector('[data-testid="frozen-drift-panel-revenue"]')?.textContent).toContain('Unavailable');
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('withholds zero drift on added columns, missing coverage and a re-freeze during comparison', async () => {
+    const block = { BlockID: 'report', Kind: 'EntityView', EntityName: 'MJ: Projects' } as const;
+    const data = { Columns: [{ Name: 'Name', DisplayName: 'Name' }], Rows: [{ Name: 'East' }], TotalRowCount: 1 };
+    const result = { ...block, ...data, Mode: 'Live' as const, Success: true };
+    const source = (hash: string) => [':::mj-block', JSON.stringify({
+      ...block, Mode: 'Frozen', FrozenSnapshot: {
+        ...data, EntityName: block.EntityName, FrozenAt: '2026-11-10T12:00:00Z', SnapshotContentHash: hash,
+        FrozenByUserName: 'Alex Author', FrozenByUserID: 'author', SecurityWarningAcknowledged: true,
+      },
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(source('initial'));
+    const v = f.componentInstance;
+    const descriptor = v.DocumentSegments[0].Descriptor!;
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock');
+    try {
+      execute.mockResolvedValueOnce({
+        ...result, Columns: [...data.Columns, { Name: 'Sales', DisplayName: 'Sales' }],
+        Rows: [{ Name: 'East', Sales: 450 }],
+      });
+      await v.CompareFrozenBlockWithLive(descriptor);
+      expect(v.GetFrozenDriftComparison('report')?.SchemaChanged).toBe(true);
+      expect(v.HasZeroDrift('report')).toBe(false);
+      await v.CompareFrozenBlockWithLive(descriptor);
+      execute.mockResolvedValueOnce({ ...result, TotalRowCount: 2 });
+      await v.CompareFrozenBlockWithLive(descriptor);
+      expect(v.GetFrozenDriftComparison('report')?.Complete).toBe(false);
+      expect(v.HasZeroDrift('report')).toBe(false);
+      await v.CompareFrozenBlockWithLive(descriptor);
+      let finish!: () => void;
+      execute.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result); }));
+      const pending = v.CompareFrozenBlockWithLive(descriptor);
+      v.OnMarkdownChanged(source('replacement'));
+      finish();
+      await pending;
+      expect(v.GetFrozenDriftComparison('report')).toBeUndefined();
+      expect(v.HasZeroDrift('report')).toBe(false);
+    } finally {
+      execute.mockRestore();
+    }
+  });
 
   it('checks permissions for a historical version without joining the live room, even when the endpoint changes', async () => {
     const service = DocumentCollaborationService.prototype;
@@ -763,6 +1223,97 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(f.componentInstance.MarkdownContent).toContain('"ViewName": "Active Production Models"');
   });
 
+  async function configureOrdersView() {
+    const content = [':::mj-block', JSON.stringify({
+      BlockID: 'orders', Kind: 'EntityView', Mode: 'Live', EntityName: 'Orders',
+      ViewID: 'channel', ViewName: 'Orders by Channel',
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(content);
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    f.detectChanges();
+    await f.whenStable();
+    viewer.AvailableEntityViews = [
+      { ID: 'channel', Name: 'Orders by Channel', Description: '' },
+      { ID: 'region', Name: 'Orders by Region', Description: '' },
+    ];
+    f.detectChanges();
+    const input = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="new-block-view-name-input"]')!;
+    return { viewer, content, input };
+  }
+
+  it.each([
+    ['Orders by Region', 'region'],
+    ['Orders by Product', undefined],
+  ] as const)('replaces the old view identity when typing %s in Configure', async (name, id) => {
+    const { viewer, input } = await configureOrdersView();
+    input.value = name;
+    input.dispatchEvent(new Event('input'));
+    expect(viewer.NewBlockViewID).toBe(id ?? '');
+    await viewer.ConfirmBlockInsertModal();
+    const updated = viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!;
+    expect(updated.ViewName).toBe(name);
+    expect(updated.ViewID).toBe(id);
+  });
+
+  it('rejects a mismatched saved view ID and name in Configure', async () => {
+    const { viewer, content } = await configureOrdersView();
+    viewer.NewBlockViewID = 'region';
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('orders');
+    expect(viewer.StatusBannerMessage).toMatch(/view/i);
+  });
+
+  it('resolves a changed view name at confirmation when the options arrive after typing', async () => {
+    const { viewer, input } = await configureOrdersView();
+    const options = viewer.AvailableEntityViews;
+    viewer.AvailableEntityViews = [];
+    input.value = 'Orders by Region';
+    input.dispatchEvent(new Event('input'));
+    viewer.AvailableEntityViews = options;
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.ViewID).toBe('region');
+  });
+
+  it('requires a picker selection when two saved views match the typed name', async () => {
+    const { viewer, content, input } = await configureOrdersView();
+    const shared = { ID: 'shared-region', Name: 'Orders by Region', Description: 'Shared' };
+    viewer.AvailableEntityViews.push(shared);
+    input.value = shared.Name;
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('orders');
+    viewer.SelectSavedViewOption(shared);
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.ViewID).toBe(shared.ID);
+  });
+
+  it('keeps Configure open when clearing a saved query would remove both its name and ID', async () => {
+    const content = [':::mj-block', JSON.stringify({
+      BlockID: 'sales', Kind: 'SavedQuery', Mode: 'Live', QueryID: 'sales-query',
+      QueryName: 'Sales', Parameters: { Year: 2026 },
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(content);
+    const viewer = f.componentInstance;
+    viewer.OpenConfigureBlockModal(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!);
+    f.detectChanges();
+    await f.whenStable();
+    const input = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>('[data-testid="new-block-query-input"]')!;
+    input.value = '  ';
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.MarkdownContent).toBe(content);
+    expect(viewer.EditingBlockID).toBe('sales');
+    expect(viewer.StatusBannerMessage).toMatch(/query/i);
+    input.value = 'Margin';
+    input.dispatchEvent(new Event('input'));
+    await viewer.ConfirmBlockInsertModal();
+    expect(viewer.EditingBlockID).toBeNull();
+    expect(viewer.DocumentSegments.find(seg => seg.Descriptor)!.Descriptor!.QueryName).toBe('Margin');
+  });
+
   it('supports Progressive Disclosure ribbon, reconfiguring existing Views, collapsible blocks/headings, bounded pagination, clickable PK/FK links, and Share modal', async () => {
     const mock = createDocsMockProvider();
     const f = await renderDocsViewer(INITIAL_DOC_CONTENT, false, mock.provider);
@@ -914,6 +1465,30 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(roRoot.querySelector('[data-testid="save-doc-version-btn"]')).toBeNull();
   });
 
+  it('persists a new minimal embed and lets the author restore full controls from content-only', async () => {
+    const f = await renderDocsViewer('# Board review');
+    const viewer = f.componentInstance;
+    viewer.OnUniversalEmbedSelected({
+      Spec: { SourceKind: 'entity_records', TargetId: 'MJ: Projects', DisplayMode: 'live' },
+      Label: 'Review', EntityName: 'MJ: Projects',
+    });
+    f.detectChanges();
+    const root: HTMLElement = f.nativeElement;
+    const picker = root.querySelector<HTMLSelectElement>('[aria-label="Embed chrome"]')!;
+    expect(viewer.MarkdownContent).toMatch(/"EmbedChrome"\s*:\s*"minimal"/);
+    expect(root.querySelector('.mj-docs-minimal-header')).toBeTruthy();
+    picker.value = 'content-only';
+    picker.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(viewer.MarkdownContent).toMatch(/"EmbedChrome"\s*:\s*"content-only"/);
+    expect(root.querySelector('.mj-docs-live-block__header, .mj-docs-minimal-header')).toBeNull();
+    const restore = root.querySelector<HTMLSelectElement>('[aria-label="Embed chrome"]')!;
+    restore.value = 'full';
+    restore.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(root.querySelector('.mj-docs-live-block__header')).toBeTruthy();
+  });
+
   it('renders Unverified Snapshot warning without attribution when SnapshotContentHash is missing/tampered (Blocker 3) and wires dispatchAgentCommentMention modes', async () => {
     const unverifiedFrozenDoc = [
       '# Governance Report',
@@ -921,6 +1496,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       ':::mj-block',
       JSON.stringify({
         BlockID: 'blk-tampered-1',
+        EmbedChrome: 'content-only',
         Kind: 'EntityView',
         Mode: 'Frozen',
         EntityName: 'MJ: Projects',
@@ -946,6 +1522,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(warningBanner).not.toBeNull();
     expect(warningBanner?.textContent).toContain('Unverified Snapshot — signature missing or invalid');
     expect(warningBanner?.textContent).not.toContain('Spoofed CFO');
+    expect(root.textContent).not.toContain('Tampered Row');
     expect(root.querySelector('[data-testid="frozen-provenance-banner"]')).toBeNull();
 
     // Verify DispatchAgentCommentMention modes ('comment' | 'suggest' | 'edit')
@@ -1828,6 +2405,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         Title: 'Revenue Table',
         EntityName: 'MJ: Artifacts',
         FrozenSnapshot: {
+          EntityName: 'MJ: Artifacts',
           FrozenAt: '2026-11-10T00:00:00Z',
           FrozenByUserID: '11111111-1111-4111-8111-111111111111',
           FrozenByUserName: 'Alex Author',
@@ -1873,6 +2451,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
 
       const frozenSeg = comp.DocumentSegments.find((s) => s.Kind === 'mj-block' && s.Descriptor?.BlockID === 'blk-drift-1')!;
       expect(frozenSeg).toBeDefined();
+      vi.spyOn(comp, 'IsSnapshotVerified').mockReturnValue(true);
       await comp.CompareFrozenBlockWithLive(frozenSeg.Descriptor!);
       f.detectChanges();
 
@@ -2515,12 +3094,24 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     const f = await renderDocsViewer(md, false, mock.provider);
     const comp = f.componentInstance;
 
+    expect(comp.GetBlockExecutionResult(frozenSpec).Rows).toEqual([]);
+    expect(comp.GetFrozenSnapshotForBlock(frozenSpec)).toBeNull();
+    vi.spyOn(comp, 'IsSnapshotVerified').mockReturnValue(true);
     const execResult = comp.GetBlockExecutionResult(frozenSpec);
     expect(execResult.Success).toBe(true);
     expect(execResult.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
     expect(Object.prototype.hasOwnProperty.call(execResult.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
 
     const frameSnap = comp.GetFrozenSnapshotForBlock(frozenSpec, execResult);
+    f.detectChanges();
+    expect(comp.GetFrozenSnapshotForBlock(frozenSpec)).toBe(frameSnap);
+    expect(comp.GetFrozenSnapshotForBlock(structuredClone(frozenSpec))).toBe(frameSnap);
+    const revised = { ...frozenSpec, FrozenSnapshot: { ...frozenSpec.FrozenSnapshot, DisplayState: '{}' } };
+    expect(comp.GetFrozenSnapshotForBlock(revised)).not.toBe(frameSnap);
+    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
+    const restricted = comp.GetFrozenSnapshotForBlock(revised);
+    expect(restricted?.Columns.map(column => column.Name)).toEqual(['OrderName']);
+    expect(restricted?.Rows[0]).not.toHaveProperty('TotalAmount');
     expect(frameSnap?.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
     expect(Object.prototype.hasOwnProperty.call(frameSnap?.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
 

@@ -140,12 +140,78 @@ SELECT CASE
 END
 $$;
 
+-- Lossless parser for schema/field list parameters passed to metadata routines.
+-- Accepts JSON arrays (e.g. ["O'Brien,LLC","staging"]) so names containing commas or
+-- leading brackets are never split, while keeping legacy CSV support for older callers.
+DROP FUNCTION IF EXISTS __mj."fnParseRoutineListParam"(TEXT);
+CREATE OR REPLACE FUNCTION __mj."fnParseRoutineListParam"(p_list TEXT)
+RETURNS SETOF TEXT
+LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF p_list IS NULL OR TRIM(p_list) = '' THEN
+    RETURN;
+  END IF;
+  IF LEFT(TRIM(p_list), 1) = '[' THEN
+    BEGIN
+      RETURN QUERY
+        SELECT TRIM(elem)
+        FROM jsonb_array_elements_text(p_list::jsonb) AS elem
+        WHERE TRIM(elem) <> '';
+      RETURN;
+    EXCEPTION WHEN invalid_text_representation OR invalid_parameter_value THEN
+      -- Legacy non-JSON input starting with '[': fall back to comma splitting.
+      NULL;
+    END;
+  END IF;
+  RETURN QUERY
+    SELECT TRIM(s)
+    FROM unnest(string_to_array(p_list, ',')) AS s
+    WHERE TRIM(s) <> '';
+END;
+$$;
+
 -- ----------------------------------------------------------------------------
 -- 2. Replace vwSQLColumnsAndEntityFields (column set changes: +IsComputed,
 --    Type becomes text) — no dependent views exist on this view.
 --    (dropped in section 0)
 -- ----------------------------------------------------------------------------
 CREATE VIEW __mj."vwSQLColumnsAndEntityFields" AS
+WITH RECURSIVE domain_chain AS (
+  SELECT
+    t.oid AS orig_oid,
+    t.oid AS cur_oid,
+    t.typname AS orig_typname,
+    t.typtype AS orig_typtype,
+    t.typname AS cur_typname,
+    t.typtype AS cur_typtype,
+    t.typbasetype AS next_oid,
+    t.typtypmod AS eff_typmod
+  FROM pg_catalog.pg_type t
+  UNION ALL
+  SELECT
+    dc.orig_oid,
+    parent.oid AS cur_oid,
+    dc.orig_typname,
+    dc.orig_typtype,
+    parent.typname AS cur_typname,
+    parent.typtype AS cur_typtype,
+    parent.typbasetype AS next_oid,
+    COALESCE(NULLIF(dc.eff_typmod, -1), parent.typtypmod) AS eff_typmod
+  FROM domain_chain dc
+  JOIN pg_catalog.pg_type parent ON parent.oid = dc.next_oid
+  WHERE dc.cur_typtype = 'd'
+    AND dc.next_oid <> 0
+),
+resolved_types AS (
+  SELECT
+    orig_oid,
+    orig_typname,
+    orig_typtype,
+    cur_typname AS base_typname,
+    eff_typmod AS domain_typmod
+  FROM domain_chain
+  WHERE cur_typtype <> 'd' OR next_oid = 0
+)
 SELECT
   e."EntityID",
   e."EntityName" AS "Entity",
@@ -159,7 +225,7 @@ SELECT
   a.attname AS "FieldName",
   -- MJ-canonical type vocabulary (matches EntityField.Type, which is shared
   -- with SQL Server installs). Unknown PG types pass through.
-  CASE COALESCE(base_t.typname, t.typname)
+  CASE rt.base_typname
     WHEN 'varchar'     THEN 'nvarchar'
     WHEN 'text'        THEN 'nvarchar'
     WHEN 'bpchar'      THEN 'nchar'
@@ -177,46 +243,50 @@ SELECT
     WHEN 'bytea'       THEN 'varbinary'
     WHEN 'jsonb'       THEN 'nvarchar'
     WHEN 'json'        THEN 'nvarchar'
-    ELSE COALESCE(base_t.typname, t.typname)::text
+    ELSE rt.base_typname::text
   END AS "Type",
-  CASE WHEN t.typtype = 'd' THEN t.typname::text ELSE NULL END AS "UserDefinedType",
+  CASE WHEN rt.orig_typtype = 'd' THEN rt.orig_typname::text ELSE NULL END AS "UserDefinedType",
   -- SS sys.columns max_length semantics: bytes (2x chars for n(var)char),
   -- -1 for MAX/unbounded, decimal storage bytes by precision band.
   CASE
-    WHEN COALESCE(base_t.typname, t.typname) IN ('varchar', 'bpchar', 'char') THEN
-      CASE WHEN a.atttypmod = -1 THEN -1 ELSE (a.atttypmod - 4) * 2 END
-    WHEN COALESCE(base_t.typname, t.typname) IN ('text', 'bytea', 'jsonb', 'json') THEN -1
-    WHEN COALESCE(base_t.typname, t.typname) = 'uuid'        THEN 16
-    WHEN COALESCE(base_t.typname, t.typname) = 'bool'        THEN 1
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamptz' THEN 10
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamp'   THEN 8
-    WHEN COALESCE(base_t.typname, t.typname) = 'numeric' THEN
+    WHEN rt.base_typname IN ('varchar', 'bpchar', 'char') THEN
+      CASE WHEN tm.eff_typmod = -1 THEN -1 ELSE (tm.eff_typmod - 4) * 2 END
+    WHEN rt.base_typname IN ('text', 'bytea', 'jsonb', 'json') THEN -1
+    WHEN rt.base_typname = 'uuid'        THEN 16
+    WHEN rt.base_typname = 'bool'        THEN 1
+    WHEN rt.base_typname = 'timestamptz' THEN 10
+    WHEN rt.base_typname = 'timestamp'   THEN 8
+    WHEN rt.base_typname = 'numeric' THEN
       CASE
-        WHEN a.atttypmod = -1 THEN 17
-        WHEN (((a.atttypmod - 4) >> 16) & 65535) <= 9  THEN 5
-        WHEN (((a.atttypmod - 4) >> 16) & 65535) <= 19 THEN 9
-        WHEN (((a.atttypmod - 4) >> 16) & 65535) <= 28 THEN 13
+        WHEN tm.eff_typmod = -1 THEN 17
+        WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 9  THEN 5
+        WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 19 THEN 9
+        WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 28 THEN 13
         ELSE 17
       END
     ELSE a.attlen::integer
   END AS "Length",
   CASE
-    WHEN COALESCE(base_t.typname, t.typname) = 'numeric' AND a.atttypmod <> -1 THEN ((a.atttypmod - 4) >> 16) & 65535
-    WHEN COALESCE(base_t.typname, t.typname) = 'numeric'     THEN 38
-    WHEN COALESCE(base_t.typname, t.typname) = 'int4'        THEN 10
-    WHEN COALESCE(base_t.typname, t.typname) = 'int2'        THEN 5
-    WHEN COALESCE(base_t.typname, t.typname) = 'int8'        THEN 19
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamptz' THEN 34
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamp'   THEN 23
-    WHEN COALESCE(base_t.typname, t.typname) = 'bool'        THEN 1
-    WHEN COALESCE(base_t.typname, t.typname) = 'float8'      THEN 53
-    WHEN COALESCE(base_t.typname, t.typname) = 'float4'      THEN 24
+    WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN ((tm.eff_typmod - 4) >> 16) & 65535
+    WHEN rt.base_typname = 'numeric'     THEN 38
+    WHEN rt.base_typname = 'int4'        THEN 10
+    WHEN rt.base_typname = 'int2'        THEN 5
+    WHEN rt.base_typname = 'int8'        THEN 19
+    WHEN rt.base_typname = 'timestamptz' THEN 34
+    WHEN rt.base_typname = 'timestamp'   THEN 23
+    WHEN rt.base_typname = 'bool'        THEN 1
+    WHEN rt.base_typname = 'float8'      THEN 53
+    WHEN rt.base_typname = 'float4'      THEN 24
     ELSE 0
   END AS "Precision",
   CASE
-    WHEN COALESCE(base_t.typname, t.typname) = 'numeric' AND a.atttypmod <> -1 THEN (a.atttypmod - 4) & 65535
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamptz' THEN 7
-    WHEN COALESCE(base_t.typname, t.typname) = 'timestamp'   THEN 3
+    WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN
+      CASE WHEN ((tm.eff_typmod - 4) & 2047) >= 1024
+        THEN ((tm.eff_typmod - 4) & 2047) - 2048
+        ELSE (tm.eff_typmod - 4) & 2047
+      END
+    WHEN rt.base_typname = 'timestamptz' THEN 7
+    WHEN rt.base_typname = 'timestamp'   THEN 3
     ELSE 0
   END AS "Scale",
   -- Nullability must come from the BASE TABLE attribute when one exists: PG
@@ -244,8 +314,10 @@ SELECT
 FROM __mj."vwSQLTablesAndEntities" e
   JOIN pg_class src_cls ON src_cls.oid = COALESCE(e.view_object_id, e.object_id)
   JOIN pg_attribute a ON a.attrelid = src_cls.oid AND a.attnum > 0 AND NOT a.attisdropped
-  JOIN pg_type t ON a.atttypid = t.oid
-  LEFT JOIN pg_type base_t ON t.typbasetype = base_t.oid AND t.typtype = 'd'
+  JOIN resolved_types rt ON rt.orig_oid = a.atttypid
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(a.atttypmod, -1), rt.domain_typmod) AS eff_typmod
+  ) tm
   JOIN pg_class bt_cls ON bt_cls.oid = e.object_id
   LEFT JOIN pg_attribute bt_a ON bt_a.attrelid = bt_cls.oid AND bt_a.attname = a.attname AND bt_a.attnum > 0 AND NOT bt_a.attisdropped
   LEFT JOIN pg_attrdef ad ON ad.adrelid = bt_cls.oid AND ad.adnum = bt_a.attnum
@@ -327,16 +399,12 @@ BEGIN
   CREATE TEMP TABLE IF NOT EXISTS _uef_excluded (schema_name TEXT);
   TRUNCATE _uef_excluded;
   INSERT INTO _uef_excluded (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS v;
 
   CREATE TEMP TABLE IF NOT EXISTS _uef_included (schema_name TEXT);
   TRUNCATE _uef_included;
   INSERT INTO _uef_included (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_IncludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v;
   v_has_include := EXISTS (SELECT 1 FROM _uef_included);
 
   CREATE TEMP TABLE IF NOT EXISTS _uef_scope (entity_id UUID);
@@ -431,7 +499,12 @@ BEGIN
     INNER JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
     INNER JOIN (SELECT c."EntityID", MAX(c."Sequence") AS live_max FROM _uef_cols c GROUP BY c."EntityID") lm
       ON lm."EntityID" = ef."EntityID"
-    LEFT JOIN _uef_excluded ex ON e."SchemaName"::text = ex.schema_name
+    LEFT JOIN _uef_excluded ex
+      ON CASE
+           WHEN POSITION('%' IN ex.schema_name) > 0
+             THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+           ELSE LOWER(e."SchemaName"::text) = LOWER(ex.schema_name)
+         END
     WHERE e."VirtualEntity" = FALSE
       AND ex.schema_name IS NULL
       AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _uef_included i))
@@ -586,7 +659,12 @@ BEGIN
     ON e."BaseTable"::text = pk."TableName"::text AND ef."Name"::text = pk."ColumnName"::text AND e."SchemaName"::text = pk."SchemaName"::text
   LEFT JOIN _uef_uk uk
     ON e."BaseTable"::text = uk."TableName"::text AND ef."Name"::text = uk."ColumnName"::text AND e."SchemaName"::text = uk."SchemaName"::text
-  LEFT JOIN _uef_excluded ex ON e."SchemaName"::text = ex.schema_name
+  LEFT JOIN _uef_excluded ex
+      ON CASE
+           WHEN POSITION('%' IN ex.schema_name) > 0
+             THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+           ELSE LOWER(e."SchemaName"::text) = LOWER(ex.schema_name)
+         END
   WHERE e."VirtualEntity" = FALSE
     AND ex.schema_name IS NULL
     AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _uef_included i))
@@ -630,6 +708,64 @@ BEGIN
     "__mj_UpdatedAt" = now()
   FROM _uef_filtered fr
   WHERE tgt."ID" = fr.entity_field_id;
+
+  -- M9: Compact any remaining non-view fields (such as protected baseViewExcludedFields parked
+  -- above live_max earlier) contiguously right after live_max so EntityField sequences remain
+  -- gap-free (1..live_max, live_max+1..) and pass entityFieldsSequenceCheck.
+  UPDATE __mj."EntityField" tgt SET
+    "Sequence" = tgt."Sequence" + 1000000
+  FROM (
+    SELECT ef."ID" AS field_id, lm.live_max,
+           ROW_NUMBER() OVER (PARTITION BY ef."EntityID" ORDER BY ef."Sequence", ef."Name") AS rn
+    FROM __mj."EntityField" ef
+    INNER JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
+    INNER JOIN (SELECT c."EntityID", MAX(c."Sequence") AS live_max FROM _uef_cols c GROUP BY c."EntityID") lm
+      ON lm."EntityID" = ef."EntityID"
+    LEFT JOIN _uef_excluded ex
+      ON CASE
+           WHEN POSITION('%' IN ex.schema_name) > 0
+             THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+           ELSE LOWER(e."SchemaName"::text) = LOWER(ex.schema_name)
+         END
+    WHERE e."VirtualEntity" = FALSE
+      AND ex.schema_name IS NULL
+      AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _uef_included i))
+      AND (NOT v_is_scoped OR e."ID" IN (SELECT s.entity_id FROM _uef_scope s))
+      AND NOT EXISTS (
+        SELECT 1 FROM _uef_cols c
+        WHERE c."EntityID" = ef."EntityID" AND c."FieldName"::text = ef."Name"::text
+      )
+  ) tail
+  WHERE tgt."ID" = tail.field_id
+    AND tgt."Sequence" IS DISTINCT FROM (tail.live_max + tail.rn);
+
+  UPDATE __mj."EntityField" tgt SET
+    "Sequence" = tail.live_max + tail.rn,
+    "__mj_UpdatedAt" = now()
+  FROM (
+    SELECT ef."ID" AS field_id, lm.live_max,
+           ROW_NUMBER() OVER (PARTITION BY ef."EntityID" ORDER BY ef."Sequence", ef."Name") AS rn
+    FROM __mj."EntityField" ef
+    INNER JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
+    INNER JOIN (SELECT c."EntityID", MAX(c."Sequence") AS live_max FROM _uef_cols c GROUP BY c."EntityID") lm
+      ON lm."EntityID" = ef."EntityID"
+    LEFT JOIN _uef_excluded ex
+      ON CASE
+           WHEN POSITION('%' IN ex.schema_name) > 0
+             THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+           ELSE LOWER(e."SchemaName"::text) = LOWER(ex.schema_name)
+         END
+    WHERE e."VirtualEntity" = FALSE
+      AND ex.schema_name IS NULL
+      AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _uef_included i))
+      AND (NOT v_is_scoped OR e."ID" IN (SELECT s.entity_id FROM _uef_scope s))
+      AND NOT EXISTS (
+        SELECT 1 FROM _uef_cols c
+        WHERE c."EntityID" = ef."EntityID" AND c."FieldName"::text = ef."Name"::text
+      )
+  ) tail
+  WHERE tgt."ID" = tail.field_id
+    AND tgt."Sequence" IS DISTINCT FROM (tail.live_max + tail.rn);
 
   -- Force inline detoasting via || '' so TOAST pointers are eagerly resolved into
   -- the tuplestore before TRUNCATE wipes _uef_filtered's pg_toast relation.
@@ -697,9 +833,7 @@ BEGIN
   CREATE TEMP TABLE IF NOT EXISTS _ues_included (schema_name TEXT);
   TRUNCATE _ues_included;
   INSERT INTO _ues_included (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_IncludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v;
   v_has_include := EXISTS (SELECT 1 FROM _ues_included);
 
   -- [Large Schema Series] vwSQLTablesAndEntities is a function-based scan over pg_catalog
@@ -733,8 +867,12 @@ BEGIN
     sq."SchemaName"::text
   FROM __mj."Entity" e
   INNER JOIN _ues_tables sq ON e."ID" = sq."EntityID"
-  LEFT JOIN unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS ex(v)
-    ON sq."SchemaName"::text = TRIM(ex.v)
+  LEFT JOIN __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS ex(v)
+    ON CASE
+         WHEN POSITION('%' IN ex.v) > 0
+           THEN sq."SchemaName"::text ILIKE REPLACE(REPLACE(ex.v, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+         ELSE LOWER(sq."SchemaName"::text) = LOWER(ex.v)
+       END
   WHERE e."VirtualEntity" = FALSE
     AND ex.v IS NULL
     AND (NOT v_has_include OR sq."SchemaName"::text IN (SELECT i.schema_name FROM _ues_included i))
@@ -827,9 +965,7 @@ BEGIN
   CREATE TEMP TABLE IF NOT EXISTS _del_included (schema_name TEXT);
   TRUNCATE _del_included;
   INSERT INTO _del_included (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_IncludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v;
   v_has_include := EXISTS (SELECT 1 FROM _del_included);
 
   -- External-data-source entities must be excluded from the field prune (they are remote; they have no
@@ -855,10 +991,19 @@ BEGIN
   -- apply across entities. Matched case-insensitively for the same reason.
   CREATE TEMP TABLE IF NOT EXISTS _del_protected (field_name TEXT);
   TRUNCATE _del_protected;
-  INSERT INTO _del_protected (field_name)
-    SELECT LOWER(TRIM(s))
-    FROM unnest(string_to_array(COALESCE(p_ProtectedFieldNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+  -- M10: Accept structured JSON arrays (e.g. ["Hidden,Comma"]) so field names containing commas are
+  -- never split, while keeping legacy CSV support (string_to_array) for older callers.
+  IF LEFT(TRIM(COALESCE(p_ProtectedFieldNames, '')), 1) = '[' THEN
+    INSERT INTO _del_protected (field_name)
+      SELECT LOWER(TRIM(elem))
+      FROM jsonb_array_elements_text(p_ProtectedFieldNames::jsonb) AS elem
+      WHERE TRIM(elem) <> '';
+  ELSE
+    INSERT INTO _del_protected (field_name)
+      SELECT LOWER(TRIM(s))
+      FROM unnest(string_to_array(COALESCE(p_ProtectedFieldNames, ''), ',')) AS s
+      WHERE TRIM(s) <> '';
+  END IF;
 
   CREATE TEMP TABLE IF NOT EXISTS _del_ext_entities (entity_id UUID);
   TRUNCATE _del_ext_entities;
@@ -888,14 +1033,18 @@ BEGIN
   END LOOP;
 
   -- metadata-side fields for in-scope, non-virtual entities
-  CREATE TEMP TABLE IF NOT EXISTS _del_ef (field_id UUID, entity_id UUID, entity_name TEXT, field_name TEXT);
+  CREATE TEMP TABLE IF NOT EXISTS _del_ef (field_id UUID, entity_id UUID, entity_name TEXT, field_name TEXT, is_virtual BOOLEAN, is_computed BOOLEAN);
   TRUNCATE _del_ef;
-  INSERT INTO _del_ef (field_id, entity_id, entity_name, field_name)
-  SELECT ef."ID", ef."EntityID", ef."Entity"::text, ef."Name"::text
+  INSERT INTO _del_ef (field_id, entity_id, entity_name, field_name, is_virtual, is_computed)
+  SELECT ef."ID", ef."EntityID", ef."Entity"::text, ef."Name"::text, COALESCE(ef."IsVirtual", FALSE), COALESCE(ef."IsComputed", FALSE)
   FROM __mj."vwEntityFields" ef
   INNER JOIN __mj."vwEntities" e ON ef."EntityID" = e."ID"
-  LEFT JOIN unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS ex(v)
-    ON e."SchemaName"::text = TRIM(ex.v)
+  LEFT JOIN __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS ex(v)
+    ON CASE
+         WHEN POSITION('%' IN ex.v) > 0
+           THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.v, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+         ELSE LOWER(e."SchemaName"::text) = LOWER(ex.v)
+       END
   WHERE e."VirtualEntity" = FALSE
     AND ef."EntityID" NOT IN (SELECT entity_id FROM _del_ext_entities) -- exclude external-data-source entities (see note above)
     AND ex.v IS NULL
@@ -907,27 +1056,52 @@ BEGIN
   -- orphan join below. Without stats it estimates rows=1 and nested-loops.
   ANALYZE _del_ef;
 
-  -- actual columns present in the database
-  CREATE TEMP TABLE IF NOT EXISTS _del_actual (entity_id UUID, field_name TEXT);
+  -- actual columns present in the database: view-first introspection columns PLUS a catalog-backed
+  -- base-table check limited to CodeGen-generated views (COALESCE(e."BaseViewGenerated", FALSE) = TRUE)
+  -- so non-virtual (and stored computed) physical columns deliberately excluded from a CodeGen-generated
+  -- BaseView (baseViewExcludedFields) are NEVER deleted — even when called without p_ProtectedFieldNames
+  -- (e.g. from R__RefreshMetadata.pg-only.sql). App-owned custom views (BaseViewGenerated = FALSE) that
+  -- deliberately omit a physical column still cleanly prune that omitted column, and view-only virtual
+  -- fields removed from BaseView or physical columns dropped from BaseTable are still pruned.
+  CREATE TEMP TABLE IF NOT EXISTS _del_actual (entity_id UUID, field_name TEXT, from_base_table_only BOOLEAN);
   TRUNCATE _del_actual;
-  INSERT INTO _del_actual (entity_id, field_name)
-  SELECT sq."EntityID", sq."FieldName"::text
+  INSERT INTO _del_actual (entity_id, field_name, from_base_table_only)
+  SELECT sq."EntityID", sq."FieldName"::text, FALSE
   FROM __mj."vwSQLColumnsAndEntityFields" sq
-  WHERE (NOT v_is_scoped OR sq."EntityID" IN (SELECT s.entity_id FROM _del_scope s));
+  WHERE (NOT v_is_scoped OR sq."EntityID" IN (SELECT s.entity_id FROM _del_scope s))
+  UNION ALL
+  SELECT e."ID", bt_a.attname::text, TRUE
+  FROM __mj."Entity" e
+  INNER JOIN pg_catalog.pg_namespace ns ON ns.nspname = e."SchemaName"::text
+  INNER JOIN pg_catalog.pg_class bt
+    ON bt.relnamespace = ns.oid
+   AND bt.relname = e."BaseTable"::text
+   AND bt.relkind IN ('r', 'p')
+  INNER JOIN pg_catalog.pg_attribute bt_a
+    ON bt_a.attrelid = bt.oid
+   AND bt_a.attnum > 0
+   AND NOT bt_a.attisdropped
+  WHERE e."VirtualEntity" = FALSE
+    AND COALESCE(e."BaseViewGenerated", FALSE) = TRUE
+    AND (NOT v_is_scoped OR e."ID" IN (SELECT s.entity_id FROM _del_scope s));
   -- [Large Schema Series] _del_actual is a single materialization of the heavy
   -- function-based introspection view; ANALYZE it before the orphan join so the
-  -- LEFT JOIN below hash-joins instead of re-scanning the catalog per row.
+  -- anti-join below hash-joins instead of re-scanning the catalog per row.
   ANALYZE _del_actual;
 
-  -- orphans: metadata field with no matching DB column
+  -- orphans: metadata field with no matching DB column (preserving physical/stored-computed columns
+  -- that still exist on BaseTable even when absent from BaseView)
   CREATE TEMP TABLE IF NOT EXISTS _del_deleted (field_id UUID, entity_id UUID, entity_name TEXT, field_name TEXT);
   TRUNCATE _del_deleted;
   INSERT INTO _del_deleted (field_id, entity_id, entity_name, field_name)
   SELECT ef.field_id, ef.entity_id, ef.entity_name, ef.field_name
   FROM _del_ef ef
-  LEFT JOIN _del_actual actual
-    ON ef.entity_id = actual.entity_id AND ef.field_name = actual.field_name
-  WHERE actual.field_name IS NULL;
+  WHERE NOT EXISTS (
+    SELECT 1 FROM _del_actual actual
+    WHERE actual.entity_id = ef.entity_id
+      AND actual.field_name = ef.field_name
+      AND (NOT actual.from_base_table_only OR ef.is_virtual = FALSE OR ef.is_computed = TRUE)
+  );
 
   UPDATE __mj."Entity" ent SET "__mj_UpdatedAt" = now()
   WHERE ent."ID" IN (SELECT DISTINCT d.entity_id FROM _del_deleted d);
@@ -978,15 +1152,19 @@ BEGIN
       END,
     "__mj_UpdatedAt" = now()
   FROM __mj."Entity" e
-  LEFT JOIN unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS ex(v)
-    ON e."SchemaName"::text = TRIM(ex.v)
+  LEFT JOIN __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS ex(v)
+    ON CASE
+         WHEN POSITION('%' IN ex.v) > 0
+           THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.v, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+         ELSE LOWER(e."SchemaName"::text) = LOWER(ex.v)
+       END
   WHERE ef."EntityID" = e."ID"
     AND ef."DefaultColumnWidth" IS NULL
     AND ex.v IS NULL
     AND (
       COALESCE(p_IncludedSchemaNames, '') = ''
       OR e."SchemaName"::text IN (
-        SELECT TRIM(s) FROM unnest(string_to_array(p_IncludedSchemaNames, ',')) AS s WHERE TRIM(s) <> ''
+        SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v
       )
     );
 END;
@@ -1012,16 +1190,12 @@ BEGIN
   CREATE TEMP TABLE IF NOT EXISTS _usi_excluded (schema_name TEXT);
   TRUNCATE _usi_excluded;
   INSERT INTO _usi_excluded (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS v;
 
   CREATE TEMP TABLE IF NOT EXISTS _usi_included (schema_name TEXT);
   TRUNCATE _usi_included;
   INSERT INTO _usi_included (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_IncludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v;
   v_has_include := EXISTS (SELECT 1 FROM _usi_included);
 
   UPDATE __mj."SchemaInfo" si SET
@@ -1030,7 +1204,14 @@ BEGIN
   FROM __mj."vwSQLSchemas" ss
   WHERE si."SchemaName" = ss."SchemaName"
     AND (si."Description" IS NULL OR si."Description" <> COALESCE(ss."SchemaDescription", ''))
-    AND ss."SchemaName" NOT IN (SELECT x.schema_name FROM _usi_excluded x)
+    AND NOT EXISTS (
+      SELECT 1 FROM _usi_excluded x
+      WHERE CASE
+              WHEN POSITION('%' IN x.schema_name) > 0
+                THEN ss."SchemaName"::text ILIKE REPLACE(REPLACE(x.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+              ELSE LOWER(ss."SchemaName"::text) = LOWER(x.schema_name)
+            END
+    )
     AND (NOT v_has_include OR ss."SchemaName" IN (SELECT i.schema_name FROM _usi_included i));
 
   INSERT INTO __mj."SchemaInfo" ("SchemaName", "EntityIDMin", "EntityIDMax", "Comments", "Description")
@@ -1043,7 +1224,14 @@ BEGIN
   FROM __mj."vwSQLSchemas" ss
   LEFT JOIN __mj."SchemaInfo" si ON ss."SchemaName" = si."SchemaName"
   WHERE si."ID" IS NULL
-    AND ss."SchemaName" NOT IN (SELECT x.schema_name FROM _usi_excluded x)
+    AND NOT EXISTS (
+      SELECT 1 FROM _usi_excluded x
+      WHERE CASE
+              WHEN POSITION('%' IN x.schema_name) > 0
+                THEN ss."SchemaName"::text ILIKE REPLACE(REPLACE(x.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+              ELSE LOWER(ss."SchemaName"::text) = LOWER(x.schema_name)
+            END
+    )
     AND (NOT v_has_include OR ss."SchemaName" IN (SELECT i.schema_name FROM _usi_included i));
 
   -- Backfill the case-stable canonical schema name from the installed Open App record.
@@ -1057,14 +1245,28 @@ BEGIN
   WHERE LOWER(si."SchemaName") = LOWER(app."SchemaName")
     AND si."CanonicalSchemaName" IS NULL
     AND app."SchemaName" IS NOT NULL
-    AND si."SchemaName" NOT IN (SELECT x.schema_name FROM _usi_excluded x)
+    AND NOT EXISTS (
+      SELECT 1 FROM _usi_excluded x
+      WHERE CASE
+              WHEN POSITION('%' IN x.schema_name) > 0
+                THEN si."SchemaName"::text ILIKE REPLACE(REPLACE(x.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+              ELSE LOWER(si."SchemaName"::text) = LOWER(x.schema_name)
+            END
+    )
     AND (NOT v_has_include OR si."SchemaName" IN (SELECT i.schema_name FROM _usi_included i));
 
   RETURN QUERY
   SELECT si.*
   FROM __mj."SchemaInfo" si
   INNER JOIN __mj."vwSQLSchemas" ss ON si."SchemaName" = ss."SchemaName"
-  WHERE ss."SchemaName" NOT IN (SELECT x.schema_name FROM _usi_excluded x)
+  WHERE NOT EXISTS (
+      SELECT 1 FROM _usi_excluded x
+      WHERE CASE
+              WHEN POSITION('%' IN x.schema_name) > 0
+                THEN ss."SchemaName"::text ILIKE REPLACE(REPLACE(x.schema_name, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+              ELSE LOWER(ss."SchemaName"::text) = LOWER(x.schema_name)
+            END
+    )
     AND (NOT v_has_include OR ss."SchemaName" IN (SELECT i.schema_name FROM _usi_included i));
 
   -- TRUNCATE, never DROP — the relation OIDs must stay stable for the cached plans.
@@ -1120,26 +1322,58 @@ RETURNS TABLE(
 $spgetpk$
 BEGIN
     RETURN QUERY
+    WITH RECURSIVE domain_chain AS (
+        SELECT
+            t.oid AS orig_oid,
+            t.oid AS cur_oid,
+            t.typname AS cur_typname,
+            t.typtype AS cur_typtype,
+            t.typbasetype AS next_oid,
+            t.typtypmod AS eff_typmod
+        FROM pg_catalog.pg_type t
+        UNION ALL
+        SELECT
+            dc.orig_oid,
+            parent.oid AS cur_oid,
+            parent.typname AS cur_typname,
+            parent.typtype AS cur_typtype,
+            parent.typbasetype AS next_oid,
+            COALESCE(NULLIF(dc.eff_typmod, -1), parent.typtypmod) AS eff_typmod
+        FROM domain_chain dc
+        JOIN pg_catalog.pg_type parent ON parent.oid = dc.next_oid
+        WHERE dc.cur_typtype = 'd'
+          AND dc.next_oid <> 0
+    ),
+    resolved_types AS (
+        SELECT
+            orig_oid,
+            cur_typname AS base_typname,
+            eff_typmod AS domain_typmod
+        FROM domain_chain
+        WHERE cur_typtype <> 'd' OR next_oid = 0
+    )
     SELECT
         n.nspname::VARCHAR                         AS "SchemaName",
         c.relname::VARCHAR                         AS "TableName",
         a.attname::VARCHAR                         AS "ColumnName",
-        COALESCE(base_t.typname, t.typname)::VARCHAR
-                                                   AS "DataType",
+        rt.base_typname::VARCHAR                   AS "DataType",
         CASE
-            WHEN t.typname IN ('varchar', 'bpchar', 'char')
-                THEN CASE WHEN a.atttypmod = -1 THEN -1 ELSE a.atttypmod - 4 END
-            WHEN t.typname = 'text' THEN -1
+            WHEN rt.base_typname IN ('varchar', 'bpchar', 'char')
+                THEN CASE WHEN tm.eff_typmod = -1 THEN -1 ELSE tm.eff_typmod - 4 END
+            WHEN rt.base_typname = 'text' THEN -1
             ELSE a.attlen::integer
         END                                        AS "max_length",
         CASE
-            WHEN t.typname = 'numeric' AND a.atttypmod <> -1
-                THEN ((a.atttypmod - 4) >> 16) & 65535
+            WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1
+                THEN ((tm.eff_typmod - 4) >> 16) & 65535
             ELSE 0
         END                                        AS "precision",
         CASE
-            WHEN t.typname = 'numeric' AND a.atttypmod <> -1
-                THEN (a.atttypmod - 4) & 65535
+            WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1
+                THEN CASE WHEN ((tm.eff_typmod - 4) & 2047) >= 1024
+                    THEN ((tm.eff_typmod - 4) & 2047) - 2048
+                    ELSE (tm.eff_typmod - 4) & 2047
+                END
             ELSE 0
         END                                        AS "scale",
         (NOT a.attnotnull)                         AS "is_nullable"
@@ -1150,9 +1384,10 @@ BEGIN
     CROSS JOIN LATERAL unnest(i.indkey) AS cols(col_num)
     INNER JOIN pg_catalog.pg_attribute a
         ON a.attrelid = c.oid AND a.attnum = cols.col_num
-    INNER JOIN pg_catalog.pg_type      t  ON t.oid = a.atttypid
-    LEFT  JOIN pg_catalog.pg_type      base_t
-        ON base_t.oid = t.typbasetype AND t.typtype = 'd'
+    INNER JOIN resolved_types rt ON rt.orig_oid = a.atttypid
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(NULLIF(a.atttypmod, -1), rt.domain_typmod) AS eff_typmod
+    ) tm
     WHERE
         i.indisprimary = true
         AND c.relname = p_TableName
@@ -1216,9 +1451,7 @@ BEGIN
   CREATE TEMP TABLE IF NOT EXISTS _rav_included (schema_name TEXT);
   TRUNCATE _rav_included;
   INSERT INTO _rav_included (schema_name)
-    SELECT TRIM(s)
-    FROM unnest(string_to_array(COALESCE(p_IncludedSchemaNames, ''), ',')) AS s
-    WHERE TRIM(s) <> '';
+    SELECT v FROM __mj."fnParseRoutineListParam"(p_IncludedSchemaNames) AS v;
   v_has_include := EXISTS (SELECT 1 FROM _rav_included);
 
   CREATE TEMP TABLE IF NOT EXISTS _rav_drift (schema_name TEXT, view_name TEXT, entity_name TEXT, missing_columns TEXT);
@@ -1232,8 +1465,12 @@ BEGIN
       e."BaseTable"::text  AS base_table,
       e."BaseView"::text   AS base_view
     FROM __mj."vwEntities" e
-    LEFT JOIN unnest(string_to_array(COALESCE(p_ExcludedSchemaNames, ''), ',')) AS ex(v)
-      ON e."SchemaName"::text = TRIM(ex.v)
+    LEFT JOIN __mj."fnParseRoutineListParam"(p_ExcludedSchemaNames) AS ex(v)
+      ON CASE
+           WHEN POSITION('%' IN ex.v) > 0
+             THEN e."SchemaName"::text ILIKE REPLACE(REPLACE(ex.v, E'\\', E'\\\\'), '_', E'\\_') ESCAPE E'\\'
+           ELSE LOWER(e."SchemaName"::text) = LOWER(ex.v)
+         END
     WHERE e."VirtualEntity" = FALSE
       AND ex.v IS NULL
       AND COALESCE(e."BaseView", '') <> ''

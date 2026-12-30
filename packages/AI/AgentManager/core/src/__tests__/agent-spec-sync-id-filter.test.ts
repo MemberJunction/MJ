@@ -1,3 +1,4 @@
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 interface CapturedParams {
@@ -6,9 +7,11 @@ interface CapturedParams {
 
 const captured: { filters: string[]; loadResult: boolean; loads: number } = { filters: [], loadResult: false, loads: 0 };
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (original) => {
+  const { RunInEntityTransaction } = await original<typeof import('@memberjunction/core')>();
   const okResult = { Success: true, Results: [], RowCount: 0 };
   return {
+    RunInEntityTransaction,
     Metadata: vi.fn().mockImplementation(() => ({
       GetEntityObject: vi.fn().mockResolvedValue({
         Load: vi.fn().mockImplementation(async () => {
@@ -71,7 +74,7 @@ const MARKER = "' OR '1'='1";
 const NOT_A_UUID = `11111111-2222-3333-4444-555555555555${MARKER}`;
 
 describe('AgentSpecSync agent ID filters', () => {
-  const mockUser = { ID: 'user-1', Email: 'test@test.com' } as never;
+  const mockUser = { ID: 'user-1', Name: 'Claire Dubois' } as UserInfo;
 
   beforeEach(() => {
     captured.filters = [];
@@ -100,7 +103,7 @@ describe('AgentSpecSync agent ID filters', () => {
       }),
     };
 
-    const refused = await AgentSpecSync.LoadFromDatabase(NOT_A_UUID, mockUser, true, provider as never).then(() => false, () => true);
+    const refused = await AgentSpecSync.LoadFromDatabase(NOT_A_UUID, mockUser, true, Object.assign({} as IMetadataProvider, provider)).then(() => false, () => true);
 
     expect(captured.filters.filter((f) => f.includes(MARKER))).toEqual([]);
     expect(captured.loads).toBe(0);

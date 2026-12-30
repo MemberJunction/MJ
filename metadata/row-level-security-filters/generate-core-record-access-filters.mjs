@@ -4,8 +4,9 @@
  *   1. `metadata/row-level-security-filters/conversation-rls-targets.mjs`
  *      (zero @memberjunction/* imports, consumed by generate-sensitive-rls-filters.mjs)
  *   2. `metadata/row-level-security-filters/.artifact-file-rls-filters.json` (0001..0024)
- *   3. `metadata/row-level-security-filters/.core-pg-rls-variants.json`
- *   4. `metadata-optional/integration-test/row-level-security-filters/.integration-test-rls-filters.json`
+ *   3. `metadata/row-level-security-filters/.artifact-renditions-rls-filters.json`
+ *   4. `metadata/row-level-security-filters/.core-pg-rls-variants.json`
+ *   5. `metadata-optional/integration-test/row-level-security-filters/.integration-test-rls-filters.json`
  *
  * Compiles templates via `@memberjunction/code-gen-lib` (`GeneratePolymorphicAttachmentFilter`,
  * `BuildLegacyRowFilterTargetsFromEntities`, `CompileRecordGrantAccessPredicate`), verifies
@@ -29,7 +30,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const { EntityInfo, RowLevelSecurityFilterInfo, SHARED_ANONYMOUS_USER_ID } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'packages/MJCore/dist/index.js')).href
 );
-const { NormalizeUUID } = await import(
+const { NormalizeUUID, UUIDsEqual } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'packages/MJGlobal/dist/index.js')).href
 );
 const {
@@ -42,7 +43,12 @@ const {
   pathToFileURL(path.join(REPO_ROOT, 'packages/CodeGenLib/dist/index.js')).href
 );
 
+const { ScreenRoleRowFilterText } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'packages/MJCoreEntitiesServer/dist/index.js')).href
+);
+
 const ANON_UPPER = SHARED_ANONYMOUS_USER_ID.toUpperCase();
+const RENDITION_FILTER_ID = 'FDD55674-8311-45E9-8826-08E6C6214249';
 const AGENT_CHANNEL_TYPE_ID = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
 
 const RECORD_GRANT_NAMES = new Set([
@@ -309,6 +315,15 @@ function hydrateEntities(platform) {
   });
 }
 
+/** Runs the check that saving the filter runs, so a refused filter fails here and not in `mj sync push`. */
+function assertFilterCanBeSaved(name, sqlserverExpr, platformVariants) {
+  const texts = { sqlserver: sqlserverExpr, ...JSON.parse(platformVariants).FilterText };
+  for (const [platform, text] of Object.entries(texts)) {
+    const errors = ScreenRoleRowFilterText(text);
+    assert.equal(errors.length, 0, `'${name}' (${platform}) would be refused on save: ${errors.join('; ')}`);
+  }
+}
+
 function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, platformVariantsOverride = null) {
   const platformVariants =
     platformVariantsOverride ??
@@ -316,6 +331,7 @@ function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, pl
       FilterText: { postgresql: postgresExpr },
       _meta: { translatedBy: 'generator', sourceDialect: 'sqlserver', verified: true },
     });
+  assertFilterCanBeSaved(name, sqlserverExpr, platformVariants);
   return {
     fields: {
       Name: name,
@@ -374,19 +390,23 @@ export async function BuildSlice4CoreFilterOutputs() {
     'MJ: Conversations',
     'MJ: Comments',
     'MJ: Field Suggestions',
+    'MJ: Artifact Renditions',
   ]);
-  const ART_EXCLUDES_READ = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts']);
-  const ART_EXCLUDES_CREATE = excludeIds(EXCLUDE_COMMON_CHILD_NAMES);
+  const ART_EXCLUDES_READ = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts', 'MJ: Artifact Renditions']);
+  const ART_EXCLUDES_CREATE = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifact Renditions']);
   const FILE_EXCLUDES = excludeIds(['MJ: Files', ...EXCLUDE_COMMON_CHILD_NAMES]);
-  const REC_ART_EXCLUDES = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts']);
+  const REC_ART_EXCLUDES = excludeIds(EXCLUDE_COMMON_CHILD_NAMES, ['MJ: Artifacts', 'MJ: Artifact Renditions']);
 
-  const buildLegacy = (excl) =>
+  const anonOwnerGuardSs = (col) => `([${col}] = '{{UserID}}' AND [${col}] <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
+  const anonOwnerGuardPg = (col) => `("${col}" = '{{UserID}}' AND "${col}" <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
+
+  const buildLegacy = (excl, filterOverrides = FILTER_REWRITES) =>
     BuildLegacyRowFilterTargetsFromEntities({
       Entities: ssEntities,
       FiltersById: filterMap,
       ExcludeEntityIds: new Set(excl.map(NormalizeUUID)),
       ExcludeFilterIds: CONVERSATION_SELF_REF_FILTER_IDS,
-      FilterOverrides: FILTER_REWRITES,
+      FilterOverrides: filterOverrides,
       SqlServerEntityIdsByName: ssIdByName,
       PostgresEntityIdsByName: pgIdByName,
     });
@@ -394,7 +414,6 @@ export async function BuildSlice4CoreFilterOutputs() {
   const convLegacy = buildLegacy(CONV_EXCLUDES);
   const artLegacyRead = buildLegacy(ART_EXCLUDES_READ);
   const artLegacyCreate = buildLegacy(ART_EXCLUDES_CREATE);
-  const fileLegacy = buildLegacy(FILE_EXCLUDES);
   const recArtLegacy = buildLegacy(REC_ART_EXCLUDES);
 
   const SS_NS_ID = idFor(ssIdByName, 'MJ: Notetaker Sessions');
@@ -511,6 +530,53 @@ export async function BuildSlice4CoreFilterOutputs() {
     operation: 'Delete',
   });
 
+  // Compact ArtifactRendition predicate (without nested LegacyRowFilterTargets) for File / FileEntityRecordLink
+  // inline embedding so sidecar files linked to renditions honor collection, containment, and delegate
+  // RecordGrant/Catalog access while staying within SQL Server barrier-helper ceilings.
+  //
+  // ContainsRestrictedData / DataPolicyJSON governance note:
+  // Read-time SQL RLS intentionally mirrors parent artifact readability (so grantees explicitly authorized
+  // via DataPolicyJSON / PublisherPolicy.AllowWidening can view and stream shared cuts). Enforcement of
+  // ContainsRestrictedData=1 and DataPolicyJSON occurs server-side at EVERY write-time exposure boundary:
+  //   1. MJArtifactRenditionEntityServer (blocks attaching restricted renditions onto artifacts with
+  //      unentitled/broad existing readers and blocks stripping restriction flags/policies),
+  //   2. MJArtifactPermissionEntityServer (direct artifact share widening),
+  //   3. MJCollectionArtifactEntityServer (adding restricted artifacts to collections),
+  //   4. MJCollectionPermissionEntityServer (collection share widening across descendant artifacts),
+  //   5. MJCollectionEntityServer (reparenting collections holding restricted artifacts),
+  //   6. MJArtifactEntityServer (ownership transfer and polymorphic delegation on restricted artifacts),
+  //   7. CreateGuestShareLinkServerOperation (anonymous external guest links).
+  const artNoLegacyAliasRead = GeneratePolymorphicAttachmentFilter(
+    makeArtifactSpec({ outerAlias: 'a', omitLegacyTargets: true })
+  );
+  const fileFilterOverrides = new Map(FILTER_REWRITES);
+  fileFilterOverrides.set(NormalizeUUID(RENDITION_FILTER_ID), {
+    SqlServer: `(${anonOwnerGuardSs('RequestedByUserID')} OR EXISTS (SELECT 1 FROM [__mj].[ArtifactVersion] [av] INNER JOIN [__mj].[Artifact] [a] ON [a].[ID] = [av].[ArtifactID] WHERE ([av].[ID] = [SourceArtifactVersionID] OR [av].[ID] = [OutputArtifactVersionID]) AND (${artNoLegacyAliasRead.SqlServerFilterText})))`,
+    Postgres: `(${anonOwnerGuardPg('RequestedByUserID')} OR EXISTS (SELECT 1 FROM "__mj"."ArtifactVersion" av INNER JOIN "__mj"."Artifact" a ON a."ID" = av."ArtifactID" WHERE (av."ID" = "SourceArtifactVersionID" OR av."ID" = "OutputArtifactVersionID") AND (${artNoLegacyAliasRead.PostgresFilterText})))`,
+  });
+  const fileLegacy = buildLegacy(FILE_EXCLUDES, fileFilterOverrides);
+
+  // "UI: Accessible Files" reaches a linked rendition's artifacts through FILE_TO_ARTIFACT_PATHS, so its own
+  // rendition entry only needs the requester. RENDITION_ROLE_GATE keeps the role test that entry applied.
+  const RENDITION_ID = idFor(ssIdByName, 'MJ: Artifact Renditions');
+  const RENDITION_ROLE_GATE = {
+    EntityID: RENDITION_ID,
+    PostgresEntityID: idFor(pgIdByName, 'MJ: Artifact Renditions'),
+    ReadRLSFilterID: RENDITION_FILTER_ID,
+  };
+  const renditionTarget = fileLegacy.find((t) => UUIDsEqual(t.EntityID, RENDITION_ID));
+  assert.deepEqual(
+    renditionTarget?.RoleFilters?.map((rf) => NormalizeUUID(rf.FilterID)),
+    [NormalizeUUID(RENDITION_FILTER_ID)],
+    "RENDITION_ROLE_GATE covers one read filter on 'MJ: Artifact Renditions'; its role permissions now use others"
+  );
+  const fileOwnFilterOverrides = new Map(fileFilterOverrides);
+  fileOwnFilterOverrides.set(NormalizeUUID(RENDITION_FILTER_ID), {
+    SqlServer: anonOwnerGuardSs('RequestedByUserID'),
+    Postgres: anonOwnerGuardPg('RequestedByUserID'),
+  });
+  const fileOwnLegacy = buildLegacy(FILE_EXCLUDES, fileOwnFilterOverrides);
+
   const FILE_LINK_SPEC = {
     FilterID: '4A10F2E1-6C11-4A10-9F11-111111110008',
     FilterName: 'UI: Accessible File Entity Record Links',
@@ -526,6 +592,34 @@ export async function BuildSlice4CoreFilterOutputs() {
     LegacyRowFilterTargets: fileLegacy,
   };
 
+  const hop = (TableName, Alias, MatchColumn, NextColumns, filterEntityId) => ({
+    SchemaName: '__mj',
+    TableName,
+    Alias,
+    MatchColumn,
+    NextColumns,
+    ...(filterEntityId ? { FilterColumn: 'EntityID', FilterUUID: filterEntityId } : {}),
+  });
+  const RENDITION_VERSION_COLUMNS = ['SourceArtifactVersionID', 'OutputArtifactVersionID'];
+  const FILE_TO_ARTIFACT_PATHS = [
+    { Hops: [hop('ArtifactVersion', 'av_f', 'FileID', ['ArtifactID'])] },
+    { Hops: [hop('FileEntityRecordLink', 'ferl_f', 'FileID', ['RecordUUID'], ART_ID)] },
+    {
+      Hops: [
+        hop('ArtifactRendition', 'rn_f', 'FileID', RENDITION_VERSION_COLUMNS),
+        hop('ArtifactVersion', 'av_rn_f', 'ID', ['ArtifactID']),
+      ],
+    },
+    {
+      Hops: [
+        hop('FileEntityRecordLink', 'ferl_rn_f', 'FileID', ['RecordUUID'], RENDITION_ID),
+        hop('ArtifactRendition', 'rn_ferl_f', 'ID', RENDITION_VERSION_COLUMNS),
+        hop('ArtifactVersion', 'av_ferl_f', 'ID', ['ArtifactID']),
+      ],
+      RoleGate: RENDITION_ROLE_GATE,
+    },
+  ];
+
   const FILE_SPEC = {
     FilterID: '4A10F2E1-6C11-4A10-9F11-111111110009',
     FilterName: 'UI: Accessible Files',
@@ -539,7 +633,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     TargetRecordIDColumn: 'RecordID',
     TargetRecordUUIDColumn: 'RecordUUID',
     ExcludeTargetEntityIDs: FILE_EXCLUDES,
-    LegacyRowFilterTargets: fileLegacy,
+    LegacyRowFilterTargets: fileOwnLegacy,
     ExtraAccessBranches: [
       {
         Kind: 'NestedAttachmentTarget',
@@ -548,14 +642,22 @@ export async function BuildSlice4CoreFilterOutputs() {
         TargetTable: 'Artifact',
         TargetAlias: 'a_f',
         TargetPKColumn: 'ID',
-        ViaSingleJoin: {
-          SchemaName: '__mj',
-          TableName: 'ArtifactVersion',
-          Alias: 'av_f',
-          OuterFKColumn: 'FileID',
-          TargetFKColumn: 'ArtifactID',
-        },
+        // Every route from a file to an artifact, in one branch, so PostgreSQL writes the artifact rule once.
+        LinkPaths: FILE_TO_ARTIFACT_PATHS,
         TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
+      },
+      {
+        Kind: 'OwnerChain',
+        OuterMatchColumn: 'ID',
+        Hops: [
+          {
+            SchemaName: '__mj',
+            TableName: 'ArtifactRendition',
+            Alias: 'ar_own_f',
+            MatchLeftColumn: 'FileID',
+          },
+        ],
+        OwnerColumn: 'RequestedByUserID',
       },
       {
         Kind: 'NestedAttachmentTarget',
@@ -857,8 +959,20 @@ export async function BuildSlice4CoreFilterOutputs() {
   const colCreateSs = `([OwnerID] = '{{UserID}}' AND [OwnerID] <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1' AND ([ParentID] IS NULL OR ${colUpdate.SqlServerFilterText.replace(/\[ID\] IN \(/g, '[ParentID] IN (')}))`;
   const colCreatePg = `("OwnerID" = '{{UserID}}' AND "OwnerID" <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1' AND ("ParentID" IS NULL OR ${colUpdate.PostgresFilterText.replace(/"ID" IN \(/g, '"ParentID" IN (')}))`;
 
-  const anonOwnerGuardSs = (col) => `([${col}] = '{{UserID}}' AND [${col}] <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
-  const anonOwnerGuardPg = (col) => `("${col}" = '{{UserID}}' AND "${col}" <> '${ANON_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
+  // Read-time RLS for MJ: Artifact Renditions mirrors requester + parent artifact read access so
+  // recipients approved under DataPolicyJSON / PublisherPolicy can read and stream shared renditions.
+  // ContainsRestrictedData=1 and DataPolicyJSON are enforced write-time across MJArtifactRenditionEntityServer,
+  // MJArtifactPermissionEntityServer, MJCollectionArtifactEntityServer, MJCollectionPermissionEntityServer,
+  // MJCollectionEntityServer, MJArtifactEntityServer, and CreateGuestShareLinkServerOperation.
+  const artifactRenditionsFilters = [
+    makeFilterRecord(
+      RENDITION_FILTER_ID,
+      'UI: Accessible Artifact Renditions',
+      'Allows UI users to read MJ: Artifact Renditions rows they requested or whose SourceArtifactVersionID or OutputArtifactVersionID belongs to an artifact accessible via owner (non-delegated), direct RecordAccessGrant, containment hierarchy, collection membership, or readable polymorphic delegate target.',
+      `(${anonOwnerGuardSs('RequestedByUserID')} OR EXISTS (SELECT 1 FROM [__mj].[ArtifactVersion] [av] INNER JOIN [__mj].[Artifact] [a] ON [a].[ID] = [av].[ArtifactID] WHERE ([av].[ID] = [SourceArtifactVersionID] OR [av].[ID] = [OutputArtifactVersionID]) AND (${artAliasRead.SqlServerFilterText})))`,
+      `(${anonOwnerGuardPg('RequestedByUserID')} OR EXISTS (SELECT 1 FROM "__mj"."ArtifactVersion" av INNER JOIN "__mj"."Artifact" a ON a."ID" = av."ArtifactID" WHERE (av."ID" = "SourceArtifactVersionID" OR av."ID" = "OutputArtifactVersionID") AND (${artAliasRead.PostgresFilterText})))`
+    ),
+  ];
 
   const artifactFileFilters = [
     makeFilterRecord(
@@ -922,7 +1036,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     makeFilterRecord(
       '4A10F2E1-6C11-4A10-9F11-111111110009',
       'UI: Accessible Files',
-      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, MeetingRecordingSegment (Host or unbanned MeetingParticipant), or CatalogReadCheck links.',
+      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, ArtifactRendition, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, MeetingRecordingSegment (Host or unbanned MeetingParticipant), or CatalogReadCheck links.',
       fileCompiled.SqlServerFilterText,
       fileCompiled.PostgresFilterText,
       fileCompiled.PlatformVariantsJSON
@@ -1114,6 +1228,15 @@ export async function BuildSlice4CoreFilterOutputs() {
           PlatformVariants: r.fields.PlatformVariants,
         })
     ),
+    ...artifactRenditionsFilters.map(
+      (r) =>
+        new RowLevelSecurityFilterInfo({
+          ID: r.primaryKey.ID,
+          Name: r.fields.Name,
+          FilterText: r.fields.FilterText,
+          PlatformVariants: r.fields.PlatformVariants,
+        })
+    ),
   ];
   const tplReport = CheckPolymorphicAttachmentTemplates(compiledFilterInfos);
   assert.equal(
@@ -1141,6 +1264,8 @@ export async function BuildSlice4CoreFilterOutputs() {
     conversationRlsTargetsContent: conversationRlsTargetsMjs,
     artifactFilePath: path.join(__dirname, '.artifact-file-rls-filters.json'),
     artifactFileContent: `${JSON.stringify(artifactFileFilters, null, 2)}\n`,
+    artifactRenditionsPath: path.join(__dirname, '.artifact-renditions-rls-filters.json'),
+    artifactRenditionsContent: `${JSON.stringify(artifactRenditionsFilters, null, 2)}\n`,
     corePgPath,
     corePgContent: `${JSON.stringify(updatedCorePg, null, 2)}\n`,
     itFilterPath,
@@ -1148,6 +1273,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     stats: {
       templateCount: tplReport.PassedCount,
       artifactFilterCount: artifactFileFilters.length,
+      artifactRenditionFilterCount: artifactRenditionsFilters.length,
       corePgVariantCount: updatedCorePg.length,
     },
   };
@@ -1158,6 +1284,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
   const pairs = [
     [result.conversationRlsTargetsPath, result.conversationRlsTargetsContent],
     [result.artifactFilePath, result.artifactFileContent],
+    [result.artifactRenditionsPath, result.artifactRenditionsContent],
     [result.corePgPath, result.corePgContent],
     [result.itFilterPath, result.itFilterContent],
   ];
@@ -1194,7 +1321,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
       process.exit(1);
     }
     console.log(
-      `✓ All 4 Core Record Access RLS outputs are up to date (${result.stats.artifactFilterCount} artifact/file filters, ${result.stats.templateCount} hash-verified templates).`
+      `✓ All 5 Core Record Access RLS outputs are up to date (${result.stats.artifactFilterCount} artifact/file filters, ${result.stats.artifactRenditionFilterCount} artifact rendition filter, ${result.stats.templateCount} hash-verified templates).`
     );
   } else {
     for (const [filePath, content] of pairs) {

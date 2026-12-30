@@ -135,3 +135,23 @@ describe('MJ-9 Whole-Workflow Budget Contracts & Accumulator (AI/CorePlus)', () 
         expect(extracted.Budgets?.PerRun?.MaxWallClockMs).toBe(15_000);
     });
 });
+
+describe('WorkflowBudget PayloadBytes ceiling', () => {
+    it('stamps WORKFLOW_PAYLOAD_LIMIT_EXCEEDED and aborts controller when peakPayloadBytes reaches maxTreePayloadBytes', () => {
+        const t0 = 1_700_000_000_000;
+        const budget = CreateWorkflowBudget({ MaxTreePayloadBytes: 1024 }, t0);
+        expect(budget.maxTreePayloadBytes).toBe(1024);
+        expect(budget.peakPayloadBytes).toBe(0);
+        expect(budget.abortController).toBeDefined();
+        expect(budget.abortController?.signal.aborted).toBe(false);
+
+        budget.peakPayloadBytes = 2048;
+        const check = EvaluateWorkflowBudgetCaps(budget, { SourceScope: 'AgentTree', AgentName: 'Worker' }, t0 + 50);
+        expect(check.Exceeded).toBe(true);
+        expect(check.Diagnostic?.Code).toBe('WORKFLOW_PAYLOAD_LIMIT_EXCEEDED');
+        expect(check.Diagnostic?.Dimension).toBe('PayloadBytes');
+        expect(check.Diagnostic?.Limit).toBe(1024);
+        expect(check.Diagnostic?.CurrentValue).toBe(2048);
+        expect(budget.abortController?.signal.aborted).toBe(true);
+    });
+});

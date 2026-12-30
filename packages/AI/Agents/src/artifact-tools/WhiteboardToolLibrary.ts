@@ -84,7 +84,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                     properties: {
                         pageId: { type: 'string', description: 'Optional page ID to summarize (defaults to active page).' }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'list_elements',
@@ -99,7 +99,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         },
                         pageId: { type: 'string', description: 'Optional page ID.' }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'upsert_nodes',
@@ -134,7 +134,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['nodes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'connect_nodes',
@@ -158,7 +158,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['connections']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'add_sticky_notes',
@@ -184,7 +184,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['notes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_elements',
@@ -197,7 +197,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         ids: { type: 'array', items: { type: 'string' }, description: 'Item IDs to delete.' },
                         labels: { type: 'array', items: { type: 'string' }, description: 'Item labels/texts to delete.' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'auto_layout',
@@ -217,7 +217,7 @@ export class WhiteboardToolLibrary extends BaseArtifactToolLibrary {
                         gapX: { type: 'number', description: 'Horizontal gap between items (defaults to 64).' },
                         gapY: { type: 'number', description: 'Vertical gap between items (defaults to 56).' }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             }
         ];
     }

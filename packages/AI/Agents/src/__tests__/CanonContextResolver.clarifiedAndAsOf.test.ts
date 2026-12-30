@@ -139,6 +139,7 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
                 if (lower === 'mj: graphs') return graphsEntity;
                 if (lower === 'mj: ai agent context items') return contextItemsEntity;
                 if (lower === 'mj: audit logs') return auditLogsEntity;
+                if (lower === 'mj: application settings') return { ID: 'ent-app-settings', Name: name } as EntityInfo;
                 return undefined;
             },
             GetEntityObject: async (entityName: string) => {
@@ -506,6 +507,8 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
         });
 
         it('exempts Clarified concepts from D34 random holdout while holding out Semantic concepts', async () => {
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(ApplicationSettingEngine.Instance);
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
             vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key) => {
                 if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
@@ -1051,6 +1054,8 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
         it('PR review P1 #1: AgentRunSetupHelper forwards canonContextOptions clarifiedTerms/stickyClarifiedTerms/autoParseAsOfDate/asOfDateParseOptions to CanonContextResolver', async () => {
             vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
             vi.spyOn(SearchEngineBase.Instance, 'HasActiveAgentScopes').mockResolvedValue(false);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(ApplicationSettingEngine.Instance);
             vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
             vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key) =>
                 key === CANON_CONTEXT_SETTING_KEYS.Enabled ? 'true' : undefined,

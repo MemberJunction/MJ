@@ -1,0 +1,581 @@
+[
+  {
+    "fields": {
+      "Name": "Agent Learning: Canon Cycle Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
+      "Description": "First-class MJ Flow workflow orchestrating the end-to-end Agent Learning & Canon Cycle: coordinates idempotent Memory Manager extraction/consolidation (respecting canonical note protection and cooldown windows), runs smart-ON offline dreaming (with $0 no-op guards when there are zero new/changed runs/notes or fewer than 2 distinct usable models, D33 proposer/falsifier separation, and hard USD cost caps), executes independent AI proposal review and optional D34 counterfactual replay verification with governed automatic promotion, sweeps expired D28 Provisional items into ratification requests, aggregates a blind-sample-safe cycle summary, and conditionally fires an extensible Steward Review Queue notification hook.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-brain",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "65e238e2-ddcb-4ba2-9496-f96cbb0af9d9": {
+              "Position": {
+                "X": 160,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "memory-and-dreaming",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "03f97d9b-5842-4c7e-b63d-1ea9cf24904d": {
+              "Position": {
+                "X": 160,
+                "Y": 320
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "memory-and-dreaming",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "17a2d676-b103-4355-b37f-f8b7e7c9b892": {
+              "Position": {
+                "X": 118,
+                "Y": 592
+              },
+              "Size": {
+                "Width": 360,
+                "Height": 140
+              },
+              "GroupID": "verification-and-expiry",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "7f0b981f-bb78-4d3d-9eae-1bd21c26506e": {
+              "Position": {
+                "X": 160,
+                "Y": 856
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "verification-and-expiry",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "579eee5e-ba0c-4ae5-b138-bf8b50e8fe7e": {
+              "Position": {
+                "X": 160,
+                "Y": 1124
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-and-notify",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-success)"
+            },
+            "0beb871e-a667-41a5-8923-c3440f474470": {
+              "Position": {
+                "X": 160,
+                "Y": 1340
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-and-notify",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-warning)"
+            }
+          },
+          "EdgesByPathID": {
+            "ef9dfb5a-a786-4756-bbb0-cb21f30fa558": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Memory Ready"
+            },
+            "20180638-065f-43cb-8451-b0116c806462": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Dreaming OK"
+            },
+            "214b16a2-c2a7-4cec-854e-6f9a3e6b2479": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Review Complete"
+            },
+            "a2239c8b-3663-481c-9dbc-a0d5001d6c55": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Expiry Swept"
+            },
+            "d5b7db2c-153e-4084-a9cd-9e9d4061e69e": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Steward Needed"
+            }
+          },
+          "GroupsByID": {
+            "memory-and-dreaming": {
+              "ID": "memory-and-dreaming",
+              "Kind": "group",
+              "Label": "1. Memory & Offline Dreaming",
+              "Position": {
+                "X": 80,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 404
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "verification-and-expiry": {
+              "ID": "verification-and-expiry",
+              "Kind": "group",
+              "Label": "2. Proposal Review & Expiry",
+              "Position": {
+                "X": 80,
+                "Y": 536
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 448
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "finalize-and-notify": {
+              "ID": "finalize-and-notify",
+              "Kind": "group",
+              "Label": "3. Finalize & Steward Notify",
+              "Position": {
+                "X": 80,
+                "Y": 1068
+              },
+              "Size": {
+                "Width": 436,
+                "Height": 400
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "dreaming-noop-note": {
+              "ID": "dreaming-noop-note",
+              "Kind": "callout",
+              "Text": "Smart-ON $0 no-op guard skips dreaming when zero new runs/notes exist or fewer than 2 distinct models are available.",
+              "Position": {
+                "X": 580,
+                "Y": 264
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "03f97d9b-5842-4c7e-b63d-1ea9cf24904d"
+              },
+              "Tone": "info"
+            },
+            "d33-d28-governance-note": {
+              "ID": "d33-d28-governance-note",
+              "Kind": "sticky",
+              "Text": "Enforces D33 proposer/falsifier separation, optional D34 counterfactual replay, and D28 provisional expiry ratifications.",
+              "Position": {
+                "X": 580,
+                "Y": 660
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "verification-and-expiry"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Sync and Consolidate Memory",
+            "Description": "Coordinates idempotent Memory Manager extraction and consolidation ahead of Dreaming, honoring cooldown windows, in-flight run detection, canonical note protection, and DryRun write suppression.",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Sync Agent Memory",
+            "ActionInputMapping": {
+              "DryRun": "payload.DryRun",
+              "RunMemoryConsolidation": "payload.RunMemoryConsolidation",
+              "MemorySyncCooldownMinutes": "payload.MemorySyncCooldownMinutes",
+              "MemorySyncWaitMaxMs": "payload.MemorySyncWaitMaxMs",
+              "UserID": "payload.UserID",
+              "RequestForUserID": "payload.RequestForUserID"
+            },
+            "ActionOutputMapping": {
+              "MemoryCompleted": "MemoryCompleted",
+              "MemoryBlocked": "MemoryBlocked",
+              "MemoryPartialFailure": "MemoryPartialFailure",
+              "MemoryExecuted": "MemoryExecuted",
+              "MemorySkipped": "MemorySkipped",
+              "MemoryManagerRunID": "MemoryManagerRunID"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 104,
+            "Width": 276,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "65E238E2-DDCB-4BA2-9496-F96CBB0AF9D9"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Run Dreaming Stage&AgentID=@parent:AgentID",
+                  "Condition": "payload.MemoryBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to offline Dreaming after Memory Manager sync completes, skips cleanly, or records a non-blocking partial failure."
+                },
+                "primaryKey": {
+                  "ID": "EF9DFB5A-A786-4756-BBB0-CB21F30FA558"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Run Dreaming Stage",
+            "Description": "Enforces caller create permissions, cross-user scope, canon.learning.dreamingEnabled (smart ON with $0 no-op guards), D33 proposer/falsifier separation, and hard cost caps via CanonDreamingCycleService, storing full outcomes strictly in server memory.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Run Dreaming Stage",
+            "ActionInputMapping": {
+              "RunDreaming": "payload.RunDreaming",
+              "AgentID": "payload.AgentID",
+              "AgentName": "payload.AgentName",
+              "CompanyID": "payload.CompanyID",
+              "UserID": "payload.UserID",
+              "RequestForUserID": "payload.RequestForUserID",
+              "AIConfigurationName": "payload.AIConfigurationName",
+              "ProposerModelID": "payload.ProposerModelID",
+              "FalsifierModelID": "payload.FalsifierModelID",
+              "MaxCostUSD": "payload.MaxCostUSD",
+              "MinGateProbability": "payload.MinGateProbability",
+              "MaxSamples": "payload.MaxSamples",
+              "MaxSampleScanRows": "payload.MaxSampleScanRows",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "DreamingCompleted": "DreamingCompleted",
+              "DreamingBlocked": "DreamingBlocked",
+              "DreamingPartialFailure": "DreamingPartialFailure",
+              "DreamingExecuted": "DreamingExecuted",
+              "DreamingSkipped": "DreamingSkipped",
+              "LearningCycleID": "LearningCycleID",
+              "SamplesProcessed": "SamplesProcessed",
+              "ProposalsGenerated": "ProposalsGenerated",
+              "ProposalsAwaitingApproval": "ProposalsAwaitingApproval",
+              "ProposalsFilteredOut": "ProposalsFilteredOut",
+              "DreamingCostUSD": "DreamingCostUSD",
+              "StoppedAtCostCap": "StoppedAtCostCap"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 320,
+            "Width": 276,
+            "Height": 96
+          },
+          "primaryKey": {
+            "ID": "03F97D9B-5842-4C7E-B63D-1EA9CF24904D"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Verify and Review Proposals&AgentID=@parent:AgentID",
+                  "Condition": "payload.DreamingBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to proposal verification and AI review unless dreaming halted on a hard auth, scope, model-separation, unknown-cost, or cancellation block."
+                },
+                "primaryKey": {
+                  "ID": "20180638-065F-43CB-8451-B0116C806462"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Verify and Review Proposals",
+            "Description": "Enforces per-graph Use permission, DryRun write suppression, and runs optional failed-review reset, D34 cross-vendor counterfactual replay verification, and independent Canon Proposal AI Review with governed auto-promotion while keeping blind-sample details strictly in server memory.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Verify and Review Proposals",
+            "ActionInputMapping": {
+              "DryRun": "payload.DryRun",
+              "RunAIReview": "payload.RunAIReview",
+              "AutoPromote": "payload.AutoPromote",
+              "RunCounterfactualReplay": "payload.RunCounterfactualReplay",
+              "GraphName": "payload.GraphName",
+              "ProposalID": "payload.ProposalID",
+              "ResetProposalID": "payload.ResetProposalID",
+              "MaxProposals": "payload.MaxProposals",
+              "ReplayMaxTrials": "payload.ReplayMaxTrials",
+              "MaxCostUSD": "payload.MaxCostUSD"
+            },
+            "ActionOutputMapping": {
+              "ReviewCompleted": "ReviewCompleted",
+              "ReviewBlocked": "ReviewBlocked",
+              "ReviewPartialFailure": "ReviewPartialFailure",
+              "ReviewExecuted": "ReviewExecuted",
+              "ReviewSkipped": "ReviewSkipped",
+              "ReviewCostUSD": "ReviewCostUSD",
+              "ReviewStoppedAtCostCap": "ReviewStoppedAtCostCap",
+              "ReviewedCount": "ReviewedCount",
+              "AutoPromotedCount": "AutoPromotedCount",
+              "AutoPromotionErrorCount": "AutoPromotionErrorCount",
+              "PendingHumanReviewCount": "PendingHumanReviewCount",
+              "AIReviewBacklogCount": "AIReviewBacklogCount",
+              "FailedReviewCount": "FailedReviewCount",
+              "AttemptCapBacklogCount": "AttemptCapBacklogCount",
+              "SkippedReviewCount": "SkippedReviewCount",
+              "NonGraphScopeCount": "NonGraphScopeCount",
+              "ReplayExecuted": "ReplayExecuted",
+              "ReplaySkipped": "ReplaySkipped",
+              "ReplayTrialsCount": "ReplayTrialsCount",
+              "ReplayWinDelta": "ReplayWinDelta"
+            },
+            "Status": "Active",
+            "PositionX": 118,
+            "PositionY": 592,
+            "Width": 360,
+            "Height": 140
+          },
+          "primaryKey": {
+            "ID": "17A2D676-B103-4355-B37F-F8B7E7C9B892"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Process Provisional Expiry&AgentID=@parent:AgentID",
+                  "Condition": "payload.DreamingBlocked !== true && payload.ReviewBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Advance to D28 provisional expiry sweep unless dreaming or proposal review halted on a hard governance or cancellation block."
+                },
+                "primaryKey": {
+                  "ID": "214B16A2-C2A7-4CEC-854E-6F9A3E6B2479"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Process Provisional Expiry",
+            "Description": "Scans expired D28 Provisional concepts and edges across authorized graphs and raises ratification proposals (skipped on DryRun or 0-graph installs).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Process Provisional Expiry",
+            "ActionInputMapping": {
+              "DryRun": "payload.DryRun",
+              "RunProvisionalExpiry": "payload.RunProvisionalExpiry",
+              "GraphName": "payload.GraphName"
+            },
+            "ActionOutputMapping": {
+              "ExpiryCompleted": "ExpiryCompleted",
+              "ExpiryBlocked": "ExpiryBlocked",
+              "ExpiryPartialFailure": "ExpiryPartialFailure",
+              "ExpiryExecuted": "ExpiryExecuted",
+              "ExpirySkipped": "ExpirySkipped",
+              "ExpiredProvisionalRaisedCount": "ExpiredProvisionalRaisedCount",
+              "ExpiryErrorCount": "ExpiryErrorCount"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 856,
+            "Width": 276,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "7F0B981F-BB78-4D3D-9EAE-1BD21C26506E"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Learning Cycle&AgentID=@parent:AgentID",
+                  "Condition": "payload.DreamingBlocked !== true && payload.ExpiryBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Finalize the cycle summary unless dreaming or provisional expiry halted on a hard governance or cancellation block."
+                },
+                "primaryKey": {
+                  "ID": "A2239C8B-3663-481C-9DBC-A0D5001D6C55"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Finalize Learning Cycle",
+            "Description": "Aggregates a blind-sample-safe cycle summary from authoritative server state and decides whether Canon stewards need review or error attention.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Finalize Learning Cycle",
+            "ActionInputMapping": {
+              "TriggerSource": "payload.TriggerSource",
+              "DryRun": "payload.DryRun",
+              "RunMemoryConsolidation": "payload.RunMemoryConsolidation",
+              "MemoryCompleted": "payload.MemoryCompleted",
+              "MemoryPartialFailure": "payload.MemoryPartialFailure",
+              "MemoryExecuted": "payload.MemoryExecuted",
+              "MemorySkipped": "payload.MemorySkipped",
+              "MemoryManagerRunID": "payload.MemoryManagerRunID",
+              "RunAIReview": "payload.RunAIReview",
+              "RunCounterfactualReplay": "payload.RunCounterfactualReplay",
+              "RunProvisionalExpiry": "payload.RunProvisionalExpiry",
+              "RunDreaming": "payload.RunDreaming",
+              "DreamingCompleted": "payload.DreamingCompleted",
+              "DreamingPartialFailure": "payload.DreamingPartialFailure",
+              "DreamingExecuted": "payload.DreamingExecuted",
+              "DreamingSkipped": "payload.DreamingSkipped",
+              "LearningCycleID": "payload.LearningCycleID",
+              "SamplesProcessed": "payload.SamplesProcessed",
+              "ProposalsGenerated": "payload.ProposalsGenerated",
+              "ProposalsAwaitingApproval": "payload.ProposalsAwaitingApproval",
+              "ProposalsFilteredOut": "payload.ProposalsFilteredOut",
+              "DreamingCostUSD": "payload.DreamingCostUSD",
+              "StoppedAtCostCap": "payload.StoppedAtCostCap",
+              "ReviewCompleted": "payload.ReviewCompleted",
+              "ReviewPartialFailure": "payload.ReviewPartialFailure",
+              "ReviewExecuted": "payload.ReviewExecuted",
+              "ReviewSkipped": "payload.ReviewSkipped",
+              "ReviewCostUSD": "payload.ReviewCostUSD",
+              "ReviewStoppedAtCostCap": "payload.ReviewStoppedAtCostCap",
+              "ReviewedCount": "payload.ReviewedCount",
+              "AutoPromotedCount": "payload.AutoPromotedCount",
+              "AutoPromotionErrorCount": "payload.AutoPromotionErrorCount",
+              "PendingHumanReviewCount": "payload.PendingHumanReviewCount",
+              "AIReviewBacklogCount": "payload.AIReviewBacklogCount",
+              "FailedReviewCount": "payload.FailedReviewCount",
+              "AttemptCapBacklogCount": "payload.AttemptCapBacklogCount",
+              "SkippedReviewCount": "payload.SkippedReviewCount",
+              "NonGraphScopeCount": "payload.NonGraphScopeCount",
+              "ReplayExecuted": "payload.ReplayExecuted",
+              "ReplaySkipped": "payload.ReplaySkipped",
+              "ReplayTrialsCount": "payload.ReplayTrialsCount",
+              "ReplayWinDelta": "payload.ReplayWinDelta",
+              "ExpiryCompleted": "payload.ExpiryCompleted",
+              "ExpiryPartialFailure": "payload.ExpiryPartialFailure",
+              "ExpiryExecuted": "payload.ExpiryExecuted",
+              "ExpirySkipped": "payload.ExpirySkipped",
+              "ExpiredProvisionalRaisedCount": "payload.ExpiredProvisionalRaisedCount",
+              "ExpiryErrorCount": "payload.ExpiryErrorCount"
+            },
+            "ActionOutputMapping": {
+              "CycleFinalized": "CycleFinalized",
+              "NeedsStewardReview": "NeedsStewardReview",
+              "HasPartialErrors": "HasPartialErrors",
+              "TotalAutoPromoted": "TotalAutoPromoted",
+              "TotalPendingStewardReview": "TotalPendingStewardReview",
+              "TotalExpiredProvisionalRaised": "TotalExpiredProvisionalRaised",
+              "TotalCostUSD": "TotalCostUSD",
+              "CycleSummary": "CycleSummary"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 1124,
+            "Width": 276,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "579EEE5E-BA0C-4AE5-B138-BF8B50E8FE7E"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Notify Steward Queue&AgentID=@parent:AgentID",
+                  "Condition": "payload.CycleFinalized === true && payload.NeedsStewardReview === true && payload.DryRun !== true && payload.NotifyStewards !== false",
+                  "Priority": 100,
+                  "Description": "Conditionally invoke the extensible Steward Review Queue hook when non-dry-run items or stage errors require steward review."
+                },
+                "primaryKey": {
+                  "ID": "D5B7DB2C-153E-4084-A9CD-9E9D4061E69E"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Notify Steward Queue",
+            "Description": "Extensible default steward notification hook. Swap this step visually in Workflow Studio or subclass AgentLearningNotifyStewardQueueAction at priority 2 to route steward alerts to Slack, Teams, Tasks, or Inbox without exposing blind-sample verdicts.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Agent Learning: Notify Steward Queue",
+            "ActionInputMapping": {
+              "TriggerSource": "payload.TriggerSource",
+              "DryRun": "payload.DryRun",
+              "LearningCycleID": "payload.LearningCycleID",
+              "ProposalsGenerated": "payload.ProposalsGenerated",
+              "ProposalsAwaitingApproval": "payload.ProposalsAwaitingApproval",
+              "ReviewedCount": "payload.ReviewedCount",
+              "AutoPromotedCount": "payload.AutoPromotedCount",
+              "AutoPromotionErrorCount": "payload.AutoPromotionErrorCount",
+              "PendingHumanReviewCount": "payload.PendingHumanReviewCount",
+              "NonGraphScopeCount": "payload.NonGraphScopeCount",
+              "AIReviewBacklogCount": "payload.AIReviewBacklogCount",
+              "ExpiredProvisionalRaisedCount": "payload.ExpiredProvisionalRaisedCount",
+              "FailedReviewCount": "payload.FailedReviewCount",
+              "AttemptCapBacklogCount": "payload.AttemptCapBacklogCount",
+              "ExpiryErrorCount": "payload.ExpiryErrorCount"
+            },
+            "ActionOutputMapping": {
+              "StewardNotified": "StewardNotified",
+              "NotificationSummary": "NotificationSummary"
+            },
+            "Status": "Active",
+            "PositionX": 160,
+            "PositionY": 1340,
+            "Width": 276,
+            "Height": 92
+          },
+          "primaryKey": {
+            "ID": "0BEB871E-A667-41A5-8923-C3440F474470"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6BD09614-BA97-4E1D-B6CE-4C110195A4AE"
+    }
+  }
+]

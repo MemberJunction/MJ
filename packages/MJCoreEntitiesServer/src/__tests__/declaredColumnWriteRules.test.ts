@@ -22,6 +22,7 @@ function build<T extends ServerEntity>(prototype: T, configuration: Stored, isSa
     entity.GetFieldByName = vi.fn((name: string) =>
         name === 'Configuration' ? { ...configuration, Dirty: configuration.OldValue !== configuration.Value } : { Dirty: false },
     ) as unknown as T['GetFieldByName'];
+    entity.Get = vi.fn((name: string) => (name === 'Configuration' ? configuration.Value : null)) as unknown as T['Get'];
     entity.RegisterResultHistoryEntry = vi.fn();
     return entity;
 }

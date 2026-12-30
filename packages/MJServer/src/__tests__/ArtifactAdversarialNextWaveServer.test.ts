@@ -471,6 +471,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
 
         const provider: IMetadataProvider & IRunViewProvider = {
             Entities: [],
+            EntityByName: () => undefined,
             RunView: vi.fn(async (req: RunViewParams) => {
                 if (req.EntityName === 'MJ: Artifacts') {
                     return {
@@ -624,7 +625,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             provider,
             '198.51.100.11',
         );
-        expect(okResult.Valid).toBe(true);
+        expect(okResult.Valid, okResult.ErrorMessage).toBe(true);
         expect(okResult.Success).toBe(true);
         expect(okResult.FrozenProvenance).toEqual([
             expect.objectContaining({
@@ -2085,6 +2086,11 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             } as UserInfo;
             const consumedProvider = {
                 Entities: [],
+                EntityByName: () => undefined,
+                RunView: vi.fn(async (params: RunViewParams) => ({
+                    Success: true,
+                    Results: params.EntityName === 'MJ: Artifact Versions' ? [{ ID: guestVerId, ArtifactID: guestArtId }] : []
+                })),
                 RunViews: vi.fn(async (batch: RunViewParams[]) => {
                     if (batch[0]?.EntityName === 'MJ: Artifact Versions') {
                         return [
@@ -2831,7 +2837,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: oversizedArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2877,7 +2883,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: xlsxArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -2944,7 +2950,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                         };
                     }
                     if (params.EntityName === 'MJ: Artifacts') {
-                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID }] };
+                        return { Success: true, Results: [{ ID: raceArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }] };
                     }
                     return { Success: true, Results: [] };
                 }),
@@ -3260,7 +3266,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                 const isSync = params.ExtraFilter?.includes(syncArtId);
                 return {
                     Success: true,
-                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID }],
+                    Results: [{ ID: isSync ? syncArtId : cfgArtId, UserID: ownerUser.ID, Type: 'Excel Spreadsheet' }],
                     RowCount: 1,
                     TotalRowCount: 1,
                     ExecutionTime: 1,

@@ -23,6 +23,7 @@ const DATE_FNS_STUB = path.join(STUBS_DIR, 'date-fns-stub.cjs');
 const LODASH_SHIM_STUB = path.join(STUBS_DIR, 'lodash-shim.cjs');
 const DATABASE_PROVIDER_BASE_STUB = path.join(STUBS_DIR, 'database-provider-base-stub.cjs');
 const VIEWING_UTILITIES_STUB = path.join(STUBS_DIR, 'viewing-utilities-stub.cjs');
+const ARTIFACTS_CORE_STUB = path.join(STUBS_DIR, 'artifacts-core-stub.cjs');
 const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs');
 const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
@@ -177,6 +178,16 @@ const STUB_MANIFEST = Object.freeze([
     specifiers: ['@memberjunction/actions-base'],
     rationale:
       'Action execution runs server-side behind MJAPI; mobile never executes @memberjunction/actions-base directly.',
+  }),
+  createManifestEntry({
+    id: 'artifacts-core-specifier',
+    stubFile: 'artifacts-core-stub.cjs',
+    ownerPackage: '@memberjunction/artifacts-core',
+    category: 'desktop-only',
+    matchKind: 'specifier',
+    specifiers: ['@memberjunction/artifacts-core'],
+    rationale:
+      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) are unused on Hermes.',
   }),
   createManifestEntry({
     id: 'tours-runtime-specifier',
@@ -352,18 +363,20 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/custom\/PromoteNoteToArtifact\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/MJThemeEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/approvals\.js$/,
-      /\/packages\/MJCoreEntities\/dist\/custom\/PermissionProviders\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/index\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJArtifactPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJCollectionPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJDashboardPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJAccessControlRuleEntityExtended\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/custom\/PermissionProviders\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/MessagingApps\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/operations\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/FormScope\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/MetadataOverride\//,
       /\/packages\/MJCoreEntities\/dist\/artifact-extraction\//,
-      /\/packages\/MJCoreEntities\/dist\/graph\//,
+      // Keep graph/index.js, BaseGraphEdgeProvider.js, and policies/AIAccessHelpers.js unstubbed so
+      // ComputeDirectAIAgentPermissions and ComputeDirectAISkillPermissions execute cleanly at runtime.
+      /\/packages\/MJCoreEntities\/dist\/graph\/(?!(?:index\.js|BaseGraphEdgeProvider\.js|policies\/AIAccessHelpers\.js)$)/,
       /\/packages\/MJCoreEntities\/dist\/engines\/VideoStudioEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/CanonGraphEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/MCPEngine\.js$/,
@@ -380,6 +393,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/engines\/PermissionEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
       // Server-only generated remote operation classes and engine (never executed in MobileApp).
       /\/packages\/MJCoreEntities\/dist\/engines\/RemoteOperationEngineBase\.js$/,
@@ -436,6 +450,17 @@ const STUB_MANIFEST = Object.freeze([
     ],
     rationale:
       'Desktop component compiler, registry, and browser script loaders are unused on mobile; interactive components compile inside DomComponentHost WebView.',
+  }),
+  createManifestEntry({
+    id: 'artifacts-core-dist',
+    stubFile: 'empty-module.cjs',
+    ownerPackage: '@memberjunction/artifacts-core',
+    category: 'desktop-only',
+    matchKind: 'path',
+    group: 'transitive-server',
+    patterns: [/\/packages\/UI\/artifacts-core\/dist\//],
+    rationale:
+      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) unused on Hermes.',
   }),
   createManifestEntry({
     id: 'realtime-client-unused-subtrees',
@@ -580,6 +605,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/AI\/CorePlus\/dist\/workflow-budget\.js$/,
       /\/packages\/AI\/CorePlus\/dist\/egress-governance\//,
       /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
+      /\/packages\/AI\/CorePlus\/dist\/workflow-draft\//,
     ],
     rationale:
       'Server-side AI agent governance, policy, workflow, and task-graph modules are executed solely in MJAPI.',
@@ -906,6 +932,7 @@ module.exports = {
   LODASH_SHIM_STUB,
   DATABASE_PROVIDER_BASE_STUB,
   VIEWING_UTILITIES_STUB,
+  ARTIFACTS_CORE_STUB,
   AI_VECTORS_MEMORY_STUB,
   LIMITS_DIAGNOSTICS_STUB,
   RUNAWAY_GOVERNANCE_STUB,

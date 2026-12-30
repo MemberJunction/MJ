@@ -13,6 +13,7 @@
 
 import { UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { FormatCredentialValuesForAIDriver } from '@memberjunction/ai';
 import { MJAICredentialBindingEntity, MJCredentialEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { CredentialEngine } from '@memberjunction/credentials';
@@ -52,8 +53,9 @@ export interface PlatformCredentialRequest extends PlatformCredentialTarget {
  * ModelVendor bindings, then Vendor bindings (each in binding priority order, failing over to the
  * next binding when one cannot be resolved), then the vendor's default credential of its type.
  *
- * The value is the credential's values as JSON (`{"apiKey":"…"}` for an `API Key` credential) —
- * the same string prompt drivers have always received from this tier.
+ * Single-field `API Key` credentials (`{ apiKey: "…" }`) unwrap to the raw API key string via
+ * {@link FormatCredentialValuesForAIDriver}; multi-field credentials (Vertex AI, AWS IAM,
+ * `API Key with Endpoint` with an endpoint, etc.) remain JSON-encoded.
  *
  * @param request The target rows, the context user and logging options.
  * @returns The credential value, or `undefined` when no platform credential applies.
@@ -162,8 +164,20 @@ async function tryResolveCredential(
             contextUser: request.ContextUser,
             subsystem: request.Subsystem
         });
+        const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+        if (!formatted) {
+            if (hasMoreBindings) {
+                status(request, `   ⚠️ Credential "${credential.Name}" from ${source} resolved with empty values, trying next...`);
+            } else {
+                request.Logger?.Failure(
+                    new Error(`Credential "${credential.Name}" resolved with empty values`),
+                    { credentialId: credential.ID, credentialName: credential.Name, source }
+                );
+            }
+            return null;
+        }
         status(request, `   🔐 Using credential from ${source}: "${credential.Name}"`);
-        return JSON.stringify(resolved.values);
+        return formatted;
     } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         if (hasMoreBindings) {

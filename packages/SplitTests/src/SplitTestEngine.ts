@@ -1,18 +1,26 @@
 import {
   CompositeKey,
   EntityInfo,
+  EntitySaveOptions,
   type EntityTransactionScope,
   IMetadataProvider,
   type IRunViewProvider,
   LogError,
   Metadata,
+  type PostCommitTask,
+  type PostCommitToken,
+  ProviderType,
   RunInEntityTransaction,
   RunView,
   type RunViewParams,
+  type RunViewResult,
+  type UserInfo,
+  WellKnownUserSource,
 } from '@memberjunction/core';
 import {
   MJCommunicationActivityEntity,
   MJEngagementEventEntity,
+  MJJurisdictionEntity,
   MJSplitTestAssignmentEntity,
   MJSplitTestEntity,
   MJSplitTestEntity_ISplitTestAudienceSource,
@@ -24,6 +32,8 @@ import {
   MJSplitTestGroupEntity_ISplitTestGroupConfiguration,
   MJSplitTestSnapshotEntity,
   MJSplitTestVariantEntity,
+  MJVisitorEntity,
+  MJVisitorEntity_IVisitorConfiguration,
 } from '@memberjunction/core-entities';
 import {
   BaseSingleton,
@@ -429,6 +439,232 @@ function toPrimaryGoalState(detailed: GoalStatisticsDetailedOutput): PrimaryGoal
  * - Automated guardrail kill-switches (`Status = 'Killed'`, `KillReason`)
  * - Predictive Studio `PredictedScore` and client surface adapter hooks (including Guided Tours)
  */
+type AdvisoryLockSqlParam = string | number | boolean | Date | null;
+type AdvisoryLockSqlRow = Record<string, AdvisoryLockSqlParam | undefined>;
+
+/** Upper hop bound when following `MJ: Visitors.MergedIntoVisitorID` chains (mirrors CoreVisitorService). */
+const MAX_VISITOR_MERGE_CHAIN_HOPS = 16;
+
+/** Bounded lock acquisition timeout (ms) for transaction-scoped advisory/app locks on both PostgreSQL (`SET LOCAL lock_timeout`) and SQL Server (`sp_getapplock @LockTimeout`). */
+const ASSIGNMENT_LOCK_TIMEOUT_MS = 30_000;
+
+/** Canonical visitor privacy lock prefix shared with `CoreVisitorService.eraseVisitorCluster` to serialize erasure and exposure transactions. */
+const VISITOR_PRIVACY_LOCK_PREFIX = 'mj:visitor-privacy:';
+
+/** `sp_getapplock` return codes indicating the lock was granted (0 = immediate, 1 = after waiting). */
+const APP_LOCK_GRANTED_CODES: ReadonlyArray<number> = [0, 1];
+
+function parseAppLockResult(raw: AdvisoryLockSqlParam | undefined): number | null {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || raw instanceof Date) {
+    return null;
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return null;
+  }
+  const code = Number(raw);
+  if (!Number.isInteger(code)) {
+    return null;
+  }
+  return APP_LOCK_GRANTED_CODES.includes(code) ? code : code < 0 ? code : -code;
+}
+
+/**
+ * ISO 3166-1 / group jurisdiction codes requiring explicit opt-in tracking consent
+ * (`TrackingConsentState === 'Granted'`), matching `CoreVisitorService.OPT_IN_TRACKING_JURISDICTION_CODES`.
+ */
+const OPT_IN_TRACKING_JURISDICTION_CODES: ReadonlySet<string> = new Set([
+  'EU', 'EEA', 'GB', 'UK', 'CH', 'BR',
+  'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR',
+  'DE', 'GR', 'HU', 'IS', 'IE', 'IT', 'LV', 'LI', 'LT', 'LU',
+  'MT', 'NL', 'NO', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
+]);
+
+interface VisitorEligibilityProjection {
+  ID: string;
+  IsErased: boolean;
+  TrackingConsentState: MJVisitorEntity['TrackingConsentState'];
+  MergedIntoVisitorID: string | null;
+  JurisdictionID: string | null;
+  Configuration: string | null;
+}
+
+interface JurisdictionCodeProjection {
+  ID: string;
+  Code: MJJurisdictionEntity['Code'];
+}
+
+interface AdvisoryLockSqlProvider {
+  PlatformKey?: string;
+  ProviderType?: ProviderType;
+  BuildParameterPlaceholder(index: number): string;
+  ExecuteSQL<T = AdvisoryLockSqlRow>(
+    query: string,
+    parameters?: AdvisoryLockSqlParam[],
+    options?: { isMutation?: boolean },
+    contextUser?: UserInfo,
+  ): Promise<T[]>;
+  CapturePostCommitToken?(): PostCommitToken | undefined;
+  RunAfterCommit?(task: PostCommitTask, description?: string, token?: PostCommitToken): void;
+}
+
+interface ReleasableIndependentProvider extends IMetadataProvider {
+  ReleaseIndependentInstance?(): Promise<void>;
+  DetachInvalidationListeners?(): void;
+}
+
+interface IndependentProviderCapable {
+  IsCallerInTransaction?: boolean;
+  TransactionDepth?: number;
+  CreateIndependentInstance(): Promise<ReleasableIndependentProvider>;
+}
+
+interface PersistedExposureEventSnapshot {
+  ID: string;
+  VisitorID: string | null;
+  PrincipalEntityID: string | null;
+  PrincipalRecordID: string | null;
+  EventType: MJEngagementEventEntity['EventType'];
+  Channel: MJEngagementEventEntity['Channel'];
+  SplitTestID: string | null;
+  SplitTestVariantID: string | null;
+  IsMachineEvent: boolean;
+  OccurredAt: Date;
+  Properties: string | null;
+  PageURL: string | null;
+  ReferrerHost: string | null;
+  SessionID: string | null;
+  ClickID: string | null;
+}
+
+const VALID_TRACKING_CONSENT_STATES: ReadonlySet<string> = new Set<MJVisitorEntity['TrackingConsentState']>([
+  'Unknown',
+  'Granted',
+  'Denied',
+]);
+
+/**
+ * Verifies that all six requested visitor eligibility columns are explicitly present as own
+ * properties on the projection row (distinguishing explicit DB `null` from FLS-omitted `undefined`)
+ * and that any non-empty `Configuration` string parses as a valid JSON object (H5).
+ */
+function isCompleteVisitorEligibilityProjection(
+  row: VisitorEligibilityProjection | undefined,
+): row is VisitorEligibilityProjection {
+  if (!row || typeof row !== 'object') {
+    return false;
+  }
+  const requiredProps: ReadonlyArray<keyof VisitorEligibilityProjection> = [
+    'ID',
+    'IsErased',
+    'TrackingConsentState',
+    'MergedIntoVisitorID',
+    'JurisdictionID',
+    'Configuration',
+  ];
+  for (const prop of requiredProps) {
+    if (!Object.prototype.hasOwnProperty.call(row, prop)) {
+      return false;
+    }
+  }
+  if (typeof row.ID !== 'string' || row.ID.trim().length === 0) {
+    return false;
+  }
+  if (typeof row.IsErased !== 'boolean') {
+    return false;
+  }
+  if (typeof row.TrackingConsentState !== 'string' || !VALID_TRACKING_CONSENT_STATES.has(row.TrackingConsentState)) {
+    return false;
+  }
+  if (row.MergedIntoVisitorID !== null && typeof row.MergedIntoVisitorID !== 'string') {
+    return false;
+  }
+  if (row.JurisdictionID !== null && typeof row.JurisdictionID !== 'string') {
+    return false;
+  }
+  if (row.Configuration !== null && typeof row.Configuration !== 'string') {
+    return false;
+  }
+  if (typeof row.Configuration === 'string' && row.Configuration.trim().length > 0) {
+    try {
+      const parsed: SplitTestJsonValue = JSON.parse(row.Configuration) as SplitTestJsonValue;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isVisitorAnalyticsCategoryDenied(
+  categories: MJVisitorEntity_IVisitorConfiguration['ConsentCategories'] | null | undefined,
+): boolean {
+  if (categories === null || categories === undefined) {
+    return false;
+  }
+  if (typeof categories !== 'object' || Array.isArray(categories)) {
+    return true;
+  }
+  if (!Object.prototype.hasOwnProperty.call(categories, 'analytics')) {
+    return false;
+  }
+  const value = (categories as Record<string, boolean | string | number | object | null | undefined>)['analytics'];
+  return value !== undefined && value !== true;
+}
+
+function isVisitorEligibleForExposureEvent(
+  visitor: VisitorEligibilityProjection,
+  anyErasedInChain: boolean,
+  jurisdictionCode: string | null,
+  config: MJVisitorEntity_IVisitorConfiguration | null,
+): boolean {
+  if (anyErasedInChain || visitor.IsErased) {
+    return false;
+  }
+  if (visitor.TrackingConsentState === 'Denied') {
+    return false;
+  }
+  if (config?.GlobalPrivacyControl === true) {
+    return false;
+  }
+  const normalizedCode = jurisdictionCode?.trim().toUpperCase() ?? '';
+  if (
+    normalizedCode.length > 0 &&
+    OPT_IN_TRACKING_JURISDICTION_CODES.has(normalizedCode) &&
+    visitor.TrackingConsentState !== 'Granted'
+  ) {
+    return false;
+  }
+  if (isVisitorAnalyticsCategoryDenied(config?.ConsentCategories)) {
+    return false;
+  }
+  return true;
+}
+
+function hasAdvisoryLockSqlProvider(provider: IMetadataProvider): provider is IMetadataProvider & AdvisoryLockSqlProvider {
+  if (typeof provider !== 'object' || provider === null) {
+    return false;
+  }
+  const candidate = provider as Partial<AdvisoryLockSqlProvider>;
+  return (
+    typeof candidate.ExecuteSQL === 'function' &&
+    typeof candidate.BuildParameterPlaceholder === 'function'
+  );
+}
+
+function isDatabaseMetadataProvider(provider: IMetadataProvider): boolean {
+  const candidate = provider as { ProviderType?: ProviderType };
+  return candidate.ProviderType === ProviderType.Database;
+}
+
+function hasIndependentProviderFactory(
+  provider: IMetadataProvider,
+): provider is IMetadataProvider & IndependentProviderCapable {
+  const candidate = provider as Partial<IndependentProviderCapable>;
+  return typeof candidate.CreateIndependentInstance === 'function';
+}
+
 export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private predictiveScorer: IPredictiveStudioVariantScorer | null = null;
 
@@ -603,39 +839,84 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return this.recordSkippedMachineExposure(md, assignment, splitTestStatus, input, now, options);
     }
 
-    // Reload immediately before incrementing so concurrent exposures are not overwritten by a stale entity copy.
-    const freshAssignment = await this.reloadAssignmentForExposure(md, assignment, options);
-    if (!freshAssignment.FirstExposedAt) {
-      freshAssignment.FirstExposedAt = now;
-    }
-    freshAssignment.LastExposedAt = now;
-    freshAssignment.ExposureCount = (freshAssignment.ExposureCount ?? 0) + 1;
-    await this.saveEntityOrThrow(freshAssignment, 'MJ: Split Test Assignments');
+    // Persist assignment exposure increment and its matching `'Split Test Expose'` engagement event
+    // inside an isolated transaction (or the caller's own ambient transaction when the caller owns
+    // it) so unrelated concurrent requests on a shared provider never join each other's transactions
+    // (H7) and any validation, permission, FLS, RLS, or DB failure rolls back cleanly.
+    const willEmitEvent = input.EmitEngagementEvent !== false;
+    return this.withOwnedTransactionProvider(md, async (txMd, txRv) => {
+      const txOptions: SplitTestExecutionOptions = { ...options, Provider: txMd };
+      if (willEmitEvent) {
+        const txProvider = this.requireAtomicExposureTransactionProvider(txMd, txOptions);
+        const scope = await txProvider.BeginEntityTransaction();
+        let freshAssignment: MJSplitTestAssignmentEntity;
+        let postCommitPrivacyCheck: (() => Promise<void>) | null = null;
+        try {
+          freshAssignment = await this.incrementAssignmentExposureForRecord(txMd, assignment, now, txOptions);
+          postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
+            txMd,
+            txRv,
+            freshAssignment,
+            input.Channel ?? 'Web',
+            now,
+            input.Properties,
+            txOptions,
+            false,
+            scope.IsNested,
+            true,
+          );
+          await scope.Commit();
+        } catch (err) {
+          try {
+            await scope.Rollback();
+          } catch (rollbackErr) {
+            LogError(
+              `SplitTestEngine.RecordExposure rollback failed: ${
+                rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+              }`,
+            );
+          }
+          throw err;
+        }
 
-    if (input.EmitEngagementEvent !== false) {
-      await this.emitExposureEngagementEvent(
-        md,
-        freshAssignment,
-        input.Channel ?? 'Web',
-        now,
-        input.Properties,
-        options,
-        false,
+        if (postCommitPrivacyCheck && !scope.IsNested) {
+          await postCommitPrivacyCheck();
+        }
+
+        return {
+          Recorded: true,
+          SkippedAsMachineEvent: false,
+          SkipReason: null,
+          SplitTestStatus: splitTestStatus,
+          AssignmentID: freshAssignment.ID,
+          SplitTestID: freshAssignment.SplitTestID,
+          SplitTestVariantID: freshAssignment.SplitTestVariantID,
+          ExposureCount: freshAssignment.ExposureCount,
+          FirstExposedAt: freshAssignment.FirstExposedAt,
+          LastExposedAt: freshAssignment.LastExposedAt,
+        };
+      }
+
+      // Assignment-only increment (EmitEngagementEvent === false): serialized by a transaction-scoped
+      // advisory lock and saved through BaseEntity.Save() so Update RLS, FLS, RecordChanges, and
+      // least-privilege spUpdateSplitTestAssignment all apply uniformly on PG and SQL Server.
+      const freshAssignment = await RunInEntityTransaction(this.asTransactionalProvider(txMd), () =>
+        this.incrementAssignmentExposureForRecord(txMd, assignment, now, txOptions),
       );
-    }
 
-    return {
-      Recorded: true,
-      SkippedAsMachineEvent: false,
-      SkipReason: null,
-      SplitTestStatus: splitTestStatus,
-      AssignmentID: freshAssignment.ID,
-      SplitTestID: freshAssignment.SplitTestID,
-      SplitTestVariantID: freshAssignment.SplitTestVariantID,
-      ExposureCount: freshAssignment.ExposureCount,
-      FirstExposedAt: freshAssignment.FirstExposedAt,
-      LastExposedAt: freshAssignment.LastExposedAt,
-    };
+      return {
+        Recorded: true,
+        SkippedAsMachineEvent: false,
+        SkipReason: null,
+        SplitTestStatus: splitTestStatus,
+        AssignmentID: freshAssignment.ID,
+        SplitTestID: freshAssignment.SplitTestID,
+        SplitTestVariantID: freshAssignment.SplitTestVariantID,
+        ExposureCount: freshAssignment.ExposureCount,
+        FirstExposedAt: freshAssignment.FirstExposedAt,
+        LastExposedAt: freshAssignment.LastExposedAt,
+      };
+    });
   }
 
   /**
@@ -1149,6 +1430,284 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private isRunViewProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunViewProvider {
     return typeof Reflect.get(provider, 'RunView') === 'function';
+  }
+
+  private createRunViewForProvider(provider: IMetadataProvider): RunView {
+    if (this.isRunViewProvider(provider)) {
+      return new RunView(provider);
+    }
+    return new RunView();
+  }
+
+  private isCallerOwnedTransaction(md: IMetadataProvider): boolean {
+    const candidate = md as Partial<IndependentProviderCapable>;
+    if (typeof candidate.IsCallerInTransaction === 'boolean') {
+      return candidate.IsCallerInTransaction;
+    }
+    // Only fall back to instance-wide depth when the provider does not expose per-async-scope
+    // membership and cannot mint independent instances (e.g. single-threaded in-memory test helpers).
+    if (!hasIndependentProviderFactory(md)) {
+      return (candidate.TransactionDepth ?? 0) > 0;
+    }
+    return false;
+  }
+
+  /**
+   * Executes a transaction-owning unit of work on an isolated provider instance when the caller is
+   * NOT already inside an ambient transaction on `md`, preventing unrelated concurrent requests on
+   * a shared provider from entangling transactions (H7). Preserves caller-owned ambient transactions
+   * so outer `RunInEntityTransaction` boundaries commit or roll back atomically.
+   */
+  private async withOwnedTransactionProvider<T>(
+    md: IMetadataProvider,
+    fn: (scopedMd: IMetadataProvider, scopedRv: RunView) => Promise<T>,
+  ): Promise<T> {
+    if (!this.isCallerOwnedTransaction(md) && hasIndependentProviderFactory(md)) {
+      const isolated = await md.CreateIndependentInstance();
+      try {
+        return await fn(isolated, this.createRunViewForProvider(isolated));
+      } finally {
+        await this.releaseIsolatedProvider(isolated);
+      }
+    }
+    return fn(md, this.createRunViewForProvider(md));
+  }
+
+  private async releaseIsolatedProvider(isolated: ReleasableIndependentProvider): Promise<void> {
+    try {
+      if (typeof isolated.ReleaseIndependentInstance === 'function') {
+        await isolated.ReleaseIndependentInstance();
+      }
+    } catch (releaseErr) {
+      LogError(
+        `SplitTestEngine.ReleaseIndependentInstance failed: ${
+          releaseErr instanceof Error ? releaseErr.message : String(releaseErr)
+        }`,
+      );
+    }
+    try {
+      if (typeof isolated.DetachInvalidationListeners === 'function') {
+        isolated.DetachInvalidationListeners();
+      }
+    } catch (detachErr) {
+      LogError(
+        `SplitTestEngine.DetachInvalidationListeners failed: ${
+          detachErr instanceof Error ? detachErr.message : String(detachErr)
+        }`,
+      );
+    }
+  }
+
+  private requireAtomicExposureTransactionProvider(
+    md: IMetadataProvider,
+    options: SplitTestExecutionOptions,
+  ): IMetadataProvider & {
+    SupportsEntityTransactions: boolean;
+    BeginEntityTransaction(): Promise<EntityTransactionScope>;
+  } {
+    if (!this.isTransactionalProvider(md)) {
+      throw new Error(
+        'Cannot atomically persist split test assignment and exposure engagement event: active provider does not support entity transactions.',
+      );
+    }
+    const engagementEntity = md.EntityByName('MJ: Engagement Events');
+    if (engagementEntity?.AllowCreateAPI === false) {
+      if (!isDatabaseMetadataProvider(md)) {
+        throw new Error(
+          `Cannot record split test exposure for ${engagementEntity.Name}: AllowCreateAPI is false and server-internal creation requires a database provider.`,
+        );
+      }
+      if (!options.ContextUser) {
+        throw new Error('Cannot record split test exposure for MJ: Engagement Events: options.ContextUser is required.');
+      }
+    }
+    return md;
+  }
+
+  private createLockProtectedSaveOptions(): EntitySaveOptions {
+    const saveOpts = new EntitySaveOptions();
+    saveOpts.ConcurrencyCheck = 'off';
+    return saveOpts;
+  }
+
+  /**
+   * Acquires transaction-scoped exclusive advisory locks for one or more resource keys in
+   * deterministic sorted order. Uses built-in `public`-granted primitives on both engines
+   * (`SET LOCAL lock_timeout` + `pg_advisory_xact_lock` on PostgreSQL, `sp_getapplock` with
+   * `@LockOwner = 'Transaction'` on SQL Server), requiring zero raw table DML privileges under
+   * least-privilege `cdp_Developer` / `cdp_Integration` roles (H4, M1).
+   */
+  private async acquireAdvisoryLocks(
+    md: IMetadataProvider,
+    resourceKeys: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+    failureMessage: string,
+  ): Promise<void> {
+    if (!hasAdvisoryLockSqlProvider(md)) {
+      return;
+    }
+    const sortedUnique = Array.from(
+      new Set(
+        resourceKeys
+          .map((key) => key.trim().toLowerCase())
+          .filter((key) => key.length > 0),
+      ),
+    ).sort();
+    if (sortedUnique.length === 0) {
+      return;
+    }
+    const isSqlServer = md.PlatformKey === 'sqlserver' || md.BuildParameterPlaceholder(0).startsWith('@');
+    if (isSqlServer) {
+      await this.acquireSqlServerAppLocks(md, sortedUnique, options, failureMessage);
+      return;
+    }
+    await this.acquirePostgreSqlAdvisoryLocks(md, sortedUnique, options, failureMessage);
+  }
+
+  private async acquireSqlServerAppLocks(
+    md: IMetadataProvider & AdvisoryLockSqlProvider,
+    sortedUnique: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+    failureMessage: string,
+  ): Promise<void> {
+    const pKey = md.BuildParameterPlaceholder(0);
+    const lockSql =
+      `DECLARE @rc INT; ` +
+      `EXEC @rc = sp_getapplock @Resource = ${pKey}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = ${ASSIGNMENT_LOCK_TIMEOUT_MS}; ` +
+      `SELECT @rc AS LockResult;`;
+    for (const resourceKey of sortedUnique) {
+      const rows = await md.ExecuteSQL<{ LockResult?: AdvisoryLockSqlParam }>(
+        lockSql,
+        [resourceKey],
+        { isMutation: false },
+        options.ContextUser,
+      );
+      const code = parseAppLockResult(rows?.[0]?.LockResult);
+      if (code === null) {
+        throw new Error(
+          `${failureMessage} ('${resourceKey}'): sp_getapplock returned no usable result (${String(rows?.[0]?.LockResult)})`,
+        );
+      }
+      if (code < 0) {
+        throw new Error(`${failureMessage} ('${resourceKey}'): sp_getapplock returned ${code}`);
+      }
+    }
+  }
+
+  private async acquirePostgreSqlAdvisoryLocks(
+    md: IMetadataProvider & AdvisoryLockSqlProvider,
+    sortedUnique: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+    failureMessage: string,
+  ): Promise<void> {
+    const pKey = md.BuildParameterPlaceholder(0);
+    // `SET local` (lowercase `local` stays unquoted by PostgreSQL AutoQuoteIdentifiers) scopes the
+    // lock wait limit to the active transaction so pooled connections never retain it.
+    await md.ExecuteSQL(
+      `SET local lock_timeout = '${ASSIGNMENT_LOCK_TIMEOUT_MS}ms'`,
+      [],
+      { isMutation: false },
+      options.ContextUser,
+    );
+    for (const resourceKey of sortedUnique) {
+      try {
+        await md.ExecuteSQL(
+          `SELECT pg_advisory_xact_lock(hashtextextended(${pKey}, 0))`,
+          [resourceKey],
+          { isMutation: false },
+          options.ContextUser,
+        );
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`${failureMessage} ('${resourceKey}'): ${detail}`);
+      }
+    }
+  }
+
+  private async acquireAssignmentAdvisoryLocks(
+    md: IMetadataProvider,
+    assignmentIDs: ReadonlyArray<string>,
+    options: SplitTestExecutionOptions,
+  ): Promise<void> {
+    const resourceKeys = assignmentIDs
+      .map((id) => id.trim().toLowerCase())
+      .filter((id) => id.length > 0)
+      .map((id) => `mj:splittest:assignment:${id}`);
+    await this.acquireAdvisoryLocks(
+      md,
+      resourceKeys,
+      options,
+      'Failed to acquire split test assignment transaction lock',
+    );
+  }
+
+  private async acquireVisitorPrivacyLock(
+    md: IMetadataProvider,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<void> {
+    const normId = visitorId.trim().toLowerCase();
+    if (normId.length === 0) {
+      return;
+    }
+    await this.acquireAdvisoryLocks(
+      md,
+      [`${VISITOR_PRIVACY_LOCK_PREFIX}${normId}`],
+      options,
+      'Failed to acquire visitor privacy transaction lock',
+    );
+  }
+
+  /**
+   * Serializes assignment exposure updates via a transaction-scoped advisory lock, reloads the
+   * current row fresh, enforces chronological min/max bounds on `FirstExposedAt` / `LastExposedAt`
+   * (M2), verifies variant/subject consistency (M1), and saves through standard `BaseEntity.Save()`
+   * so Update RLS (H2), Update FLS & read projection (H3), least-privilege `spUpdateSplitTestAssignment`
+   * (H4), and `TrackRecordChanges` / `BaseEntityEvent` (M3) are preserved identically on PG and SQL Server.
+   */
+  private async incrementAssignmentExposureForRecord(
+    md: IMetadataProvider,
+    assignment: MJSplitTestAssignmentEntity,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity> {
+    await this.acquireAssignmentAdvisoryLocks(md, [assignment.ID], options);
+    const reloaded = await this.reloadAssignmentById(md, assignment.ID, options);
+    if (!reloaded) {
+      throw new Error(
+        `Split test assignment '${assignment.ID}' no longer exists (concurrently deleted or merged).`,
+      );
+    }
+    if (
+      assignment.SplitTestVariantID &&
+      reloaded.SplitTestVariantID &&
+      !UUIDsEqual(reloaded.SplitTestVariantID, assignment.SplitTestVariantID)
+    ) {
+      throw new Error(
+        `Split test assignment '${assignment.ID}' was concurrently reassigned to a different variant.`,
+      );
+    }
+    if (assignment.SubjectKey && reloaded.SubjectKey && reloaded.SubjectKey !== assignment.SubjectKey) {
+      throw new Error(
+        `Split test assignment '${assignment.ID}' was concurrently reassigned to a different subject.`,
+      );
+    }
+
+    const existingFirst = reloaded.FirstExposedAt ? new Date(reloaded.FirstExposedAt) : null;
+    const existingLast = reloaded.LastExposedAt ? new Date(reloaded.LastExposedAt) : null;
+    reloaded.FirstExposedAt =
+      existingFirst && !Number.isNaN(existingFirst.getTime()) && existingFirst.getTime() < now.getTime()
+        ? existingFirst
+        : now;
+    reloaded.LastExposedAt =
+      existingLast && !Number.isNaN(existingLast.getTime()) && existingLast.getTime() > now.getTime()
+        ? existingLast
+        : now;
+    reloaded.ExposureCount = (reloaded.ExposureCount ?? 0) + 1;
+    // Advisory lock + fresh reload above already serialize writers; disable locked base-table
+    // concurrency read so least-privilege SP+view roles succeed even when ConcurrencyCheck is on.
+    await this.saveEntityOrThrow(reloaded, 'MJ: Split Test Assignments', this.createLockProtectedSaveOptions());
+    return reloaded;
   }
 
   private isTransactionalProvider(
@@ -2297,30 +2856,93 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       ? { Variant: carryover.Variant, AssignmentSource: 'Group Carryover' as const }
       : await this.selectFreshVariant(rv, splitTest, ctx.Variants, subjectKey, options);
 
-    const assignment = await this.buildNewAssignmentEntity(
-      md,
-      splitTest,
-      chosen.Variant.ID,
-      chosen.Variant.IsHoldout,
-      chosen.AssignmentSource,
-      subjectKey,
-      input,
-      now,
-      options,
-    );
-    const persisted = await this.saveAssignmentOrRecoverRace(
-      rv,
-      splitTest,
-      assignment,
-      chosen.Variant,
-      ctx.VariantsById,
-      subjectKey,
-      input,
-      options,
-    );
-    if (!persisted.WasExisting && !persisted.Variant.IsHoldout && input.RecordExposureImmediately && !input.IsMachineEvent) {
-      await this.emitExposureEngagementEvent(md, persisted.Assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
-    }
+    const shouldEmitImmediateExposure =
+      !chosen.Variant.IsHoldout && input.RecordExposureImmediately && !input.IsMachineEvent;
+
+    const persisted = await this.withOwnedTransactionProvider(md, async (txMd, txRv) => {
+      const txOptions: SplitTestExecutionOptions = { ...options, Provider: txMd };
+      const assignment = await this.buildNewAssignmentEntity(
+        txMd,
+        splitTest,
+        chosen.Variant.ID,
+        chosen.Variant.IsHoldout,
+        chosen.AssignmentSource,
+        subjectKey,
+        input,
+        now,
+        txOptions,
+      );
+
+      const persistBlock = async (
+        isNestedTx: boolean,
+        inTransaction: boolean,
+      ): Promise<{
+        Assignment: MJSplitTestAssignmentEntity;
+        Variant: MJSplitTestVariantEntity;
+        WasExisting: boolean;
+        PostCommitPrivacyCheck: (() => Promise<void>) | null;
+      }> => {
+        const savedResult = await this.saveAssignmentOrRecoverRace(
+          txMd,
+          txRv,
+          splitTest,
+          assignment,
+          chosen.Variant,
+          ctx.VariantsById,
+          subjectKey,
+          input,
+          txOptions,
+        );
+        let postCommitPrivacyCheck: (() => Promise<void>) | null = null;
+        if (!savedResult.WasExisting && !savedResult.Variant.IsHoldout && input.RecordExposureImmediately && !input.IsMachineEvent) {
+          postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
+            txMd,
+            txRv,
+            savedResult.Assignment,
+            input.ExposureChannel ?? 'Web',
+            now,
+            undefined,
+            txOptions,
+            false,
+            isNestedTx,
+            inTransaction,
+          );
+        }
+        return { ...savedResult, PostCommitPrivacyCheck: postCommitPrivacyCheck };
+      };
+
+      if (shouldEmitImmediateExposure) {
+        const txProvider = this.requireAtomicExposureTransactionProvider(txMd, txOptions);
+        const scope = await txProvider.BeginEntityTransaction();
+        let txResult: {
+          Assignment: MJSplitTestAssignmentEntity;
+          Variant: MJSplitTestVariantEntity;
+          WasExisting: boolean;
+          PostCommitPrivacyCheck: (() => Promise<void>) | null;
+        };
+        try {
+          txResult = await persistBlock(scope.IsNested, true);
+          await scope.Commit();
+        } catch (err) {
+          try {
+            await scope.Rollback();
+          } catch (rollbackErr) {
+            LogError(
+              `SplitTestEngine.AssignSubject rollback failed: ${
+                rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+              }`,
+            );
+          }
+          throw err;
+        }
+        if (txResult.PostCommitPrivacyCheck && !scope.IsNested) {
+          await txResult.PostCommitPrivacyCheck();
+        }
+        return txResult;
+      }
+      const callerInTx = this.isCallerOwnedTransaction(txMd);
+      return persistBlock(callerInTx, callerInTx);
+    });
 
     return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, ctx.Group, {
       WasExisting: persisted.WasExisting,
@@ -2399,7 +3021,59 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<RecordExposureResult> {
     if (input.EmitEngagementEvent !== false) {
-      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, true);
+      await this.withOwnedTransactionProvider(md, async (txMd, txRv) => {
+        const txOptions: SplitTestExecutionOptions = { ...options, Provider: txMd };
+        const inOuterTx = this.isCallerOwnedTransaction(txMd);
+        if (!inOuterTx && assignment.VisitorID?.trim() && this.isTransactionalProvider(txMd)) {
+          const scope = await txMd.BeginEntityTransaction();
+          let postCommitPrivacyCheck: (() => Promise<void>) | null = null;
+          try {
+            postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
+              txMd,
+              txRv,
+              assignment,
+              input.Channel ?? 'Web',
+              now,
+              input.Properties,
+              txOptions,
+              true,
+              scope.IsNested,
+              true,
+            );
+            await scope.Commit();
+          } catch (err) {
+            try {
+              await scope.Rollback();
+            } catch (rollbackErr) {
+              LogError(
+                `SplitTestEngine.RecordExposure machine-event rollback failed: ${
+                  rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+                }`,
+              );
+            }
+            throw err;
+          }
+          if (postCommitPrivacyCheck && !scope.IsNested) {
+            await postCommitPrivacyCheck();
+          }
+          return;
+        }
+        const postCommitPrivacyCheck = await this.emitExposureEngagementEvent(
+          txMd,
+          txRv,
+          assignment,
+          input.Channel ?? 'Web',
+          now,
+          input.Properties,
+          txOptions,
+          true,
+          inOuterTx,
+          inOuterTx,
+        );
+        if (postCommitPrivacyCheck && !inOuterTx) {
+          await postCommitPrivacyCheck();
+        }
+      });
     }
     return this.buildSkippedExposureResult(assignment, splitTestStatus, 'MachineEvent');
   }
@@ -2546,6 +3220,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     visitorId: string,
     options: SplitTestExecutionOptions,
   ): Promise<{ Principal: MJSplitTestAssignmentEntity; SwitchToAlias: boolean; AlreadyDeleted: boolean }> {
+    // Lock both assignments in deterministic sorted UUID order before reading so a concurrent
+    // RecordExposure on the visitor assignment either commits before metrics are captured or
+    // cleanly observes the deletion after this transaction commits (M1).
+    await this.acquireAssignmentAdvisoryLocks(md, [existingPrincipal.ID, visitorRowId], options);
     const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
     if (
       freshPrincipal.PromotedFromVisitorID != null &&
@@ -2566,7 +3244,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       );
     }
     this.applyVisitorFieldsToPrincipal(freshPrincipal, metrics, visitorId, true);
-    await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments');
+    await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments', this.createLockProtectedSaveOptions());
     return { Principal: freshPrincipal, SwitchToAlias: false, AlreadyDeleted: false };
   }
 
@@ -2581,11 +3259,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): Promise<{ AssignmentID: string; Outcome: MergeVisitorOutcome }> {
     const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
     const visitorRowId = visitorAssignment.ID;
-    const txProvider = this.asTransactionalProvider(md);
     try {
-      const txResult = await RunInEntityTransaction(txProvider, () =>
-        this.executeMergeAndDeleteTx(md, existingPrincipal, visitorRowId, visitorId, options),
-      );
+      const txResult = await this.withOwnedTransactionProvider(md, async (txMd) => {
+        const txProvider = this.asTransactionalProvider(txMd);
+        return RunInEntityTransaction(txProvider, () =>
+          this.executeMergeAndDeleteTx(txMd, existingPrincipal, visitorRowId, visitorId, { ...options, Provider: txMd }),
+        );
+      });
       if (txResult.AlreadyDeleted) {
         const refreshedPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
         this.syncPrincipalEntityFields(existingPrincipal, refreshedPrincipal);
@@ -2618,6 +3298,41 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
   }
 
+  private async executeSecondaryVisitorAlignmentTx(
+    md: IMetadataProvider,
+    existingPrincipal: MJSplitTestAssignmentEntity,
+    visitorRowId: string,
+    visitorId: string,
+    visitorKey: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ Principal: MJSplitTestAssignmentEntity; Changed: boolean } | null> {
+    // Acquire BOTH assignment advisory locks in deterministic sorted UUID order before reading
+    // so a concurrent RecordExposure cannot race between reading and zeroing the alias row.
+    await this.acquireAssignmentAdvisoryLocks(md, [existingPrincipal.ID, visitorRowId], options);
+    const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
+    const freshVisitor = await this.reloadAssignmentById(md, visitorRowId, options);
+    if (!freshVisitor) {
+      return null;
+    }
+    const metrics = this.captureVisitorExposureMetrics(freshVisitor);
+    const freshSameVariant = UUIDsEqual(freshPrincipal.SplitTestVariantID, metrics.SplitTestVariantID);
+    const freshHasExposures =
+      metrics.ExposureCount > 0 || metrics.FirstExposedAt != null || metrics.LastExposedAt != null;
+    if (freshSameVariant && !freshHasExposures) {
+      return { Principal: freshPrincipal, Changed: false };
+    }
+
+    const lockedSaveOpts = this.createLockProtectedSaveOptions();
+    this.resetVisitorAliasFields(freshVisitor, visitorId, visitorKey, freshPrincipal.SplitTestVariantID);
+    await this.saveEntityOrThrow(freshVisitor, 'MJ: Split Test Assignments', lockedSaveOpts);
+
+    if (freshSameVariant && freshHasExposures) {
+      this.applyVisitorMetricsToPrincipal(freshPrincipal, metrics);
+      await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments', lockedSaveOpts);
+    }
+    return { Principal: freshPrincipal, Changed: true };
+  }
+
   private async keepSecondaryVisitorAssignmentAligned(
     md: IMetadataProvider,
     rv: RunView,
@@ -2629,42 +3344,19 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): Promise<{ AssignmentID: string; Outcome: MergeVisitorOutcome }> {
     const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
     const visitorRowId = visitorAssignment.ID;
-    const sameVariant = UUIDsEqual(existingPrincipal.SplitTestVariantID, visitorAssignment.SplitTestVariantID);
-    const hasExposures =
-      (visitorAssignment.ExposureCount ?? 0) > 0 ||
-      visitorAssignment.FirstExposedAt != null ||
-      visitorAssignment.LastExposedAt != null;
-    if (sameVariant && !hasExposures) {
-      return { AssignmentID: existingPrincipal.ID, Outcome: 'AlreadyAligned' };
-    }
-
-    const txProvider = this.asTransactionalProvider(md);
     try {
-      const committedPrincipal = await RunInEntityTransaction(txProvider, async () => {
-        const freshVisitor = await this.reloadAssignmentById(md, visitorRowId, options);
-        if (!freshVisitor) {
-          return null;
-        }
-        const metrics = this.captureVisitorExposureMetrics(freshVisitor);
-        const freshSameVariant = UUIDsEqual(existingPrincipal.SplitTestVariantID, metrics.SplitTestVariantID);
-        const freshHasExposures =
-          metrics.ExposureCount > 0 || metrics.FirstExposedAt != null || metrics.LastExposedAt != null;
-        if (freshSameVariant && !freshHasExposures) {
-          return { Principal: existingPrincipal, Changed: false };
-        }
-
-        // Persist the re-pointed/zeroed visitor alias row before updating principal exposures
-        // so non-transactional providers cannot double-add exposures if the visitor update fails.
-        this.resetVisitorAliasFields(freshVisitor, visitorId, visitorKey, existingPrincipal.SplitTestVariantID);
-        await this.saveEntityOrThrow(freshVisitor, 'MJ: Split Test Assignments');
-
-        if (freshSameVariant && metrics.ExposureCount > 0) {
-          const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
-          this.applyVisitorMetricsToPrincipal(freshPrincipal, metrics);
-          await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments');
-          return { Principal: freshPrincipal, Changed: true };
-        }
-        return { Principal: existingPrincipal, Changed: true };
+      const committedPrincipal = await this.withOwnedTransactionProvider(md, async (txMd) => {
+        const txProvider = this.asTransactionalProvider(txMd);
+        return RunInEntityTransaction(txProvider, () =>
+          this.executeSecondaryVisitorAlignmentTx(
+            txMd,
+            existingPrincipal,
+            visitorRowId,
+            visitorId,
+            visitorKey,
+            { ...options, Provider: txMd },
+          ),
+        );
       });
 
       if (!committedPrincipal) {
@@ -2819,6 +3511,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async saveAssignmentOrRecoverRace(
+    md: IMetadataProvider,
     rv: RunView,
     splitTest: MJSplitTestEntity,
     assignment: MJSplitTestAssignmentEntity,
@@ -2834,8 +3527,22 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }> {
     let saveError: Error | null = null;
     let saved = false;
+    const callerInTx = this.isCallerOwnedTransaction(md);
     try {
-      saved = await assignment.Save();
+      if (callerInTx) {
+        // Inside an active caller-owned transaction (e.g. RecordExposureImmediately or caller tx),
+        // isolate the save inside a nested savepoint so a PostgreSQL unique-constraint violation on
+        // a concurrent Assign race rolls back only the savepoint and keeps the outer transaction alive.
+        saved = await RunInEntityTransaction(this.asTransactionalProvider(md), async () => {
+          const ok = await assignment.Save();
+          if (!ok) {
+            throw new Error(assignment.LatestResult?.CompleteMessage ?? 'assignment save returned false');
+          }
+          return true;
+        });
+      } else {
+        saved = await assignment.Save();
+      }
     } catch (error) {
       saveError = error instanceof Error ? error : new Error(String(error));
     }
@@ -3662,15 +4369,140 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return res.Results[0].IsHoldout === true;
   }
 
+  /**
+   * Resolves the canonical `MJ: Visitors` record (following `MergedIntoVisitorID` merges with
+   * cycle protection) and evaluates erasure, `TrackingConsentState`, opt-in jurisdiction, GPC,
+   * and granular `analytics` category consent (matching `EngagementEventService`).
+   *
+   * Returns `false` when the visitor is erased, merged into an erased/non-consenting visitor,
+   * missing when `MJ: Visitors` metadata is present, or otherwise disallowed from tracking.
+   */
+  private async checkVisitorExposureEligibility(
+    md: IMetadataProvider,
+    rv: RunView,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<boolean> {
+    if (!md.EntityByName('MJ: Visitors')) {
+      // Fail closed when visitor metadata is unavailable: consent/erasure cannot be verified.
+      return false;
+    }
+
+    const visited = new UUIDSet();
+    let currentId: string | null = visitorId;
+    let canonical: VisitorEligibilityProjection | null = null;
+    let anyErased = false;
+    let resolvedTerminal = false;
+
+    for (let hop = 0; hop <= MAX_VISITOR_MERGE_CHAIN_HOPS && currentId; hop++) {
+      if (visited.Has(currentId)) {
+        // Merge cycle cannot establish a canonical terminal visitor — fail closed.
+        return false;
+      }
+      visited.Add(currentId);
+      const res: RunViewResult<VisitorEligibilityProjection> = await rv.RunView<VisitorEligibilityProjection>(
+        {
+          EntityName: 'MJ: Visitors',
+          ExtraFilter: `ID = '${EscapeSQLString(currentId)}'`,
+          MaxRows: 1,
+          Fields: ['ID', 'IsErased', 'TrackingConsentState', 'MergedIntoVisitorID', 'JurisdictionID', 'Configuration'],
+          ResultType: 'simple',
+          BypassCache: true,
+        },
+        options.ContextUser,
+      );
+      if (!res.Success) {
+        throw new Error(`Failed to verify visitor consent for '${currentId}': ${res.ErrorMessage}`);
+      }
+      if (res.Results.length === 0) {
+        // Visitor record missing or unreadable — fail closed so erased/unknown visitors never log events.
+        return false;
+      }
+      const row = res.Results[0];
+      if (!isCompleteVisitorEligibilityProjection(row)) {
+        // Incomplete or malformed projection cannot prove erasure/consent eligibility — fail closed.
+        return false;
+      }
+      canonical = row;
+      if (row.IsErased) {
+        anyErased = true;
+      }
+      const nextId = row.MergedIntoVisitorID?.trim() || null;
+      if (nextId && UUIDsEqual(nextId, row.ID)) {
+        // Self-merge is a corrupt merge cycle — fail closed.
+        return false;
+      }
+      if (!nextId) {
+        resolvedTerminal = true;
+        break;
+      }
+      currentId = nextId;
+    }
+
+    // Fail closed if the merge chain exceeded MAX_VISITOR_MERGE_CHAIN_HOPS without reaching
+    // a terminal canonical visitor (e.g. a Denied/Erased target beyond the hop limit).
+    if (!canonical || !resolvedTerminal) {
+      return false;
+    }
+
+    let jurisdictionCode: string | null = null;
+    if (canonical.JurisdictionID) {
+      if (!md.EntityByName('MJ: Jurisdictions')) {
+        // Cannot verify whether the visitor's jurisdiction requires opt-in consent — fail closed.
+        return false;
+      }
+      const jurRes = await rv.RunView<JurisdictionCodeProjection>(
+        {
+          EntityName: 'MJ: Jurisdictions',
+          ExtraFilter: `ID = '${EscapeSQLString(canonical.JurisdictionID)}'`,
+          MaxRows: 1,
+          Fields: ['ID', 'Code'],
+          ResultType: 'simple',
+          BypassCache: true,
+        },
+        options.ContextUser,
+      );
+      if (!jurRes.Success || jurRes.Results.length === 0) {
+        // Unresolved jurisdiction lookup cannot prove non-opt-in status — fail closed.
+        return false;
+      }
+      const resolvedCode = jurRes.Results[0].Code;
+      if (typeof resolvedCode !== 'string' || resolvedCode.trim().length === 0) {
+        return false;
+      }
+      jurisdictionCode = resolvedCode;
+    }
+
+    const config = this.safeParseJson<MJVisitorEntity_IVisitorConfiguration>(canonical.Configuration);
+    return isVisitorEligibleForExposureEvent(canonical, anyErased, jurisdictionCode, config);
+  }
+
   private async emitExposureEngagementEvent(
     md: IMetadataProvider,
+    rv: RunView,
     assignment: MJSplitTestAssignmentEntity,
     channel: MJEngagementEventEntity['Channel'],
     now: Date,
     properties: SplitTestJsonObject | undefined,
     options: SplitTestExecutionOptions,
     isMachineEvent: boolean = false,
-  ): Promise<void> {
+    isNestedTx: boolean = false,
+    inTransaction: boolean = false,
+  ): Promise<(() => Promise<void>) | null> {
+    // Visitor-linked exposures must honor canonical visitor erasure and consent state
+    // (mirroring EngagementEventService); principal-only assignments remain unaffected.
+    const visitorId = assignment.VisitorID?.trim() || null;
+    const hasActiveTransaction = inTransaction || isNestedTx || this.isCallerOwnedTransaction(md);
+    if (visitorId) {
+      if (hasActiveTransaction) {
+        await this.acquireVisitorPrivacyLock(md, visitorId, options);
+      }
+      const eligible = await this.checkVisitorExposureEligibility(md, rv, visitorId, options);
+      if (!eligible) {
+        return null;
+      }
+    }
+
     const event = await md.GetEntityObject<MJEngagementEventEntity>('MJ: Engagement Events', options.ContextUser);
     event.NewRecord();
     event.VisitorID = assignment.VisitorID ?? null;
@@ -3683,7 +4515,215 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     event.IsMachineEvent = isMachineEvent;
     event.OccurredAt = now;
     event.Properties = properties ? JSON.stringify(properties) : null;
-    await this.saveEntityOrThrow(event, 'MJ: Engagement Events');
+
+    // MJ: Engagement Events intentionally sets AllowCreateAPI = false to block direct external
+    // GraphQL mutations (`CreateMJEngagementEvent`). Server-side split-test exposure recording
+    // persists through full BaseEntity.Save() with `AllowServerInternalCreate = true` (strictly
+    // gated to `ProviderType.Database` inside BaseEntity.CheckPermissions), preserving role
+    // `CanCreate` + API-key scope, Create FLS suppression (H3), validation, Create RLS + hooks
+    // (H2), least-privilege `spCreateEngagementEvent` execution (H4), and post-commit events (M3).
+    const saveOpts = new EntitySaveOptions();
+    if (event.EntityInfo?.AllowCreateAPI === false) {
+      if (!options.ContextUser) {
+        throw new Error('Cannot record split test exposure for MJ: Engagement Events: options.ContextUser is required.');
+      }
+      if (!isDatabaseMetadataProvider(md)) {
+        throw new Error(
+          `Cannot record split test exposure for ${event.EntityInfo.Name}: AllowCreateAPI is false and server-internal creation requires a database provider.`,
+        );
+      }
+      saveOpts.AllowServerInternalCreate = true;
+    }
+
+    const lockProv = md as Partial<AdvisoryLockSqlProvider>;
+    const postCommitToken =
+      typeof lockProv.CapturePostCommitToken === 'function'
+        ? lockProv.CapturePostCommitToken()
+        : undefined;
+
+    await this.saveEntityOrThrow(event, 'MJ: Engagement Events', saveOpts);
+
+    // H6 / Astra Round 4 H2: Close the TOCTOU window between the pre-insert eligibility check and
+    // commit: after commit, re-verify canonical visitor erasure & consent state with BypassCache=true
+    // and scrub the persisted event via spUpdateEngagementEvent (`AllowServerInternalUpdate: true`,
+    // `ConcurrencyCheck: 'off'`) under server authority if needed, hydrating from the persisted
+    // snapshot if `Load()` cannot read the row back, and surfacing any unresolved scrub failure.
+    const persistedEventId = event.ID?.trim() || null;
+    if (!visitorId || !persistedEventId) {
+      return null;
+    }
+    const persistedSnapshot: PersistedExposureEventSnapshot = {
+      ID: persistedEventId,
+      VisitorID: event.VisitorID ?? null,
+      PrincipalEntityID: event.PrincipalEntityID ?? null,
+      PrincipalRecordID: event.PrincipalRecordID ?? null,
+      EventType: event.EventType,
+      Channel: event.Channel,
+      SplitTestID: event.SplitTestID ?? null,
+      SplitTestVariantID: event.SplitTestVariantID ?? null,
+      IsMachineEvent: Boolean(event.IsMachineEvent),
+      OccurredAt: event.OccurredAt ?? now,
+      Properties: event.Properties ?? null,
+      PageURL: event.PageURL ?? null,
+      ReferrerHost: event.ReferrerHost ?? null,
+      SessionID: event.SessionID ?? null,
+      ClickID: event.ClickID ?? null,
+    };
+    const postCommitPrivacyCheck = async (): Promise<void> => {
+      await this.scrubExposureEventIfVisitorBecameIneligible(md, persistedSnapshot, visitorId, options);
+    };
+    // Only defer to RunAfterCommit when nested inside a caller-owned outer transaction; when we own
+    // the outermost transaction (`!isNestedTx`), return the callback so the caller awaits it directly
+    // after `scope.Commit()` and any unresolved privacy scrub failure surfaces loudly instead of
+    // being swallowed by `RunPostCommitTaskSafely`.
+    if (isNestedTx && typeof lockProv.RunAfterCommit === 'function') {
+      lockProv.RunAfterCommit(
+        postCommitPrivacyCheck,
+        'SplitTestEngine post-commit visitor privacy revalidation',
+        postCommitToken,
+      );
+      return null;
+    }
+    return postCommitPrivacyCheck;
+  }
+
+  private async resolvePrivacyScrubUser(
+    md: IMetadataProvider,
+    callerUser: UserInfo | undefined,
+  ): Promise<UserInfo | undefined> {
+    const engagementEntity = md.EntityByName('MJ: Engagement Events');
+    const callerPerms = callerUser && engagementEntity
+      ? engagementEntity.GetUserRolePermissions(callerUser)
+      : null;
+    if (callerPerms?.CanRead && callerPerms?.CanUpdate) {
+      return callerUser;
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+    if (systemUser) {
+      return systemUser;
+    }
+    const providerUser = md.CurrentUser;
+    if (providerUser && engagementEntity) {
+      const providerPerms = engagementEntity.GetUserRolePermissions(providerUser);
+      if (providerPerms.CanRead && providerPerms.CanUpdate) {
+        return providerUser;
+      }
+    }
+    return callerUser;
+  }
+
+  private clearEngagementEventPiiFields(ev: MJEngagementEventEntity): void {
+    ev.VisitorID = null;
+    ev.PrincipalEntityID = null;
+    ev.PrincipalRecordID = null;
+    ev.Properties = null;
+    ev.PageURL = null;
+    ev.ReferrerHost = null;
+    ev.SessionID = null;
+    ev.ClickID = null;
+  }
+
+  private async hydrateEngagementEventFromSnapshot(
+    ev: MJEngagementEventEntity,
+    snapshot: PersistedExposureEventSnapshot,
+  ): Promise<void> {
+    if (typeof ev.LoadFromData === 'function') {
+      const hydrated = await ev.LoadFromData({ ...snapshot }, true);
+      if (!hydrated) {
+        throw new Error(`Failed to hydrate MJ: Engagement Events '${snapshot.ID}' from persisted snapshot for privacy scrub.`);
+      }
+      return;
+    }
+    ev.ID = snapshot.ID;
+    ev.VisitorID = snapshot.VisitorID;
+    ev.PrincipalEntityID = snapshot.PrincipalEntityID;
+    ev.PrincipalRecordID = snapshot.PrincipalRecordID;
+    ev.EventType = snapshot.EventType;
+    ev.Channel = snapshot.Channel;
+    ev.SplitTestID = snapshot.SplitTestID;
+    ev.SplitTestVariantID = snapshot.SplitTestVariantID;
+    ev.IsMachineEvent = snapshot.IsMachineEvent;
+    ev.OccurredAt = snapshot.OccurredAt;
+    ev.Properties = snapshot.Properties;
+    ev.PageURL = snapshot.PageURL;
+    ev.ReferrerHost = snapshot.ReferrerHost;
+    ev.SessionID = snapshot.SessionID;
+    ev.ClickID = snapshot.ClickID;
+  }
+
+  private async executePrivacyScrubSave(
+    scrubMd: IMetadataProvider,
+    snapshot: PersistedExposureEventSnapshot,
+    visitorId: string,
+    scrubUser: UserInfo | undefined,
+  ): Promise<void> {
+    const ev = await scrubMd.GetEntityObject<MJEngagementEventEntity>('MJ: Engagement Events', scrubUser);
+    let loaded = false;
+    try {
+      loaded = await ev.Load(snapshot.ID);
+    } catch (loadErr) {
+      LogError(
+        `SplitTestEngine post-commit privacy scrub Load('${snapshot.ID}') threw for visitor '${visitorId}'; hydrating from persisted snapshot: ${
+          loadErr instanceof Error ? loadErr.message : String(loadErr)
+        }`,
+      );
+      loaded = false;
+    }
+    if (!loaded) {
+      await this.hydrateEngagementEventFromSnapshot(ev, snapshot);
+    }
+    this.clearEngagementEventPiiFields(ev);
+    const scrubOpts = this.createLockProtectedSaveOptions();
+    scrubOpts.IgnoreDirtyState = true;
+    if (ev.EntityInfo?.AllowUpdateAPI === false && isDatabaseMetadataProvider(scrubMd)) {
+      scrubOpts.AllowServerInternalUpdate = true;
+    }
+    await this.saveEntityOrThrow(ev, 'MJ: Engagement Events', scrubOpts);
+  }
+
+  private async scrubExposureEventIfVisitorBecameIneligible(
+    md: IMetadataProvider,
+    snapshot: PersistedExposureEventSnapshot,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<void> {
+    let stillEligible = false;
+    try {
+      const freshRv = this.createRunViewForProvider(md);
+      stillEligible = await this.checkVisitorExposureEligibility(md, freshRv, visitorId, options);
+    } catch (err) {
+      LogError(
+        `SplitTestEngine post-commit privacy revalidation failed for visitor '${visitorId}' (failing closed by scrubbing event '${snapshot.ID}'): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      stillEligible = false;
+    }
+    if (stillEligible) {
+      return;
+    }
+    try {
+      await this.withOwnedTransactionProvider(md, async (scrubMd) => {
+        const scrubUser = await this.resolvePrivacyScrubUser(scrubMd, options.ContextUser);
+        try {
+          await this.executePrivacyScrubSave(scrubMd, snapshot, visitorId, scrubUser);
+        } catch (firstErr) {
+          // If the caller's own context failed (e.g. RLS blocked update), retry once under the
+          // server system user when available before surfacing the unresolved privacy failure.
+          const systemUser = await WellKnownUserSource.Instance.GetSystemUser(scrubMd);
+          if (systemUser && (!scrubUser || !UUIDsEqual(systemUser.ID, scrubUser.ID))) {
+            await this.executePrivacyScrubSave(scrubMd, snapshot, visitorId, systemUser);
+            return;
+          }
+          throw firstErr;
+        }
+      });
+    } catch (scrubErr) {
+      const detail = scrubErr instanceof Error ? scrubErr.message : String(scrubErr);
+      const msg = `CRITICAL: SplitTestEngine post-commit privacy scrub failed for engagement event '${snapshot.ID}' (visitor '${visitorId}'): ${detail}`;
+      LogError(msg);
+      throw new Error(msg);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -5699,10 +6739,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async saveEntityOrThrow(
-    entity: { Save: () => Promise<boolean>; LatestResult?: { CompleteMessage?: string } },
+    entity: { Save: (options?: EntitySaveOptions) => Promise<boolean>; LatestResult?: { CompleteMessage?: string } },
     entityName: string,
+    saveOptions?: EntitySaveOptions,
   ): Promise<void> {
-    const saved = await entity.Save();
+    const saved = saveOptions ? await entity.Save(saveOptions) : await entity.Save();
     if (!saved) {
       throw new Error(`Failed to save ${entityName}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }

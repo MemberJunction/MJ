@@ -14,6 +14,7 @@ import { EntitiesNotInExcludedSchemas } from './Database/schema-filters';
 import { SQLPassFailureSummary, UnhealedSQLPassFailures } from './Database/sqlPassFailures';
 import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';
+import { IsSchemaExcludedByConfig } from './Database/exclude-tables';
 import { ApplyIncludeSchemaScope } from './Database/schema-scope';
 import { PartitionEntitiesByOutputDirectory } from './Config/schema-output';
 import { OutputDir, Commands, configInfo, GetSettingValue, DbPlatform, GetExternalEntitySchemas, InitializeConfig, CommandInfo, ApplyInProcessAdvancedGenerationPolicy, IN_PROCESS_ADVANCED_GENERATION_ENV, FindUnknownAdvancedGenerationFeatures, KNOWN_ADVANCED_GENERATION_FEATURES } from './Config/config';
@@ -870,15 +871,15 @@ export class RunCodeGenBase {
       let allSucceeded = true;
       EmitStats.Reset();
       const apiEntities = md.Entities.filter((e) => e.IncludeInAPI);
-      const excludedSchemaNames = configInfo.excludeSchemas.map(s => SchemaKey(s));
+      const excludeSchemas = configInfo.excludeSchemas ?? [];
       const includedEntities = apiEntities.filter(
-        (e) => !excludedSchemaNames.includes(SchemaKey(e.SchemaName))
+        (e) => !IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas)
       );
 
       const excludedCount = apiEntities.length - includedEntities.length;
       if (excludedCount > 0) {
         const excludedBySchema = apiEntities
-          .filter((e) => excludedSchemaNames.includes(SchemaKey(e.SchemaName)))
+          .filter((e) => IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas))
           .reduce((acc, e) => {
             const schema = (e.SchemaName ?? '').trim() || '(none)';
             acc[schema] = (acc[schema] || 0) + 1;
@@ -1113,7 +1114,7 @@ export class RunCodeGenBase {
         const allCandidateSchemas = Array.from(new Set([
           ...md.Entities.map((e) => e.SchemaName),
           ...(configInfo.includeSchemas ?? []),
-          ...(configInfo.excludeSchemas ?? []),
+          ...excludeSchemas.filter((s) => !s.includes('%')),
         ])).filter(Boolean);
 
         const opsWithSchema = allRemoteOps.map((op) => ({
@@ -1121,33 +1122,27 @@ export class RunCodeGenBase {
           schema: ResolveRemoteOperationSchema(op, md.Entities, allCandidateSchemas, mjCoreSchema),
         }));
 
-        // Filter operations by excludedSchemaNames (compiled includeSchemas/excludeSchemas scope)
+        // Filter operations by excludeSchemas (honoring % wildcards via IsSchemaExcludedByConfig)
         // and by includeSchemas (if explicitly configured).
-        const inScopeOpsWithSchema = opsWithSchema.filter(({ schema }) => {
-          const key = SchemaKey(schema);
-          if (excludedSchemaNames.includes(key)) {
-            return false;
+        const includeSchemaKeys = configInfo.includeSchemas && configInfo.includeSchemas.length > 0
+          ? configInfo.includeSchemas.map((s) => SchemaKey(s))
+          : null;
+        const isRemoteOpSchemaExcluded = (schema: string): boolean => {
+          if (IsSchemaExcludedByConfig(schema, excludeSchemas)) {
+            return true;
           }
-          if (configInfo.includeSchemas && configInfo.includeSchemas.length > 0) {
-            const includeKeys = configInfo.includeSchemas.map((s) => SchemaKey(s));
-            if (!includeKeys.includes(key)) {
-              return false;
-            }
+          if (includeSchemaKeys && !includeSchemaKeys.includes(SchemaKey(schema))) {
+            return true;
           }
-          return true;
-        });
+          return false;
+        };
+
+        const inScopeOpsWithSchema = opsWithSchema.filter(({ schema }) => !isRemoteOpSchemaExcluded(schema));
 
         const excludedOpsCount = allRemoteOps.length - inScopeOpsWithSchema.length;
         if (excludedOpsCount > 0) {
           const excludedBySchema = opsWithSchema
-            .filter(({ schema }) => {
-              const key = SchemaKey(schema);
-              if (excludedSchemaNames.includes(key)) return true;
-              if (configInfo.includeSchemas && configInfo.includeSchemas.length > 0) {
-                return !configInfo.includeSchemas.map((s) => SchemaKey(s)).includes(key);
-              }
-              return false;
-            })
+            .filter(({ schema }) => isRemoteOpSchemaExcluded(schema))
             .reduce((acc, { schema }) => {
               const s = schema.trim() || '(none)';
               acc[s] = (acc[s] || 0) + 1;

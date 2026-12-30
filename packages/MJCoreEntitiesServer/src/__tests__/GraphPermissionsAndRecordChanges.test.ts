@@ -178,6 +178,15 @@ function makeProvider(
         EntityByID: (id: string) => byId.get(id.toLowerCase()),
         EntityByName: (name: string) => byName.get(name.toLowerCase()),
         RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graphs') {
+                const filter = (params.ExtraFilter ?? '').toLowerCase();
+                const allTestGraphs = [
+                    { ID: GRAPH_A, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'OnDemand' },
+                    { ID: GRAPH_B, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'OnDemand' },
+                ];
+                const matched = allTestGraphs.filter((g) => !filter || filter.includes(g.ID.toLowerCase()));
+                return { Success: true, Results: matched, RowCount: matched.length, TotalRowCount: matched.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
             if (params.EntityName === 'MJ: Graph Permissions') {
                 const filter = (params.ExtraFilter ?? '').toLowerCase();
                 const matched = permRows.filter((r) => {

@@ -2,6 +2,7 @@ import { SQLLogging } from '../Misc/sql_logging';
 import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from './declared-columns/computed-columns';
 import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
+import { createHash } from 'crypto';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
 import { configInfo } from '../Config/config';
 import { TrimTrailingStatementTerminators } from '../Misc/sql_text';
@@ -406,6 +407,12 @@ export interface BaseViewGenerationContext {
     WithheldTableColumns?: ReadonlySet<string>;
     /** Lower-case names of columns already gone from the base table, which the entity's metadata may still have. */
     DroppedTableColumns?: ReadonlySet<string>;
+    /**
+     * Newly discovered physical base-table columns not yet present in stale `entity.Fields`
+     * metadata (e.g. during early base-view regeneration right after `ALTER TABLE ADD COLUMN`
+     * when `baseViewExcludedFields` forces explicit column enumeration).
+     */
+    extraBaseTableColumns?: readonly string[];
 }
 
 /**
@@ -828,19 +835,35 @@ export abstract class CodeGenDatabaseProvider {
      * included, in `Sequence` order. The view's own joined columns are appended by the caller from
      * {@link BaseViewGenerationContext}; including them here would project them twice.
      */
-    protected baseTableSelectList(entity: EntityInfo, alias: string, excludedFieldNames: ReadonlySet<string>): string {
+    protected baseTableSelectList(
+        entity: EntityInfo,
+        alias: string,
+        excludedFieldNames: ReadonlySet<string>,
+        extraBaseTableColumns?: readonly string[]
+    ): string {
         if (excludedFieldNames.size === 0) {
             return `${alias}.*`;
         }
         const columns = OwnTableFields(entity)
             .filter((f) => !excludedFieldNames.has(f.Name.trim().toLowerCase()))
-            .sort((a, b) => a.Sequence - b.Sequence);
+            .sort((a, b) => a.Sequence - b.Sequence)
+            .map((f) => f.Name);
+        if (extraBaseTableColumns && extraBaseTableColumns.length > 0) {
+            const knownLower = new Set(columns.map((c) => c.trim().toLowerCase()));
+            for (const extra of extraBaseTableColumns) {
+                const lower = extra.trim().toLowerCase();
+                if (lower && !knownLower.has(lower) && !excludedFieldNames.has(lower)) {
+                    columns.push(extra);
+                    knownLower.add(lower);
+                }
+            }
+        }
         // An exclusion that would leave nothing to select is a misconfiguration, not an instruction:
         // a zero-column view will not create. Fall back to the star and let the run continue.
         if (columns.length === 0) {
             return `${alias}.*`;
         }
-        return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+        return columns.map((name) => `${alias}.${this.Dialect.QuoteIdentifier(name)}`).join(',\n    ');
     }
 
     /**
@@ -938,12 +961,15 @@ export abstract class CodeGenDatabaseProvider {
         const verified = this.verifiedJoinColumnNames(entity);
         const indexes: string[] = [];
         const skipped: string[] = [];
+        const usedNames = new Set<string>();
         for (const f of entity.Fields.filter((f) => this.isIndexableForeignKey(f, verified))) {
             const reason = this.ForeignKeyIndexSkipReason(f);
             if (reason) {
                 skipped.push(`--   ${f.Name} (${f.Type}): ${reason}`);
             } else {
-                indexes.push(this.formatIndexStatement(entity, f, this.foreignKeyIndexName(entity, f)));
+                const indexName = this.DistinctForeignKeyIndexName(entity, f, usedNames);
+                usedNames.add(indexName.toLowerCase());
+                indexes.push(this.formatIndexStatement(entity, f, indexName));
             }
         }
         if (skipped.length > 0) {
@@ -1255,6 +1281,23 @@ export abstract class CodeGenDatabaseProvider {
         const name = `${this.indexPrefix()}${this.tableToken(entity)}_${this.columnToken(f)}`;
         const max = this.maxIdentifierLength();
         return name.length > max ? name.substring(0, max) : name;
+    }
+
+    /**
+     * {@link foreignKeyIndexName}, unless truncation made it equal to a name already used for
+     * another column of the same entity. Then the truncated name's tail is replaced with `_` plus
+     * the first 8 hex characters of a SHA-256 of the untruncated name. Without this, the
+     * create-if-absent form skips the second index silently (two FK columns on one long table name
+     * can truncate to the same 63 characters on PostgreSQL). Only the colliding name changes, so
+     * every index that exists today keeps its name.
+     */
+    protected DistinctForeignKeyIndexName(entity: EntityInfo, f: EntityFieldInfo, usedNames: ReadonlySet<string>): string {
+        const name = this.foreignKeyIndexName(entity, f);
+        if (!usedNames.has(name.toLowerCase())) return name;
+        const full = `${this.indexPrefix()}${this.tableToken(entity)}_${this.columnToken(f)}`;
+        const hash = createHash('sha256').update(full).digest('hex').substring(0, 8);
+        const keep = Math.max(0, Math.min(full.length, this.maxIdentifierLength() - hash.length - 1));
+        return `${full.substring(0, keep)}_${hash}`;
     }
 
     /**
@@ -2179,6 +2222,17 @@ export abstract class CodeGenDatabaseProvider {
      */
     abstract getViewColumnsSQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
+    /**
+     * Whether view column introspection ({@link getViewColumnsSQL}) accurately reports NOT NULL
+     * nullability for view columns.
+     * - SQL Server: `true` — `sys.columns.is_nullable` derives view-column nullability from underlying columns/expressions.
+     * - PostgreSQL: `false` — `pg_attribute.attnotnull` is ALWAYS `false` on views, so CodeGen must not
+     *   clobber authored non-null virtual entity fields (or PKs) to `AllowsNull = true`.
+     */
+    get ViewColumnsReportNullability(): boolean {
+        return true;
+    }
+
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
 
     /**
@@ -2466,8 +2520,12 @@ export abstract class CodeGenDatabaseProvider {
      *   Phase 2 = CRUD function DDL — ONLY runs if phase 1 succeeded.
      *   Phase 3 = full-text search DDL (ftsSQL) — runs after the view phase
      *             because the search function's result type is the base view.
-     *   Phase 4 = view permissions (viewPermSQL) — runs only if the earlier
-     *             phases succeeded.
+     *   Phase 4 = index DDL (indexStatements) — foreign-key and soft-PK indexes,
+     *             one statement at a time. Ownership errors warn and continue;
+     *             other failures are reported as phase `indexes` without skipping
+     *             the permissions phase.
+     *   Phase 5 = view permissions (viewPermSQL) — runs only if the earlier
+     *             phases (other than indexes) succeeded.
      * The `success`/`phase` pair in the result identifies exactly where things
      * fell over so the caller doesn't have to bisect.
      */
@@ -2485,6 +2543,10 @@ export abstract class CodeGenDatabaseProvider {
          *  AFTER the view phase — the search function `RETURNS SETOF <baseview>`,
          *  so it cannot be created against a missing or stale view. */
         ftsSQL: string;
+        /** Automatic index DDL (foreign-key and soft-PK `CREATE INDEX` statements), one
+         *  statement per element, as written to the entity's index file. Empty/omitted when
+         *  the entity gets no automatic indexes. */
+        indexStatements?: ReadonlyArray<string>;
         viewPermSQL: string;
         /** Probe from {@link GenerateDeclaredViewProbeSQL}; a failure leaves the existing view in place. */
         viewProbeSQL?: string | null;
@@ -2774,7 +2836,7 @@ export interface PhasedExecutionResult {
     /** Which phase failed. Null when `success` is true. `fulltext-generate`
      *  is the caller-side failure to GENERATE the full-text DDL, as distinct
      *  from `fulltext`, the provider's failure to EXECUTE it. */
-    phase: 'tvf' | 'view-probe' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
+    phase: 'tvf' | 'view-probe' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'indexes' | 'permissions' | null;
     /** Underlying error when `success` is false. */
     error?: Error;
 }

@@ -59,9 +59,11 @@ const { captured, mockGetEntityObject, mockRunView, mockRunViews, agentLookup } 
     };
 });
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (original) => {
+    const { RunInEntityTransaction } = await original<typeof import('@memberjunction/core')>();
     const rvInstance = { RunView: mockRunView, RunViews: mockRunViews };
     return {
+        RunInEntityTransaction,
         Metadata: Object.assign(
             vi.fn().mockImplementation(() => ({ GetEntityObject: mockGetEntityObject })),
             { Provider: { GetEntityObject: mockGetEntityObject } }

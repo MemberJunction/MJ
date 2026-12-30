@@ -41,6 +41,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { RunView, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, IsPlainObject, IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
+import { GetFlowStepActionsForProvider } from '../../agent-types/flow-graph-adapters';
 import type { ActiveRunTaint } from '../../ArtifactToolManager';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
 import {
@@ -52,7 +53,8 @@ import {
 import { CoerceActionArguments } from '../../native-tools/action-tool-builder';
 import type { PromptComponentScope } from '../../prompt-component-resolver';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext.js';
+import { AgentPromptExecutionScope } from '../AgentPIIScope.js';
 import {
     POLICY_APPROVAL_REQUIRED_RESULT_CODE,
     POLICY_DEFERRED_RESULT_CODE,
@@ -491,7 +493,7 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (ctx.Depth !== 0 || !bound || Object.keys(bound).length === 0) {
             return null;
         }
-        const known = new UUIDSet(ActionEngineServer.Instance.Actions.map((a) => a.ID));
+        const known = new UUIDSet(GetFlowStepActionsForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser).map((a) => a.ID));
         const unknown = Object.keys(bound).filter((id) => !known.Has(id));
         if (unknown.length === 0) {
             return null;
@@ -670,11 +672,8 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
 
     public override RunPromptExecutionScope(ctx: AgentRunContext, params: ExecuteAgentParams): AIPromptExecutionScope {
         return {
-            contextUser: params.contextUser,
-            provider: params.provider || ctx.ActiveProvider,
-            configurationId: params.configurationId,
-            apiKeys: params.apiKeys,
-            CredentialScope: params.CredentialScope,
+            ...AgentPromptExecutionScope(params, ctx.AgentRun?.ID, ctx.AgentConfig),
+            provider: params.provider ?? ctx.ActiveProvider,
         };
     }
 

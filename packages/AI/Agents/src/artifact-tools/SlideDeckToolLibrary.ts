@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { RegisterClass } from '@memberjunction/global';
+import { MapSlideRegionBlocks } from '@memberjunction/artifacts-core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BaseArtifactToolLibrary,
     ArtifactJsonValue,
@@ -43,6 +44,15 @@ import {
     GetSlideDeckThemeAndBrandKitToolDefinitions
 } from './slide-deck-brand-kit-helper';
 
+import {
+    BuildSlideRegionPatch, ReadSlideChartRoles, SLIDE_BLOCK_ROLE_FIELDS,
+    ValidateSlideToolBlock,
+    ExecuteSlideDesignTool,
+    PrepareStructuredRegions,
+    SLIDE_DESIGN_TOOLS,
+    SLIDE_REGIONS_SCHEMA
+} from './slide-deck-design-tools.helper';
+
 const VALID_SLIDE_LAYOUTS: string[] = SLIDE_LAYOUT_CATALOG.map((m) => m.Kind);
 const VALID_SLIDE_TRANSITIONS: string[] = ['none', 'fade', 'slide', 'zoom'];
 const VALID_THEME_PRESET_IDS: string[] = SLIDE_DECK_THEME_PRESETS.map((t) => t.ThemeID);
@@ -78,7 +88,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'When true, includes the full regions and speakerNotes for every slide.'
                         }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_deck_outline',
@@ -87,7 +97,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'get_slide',
@@ -99,7 +109,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         slideId: { type: 'string', description: 'Stable SlideID of the slide to inspect.' },
                         slideNumber: { type: 'number', description: '1-based slide number if slideId is not provided.' }
                     }
-                }
+                }, Mutates: false, Permission: 'read'
             },
             {
                 name: 'list_design_options',
@@ -108,8 +118,9 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 inputSchema: {
                     type: 'object',
                     properties: {}
-                }
+                }, Mutates: false, Permission: 'read'
             },
+            ...SLIDE_DESIGN_TOOLS,
             {
                 name: 'add_slide',
                 description:
@@ -124,6 +135,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description:
                                 'Canonical slide layout (Title, SectionHeader, TitleAndBody, TwoColumn, Comparison, LiveDataSlide, ChartAndText, BigNumber, Quote, FullBleedImage, Blank, KpiStrip, Timeline, BentoGrid, Quadrant, MetricComparison).'
                         },
+                        regions: SLIDE_REGIONS_SCHEMA,
                         title: { type: 'string', description: 'Slide title.' },
                         subtitle: { type: 'string', description: 'Optional slide subtitle.' },
                         markdownContent: {
@@ -141,7 +153,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['title']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_slide',
@@ -175,7 +187,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_slide',
@@ -190,7 +202,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_slide',
@@ -206,7 +218,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'reorder_slides',
@@ -226,7 +238,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideIds']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_slide_element',
@@ -247,6 +259,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Region kind (rich-text, mj-block, callout, table, image, big-number, quote).'
                         },
                         markdownContent: { type: 'string', description: 'Markdown content for this region.' },
+                        visual: { type: 'object', description: 'Region role, emphasis, alignment and numeric columns.' },
                         imageUrl: { type: 'string', description: 'Image URL or data URI when kind is image.' },
                         imageAlt: { type: 'string', description: 'Accessible alt text / caption when kind is image.' },
                         bigNumberValue: { type: 'string', description: 'Headline metric value when kind is big-number.' },
@@ -262,9 +275,9 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional 1-based progressive reveal step for Present mode.'
                         },
                         mjBlock: {
-                            type: 'object',
+                            type: 'object', properties: SLIDE_BLOCK_ROLE_FIELDS,
                             description:
-                                'Optional MJ block descriptor (Kind, Mode, Title, EntityName, ViewID, ViewName, ExtraFilter, Fields, DisplayMode, ChartType, MaxRows, QueryID, QueryName, Parameters, DashboardID, ComponentID, ArtifactID, ArtifactType, VersionID, EmbedMode, SheetID, SheetName, SheetRange/Range, SheetChartID/ChartID).'
+                                'Optional MJ block descriptor (Kind, Mode, Title, EntityName, ViewID, ViewName, ExtraFilter, Fields, DisplayMode, ChartType, XColumn, YColumns, MaxRows, QueryID, QueryName, Parameters, DashboardID, ComponentID, ArtifactID, ArtifactType, VersionID, EmbedMode, SheetID, SheetName, SheetRange/Range, SheetChartID/ChartID).'
                         },
                         expectedRevisionHash: {
                             type: 'string',
@@ -272,7 +285,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_slide_region',
@@ -289,6 +302,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Region kind (rich-text, mj-block, callout, table, image, big-number, quote).'
                         },
                         markdownContent: { type: 'string', description: 'Replacement Markdown content.' },
+                        visual: { type: 'object', description: 'Region role, emphasis, alignment and numeric columns.' },
                         imageUrl: { type: 'string', description: 'Image URL or data URI when kind is image.' },
                         imageAlt: { type: 'string', description: 'Accessible alt text / caption when kind is image.' },
                         bigNumberValue: { type: 'string', description: 'Headline metric value when kind is big-number.' },
@@ -311,7 +325,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'delete_slide_element',
@@ -327,7 +341,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_speaker_notes',
@@ -343,7 +357,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['slideId', 'speakerNotes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'update_deck_metadata',
@@ -369,24 +383,25 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                             description: 'Optional SHA-256 revision hash for optimistic concurrency protection.'
                         }
                     }
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSlideDeckThemeAndBrandKitToolDefinitions(VALID_THEME_PRESET_IDS),
             {
                 name: 'beautify_slide',
                 description:
-                    'Polishes a target slide deterministically: improves scannable bullet hierarchy, assigns progressive reveal steps, sets smooth transitions, and upgrades bullet KPI metrics into a KpiStrip layout when appropriate without losing any data or blocks.',
+                    'Polishes bullets and converts compatible verified metrics to a KpiStrip. Changes motion only when enableMotion is true.',
                 inputSchema: {
                     type: 'object',
                     properties: {
                         slideId: { type: 'string', description: 'Target SlideID to polish.' },
+                        enableMotion: { type: 'boolean', description: 'Enable transitions and progressive reveal.' },
                         expectedRevisionHash: {
                             type: 'string',
                             description: 'Optional SHA-256 revision hash for optimistic concurrency protection.'
                         }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'generate_deck_from_markdown',
@@ -408,7 +423,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         }
                     },
                     required: ['markdown']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'duplicate_region',
@@ -422,7 +437,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'regionId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'align_distribute_regions',
@@ -439,7 +454,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'orderedRegionIds']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'upsert_speaker_notes',
@@ -453,7 +468,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId', 'speakerNotes']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'batch_mutate_slides',
@@ -481,7 +496,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['operations']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'set_lock',
@@ -495,7 +510,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             {
                 name: 'release_lock',
@@ -508,7 +523,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         expectedRevisionHash: { type: 'string', description: 'Optional SHA-256 revision hash for optimistic concurrency protection.' }
                     },
                     required: ['slideId']
-                }
+                }, Mutates: true, Permission: 'edit'
             },
             ...GetSharedCommentAndSuggestionToolDefinitions('slides')
         ];
@@ -530,6 +545,15 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 return this.handleReadDeck(contentStr, input);
             case 'get_slide':
                 return this.handleGetSlide(contentStr, input);
+            case 'analyze_deck_design':
+            case 'split_slide':
+            case 'move_detail_to_notes': {
+                const revError = this.checkRevision(contentStr, input.expectedRevisionHash);
+                if (revError) return { success: false, data: null, errorMessage: revError };
+                return ExecuteSlideDesignTool(toolName, contentStr, input,
+                    (content) => this.ComputeRevisionHash(content),
+                    (deck, proposed) => this.checkStructuralLocks(deck, proposed, context));
+            }
             case 'add_slide':
                 return await this.handleAddSlide(contentStr, input, context);
             case 'update_slide':
@@ -606,7 +630,11 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         const parsedSegs = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(markdown);
         let updated = markdown;
         for (const seg of parsedSegs) {
-            if (seg.Type !== 'mj-block' || !seg.BlockSpec || seg.BlockSpec.Kind !== 'Artifact') {
+            if (seg.Type !== 'mj-block' || !seg.BlockSpec) continue;
+            if (typeof seg.BlockSpec.BlockID !== 'string') return { ok: false, errorMessage: 'Invalid BlockID.' };
+            if (seg.BlockSpec.Kind !== 'Artifact') {
+                const issue = await ValidateSlideToolBlock(seg.BlockSpec, context);
+                if (issue) return { ok: false, errorMessage: issue };
                 continue;
             }
             const rawArtifactId = String(seg.BlockSpec.ArtifactID ?? '').trim();
@@ -634,6 +662,10 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             if (!access.Ok) {
                 return { ok: false, errorMessage: access.ErrorMessage || `Cannot embed artifact '${resolved.artifactId}'.` };
             }
+            const issue = await ValidateSlideToolBlock({
+                ...seg.BlockSpec, ArtifactID: resolved.artifactId, VersionID: resolvedVersionId
+            }, context);
+            if (issue) return { ok: false, errorMessage: issue };
             if (
                 resolved.artifactId !== seg.BlockSpec.ArtifactID ||
                 resolvedVersionId !== seg.BlockSpec.VersionID ||
@@ -660,6 +692,16 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             return 'Stale revision hash: the presentation was modified concurrently. Re-read the deck before applying updates.';
         }
         return null;
+    }
+
+    /** Validate the actual proposal, including deletions, renumbered slides and in-place repairs. */
+    private checkStructuralLocks(deck: SlideDeckSpec, proposed: readonly SlideSpec[], context?: ArtifactToolExecutionContext): string | null {
+        const affected = deck.Slides.filter((slide, index) => {
+            if (!slide.Locked && !slide.Regions.some(region => region.Locked)) return false;
+            const next = proposed[index];
+            return !next || !UUIDsEqual(slide.SlideID, next.SlideID) || JSON.stringify(slide) !== JSON.stringify(next);
+        });
+        return this.assertDeckUnlockedForGlobalEdit({ ...deck, Slides: affected }, this.extractLockContext(context));
     }
 
     private assertDeckUnlockedForGlobalEdit(
@@ -791,10 +833,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         context?: ArtifactToolExecutionContext
     ): Promise<ArtifactToolResult> {
         const revError = this.checkRevision(contentStr, input.expectedRevisionHash);
-        if (revError) {
-            return { success: false, data: null, errorMessage: revError };
-        }
-
+        if (revError) return { success: false, data: null, errorMessage: revError };
         const layoutError = this.validateLayoutInput(input.layout);
         if (layoutError) {
             return { success: false, data: null, errorMessage: layoutError };
@@ -807,34 +846,25 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         const slideId = typeof input.slideId === 'string' && input.slideId.trim() ? input.slideId.trim() : undefined;
         const insertAtIndex = typeof input.insertAtIndex === 'number' ? Math.trunc(input.insertAtIndex) : undefined;
 
-        if (insertAtIndex !== undefined && insertAtIndex >= 0 && insertAtIndex < deck.Slides.length) {
-            const lockContext = this.extractLockContext(context);
-            for (const shiftedSlide of deck.Slides.slice(insertAtIndex)) {
-                const perm = SlideDeckEngine.Instance.CanActorEditSlide(
-                    shiftedSlide,
-                    lockContext.ActorUserID,
-                    lockContext.OwnerUserID,
-                    lockContext.IsEditor
-                );
-                if (!perm.Allowed) {
-                    return {
-                        success: false,
-                        data: null,
-                        errorMessage:
-                            perm.Reason ||
-                            `Cannot insert slide at index ${insertAtIndex} because locked slide '${shiftedSlide.SlideID}' would be renumbered.`
-                    };
-                }
-            }
+        if (slideId && deck.Slides.some((slide) => UUIDsEqual(slide.SlideID, slideId))) {
+            return { success: false, data: null, errorMessage: `Duplicate SlideID "${slideId}".` };
         }
-
         let initialRegions: SlideRegionSpec[] | undefined;
-        if (typeof input.markdownContent === 'string' && input.markdownContent.trim()) {
+        if (input.regions !== undefined) {
+            if (input.markdownContent) {
+                return { success: false, data: null, errorMessage: 'Use either regions or markdownContent.' };
+            }
+            const blockPrefix = slideId ?? randomUUID();
+            const prepared = await PrepareStructuredRegions(deck, input.regions,
+                (args, id) => this.prepareRegion(args, blockPrefix, id, context));
+            if (typeof prepared === 'string') return { success: false, data: null, errorMessage: prepared };
+            initialRegions = prepared;
+        } else if (typeof input.markdownContent === 'string' && input.markdownContent.trim()) {
             const normalized = await this.normalizeArtifactBlocksInMarkdown(input.markdownContent, context);
             if (!normalized.ok) {
                 return { success: false, data: null, errorMessage: normalized.errorMessage };
             }
-            const defaultRegions = SlideDeckEngine.Instance.BuildRegionsForLayout(layout);
+            const defaultRegions = SlideDeckEngine.Instance.BuildRegionsForLayout(layout, 'authoring');
             defaultRegions[0] = {
                 ...defaultRegions[0],
                 MarkdownContent: normalized.markdown
@@ -848,10 +878,13 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             Title: title,
             Subtitle: subtitle,
             Regions: initialRegions,
+            Purpose: 'authoring',
             SpeakerNotes: speakerNotes,
             InsertAtIndex: insertAtIndex
         });
 
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,
@@ -990,6 +1023,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             };
         }
 
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,
@@ -1043,6 +1078,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             dupRes.DuplicatedSlide.Title = input.title.trim();
         }
 
+        const reason = this.checkStructuralLocks(deck, dupRes.Deck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(dupRes.Deck);
         return {
             success: true,
@@ -1073,27 +1110,9 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         }
 
         const deck = SlideDeckEngine.Instance.ParseDeckSpec(contentStr);
-        const lockContext = this.extractLockContext(context);
-        const originalIndexBySlideId = new Map<string, number>();
-        deck.Slides.forEach((s, idx) => originalIndexBySlideId.set(s.SlideID, idx));
-
         const updatedDeck = SlideDeckEngine.Instance.ReorderSlides(deck, slideIds);
-        for (let newIdx = 0; newIdx < updatedDeck.Slides.length; newIdx++) {
-            const slide = updatedDeck.Slides[newIdx];
-            const prevIdx = originalIndexBySlideId.get(slide.SlideID);
-            if (prevIdx !== newIdx) {
-                const slidePerm = SlideDeckEngine.Instance.CanActorEditSlide(
-                    slide,
-                    lockContext.ActorUserID,
-                    lockContext.OwnerUserID,
-                    lockContext.IsEditor
-                );
-                if (!slidePerm.Allowed) {
-                    return { success: false, data: null, errorMessage: slidePerm.Reason };
-                }
-            }
-        }
-
+        const reason = this.checkStructuralLocks(deck, updatedDeck.Slides, context);
+        if (reason) return { success: false, data: null, errorMessage: reason };
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
         return {
             success: true,
@@ -1126,18 +1145,62 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         }
 
         const deck = SlideDeckEngine.Instance.ParseDeckSpec(contentStr);
+        const patch = await this.prepareRegion(input, slideId, regionId, context);
+        if (typeof patch === 'string') return { success: false, data: null, errorMessage: patch };
+        const lockContext = this.extractLockContext(context);
+        let updatedDeck: SlideDeckSpec;
+        let UpdatedRegion: SlideRegionSpec | null;
+        try {
+            const upsertRes = SlideDeckEngine.Instance.UpsertSlideRegion(
+                deck,
+                slideId,
+                patch,
+                lockContext
+            );
+            updatedDeck = upsertRes.Deck;
+            UpdatedRegion = upsertRes.UpdatedRegion;
+        } catch (err) {
+            return { success: false, data: null, errorMessage: err instanceof Error ? err.message : String(err) };
+        }
+
+        if (!UpdatedRegion) {
+            return {
+                success: false,
+                data: null,
+                errorMessage: `Slide "${slideId}" was not found.`
+            };
+        }
+
+        const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
+        return {
+            success: true,
+            data: {
+                slideId,
+                updatedRegion: UpdatedRegion,
+                revisionHash: this.ComputeRevisionHash(updatedContent),
+                updatedContent
+            }
+        };
+    }
+
+    /** Both atomic creation and upserts resolve artifact access before mutating a deck. */
+    private async prepareRegion(
+        input: ArtifactToolArgs, slideId: string, regionId: string, context?: ArtifactToolExecutionContext
+    ): Promise<(Partial<SlideRegionSpec> & { RegionID: string }) | string> {
         let blockSpec: DocumentBlockSpec | undefined;
         let markdownContent = typeof input.markdownContent === 'string' ? input.markdownContent : undefined;
         let kind = (typeof input.kind === 'string' ? input.kind : undefined) as SlideRegionKind | undefined;
 
         if (input.mjBlock && typeof input.mjBlock === 'object' && !Array.isArray(input.mjBlock)) {
             const rawBlock = input.mjBlock as ArtifactToolArgs;
+            const roles = ReadSlideChartRoles(rawBlock);
+            if (typeof roles === 'string') return roles;
             const blockKind = (typeof rawBlock.Kind === 'string' ? rawBlock.Kind : 'EntityView') as DocumentBlockKind;
             let resolvedArtifactId = typeof rawBlock.ArtifactID === 'string' ? rawBlock.ArtifactID : undefined;
             if (blockKind === 'Artifact' || resolvedArtifactId) {
                 const resolved = ResolveEmbeddedArtifactId(resolvedArtifactId ?? '', context);
                 if (!resolved.ok) {
-                    return { success: false, data: null, errorMessage: resolved.errorMessage };
+                    return resolved.errorMessage;
                 }
                 resolvedArtifactId = resolved.artifactId;
             }
@@ -1145,7 +1208,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
             if (typeof rawBlock.VersionID === 'string' && rawBlock.VersionID.trim()) {
                 const verResult = ResolveEmbeddedVersionId(rawBlock.VersionID, context);
                 if (!verResult.ok) {
-                    return { success: false, data: null, errorMessage: verResult.errorMessage };
+                    return verResult.errorMessage;
                 }
                 resolvedVersionId = verResult.versionId;
             } else if (rawBlock.VersionID === null) {
@@ -1159,7 +1222,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                     context
                 });
                 if (!access.Ok) {
-                    return { success: false, data: null, errorMessage: access.ErrorMessage || `Cannot embed artifact '${resolvedArtifactId}'.` };
+                    return access.ErrorMessage || `Cannot embed artifact '${resolvedArtifactId}'.`;
                 }
                 if (!resolvedArtifactType && access.ArtifactTypeName) {
                     resolvedArtifactType = access.ArtifactTypeName;
@@ -1196,6 +1259,7 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                       : undefined;
 
             blockSpec = {
+                ...roles,
                 BlockID:
                     typeof rawBlock.BlockID === 'string' && rawBlock.BlockID.trim()
                         ? rawBlock.BlockID.trim()
@@ -1222,7 +1286,8 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                 CategoryPath: typeof rawBlock.CategoryPath === 'string' ? rawBlock.CategoryPath : undefined,
                 Parameters: rawParameters,
                 DashboardID: typeof rawBlock.DashboardID === 'string' ? rawBlock.DashboardID : undefined,
-                DashboardPartID: typeof rawBlock.DashboardPartID === 'string' ? rawBlock.DashboardPartID : undefined,
+                DashboardPartID: typeof rawBlock.DashboardPartID === 'string' ? rawBlock.DashboardPartID
+                    : typeof rawBlock.PartID === 'string' ? rawBlock.PartID : undefined,
                 DashboardName: typeof rawBlock.DashboardName === 'string' ? rawBlock.DashboardName : undefined,
                 ComponentID: typeof rawBlock.ComponentID === 'string' ? rawBlock.ComponentID : undefined,
                 ComponentName: typeof rawBlock.ComponentName === 'string' ? rawBlock.ComponentName : undefined,
@@ -1248,70 +1313,19 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
                         : undefined,
                 Collapsed: typeof rawBlock.Collapsed === 'boolean' ? rawBlock.Collapsed : undefined
             };
+            const issue = await ValidateSlideToolBlock(blockSpec, context);
+            if (issue) return issue;
             kind = 'mj-block';
-            markdownContent = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockSpec);
-        } else if (typeof markdownContent === 'string' && markdownContent.includes(':::mj-block')) {
+        }
+        if (typeof markdownContent === 'string' && markdownContent.includes(':::mj-block')) {
             const normalized = await this.normalizeArtifactBlocksInMarkdown(markdownContent, context);
             if (!normalized.ok) {
-                return { success: false, data: null, errorMessage: normalized.errorMessage };
+                return normalized.errorMessage;
             }
             markdownContent = normalized.markdown;
         }
 
-        const lockContext = this.extractLockContext(context);
-        let updatedDeck: SlideDeckSpec;
-        let UpdatedRegion: SlideRegionSpec | null;
-        try {
-            const upsertRes = SlideDeckEngine.Instance.UpsertSlideRegion(
-                deck,
-                slideId,
-                {
-                    RegionID: regionId,
-                    Label: typeof input.label === 'string' ? input.label : undefined,
-                    Kind: kind,
-                    MarkdownContent: markdownContent,
-                    BlockSpec: blockSpec,
-                    ImageUrl: typeof input.imageUrl === 'string' ? input.imageUrl : undefined,
-                    ImageAlt: typeof input.imageAlt === 'string' ? input.imageAlt : undefined,
-                    BigNumberValue: typeof input.bigNumberValue === 'string' ? input.bigNumberValue : undefined,
-                    BigNumberLabel: typeof input.bigNumberLabel === 'string' ? input.bigNumberLabel : undefined,
-                    BigNumberDelta: typeof input.bigNumberDelta === 'string' ? input.bigNumberDelta : undefined,
-                    QuoteAttribution: typeof input.quoteAttribution === 'string' ? input.quoteAttribution : undefined,
-                    CalloutTone:
-                        typeof input.calloutTone === 'string'
-                            ? (input.calloutTone as 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION')
-                            : undefined,
-                    RevealStep:
-                        typeof input.revealStep === 'number' && Number.isFinite(input.revealStep)
-                            ? Math.max(0, Math.floor(input.revealStep))
-                            : undefined
-                },
-                lockContext
-            );
-            updatedDeck = upsertRes.Deck;
-            UpdatedRegion = upsertRes.UpdatedRegion;
-        } catch (err) {
-            return { success: false, data: null, errorMessage: err instanceof Error ? err.message : String(err) };
-        }
-
-        if (!UpdatedRegion) {
-            return {
-                success: false,
-                data: null,
-                errorMessage: `Slide "${slideId}" was not found.`
-            };
-        }
-
-        const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(updatedDeck);
-        return {
-            success: true,
-            data: {
-                slideId,
-                updatedRegion: UpdatedRegion,
-                revisionHash: this.ComputeRevisionHash(updatedContent),
-                updatedContent
-            }
-        };
+        return BuildSlideRegionPatch(input, regionId, kind, markdownContent, blockSpec);
     }
 
     private handleDeleteSlideElement(
@@ -1669,14 +1683,12 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         const deck = SlideDeckEngine.Instance.ParseDeckSpec(contentStr);
         const lockContext = this.extractLockContext(context);
         try {
-            const res = SlideDeckEngine.Instance.BeautifySlide(deck, slideId, lockContext);
-            if (!res.UpdatedSlide) {
-                return {
-                    success: false,
-                    data: null,
-                    errorMessage: `Slide "${slideId}" was not found in the presentation.`
-                };
-            }
+            const slide = deck.Slides.find((item) => UUIDsEqual(item.SlideID, slideId));
+            if (!slide) return { success: false, data: null, errorMessage: `Slide "${slideId}" was not found in the presentation.` };
+            const reason = this.assertDeckUnlockedForGlobalEdit({ ...deck, Slides: [slide] }, lockContext);
+            if (reason) return { success: false, data: null, errorMessage: reason };
+            const res = SlideDeckEngine.Instance.BeautifySlide(deck, slideId, { ...lockContext, EnableMotion: input.enableMotion === true });
+            if (!res.UpdatedSlide) return { success: true, data: { improvements: [], revisionHash: this.ComputeRevisionHash(contentStr) } };
             const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(res.Deck);
             return {
                 success: true,
@@ -1807,11 +1819,10 @@ export class SlideDeckToolLibrary extends BaseArtifactToolLibrary {
         }
         const source = slide.Regions[sourceIdx];
         const cloned: SlideRegionSpec = {
-            ...source,
+            ...MapSlideRegionBlocks(source, block => ({ ...block, BlockID: randomUUID() })),
             RegionID: mintedId,
             Locked: false,
-            LockedByUserID: undefined,
-            BlockSpec: source.BlockSpec ? { ...source.BlockSpec, BlockID: `${source.BlockSpec.BlockID}-${randomUUID().slice(0, 4)}` } : undefined
+            LockedByUserID: undefined
         };
         slide.Regions.splice(sourceIdx + 1, 0, cloned);
         const updatedContent = SlideDeckEngine.Instance.SerializeDeckSpec(deck);

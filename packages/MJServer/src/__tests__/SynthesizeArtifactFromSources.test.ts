@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
+import type * as Agents from '@memberjunction/ai-agents';
+import type * as Prompts from '@memberjunction/ai-prompts';
 
 const { agentRunSpy, executePromptSpy, aiPrompts } = vi.hoisted(() => ({
     agentRunSpy: vi.fn(),
@@ -12,7 +14,9 @@ vi.mock('../config.js', () => ({
     configInfo: {},
 }));
 
-vi.mock('@memberjunction/ai-prompts', () => ({
+vi.mock('@memberjunction/ai-prompts', async importOriginal => ({
+    // Preserve the decision runner and other exports used by the registered workflow operations.
+    ...await importOriginal<typeof Prompts>(),
     AIPromptRunner: class {
         public async ExecutePrompt(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return executePromptSpy(params);
@@ -20,7 +24,8 @@ vi.mock('@memberjunction/ai-prompts', () => ({
     },
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
+vi.mock('@memberjunction/ai-agents', async importOriginal => ({
+    ...await importOriginal<typeof Agents>(),
     AgentRunner: class {
         public async RunAgent(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return agentRunSpy(params);
@@ -73,6 +78,9 @@ const COL_DENIED_ID = '66666666-6666-4666-8666-666666666666';
 const ENV_ID = '77777777-7777-4777-8777-777777777777';
 const TYPE_PRES_ID = '88888888-8888-4888-8888-888888888888';
 const TYPE_DOC_ID = '99999999-9999-4999-8999-999999999999';
+const TYPE_IMAGE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+const TYPE_VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+const TYPE_AUDIO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3';
 const AGENT_SAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 interface SavedRecordCapture {
@@ -351,12 +359,39 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
             DriverClass: 'MarkdownArtifactPlugin',
             IsEnabled: true,
         } as MJArtifactTypeEntity;
+        const imageType = {
+            ID: TYPE_IMAGE_ID,
+            Name: 'Image Production',
+            DriverClass: 'ImageArtifactPlugin',
+            IsEnabled: true,
+        } as MJArtifactTypeEntity;
+        const videoType = {
+            ID: TYPE_VIDEO_ID,
+            Name: 'Video Production',
+            DriverClass: 'VideoArtifactPlugin',
+            IsEnabled: true,
+        } as MJArtifactTypeEntity;
+        const audioType = {
+            ID: TYPE_AUDIO_ID,
+            Name: 'Audio Production',
+            DriverClass: 'AudioArtifactPlugin',
+            IsEnabled: true,
+        } as MJArtifactTypeEntity;
 
         vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
-        vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue([presType, docType]);
+        vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue([
+            presType,
+            docType,
+            imageType,
+            videoType,
+            audioType,
+        ]);
         vi.spyOn(ArtifactMetadataEngine.Instance, 'FindArtifactType').mockImplementation((name: string) => {
             if (name === 'Presentation') return presType;
             if (name === 'Markdown Document') return docType;
+            if (name === 'Image Production') return imageType;
+            if (name === 'Video Production') return videoType;
+            if (name === 'Audio Production') return audioType;
             return undefined;
         });
 
@@ -519,6 +554,30 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         const savedVersion = savedRecords[1].Record;
         const parsedConfig = JSON.parse(String(savedVersion.Configuration ?? '{}')) as Record<string, unknown>;
         expect(parsedConfig.synthesizedFromArtifactIds).toEqual([ART_DOC_ID, ART_SHEET_ID]);
+    });
+
+    it('enforces the no-live-chart preference even when the model returns a known tuple', async () => {
+        const provider = buildMockProvider();
+        const block = {
+            BlockID: 'chart-blk-1', Kind: 'Artifact', Mode: 'Live', ArtifactID: ART_SHEET_ID,
+            SheetID: 'Summary', SheetChartID: 'chart-arr', SheetRange: 'A1:B4',
+        };
+        executePromptSpy.mockResolvedValue({
+            success: true,
+            rawResult: JSON.stringify({ slides: [{ Title: 'Review', Layout: 'ChartAndText',
+                Regions: [{ Kind: 'mj-block', BlockSpec: block }] }] }),
+        });
+        const result = await DispatchRemoteOperationInProcess<
+            SynthesizeArtifactFromSourcesInput, SynthesizeArtifactFromSourcesOutput
+        >(
+            ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
+            { SourceArtifactIds: [ART_SHEET_ID], TargetKind: 'presentation', Title: 'Review',
+                Goal: 'Summarize without linking', LinkChartsAndRanges: false },
+            {}, provider, fakeUser,
+        );
+        expect(result.Success).toBe(true);
+        expect(result.Output?.LinkedChartCount).toBe(0);
+        expect(result.Output?.Warnings.join(' ')).toContain('unverified chart');
     });
 
     it('falls back deterministically when the governed synthesis prompt is missing', async () => {
@@ -695,5 +754,68 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         expect(parsed.SourceCount).toBe(1);
         expect(parsed.UsedFallback).toBe(true);
         expect((pubSub.publish as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it('rejects unknown TargetKind explicitly with INVALID_INPUT instead of silently falling back to presentation', async () => {
+        const provider = buildMockProvider();
+        const res = await DispatchRemoteOperationInProcess<
+            SynthesizeArtifactFromSourcesInput,
+            SynthesizeArtifactFromSourcesOutput
+        >(
+            ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
+            {
+                SourceArtifactIds: [ART_DOC_ID],
+                TargetKind: 'hologram',
+                Goal: 'Should fail validation cleanly',
+            },
+            {},
+            provider,
+            fakeUser,
+        );
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('INVALID_INPUT');
+        expect(res.ErrorMessage).toContain('Unsupported artifact synthesis target kind');
+        expect(savedRecords).toHaveLength(0);
+    });
+
+    it.each([
+        ['image', 'Image Production'],
+        ['video', 'Video Production'],
+        ['audio', 'Audio Production'],
+    ] as const)('synthesizes %s target into %s with validated MediaProjectSpec JSON', async (targetKind, expectedTypeName) => {
+        const provider = buildMockProvider();
+        TemplateEngineServer.Instance.SetupNunjucks();
+        const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(
+            synthesisTemplateText,
+            { targetKind, hasLiveCharts: false },
+            { autoescape: false },
+        );
+        expect(rendered.Success).toBe(true);
+        expect(rendered.Output).toContain(expectedTypeName);
+
+        const res = await DispatchRemoteOperationInProcess<
+            SynthesizeArtifactFromSourcesInput,
+            SynthesizeArtifactFromSourcesOutput
+        >(
+            ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
+            {
+                SourceArtifactIds: [ART_DOC_ID],
+                TargetKind: targetKind,
+                Title: `Q3 ${expectedTypeName}`,
+                Goal: `Create ${targetKind} deliverable from Q3 strategy`,
+            },
+            {},
+            provider,
+            fakeUser,
+        );
+
+        expect(res.Success, res.ErrorMessage).toBe(true);
+        expect(res.Output?.ArtifactTypeName).toBe(expectedTypeName);
+        expect(res.Output?.SourceCount).toBe(1);
+        const savedVersion = savedRecords.find((s) => s.EntityName === 'MJ: Artifact Versions')?.Record;
+        const parsedSpec = JSON.parse(String(savedVersion?.Content ?? '{}')) as { MediaKind?: string; SpecVersion?: string };
+        expect(parsedSpec.SpecVersion).toBe('1.0');
+        expect(parsedSpec.MediaKind).toBe(targetKind);
     });
 });

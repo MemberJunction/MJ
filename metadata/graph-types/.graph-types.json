@@ -78,5 +78,21 @@
       "lastModified": "2026-11-24T20:26:47.601Z",
       "checksum": "6c5295ed14c4fe39e30b7f7bfabb7ce91d74f4393a585b59a558c65363fe6038"
     }
+  },
+  {
+    "fields": {
+      "Name": "Personal",
+      "Description": "Strictly user-scoped personal context graph (ScopeEntityID = MJ: Users, ScopeRecordID = UserID, LoadMode = OnDemand) with one-way outbound-only edges to business records, org graphs, and Canon concepts.",
+      "IsCanon": false,
+      "Rank": 40,
+      "IconClass": "fa-solid fa-user-lock",
+      "Status": "Active",
+      "DefaultAuthorityTierID": "@lookup:MJ: Graph Authority Tiers.Name=Reference",
+      "DefaultConceptTaxonomyMode": "Auto Grow",
+      "DefaultGroundingMode": "None"
+    },
+    "primaryKey": {
+      "ID": "61E878DA-3648-4422-A2CD-6D3D5485E31F"
+    }
   }
 ]

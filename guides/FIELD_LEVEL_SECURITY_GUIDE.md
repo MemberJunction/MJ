@@ -129,6 +129,12 @@ parallel too (a `Promise.all` in one group): a write takes its place in the grou
 passes, so every later one is refused, and it gives the place back when it is refused, its save
 returns false, or it throws, so a retry is not counted as a second write.
 
+**Guarded writes of different requests are judged one after the other.** A check runs under a database
+lock that is held until the write's transaction ends, so a second request waits for the first and sees
+the roles and rules the first one stored. A write in a transaction group is checked when it is queued
+and again when the group is submitted, under that lock and inside the group's transaction. If the
+second check refuses it, the whole group is rolled back.
+
 > **Why the guard looks at the whole field, not the rule you are editing.** Whether a change
 > restricts someone is a property of the **aggregate across every role they hold**, never of one
 > rule on its own. `No Access` cannot take away what another role granted — but set *every* one of

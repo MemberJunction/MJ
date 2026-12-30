@@ -9,14 +9,17 @@ import { RegisterClass, SafeJSONParse, type FieldRuleSet } from '@memberjunction
 import {
     BaseRemotableOperation,
     CheckBulkEditRuleSetAuthorization,
+    DatabaseProviderBase,
     HasBulkEditAuthorization,
     IMetadataProvider,
     IsScopeLimitedBulkEditPrincipal,
     IsValidFieldRuleShape,
     RemoteOpServerContext,
+    RunInEntityTransaction,
     UserInfo,
 } from '@memberjunction/core';
 import { MJProcessRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
+import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import {
     RecordProcessRunNowOperation,
     RecordProcessPauseRunOperation,
@@ -28,6 +31,7 @@ import {
     type ProcessRunControlOutput,
 } from '@memberjunction/core-entities';
 import { RecordProcessExecutor } from '../RecordProcessExecutor';
+import { RunWithProcessRunLock } from '../queue/ProcessRunLock';
 
 const RUN_RECORD_PROCESSES_AUTH_NAME = 'Run Record Processes';
 
@@ -143,45 +147,140 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
     }
 }
 
-/** Sets `CancellationRequested` on a run to the given value, returning the run's status. */
-async function setCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
+// ProcessRunControlInput / ProcessRunControlOutput are now CodeGen-emitted into @memberjunction/core-entities
+// (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
+
+const ACTIVE_CANCELLABLE_STATUSES = ['Pending', 'Running'] as const;
+// H1: Never pause or resume a Pending (unmaterialized) run — only Running/Paused runs participate in pause/resume!
+const PAUSABLE_STATUSES = ['Running'] as const;
+const CANCELLABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
+const RESUMABLE_STATUSES = ['Running', 'Paused'] as const;
+
+type ProcessRunControlAction = 'Pause' | 'Cancel' | 'Resume';
+
+/**
+ * Applies a distinct RSP-1 control transition (`Pause`, `Cancel`, or `Resume`) under a row lock:
+ * - `Pause` sets `ControlIntent = 'Pause'` (resumable), unless `Cancel` already won.
+ * - `Cancel` sets `ControlIntent = 'Cancel'` (terminal, wins races) and immediately cancels a `Paused` run.
+ * - `Resume` clears a resumable pause (`ControlIntent = 'None'`), refusing if `Cancel` was requested or terminal.
+ */
+async function applyControlAction(
+    processRunID: string,
+    action: ProcessRunControlAction,
+    provider: IMetadataProvider,
+    user: UserInfo,
+): Promise<ProcessRunControlOutput> {
     if (!processRunID) {
         throw new Error('processRunID is required');
     }
+    return RunWithProcessRunLock(processRunID, provider, user, (unit) => saveControlAction(processRunID, action, unit ?? provider, user));
+}
+
+/** Locks the run's row until the transaction ends. A provider that is not a database provider takes no lock. */
+async function lockProcessRun(processRunID: string, provider: IMetadataProvider, user: UserInfo): Promise<void> {
+    if (!(provider instanceof DatabaseProviderBase)) {
+        return;
+    }
+    const entity = provider.EntityByName('MJ: Process Runs');
+    if (!entity) {
+        throw new Error("Entity 'MJ: Process Runs' not found in metadata");
+    }
+    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+    const id = provider.QuoteIdentifier('ID');
+    const where = `WHERE ${id} = ${provider.BuildParameterPlaceholder(0)}`;
+    const sql = provider.PlatformKey === 'postgresql'
+        ? `SELECT ${id} FROM ${table} ${where} FOR UPDATE`
+        : `SELECT ${id} FROM ${table} WITH (UPDLOCK, ROWLOCK) ${where}`;
+    await provider.ExecuteSQL<{ ID: string }>(sql, [processRunID], { description: 'Lock Process Run' }, user);
+}
+
+/** Loads the run and applies the RSP-1 control state transition safely. */
+async function saveControlAction(
+    processRunID: string,
+    action: ProcessRunControlAction,
+    provider: IMetadataProvider,
+    user: UserInfo,
+): Promise<ProcessRunControlOutput> {
     const run = await provider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', user);
-    const loaded = await run.Load(processRunID);
-    if (!loaded) {
+    if (!(await run.Load(processRunID))) {
         throw new Error(`Process Run '${processRunID}' not found`);
     }
-    run.CancellationRequested = value;
-    const saved = await run.Save();
-    if (!saved) {
+
+    if (action === 'Pause') {
+        if (!PAUSABLE_STATUSES.includes(run.Status as (typeof PAUSABLE_STATUSES)[number])) {
+            return { status: run.Status };
+        }
+        // Terminal Cancel always wins races against Pause (RSP-1)
+        if (run.ControlIntent === 'Cancel') {
+            return { status: run.Status };
+        }
+        if (run.ControlIntent === 'Pause' && run.CancellationRequested) {
+            return { status: run.Status };
+        }
+        run.ControlIntent = 'Pause';
+        run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
+        run.CancellationRequested = true;
+    } else if (action === 'Cancel') {
+        if (!CANCELLABLE_STATUSES.includes(run.Status as (typeof CANCELLABLE_STATUSES)[number])) {
+            return { status: run.Status };
+        }
+        run.ControlIntent = 'Cancel';
+        run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
+        run.CancellationRequested = true;
+        if (run.Status === 'Paused') {
+            run.Status = 'Cancelled';
+            run.EndTime = new Date();
+        }
+    } else {
+        // Resume: refuse if terminal Cancel already won
+        if (run.Status === 'Cancelled' || run.ControlIntent === 'Cancel') {
+            return { status: run.Status };
+        }
+        if (!RESUMABLE_STATUSES.includes(run.Status as (typeof RESUMABLE_STATUSES)[number])) {
+            return { status: run.Status };
+        }
+        if (run.ControlIntent === 'None' && !run.CancellationRequested && run.Status !== 'Paused') {
+            return { status: run.Status };
+        }
+        run.ControlIntent = 'None';
+        run.ControlGeneration = (run.ControlGeneration ?? 1) + 1;
+        run.CancellationRequested = false;
+        // H1: Refuse activating a queued run whose item materialization has not yet committed
+        if (run.ExecutionMode === 'Queue' && run.TotalItemCount == null) {
+            return { status: run.Status };
+        }
+        if (run.Status === 'Paused' && run.ExecutionMode === 'Queue') {
+            run.Status = 'Running';
+        }
+    }
+
+    if (!(await run.Save())) {
         throw new Error(`Failed updating Process Run '${processRunID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
     return { status: run.Status };
 }
 
-/** Requests a graceful pause of a running process (honored at the next checkpoint). */
+/** Requests a graceful, resumable pause of a running process (honored at the next checkpoint). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.PauseRun')
 export class RecordProcessPauseRunServerOperation extends RecordProcessPauseRunOperation {
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
-        return setCancellation(input.processRunID, true, provider, user);
+        return applyControlAction(input.processRunID, 'Pause', provider, user);
     }
 }
 
-/** Requests cancellation of a running process (honored at the next checkpoint). */
+/** Requests terminal cancellation of a running or paused process (wins races against pause). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.CancelRun')
 export class RecordProcessCancelRunServerOperation extends RecordProcessCancelRunOperation {
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
-        return setCancellation(input.processRunID, true, provider, user);
+        return applyControlAction(input.processRunID, 'Cancel', provider, user);
     }
 }
 
-/** Clears a paused run's cancellation flag so it can be resumed by a subsequent run. */
+/** Clears a paused run's pause intent so unfinished work can resume on the same ProcessRun. */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.ResumeRun')
 export class RecordProcessResumeRunServerOperation extends RecordProcessResumeRunOperation {
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
-        return setCancellation(input.processRunID, false, provider, user);
+        return applyControlAction(input.processRunID, 'Resume', provider, user);
     }
 }
 

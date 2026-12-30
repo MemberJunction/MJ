@@ -1,6 +1,6 @@
 import type { DatabaseProviderBase, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { LogError, Metadata, RunView } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import type {
     MJCompanyIntegrationEntity,
     MJIntegrationObjectEntity,
@@ -17,7 +17,15 @@ import {
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
 import { BuildCatalogWriter, ResolveCatalogSource } from './CatalogSource.js';
-import { LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope } from './CatalogScope.js';
+import {
+    FIELD_ROW_BUDGET,
+    LoadCatalogScope,
+    RefreshCatalogScope,
+    ReleaseTransientCatalogObjects,
+    RunInCatalogScope,
+    WarmCatalogObjects,
+    type WarmCatalogObjectsResult,
+} from './CatalogScope.js';
 import { IntegrationSchemaSync, type PersistSchemaOptions, type PersistSchemaResult } from './IntegrationSchemaSync.js';
 import type { IntrospectSchemaOptions, SourceObjectInfo, SourceSchemaInfo } from './types.js';
 import { MergeDeclaredWithSample } from './DeclaredSampleMerge.js';
@@ -115,6 +123,18 @@ export function ShouldStopForMemory(
 
 /** The run-deadline race `runInternal` wraps each stage in. */
 type StageDeadline = <T>(stage: string, work: Promise<T>) => Promise<T>;
+
+/**
+ * Idempotent release handle owned by the pipeline's ConnectionTest wait so transient catalog pins
+ * are released exactly once whether ConnectionTest settles normally, hits a timeout/deadline, or
+ * finishes warming after the wait has already ended.
+ */
+interface ConnectionTestWarmHandle {
+    readonly Signal: AbortSignal;
+    readonly IsReleased: boolean;
+    Track(warmed: WarmCatalogObjectsResult): void;
+    Release(): void;
+}
 
 /** A persist result with nothing in it yet — the accumulator a streaming persist sums into. */
 function emptyPersistResult(): PersistSchemaResult {
@@ -259,6 +279,18 @@ export interface ConnectorCreationPipelineOptions {
      * retryable. A reported failure you can act on beats silence you cannot.
      */
     RunDeadlineMs?: number;
+    /**
+     * Per-stage timeout (ms) for `ConnectionTest` (field warming + `Connector.TestConnection`),
+     * applied independently of {@link RunDeadlineMs}.
+     *
+     * Resolution order: explicit argument → `CompanyIntegration.Configuration.connectionTestTimeoutMs`
+     * → `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS` → {@link DEFAULT_CONNECTION_TEST_TIMEOUT_MS}
+     * (16min). Unlike `RunDeadlineMs`, `0` and non-positive values are ignored rather than disabling
+     * the bound, because `ConnectionTest` may hold transient catalog pins while awaiting the
+     * connector and must terminate well before `IN_FLIGHT_MAX_AGE_MS` (20min) permits a replacement
+     * run.
+     */
+    ConnectionTestTimeoutMs?: number;
 }
 
 /** Outcome of a single pipeline invocation. */
@@ -337,6 +369,100 @@ export class IntegrationConnectorCreationPipeline {
      * `Configuration.runDeadlineMs`; the environment can set `MJ_INTEGRATION_RUN_DEADLINE_MS`.
      */
     private static readonly DEFAULT_RUN_DEADLINE_MS = 12 * 60 * 60_000;
+    /**
+     * Default per-stage ceiling for `ConnectionTest` (16min), independent of `RunDeadlineMs`
+     * (default 12h, or disabled when `RunDeadlineMs = 0`). Generous enough to accommodate
+     * cold-start field warming plus slow-but-healthy handshakes such as resuming a suspended
+     * cloud data warehouse (e.g., Databricks SQL warehouse auto-resume uses a 15-minute SDK
+     * retry budget), while still firing below `IN_FLIGHT_MAX_AGE_MS` (20min) so a truly hung
+     * `TestConnection` fails and releases any transient catalog pins before a replacement run
+     * can evict the in-flight slot. Overridable via `ConnectionTestTimeoutMs`,
+     * `CompanyIntegration.Configuration.connectionTestTimeoutMs`, or
+     * `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS`.
+     */
+    private static readonly DEFAULT_CONNECTION_TEST_TIMEOUT_MS = 16 * 60_000; // 16min default bound: covers 15min warehouse auto-resume + warming, below IN_FLIGHT_MAX_AGE_MS (20min)
+
+    /** Formats a millisecond duration as whole minutes (>=60s) or seconds (<60s) for error messages. */
+    private static formatDurationLabel(ms: number): string {
+        return ms >= 60_000
+            ? `${Math.round(ms / 60_000)}min`
+            : `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
+    }
+
+    /**
+     * Resolves the per-stage `ConnectionTest` timeout: explicit `opts.ConnectionTestTimeoutMs`
+     * → `CompanyIntegration.Configuration.connectionTestTimeoutMs` →
+     * `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS` → {@link DEFAULT_CONNECTION_TEST_TIMEOUT_MS}.
+     *
+     * Unlike `RunDeadlineMs`, `0` is NOT accepted as "disabled": `ConnectionTest` holds transient
+     * catalog pins, so an unbounded wait would leak those pins until process restart. Non-positive,
+     * non-finite, or malformed values fall through to the next source.
+     */
+    private static resolveConnectionTestTimeoutMs(opts: ConnectorCreationPipelineOptions): number {
+        const valid = (v: unknown): number | undefined =>
+            typeof v === 'number' && Number.isFinite(v) && Math.floor(v) > 0 ? Math.floor(v) : undefined;
+
+        const explicit = valid(opts.ConnectionTestTimeoutMs);
+        if (explicit != null) return explicit;
+
+        let fromConfig: number | undefined;
+        try {
+            const raw = opts.CompanyIntegration?.Configuration;
+            if (raw) fromConfig = valid((JSON.parse(raw) as Record<string, unknown>).connectionTestTimeoutMs);
+        } catch { /* malformed Configuration → fall through to env/default */ }
+        if (fromConfig != null) return fromConfig;
+
+        const rawEnv = process.env.MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS?.trim();
+        const fromEnv = rawEnv ? valid(Number(rawEnv)) : undefined;
+        if (fromEnv != null) return fromEnv;
+
+        return IntegrationConnectorCreationPipeline.DEFAULT_CONNECTION_TEST_TIMEOUT_MS;
+    }
+
+    /**
+     * Creates an idempotent release handle for one `ConnectionTest` invocation.
+     *
+     * Calling `Release()` aborts any in-flight warm and calls `ReleaseTransientCatalogObjects`
+     * exactly once; a late `Track()` call after `Release()` releases immediately, and a late
+     * second `Release()` (e.g. when a hung `TestConnection` eventually settles) is a no-op so
+     * another caller's pin cannot be decremented.
+     */
+    private static createConnectionTestWarmHandle(): ConnectionTestWarmHandle {
+        const controller = new AbortController();
+        let released = false;
+        let tracked: WarmCatalogObjectsResult | null = null;
+        return {
+            get Signal(): AbortSignal {
+                return controller.signal;
+            },
+            get IsReleased(): boolean {
+                return released;
+            },
+            Track(warmed: WarmCatalogObjectsResult): void {
+                if (warmed.Pinned.length === 0 && warmed.Loaded.length === 0) return;
+                if (released) {
+                    ReleaseTransientCatalogObjects(warmed);
+                    return;
+                }
+                if (!tracked) {
+                    tracked = { Pinned: [...warmed.Pinned], Loaded: [...warmed.Loaded] };
+                } else {
+                    tracked.Pinned.push(...warmed.Pinned);
+                    tracked.Loaded.push(...warmed.Loaded);
+                }
+            },
+            Release(): void {
+                if (released) return;
+                released = true;
+                controller.abort();
+                if (tracked) {
+                    const toRelease = tracked;
+                    tracked = null;
+                    ReleaseTransientCatalogObjects(toRelease);
+                }
+            },
+        };
+    }
 
     /**
      * Resolves the whole-run ceiling: explicit argument → the connection's `Configuration.runDeadlineMs`
@@ -601,9 +727,7 @@ export class IntegrationConnectorCreationPipeline {
         // The ceiling is configurable and a caller (or a connection) may set seconds — in
         // which case rounding to minutes reported the failure as a "deadline of 0min", which reads as
         // a bug in the pipeline rather than the limit the caller actually asked for.
-        const deadlineLabel = deadlineMs >= 60_000
-            ? `${Math.round(deadlineMs / 60_000)}min`
-            : `${(deadlineMs / 1000).toFixed(deadlineMs % 1000 === 0 ? 0 : 1)}s`;
+        const deadlineLabel = IntegrationConnectorCreationPipeline.formatDurationLabel(deadlineMs);
         let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
         const withDeadline = async <T>(stage: string, work: Promise<T>): Promise<T> => {
             if (deadlineMs <= 0) return work;
@@ -632,7 +756,7 @@ export class IntegrationConnectorCreationPipeline {
             // The connection's own catalog is no longer resident (MJ-RUN-43): load its objects and
             // dependency edges into the scope before any stage reads them synchronously.
             await LoadCatalogScope(opts.CompanyIntegration.ID, opts.ContextUser);
-            await withDeadline('ConnectionTest', this.stageConnectionTest(emitter, opts));
+            await this.runBoundedConnectionTest(emitter, opts, withDeadline);
             // Introspect + Persist as ONE traversal of the source when the connector can stream;
             // the old whole-schema persist when it cannot. See streamIntrospectAndPersist.
             let persistResult = await this.streamIntrospectAndPersist(emitter, opts, withDeadline);
@@ -715,19 +839,220 @@ export class IntegrationConnectorCreationPipeline {
 
     // ── Stage 1: connection ──────────────────────────────────────────────
 
+    /**
+     * Runs `ConnectionTest` bounded by both the per-stage `ConnectionTestTimeoutMs` ceiling and
+     * the overall `RunDeadlineMs` race, owning the idempotent {@link ConnectionTestWarmHandle} so
+     * transient catalog pins are released as soon as the pipeline stops waiting — even if
+     * `TestConnection` or a warm query never settles.
+     */
+    private async runBoundedConnectionTest(
+        emitter: IntegrationProgressEmitter,
+        opts: ConnectorCreationPipelineOptions,
+        withDeadline: StageDeadline,
+    ): Promise<void> {
+        const warmHandle = IntegrationConnectorCreationPipeline.createConnectionTestWarmHandle();
+        const stageTimeoutMs = IntegrationConnectorCreationPipeline.resolveConnectionTestTimeoutMs(opts);
+        let stageTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const stageWork = this.stageConnectionTest(emitter, opts, warmHandle);
+            const boundedStageWork = new Promise<void>((resolve, reject) => {
+                stageWork.then(resolve, reject);
+                stageTimer = setTimeout(
+                    () => reject(new Error(
+                        `Stage "ConnectionTest" did not finish within the ConnectionTest timeout of ` +
+                        `${IntegrationConnectorCreationPipeline.formatDurationLabel(stageTimeoutMs)}. ` +
+                        `The work may still be running on this process — it cannot be cancelled — ` +
+                        `but the run is being failed so it stops reporting itself in-flight and ` +
+                        `releases any catalog pins. Increase Configuration.connectionTestTimeoutMs or ` +
+                        `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS if this connection legitimately needs longer.`
+                    )),
+                    stageTimeoutMs,
+                );
+                stageTimer.unref?.();
+            });
+            await withDeadline('ConnectionTest', boundedStageWork);
+        } finally {
+            if (stageTimer) clearTimeout(stageTimer);
+            warmHandle.Release();
+        }
+    }
+
     private async stageConnectionTest(
         emitter: IntegrationProgressEmitter,
-        opts: ConnectorCreationPipelineOptions
+        opts: ConnectorCreationPipelineOptions,
+        warmHandle: ConnectionTestWarmHandle,
     ): Promise<void> {
         emitter.stageStart('ConnectionTest', 'Validating credentials before heavy work');
         const startMs = Date.now();
-        const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
-        if (!result.Success) {
-            emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
-            throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+        try {
+            await this.warmConnectionTestFields(emitter, opts, warmHandle);
+            if (warmHandle.IsReleased) return;
+
+            const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
+            if (warmHandle.IsReleased) return;
+
+            if (!result.Success) {
+                emitter.stageError('ConnectionTest', result.Message ?? 'Connection failed', { code: 'connection-failed' });
+                throw new Error(`ConnectionTest failed: ${result.Message ?? 'unknown reason'}`);
+            }
+            emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
+            emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+        } finally {
+            // Limit the warm strictly to ConnectionTest: release pins and drop any rows this stage
+            // loaded (when no other caller holds a pin), so IntrospectSchema and subsequent runs do
+            // not read stale pre-upgrade or pre-Persist field values back from the field cache.
+            // Idempotent: if the deadline already released the handle, this is a no-op so a late
+            // TestConnection settlement cannot decrement another caller's pin.
+            warmHandle.Release();
         }
-        emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
-        emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
+    }
+
+    /**
+     * Warms per-connection catalog object fields before `TestConnection` runs.
+     *
+     * `LoadCatalogScope` loads objects and dependency edges, NOT field rows. On a cold process
+     * (first discovery after restart) for a connection that already has rows in
+     * `CompanyIntegrationObject`/`CompanyIntegrationObjectField`, a connector's `TestConnection`
+     * that calls `GetCachedFields` against one of those objects would otherwise receive `[]` and
+     * fail before contacting the external system.
+     *
+     * Consults the connector's optional {@link BaseIntegrationConnector.GetConnectionTestObjectNames}
+     * hook first:
+     * - An empty array `[]` skips pre-warming entirely.
+     * - A non-empty list warms those specific per-connection objects directly (bypassing the
+     *   speculative batch budget so declared probe objects stay warm even on wide catalogs).
+     * - `undefined` (or when no declared names exist in this connection's catalog) falls back to
+     *   warming active objects in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence
+     *   active object and Declared objects prioritized first, emitting a warning if any active
+     *   objects remain cold.
+     *
+     * All warmed pins are registered on `warmHandle` so they are released — and any newly-loaded
+     * rows dropped if no other caller holds a pin — either in `stageConnectionTest`'s `finally`
+     * block or immediately when `runBoundedConnectionTest` stops waiting on timeout/deadline.
+     */
+    private async warmConnectionTestFields(
+        emitter: IntegrationProgressEmitter,
+        opts: ConnectorCreationPipelineOptions,
+        warmHandle: ConnectionTestWarmHandle,
+    ): Promise<void> {
+        if (warmHandle.IsReleased) return;
+        const companyIntegrationID = opts.CompanyIntegration?.ID;
+        if (!companyIntegrationID) return;
+        const allObjects = IntegrationEngineBase.Instance.GetCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (allObjects.length === 0) return;
+
+        const declaredNames = await opts.Connector.GetConnectionTestObjectNames?.(
+            opts.CompanyIntegration,
+            opts.ContextUser
+        );
+        if (warmHandle.IsReleased) return;
+        if (declaredNames != null) {
+            if (declaredNames.length === 0) return;
+            const matchedIDs = this.resolveCatalogObjectIDsByName(declaredNames, allObjects);
+            if (matchedIDs.length > 0) {
+                const warmed = await WarmCatalogObjects(matchedIDs, opts.ContextUser, { Signal: warmHandle.Signal });
+                warmHandle.Track(warmed);
+                return;
+            }
+        }
+
+        const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
+        if (activeObjects.length === 0) return;
+        const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
+        const warmed = await WarmCatalogObjects(orderedIDs, opts.ContextUser, {
+            StopAtBudget: true,
+            Signal: warmHandle.Signal,
+        });
+        warmHandle.Track(warmed);
+        if (warmHandle.IsReleased) return;
+        const coldCount = orderedIDs.length - warmed.Pinned.length;
+        if (coldCount > 0) {
+            this.emitPartialWarmWarning(emitter, warmed.Pinned.length, orderedIDs.length, coldCount);
+        }
+    }
+
+    /**
+     * Resolves connector-declared object names to per-connection catalog object IDs, preferring
+     * exact name matches over case-insensitive matches and Active rows over non-Active rows while
+     * preserving the connector's declared order.
+     */
+    private resolveCatalogObjectIDsByName(
+        objectNames: readonly string[],
+        catalogObjects: readonly MJIntegrationObjectEntity[]
+    ): string[] {
+        const byExactName = new Map<string, MJIntegrationObjectEntity>();
+        const byLowerName = new Map<string, MJIntegrationObjectEntity>();
+        for (const obj of catalogObjects) {
+            if (!obj.Name) continue;
+            const prevExact = byExactName.get(obj.Name);
+            if (!prevExact || (prevExact.Status !== 'Active' && obj.Status === 'Active')) {
+                byExactName.set(obj.Name, obj);
+            }
+            const lower = obj.Name.toLowerCase();
+            const prevLower = byLowerName.get(lower);
+            if (!prevLower || (prevLower.Status !== 'Active' && obj.Status === 'Active')) {
+                byLowerName.set(lower, obj);
+            }
+        }
+
+        const matched: string[] = [];
+        const seen = new UUIDSet();
+        for (const rawName of objectNames) {
+            const trimmed = rawName.trim();
+            if (!trimmed) continue;
+            const obj = byExactName.get(trimmed) ?? byLowerName.get(trimmed.toLowerCase());
+            if (!obj?.ID?.trim() || seen.Has(obj.ID)) continue;
+            seen.Add(obj.ID);
+            matched.push(obj.ID);
+        }
+        return matched;
+    }
+
+    /** Emits a structured warning when budget-capped default pre-warming leaves active objects cold. */
+    private emitPartialWarmWarning(
+        emitter: IntegrationProgressEmitter,
+        warmedCount: number,
+        totalActiveObjects: number,
+        coldCount: number
+    ): void {
+        emitter.Warning(
+            'ConnectionTest',
+            'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM',
+            `ConnectionTest field pre-warming stopped at the ${FIELD_ROW_BUDGET}-row cache budget: ` +
+            `${warmedCount} of ${totalActiveObjects} active per-connection object(s) were warmed and ` +
+            `${coldCount} object(s) were left cold. If TestConnection probes an unwarmed object by ` +
+            `name, GetCachedFields will return []. Override GetConnectionTestObjectNames() on the ` +
+            `connector to declare the specific object(s) TestConnection needs.`,
+            {
+                warmedCount,
+                coldCount,
+                totalActiveObjects,
+                fieldRowBudget: FIELD_ROW_BUDGET,
+            }
+        );
+    }
+
+    /**
+     * Orders active per-connection objects so the objects a `TestConnection` probe is most likely
+     * to query are warmed first: lowest-Sequence active object, then Declared objects (in Sequence
+     * order), then remaining active objects (in Sequence order).
+     */
+    private prioritizeObjectsForConnectionTest(activeObjects: readonly MJIntegrationObjectEntity[]): string[] {
+        const ordered: string[] = [];
+        const seen = new UUIDSet();
+        const push = (obj: MJIntegrationObjectEntity): void => {
+            if (!obj.ID?.trim() || seen.Has(obj.ID)) return;
+            seen.Add(obj.ID);
+            ordered.push(obj.ID);
+        };
+        if (activeObjects.length > 0) push(activeObjects[0]);
+        for (const obj of activeObjects) {
+            if (obj.MetadataSource === 'Declared') push(obj);
+        }
+        for (const obj of activeObjects) {
+            push(obj);
+        }
+        return ordered;
     }
 
     // ── Stage 2: introspect ──────────────────────────────────────────────

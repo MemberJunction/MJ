@@ -1,3 +1,6 @@
+import { MapGuestSnapshotDecisions, ArtifactPermissionEngine, DocumentLiveBlockEngine, type DocumentBlockExecutionResult } from '@memberjunction/core-entities';
+import { GetSlideRegionBlocks, SerializeDocumentBlock } from '@memberjunction/artifacts-core';
+import { SlideMiniatureComponent } from '../slides/slide-miniature.component';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -18,16 +21,33 @@ import { Subject } from 'rxjs';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import { SlideDeckArtifactViewerComponent } from './slide-deck-artifact-viewer.component';
-import { DocumentCollaborationService } from '../../services/document-collaboration.service';
+import * as Y from 'yjs';
+import { DocumentCollaborationSession, DocumentCollaborationService } from '../../services/document-collaboration.service';
 import { type NavigationRequest } from '../base-artifact-viewer.component';
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
 import {
-  StubArtifactEmbedFrameComponent,
+  StubArtifactEmbedFrameComponent as BaseStubArtifactEmbedFrameComponent,
   StubUniversalEmbedPickerComponent,
 } from '../artifact-embed-frame/embed-test-stubs';
+
+@Component({
+  standalone: true,
+  selector: 'mj-artifact-embed-frame',
+  template: `<div
+    class="stub-artifact-embed-frame"
+    data-testid="stub-artifact-embed-frame"
+    [attr.data-source-kind]="Spec?.SourceKind || ''"
+    [attr.data-display-mode]="PresentationMode ? 'snapshot' : Spec?.DisplayMode || ''"
+    [attr.data-presentation-mode]="PresentationMode"
+  ></div>`,
+})
+class StubArtifactEmbedFrameComponent extends BaseStubArtifactEmbedFrameComponent {
+  @Input() HostArtifactID: string | null = null;
+  @Input() PageID: string | null = null;
+}
 
 @Component({
   standalone: true,
@@ -49,6 +69,7 @@ class SlidePluginViewerStubComponent {
 afterEach(() => {
   vi.restoreAllMocks();
   TestBed.resetTestingModule();
+  vi.unstubAllGlobals();
 });
 
 function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-dom-1', versionNumber = 1): MJArtifactVersionEntity {
@@ -80,7 +101,7 @@ function makeDeckFixture(options: { readonly?: boolean; version?: number; custom
       ArtifactCommandPaletteComponent,
       ArtifactAgentRegionIndicatorComponent,
     ],
-    declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+    declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
     providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
     inputs: {
       artifactVersion: makeSlideVersion(options.customDeck, isReadonly ? 'art-slide-dom-1' : '', options.version),
@@ -188,7 +209,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         artifactVersion: makeSlideVersion(),
@@ -687,6 +708,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const blurEvent = new FocusEvent('blur');
     Object.defineProperty(blurEvent, 'target', { value: editorEl, enumerable: true });
 
+    f.componentInstance.OnSlideContentEditableInput(new Event('input'), region.RegionID);
     f.componentInstance.OnInlineRegionContentBlur(region, blurEvent);
 
     const saved = f.componentInstance.ActiveSlide.Regions[0].MarkdownContent;
@@ -777,78 +799,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
   });
 
   it('renders 4:3 stage aspect-ratio, real SVG chart bars, sanitized image/table regions, and empty CSS placeholders without fake defaults', () => {
-    const customDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Visual Fidelity Deck', 'deck-dom-vis');
-    customDeck.AspectRatio = '4:3';
-    customDeck.Slides[0].Title = '';
-    customDeck.Slides[0].Subtitle = '';
-    customDeck.Slides[0].Regions = [
-      {
-        RegionID: 'reg-chart-1',
-        Label: 'Quarterly Chart',
-        Kind: 'mj-block',
-        MarkdownContent: '',
-        BlockSpec: {
-          BlockID: 'blk-svg-chart',
-          Kind: 'EntityView',
-          Mode: 'Frozen',
-          Title: 'Revenue Bar Chart',
-          EntityName: 'MJ: Artifacts',
-          DisplayMode: 'chart',
-          ChartType: 'bar',
-          FrozenSnapshot: {
-            EntityName: 'MJ: Artifacts',
-            Columns: [
-              { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
-              { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
-            ],
-            Rows: [
-              { Quarter: 'Q1', ARR: 120 },
-              { Quarter: 'Q2', ARR: 185 },
-            ],
-            TotalRowCount: 2,
-            FrozenAt: '2026-11-15T10:00:00.000Z',
-            FrozenByUserID: 'u-1',
-            FrozenByUserName: 'Alice',
-            SecurityWarningAcknowledged: true,
-          },
-        },
-      },
-      {
-        RegionID: 'reg-img-1',
-        Label: 'Safe Image',
-        Kind: 'image',
-        MarkdownContent: '',
-        ImageUrl: 'https://cdn.example.com/diagram.png',
-        ImageAlt: 'Architecture Diagram',
-      },
-      {
-        RegionID: 'reg-tbl-1',
-        Label: 'Pipe Table',
-        Kind: 'table',
-        MarkdownContent: '| Item | Status |\n|---|---|\n| Auth | Complete |',
-      },
-    ];
-
-    const chartUser = new UserInfo();
-    chartUser.ID = 'u-1';
-    chartUser.Name = 'Alice';
-    const artifactsEntity = new EntityInfo({
-      ID: 'e-art-1',
-      Name: 'MJ: Artifacts',
-      DisplayName: 'Artifacts',
-      SchemaName: '__mj',
-      BaseTable: 'Artifact',
-      Fields: [
-        { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
-        { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
-      ],
-    });
-    const chartProvider = {
-      CurrentUser: chartUser,
-      Entities: [artifactsEntity],
-      EntityByName: (n: string) => (n === 'MJ: Artifacts' ? artifactsEntity : undefined),
-    } as unknown as IMetadataProvider;
-
+    const { customDeck, chartProvider } = chartFixture();
+    vi.spyOn(DocumentCollaborationService.prototype, 'IsFrozenSnapshotVerified').mockReturnValue(true);
     const f = makeDeckFixture({ readonly: false, customDeck, provider: chartProvider });
     const stage = query(f, '.mj-slide-canvas-stage') as HTMLElement | null;
     expect(stage?.getAttribute('data-aspect-ratio')).toBe('4:3');
@@ -979,7 +931,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         Provider: fakeProvider,
@@ -1019,7 +971,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         ViewMode: 'diff',
@@ -1142,6 +1094,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       },
     ];
 
+    // This case exercises field projection after provenance succeeds. C01 covers a denied signature.
+    vi.spyOn(DocumentCollaborationService.prototype, 'IsFrozenSnapshotVerified').mockReturnValue(true);
     const f = makeDeckFixture({ readonly: false, customDeck, provider: flsProvider });
     const comp = f.componentInstance;
 
@@ -1429,7 +1383,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         Provider: provider,
@@ -1564,7 +1518,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         Provider: provider,
@@ -1658,7 +1612,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
       ],
-      declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
         Provider: provider,
@@ -1712,5 +1666,1193 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     expect(threadCard).not.toBeNull();
     expect(threadCard?.classList.contains('active-card')).toBe(true);
     expect(threadCard?.classList.contains('anchor-pulse')).toBe(true);
+  });
+});
+
+describe('Slides Studio logical canvas', () => {
+  it.each(['16:9', '4:3'] as const)('scales a fixed %s canvas and keeps notes outside it', aspect => {
+    const deck = makeThreeSlideDeck();
+    deck.AspectRatio = aspect;
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewport = query(f, '[data-testid="slide-viewport"]')!;
+    const canvas = viewport.querySelector<HTMLElement>('[data-testid="active-slide-canvas"]')!;
+    expect(canvas.style.width).toBe(aspect === '4:3' ? '960px' : '1280px');
+    expect(canvas.style.height).toBe('720px');
+    expect(canvas.querySelector('.mj-stage-motion > .mj-slide-scene')).not.toBeNull();
+    const notes = query(f, '[data-testid="speaker-notes-panel"]')!;
+    expect(notes.closest('.mj-stage-slot')).toBeNull();
+    expect(viewport.contains(notes)).toBe(false);
+    const button = query(f, '[data-testid="toggle-speaker-notes"]') as HTMLButtonElement;
+    button.click();
+    f.detectChanges();
+    expect(query(f, '[data-testid="speaker-notes-panel"]')).toBeNull();
+    button.click();
+    f.detectChanges();
+    expect(query(f, '[data-testid="speaker-notes-input"]')).not.toBeNull();
+    f.componentInstance.SetWorkspaceMode('source');
+    f.detectChanges();
+    expect(query(f, '.mj-stage-slot')).toBeNull();
+    f.componentInstance.SetWorkspaceMode('edit');
+    f.detectChanges();
+    expect(query(f, '.mj-stage-slot')).not.toBeNull();
+  });
+
+  it('M03 observes scale only for mounted or focused miniatures', () => {
+    const observed = new Set<Element>();
+    vi.stubGlobal('ResizeObserver', class {
+      private slot?: Element;
+      observe(slot: Element) { this.slot = slot; observed.add(slot); }
+      disconnect() { if (this.slot) observed.delete(this.slot); }
+    });
+    let notify!: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal('IntersectionObserver', function (callback: typeof notify) {
+      notify = callback;
+      return { observe, unobserve: vi.fn(), disconnect };
+    });
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const slots = (f.nativeElement as HTMLElement).querySelectorAll('.mj-slides-filmstrip mj-slide-miniature');
+    expect(observe).toHaveBeenCalledTimes(slots.length);
+    const watched = () => [...observed].filter(slot => slot.matches('.mj-slide-miniature-frame')).length;
+    expect(watched()).toBe(1);
+    expect(slots[0].querySelector('.mj-slide-scene')).not.toBeNull();
+    expect(slots[1].querySelector('.mj-slide-scene')).toBeNull();
+    notify([{ target: slots[1], isIntersecting: true }]);
+    f.detectChanges();
+    expect(slots[1].querySelector('.mj-slide-scene')).not.toBeNull();
+    expect(watched()).toBe(2);
+    notify([{ target: slots[1], isIntersecting: false }]);
+    f.detectChanges();
+    expect(slots[1].querySelector('.mj-slide-scene')).toBeNull();
+    expect(watched()).toBe(1);
+    slots[2].closest<HTMLElement>('.mj-slides-thumbnail-card')!.focus();
+    f.detectChanges();
+    expect(watched()).toBe(2);
+    f.destroy();
+    expect(watched()).toBe(0);
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('mounts inert real miniatures and flushes only the active editor when switching slides', () => {
+    const f = makeDeckFixture();
+    const viewer = f.componentInstance;
+    const preview = query(f, '.mj-slides-thumbnail-card.active .mj-slide-miniature-frame')!;
+    expect(preview.hasAttribute('inert')).toBe(true);
+    expect(preview.getAttribute('aria-hidden')).toBe('true');
+    expect(preview.querySelector('.mj-slide-scene[data-mode="thumbnail"]')).not.toBeNull();
+    expect(preview.querySelector('[contenteditable], mj-artifact-embed-frame')).toBeNull();
+    const stage = query(f, '[data-testid="slide-canvas-stage"]')!;
+    const title = stage.querySelector<HTMLElement>('[data-testid="editable-slide-title"]')!;
+    const editor = stage.querySelector<HTMLElement>('[data-testid^="editable-region-content-"]')!;
+    preview.prepend(title.cloneNode(true), editor.cloneNode(true));
+    title.innerText = 'Only the active title';
+    editor.textContent = 'Only the active body';
+    title.dispatchEvent(new Event('input'));
+    title.dispatchEvent(new FocusEvent('blur'));
+    editor.dispatchEvent(new Event('input'));
+    viewer.SelectSlide(viewer.Deck.Slides[1].SlideID);
+    expect(viewer.Deck.Slides[0].Title).toBe('Only the active title');
+    expect(viewer.Deck.Slides[0].Regions[0].MarkdownContent).toBe('Only the active body');
+    expect(document.querySelectorAll('#mj-slide-scene-styles')).toHaveLength(1);
+  });
+
+  it.each(['Title', 'SectionHeader'] as const)('renders branded %s art with no studio badge or placeholder logo', layout => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides[0].Layout = layout;
+    deck.Master.OrganizationName = 'Northstar';
+    deck.Theme.LogoVariants = { ForDarkSurface: 'https://example.com/logo-on-dark.png' };
+    const f = makeDeckFixture({ customDeck: deck });
+    const stage = query(f, '.mj-slide-canvas-stage.mj-hero') as HTMLElement;
+    expect(stage.style.getPropertyValue('--paper')).toBeTruthy();
+    expect(stage.querySelector('img.deck-master-logo')?.getAttribute('src')).toBe(deck.Theme.LogoVariants.ForDarkSurface);
+    expect(stage.querySelector('.mj-corner-accent svg')).not.toBeNull();
+    expect(stage.querySelector('.fa-layer-group')).toBeNull();
+    expect(stage.textContent).not.toContain('Brand Kit');
+    if (layout === 'SectionHeader') expect(stage.querySelector('.mj-ordinal')?.textContent).toBe('01');
+  });
+
+  it('shows the next real scene and maps laser origin against the scaled canvas', () => {
+    const f = makeDeckFixture();
+    const viewer = f.componentInstance;
+    viewer.EnterPresentationMode('presenter');
+    f.detectChanges();
+    expect(query(f, '[data-testid="presenter-next-slide-card"] .mj-slide-scene')).not.toBeNull();
+    const canvas = query(f, '.mj-stage-canvas')!;
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(55, 80, 640, 360));
+    viewer.ToggleLaserPointer();
+    viewer.OnPresentShellPointerMove(new MouseEvent('mousemove', { clientX: 55, clientY: 80 }));
+    f.detectChanges();
+    expect([viewer.LaserPointerX, viewer.LaserPointerY]).toEqual([0, 0]);
+    const laser = query(f, '.mj-stage-viewport [data-testid="present-laser-dot"]') as HTMLElement;
+    expect(laser.style.left).toBe('0%');
+    expect(laser.style.top).toBe('0%');
+    viewer.EnterPresentationMode('present');
+    f.detectChanges();
+    expect(query(f, '[data-testid="slides-toolbar"]')).toBeNull();
+    expect(query(f, '[data-testid="hud-audience-btn"]')).not.toBeNull();
+    viewer.ExitPresentationMode();
+  });
+
+  it.each(['spill-notes', 'split', 'locked'])('protects content and slide identity during %s repair', action => {
+    const deck = makeThreeSlideDeck();
+    const first = deck.Slides[0];
+    const narrative = ['First paragraph. '.repeat(60), 'Second paragraph. '.repeat(60)].join('\n\n').trim();
+    first.Layout = 'TitleAndBody';
+    first.Regions = [{ RegionID: 'detail', Kind: 'rich-text', Label: 'Detail', MarkdownContent: narrative, Locked: action === 'locked' }];
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewer = f.componentInstance;
+    const bar = query(f, '[data-testid="slide-overflow-repair-bar"]')!;
+    const split = bar.querySelector<HTMLButtonElement>('[data-testid="slide-split"]')!;
+    const spill = bar.querySelector<HTMLButtonElement>('[data-testid="slide-spill-notes"]')!;
+    if (action === 'locked') {
+      expect(split.disabled && spill.disabled).toBe(true);
+      viewer.Repair('split');
+      viewer.Repair('spill-to-notes');
+      expect(viewer.ActiveSlide.Regions[0].MarkdownContent).toBe(narrative);
+      return;
+    }
+    const count = viewer.Deck.Slides.length;
+    const notes = viewer.ActiveSlide.SpeakerNotes;
+    (action === 'split' ? split : spill).click();
+    f.detectChanges();
+    expect(viewer.ActiveSlide.SlideID).toBe(first.SlideID);
+    expect(viewer.ActiveSlide.Regions[0].RegionID).toBe('detail');
+    expect(viewer.Deck.Slides.length).toBe(count + Number(action === 'split'));
+    const tail = action === 'split' ? viewer.Deck.Slides[1].Regions[0].MarkdownContent :
+      viewer.ActiveSlide.SpeakerNotes.slice(notes.length + 2);
+    expect(viewer.ActiveSlide.Regions[0].MarkdownContent + tail).toBe(narrative);
+  });
+
+  it('retains nested lists, links and quotes through editable Markdown', () => {
+    const f = makeDeckFixture();
+    const viewer = f.componentInstance;
+    const region = viewer.ActiveSlide.Regions[0];
+    const editor = document.createElement('div');
+    editor.innerHTML = viewer.RenderRegionHtml('1. [Plan](https://example.com)\n   - **Nested**\n\n> *Review*');
+    const event = new FocusEvent('blur');
+    Object.defineProperty(event, 'target', { value: editor });
+    viewer.OnSlideContentEditableInput(new Event('input'), region.RegionID);
+    viewer.OnInlineRegionContentBlur(region, event);
+    const result = viewer.ActiveSlide.Regions[0].MarkdownContent;
+    expect(result).toContain('1. [Plan](https://example.com)\n   - **Nested**');
+    expect(result).toContain('> *Review*');
+  });
+});
+
+describe('Slide edit and repair integrity', () => {
+  it('rejects duplicate slide IDs before writing to Yjs', () => {
+    const v = makeDeckFixture({
+      customDeck: makeThreeSlideDeck()
+    }).componentInstance;
+    const d = structuredClone(v.Deck);
+    d.Slides[1].SlideID = d.Slides[0].SlideID;
+
+    v.OnRawDeckJsonTextChange(JSON.stringify(d));
+
+    expect(v.ApplyRawJsonSource()).toBe(false);
+    expect(v.Deck.Slides).toHaveLength(d.Slides.length);
+  });
+  it('rejects normalized duplicate region IDs before writing to Yjs', () => {
+    const v = makeDeckFixture({ customDeck: makeThreeSlideDeck() }).componentInstance;
+    const d = structuredClone(v.Deck);
+    const regions = d.Slides[0].Regions;
+    regions.push({ ...regions[0], RegionID: ' ' + regions[0].RegionID.toUpperCase() + ' ' });
+    const before = v.CollaborationSession!.GetContent();
+    v.OnRawDeckJsonTextChange(JSON.stringify(d));
+    expect(v.ApplyRawJsonSource()).toBe(false);
+    expect(v.CollaborationSession!.GetContent()).toBe(before);
+  });
+
+  function denseDeck(): SlideDeckSpec {
+    const deck = makeThreeSlideDeck();
+    const source = ['First paragraph. '.repeat(60), 'Second paragraph. '.repeat(60)].join('\n\n').trim();
+    deck.Slides[0].Layout = 'TitleAndBody';
+    deck.Slides[0].Regions = [{ RegionID: 'detail', Kind: 'rich-text', Label: 'Detail', MarkdownContent: source }];
+    return deck;
+  }
+
+  it('C02 preserves qualifications when switching back to Live', () => {
+    const { customDeck } = chartFixture();
+    const r = customDeck.Slides[0].Regions[0];
+    r.MarkdownContent = 'Before.\n' + SerializeDocumentBlock(r.BlockSpec!) + '\nAfter.';
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const current = v.ActiveSlide.Regions[0];
+    v.UnfreezeSlideRegionBlock(current, current.BlockSpec!);
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toMatch(/Before\.[\s\S]*After\./);
+    expect(GetSlideRegionBlocks(v.ActiveSlide.Regions[0])[0].Mode).toBe('Live');
+  });
+
+  function annotatedChart() {
+    const fixture = chartFixture();
+    const region = fixture.customDeck.Slides[0].Regions[0];
+    const first = region.BlockSpec!;
+    const second = { ...first, BlockID: 'other' };
+    region.MarkdownContent = ['Before.', SerializeDocumentBlock(first), 'Between.', SerializeDocumentBlock(second), 'After.'].join('\n');
+    return { ...fixture, first, second };
+  }
+
+  it('C02 freezes only the targeted directive and keeps the structured mirror in sync', async () => {
+    const { customDeck, chartProvider, first, second } = annotatedChart();
+    const live: DocumentBlockSpec = { ...second, Mode: 'Live', FrozenSnapshot: undefined };
+    const region = customDeck.Slides[0].Regions[0];
+    const expected = region.MarkdownContent;
+    region.MarkdownContent = expected.replace(SerializeDocumentBlock(second), () => SerializeDocumentBlock(live));
+    vi.spyOn(DocumentCollaborationService.prototype, 'FreezeLiveBlockOnServer').mockResolvedValue({ Success: true, UpdatedSpec: second });
+    const v = makeDeckFixture({ customDeck, provider: chartProvider }).componentInstance;
+    await v.FreezeLiveBlock(v.ActiveSlide.Regions[0], live);
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe(expected);
+    expect(v.ActiveSlide.Regions[0].BlockSpec?.BlockID).toBe(first.BlockID);
+  });
+
+  it('C02 preserves every directive and qualification with fresh IDs on copy, paste and duplication', () => {
+    const { customDeck } = annotatedChart();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    const region = s.Regions[0];
+    v.CopySlideRegion(s.SlideID, region.RegionID);
+    v.PasteIntoSlideRegion(s.SlideID, s.Regions[1].RegionID);
+    v.DuplicateSlideRegion(s.SlideID, region.RegionID);
+    v.OnDuplicateActiveSlide();
+    const copies = [...v.Deck.Slides[0].Regions.slice(0, 3), ...v.ActiveSlide.Regions.slice(0, 3)];
+    for (const copy of copies) {
+      expect(copy.MarkdownContent).toMatch(/Before\.[\s\S]*Between\.[\s\S]*After\./);
+      expect(GetSlideRegionBlocks(copy)).toHaveLength(2);
+    }
+    expect(new Set(copies.flatMap(GetSlideRegionBlocks).map(block => block.BlockID)).size).toBe(12);
+  });
+
+  it('C02 switches all frozen directives without collapsing their surrounding prose', () => {
+    const { customDeck } = annotatedChart();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    v.SwitchAllFrozenBlocksOnActiveSlideToLive();
+    const result = v.ActiveSlide.Regions[0];
+    expect(GetSlideRegionBlocks(result).map(block => block.Mode)).toEqual(['Live', 'Live']);
+    expect(result.MarkdownContent).toMatch(/Before\.[\s\S]*Between\.[\s\S]*After\./);
+    expect(result.MarkdownContent).not.toContain('FrozenSnapshot');
+  });
+
+  it('C02 ignores an in-flight freeze after clearing the target region', async () => {
+    const { customDeck, chartProvider, first } = annotatedChart();
+    const v = makeDeckFixture({ customDeck, provider: chartProvider }).componentInstance;
+    const region = v.ActiveSlide.Regions[0];
+    vi.spyOn(DocumentCollaborationService.prototype, 'FreezeLiveBlockOnServer').mockResolvedValue({ Success: true, UpdatedSpec: first });
+    const pending = v.FreezeLiveBlock(region, { ...first, Mode: 'Live' });
+    v.ClearSlideRegion(v.ActiveSlideID, region.RegionID);
+    await pending;
+    expect(v.ActiveSlide.Regions[0].BlockSpec).toBeUndefined();
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe('');
+  });
+
+  it('H01 actually removes a cleared frozen block', () => {
+    const { customDeck } = chartFixture();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    v.ClearSlideRegion(s.SlideID, s.Regions[0].RegionID);
+    expect(v.ActiveSlide.Regions[0].BlockSpec).toBeUndefined();
+    expect(v.ActiveSlide.Regions[0].Kind).toBe('rich-text');
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toBe('');
+  });
+
+  it('H01 replaces all previous content fields on paste while retaining slot identity', () => {
+    const { customDeck } = chartFixture();
+    const v = makeDeckFixture({ customDeck }).componentInstance;
+    const s = v.ActiveSlide;
+    const [target, image, table] = s.Regions;
+    v.CopySlideRegion(s.SlideID, table.RegionID);
+    for (const destination of [target, image]) {
+      v.PasteIntoSlideRegion(s.SlideID, destination.RegionID);
+      const result = v.ActiveSlide.Regions.find(r => r.RegionID === destination.RegionID)!;
+      expect(result.BlockSpec).toBeUndefined();
+      expect(result.ImageUrl).toBeUndefined();
+      expect(result).toMatchObject({ Label: destination.Label, MarkdownContent: table.MarkdownContent, Kind: 'table' });
+    }
+  });
+
+  it('H02 preserves untouched table-cell link destinations', () => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent =
+      '|Claim|Amount|\n|---|---|\n' + '|\\*literal\\* [Market](https://example.org/a(b))|42|';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const html = v.RenderRegionHtml(v.ActiveSlide.Regions[0].MarkdownContent);
+    expect(html).toContain('href="https://example.org/a(b)"');
+    expect(html).not.toContain('<em>literal</em>');
+    expect(v.ActiveSlide.Regions[0].MarkdownContent).toContain('\\*literal\\* [Market](https://example.org/a(b))');
+  });
+
+  it('H02 escapes edited literal cell text and keeps balanced destinations on label edits', () => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent = '|Claim|Amount|\n|---|---|\n|[Market](https://example.org/a(b))|42|';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('a')!.textContent = 'Market [today]';
+    el.querySelector('td:last-child')!.textContent = '*new* | [not](https://example.org)';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const html = v.RenderRegionHtml(v.ActiveSlide.Regions[0].MarkdownContent);
+    expect(html).toContain('href="https://example.org/a(b)"');
+    expect(html).toContain('Market [today]');
+    expect(html).toContain('*new* | [not](https://example.org)');
+  });
+
+  it.each(['', '> ', '- '])('H05 preserves references across mixed table and prose edits with definition prefix "%s"', prefix => {
+    const d = denseDeck();
+    d.Slides[0].Regions[0].MarkdownContent =
+      'Before.\n\n|Claim|Amount|\n|---|---|\n|[Market][url]|42|\n\n' + prefix + '[url]: https://example.org/a(b)';
+    const f = makeDeckFixture({ customDeck: d });
+    const v = f.componentInstance;
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('p')!.textContent = 'After.';
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const source = v.ActiveSlide.Regions[0].MarkdownContent;
+    expect(source).toContain('After.');
+    expect(source).toMatch(/\[Market\]\[url\]\s*\|\s*43/);
+    expect(source).toContain('[url]: https://example.org/a(b)');
+    expect(v.RenderRegionHtml(source)).toContain('href="https://example.org/a(b)"');
+  });
+
+  it.each([
+    { title: '  Slide  ', layout: 'Title', input: '  Slide  ', expected: '  Slide  ', changed: false },
+    { title: 'Three Slide Deck', layout: 'Title', input: '', expected: 'Three Slide Deck', changed: false },
+    { title: 'Clear this', layout: 'Blank', input: '', expected: '', changed: true },
+  ] as const)('M08 restores or clears "$title" on $layout slide blur', ({ title, layout, input, expected, changed }) => {
+    const d = makeThreeSlideDeck();
+    Object.assign(d.Slides[0], { Title: title, Layout: layout });
+    const f = makeDeckFixture({ customDeck: d });
+    const v = f.componentInstance;
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    for (const value of ['Temporary value', input]) {
+      el.textContent = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(el.textContent).toBe(expected);
+    expect(v.ActiveSlide.Title).toBe(expected);
+    expect(v.HasUnsavedChanges).toBe(changed);
+  });
+
+  it('M08 immediately reflects the required title back to the rendered editor after clearing it', () => {
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    el.innerText = '';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(el.innerText).toBe('Three Slide Deck');
+    expect(f.componentInstance.HasUnsavedChanges).toBe(false);
+  });
+
+  it('H02 edits the actual reference-linked table and leaves an identical fenced example untouched', () => {
+    const d = denseDeck();
+    const table = '|Claim|Amount|\n|---|---|\n|[Market][url]|42|';
+    const example = '~~~\n' + table + '\n~~~';
+    d.Slides[0].Regions[0].MarkdownContent = example + '\n\n' + table + '\n\n[url]: https://example.org/a(b)';
+    const f = makeDeckFixture({ customDeck: d });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.querySelector('td:last-child')!.textContent = '43';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const v = f.componentInstance;
+    const source = v.ActiveSlide.Regions[0].MarkdownContent;
+    expect(source.startsWith(example)).toBe(true);
+    expect(source).toMatch(/\[Market\]\[url\]\s*\|\s*43/);
+    expect(v.RenderRegionHtml(source)).toContain('href="https://example.org/a(b)"');
+  });
+
+  it('H03 rejects deleting a slide with a locked region without publishing or throwing', () => {
+    const d = denseDeck();
+    Object.assign(d.Slides[0].Regions[0], { Locked: true, LockedByUserID: 'other' });
+    const viewer = makeDeckFixture({ customDeck: d }).componentInstance;
+    const before = viewer.Deck;
+    viewer.DeleteSlideById(viewer.ActiveSlideID);
+    expect(viewer.Deck).toBe(before);
+    expect(viewer.StatusBannerMessage).toMatch(/lock/i);
+  });
+
+  it.each(['insert', 'duplicate'])('M09 publishes the retained blank and %s in one update after concurrent deletion', operation => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides = deck.Slides.slice(0, 2);
+    const viewer = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const alice = viewer.CollaborationSession!;
+    const bob = new DocumentCollaborationSession('shared', '', { id: 'bob', name: 'Bob' });
+    try {
+      Y.applyUpdate(bob.Doc, Y.encodeStateAsUpdate(alice.Doc), 'remote');
+      alice.DeleteSlideFromDeck(deck.Slides[0].SlideID);
+      bob.DeleteSlideFromDeck(deck.Slides[1].SlideID);
+      Y.applyUpdate(alice.Doc, Y.encodeStateAsUpdate(bob.Doc), 'remote');
+      Y.applyUpdate(bob.Doc, Y.encodeStateAsUpdate(alice.Doc), 'remote');
+      expect(alice.Doc.getMap('slidesById').size).toBe(0);
+      expect(viewer.ActiveSlideID).toBe('blank-after-delete');
+
+      const updates: Uint8Array[] = [];
+      alice.Doc.on('update', update => updates.push(update));
+      if (operation === 'insert') viewer.InsertSlideAfter();
+      else viewer.DuplicateSlideById(viewer.ActiveSlideID);
+      const ids = ['blank-after-delete', viewer.ActiveSlideID];
+      expect(viewer.Deck.Slides.map(slide => slide.SlideID)).toEqual(ids);
+      for (const update of updates) Y.applyUpdate(bob.Doc, update, 'remote');
+      expect(bob.Doc.getArray('slideOrder').toArray()).toEqual(ids);
+      expect(new Set(bob.Doc.getMap('slidesById').keys())).toEqual(new Set(ids));
+      expect(SlideDeckEngine.Instance.ParseDeckSpec(bob.GetContent()).Slides.map(s => s.SlideID)).toEqual(ids);
+      expect(updates).toHaveLength(1);
+    } finally {
+      bob.Destroy();
+    }
+  });
+
+  it('H03 keeps downstream locked slides in position on insert', () => {
+    const d = makeThreeSlideDeck();
+    d.Slides[1].Locked = true;
+    d.Slides[1].LockedByUserID = 'other';
+    const lockedID = d.Slides[1].SlideID;
+    const v = makeDeckFixture({ customDeck: d }).componentInstance;
+    v.InsertSlideAfter('TitleAndBody');
+    expect(v.Deck.Slides[1].SlideID).toBe(lockedID);
+  });
+
+  const structuralCommands: Record<string, (viewer: SlideDeckArtifactViewerComponent) => void> = {
+    add: v => v.OnAddSlide(),
+    duplicate: v => v.OnDuplicateActiveSlide(),
+    delete: v => v.OnDeleteActiveSlide(),
+    move: v => v.OnMoveSlide(v.ActiveSlideID, 1),
+    edge: v => v.MoveSlideToEdge(v.ActiveSlideID, 'end'),
+    drop: v => {
+      v.DraggingSlideID = v.ActiveSlideID;
+      v.OnSlideDrop(v.Deck.Slides[1].SlideID, new Event('drop') as DragEvent);
+    },
+  };
+
+  it.each(Object.keys(structuralCommands))('H03 rejects %s before shifting a locked slide or changing focus', command => {
+    const deck = makeThreeSlideDeck();
+    Object.assign(deck.Slides[1], { Locked: true, LockedByUserID: 'other' });
+    const v = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const before = v.Deck;
+    const active = v.ActiveSlideID;
+    structuralCommands[command](v);
+    expect(v.ActiveSlideID).toBe(active);
+    expect(v.Deck).toBe(before);
+    expect(v.StatusBannerMessage).toMatch(/lock/i);
+  });
+
+  it('H04 does not relocate a composing title on insert', () => {
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const v = f.componentInstance;
+    const first = v.ActiveSlideID;
+    const el = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    el.focus();
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.innerText = '東京';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    v.InsertSlideAfter('TitleAndBody');
+    expect(v.ActiveSlideID).toBe(first);
+    for (const command of Object.values(structuralCommands)) command(v);
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京' }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(v.Deck.Slides[0]).toMatchObject({ Title: '東京', SlideID: first });
+    expect(v.Deck.Slides[1].Title).not.toBe('東京');
+  });
+
+  it('H04 commits IME to the original field even after blur and a changed selection', () => {
+    const f = makeDeckFixture({ customDeck: denseDeck() });
+    const v = f.componentInstance;
+    const next = v.Deck.Slides[1];
+    const el = query(f, '[data-testid="editable-slide-subtitle"]') as HTMLElement;
+    el.focus();
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.innerText = '東京';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    v.ActiveSlideID = next.SlideID;
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京' }));
+    expect(v.Deck.Slides[0].Subtitle).toBe('東京');
+    expect(v.Deck.Slides[1].Subtitle).toBe(next.Subtitle);
+  });
+
+  it.each(['.mj-slide-title-editable', '.mj-slide-subtitle-editable', '[data-testid="editable-region-content-detail"]',
+    '.mj-slide-big-number-value', '.mj-slide-big-number-label', '.mj-slide-big-number-delta', '.mj-slide-quote-cite'])(
+    'M07 clears dirty state after restoring %s on blur', selector => {
+      const deck = denseDeck();
+      const region = deck.Slides[0].Regions[0];
+      region.MarkdownContent = 'Original';
+      deck.Slides[0].Subtitle = 'Subtitle';
+      if (selector.includes('big-number')) {
+        deck.Slides[0].Layout = 'BigNumber';
+        Object.assign(region, { Kind: 'big-number', BigNumberLabel: 'Sales', BigNumberValue: '42', BigNumberDelta: '+2' });
+      } else if (selector.includes('quote')) {
+        deck.Slides[0].Layout = 'Quote';
+        Object.assign(region, { Kind: 'quote', QuoteAttribution: 'Sponsor' });
+      }
+      const f = makeDeckFixture({ customDeck: deck });
+      const v = f.componentInstance;
+      const el = query(f, selector) as HTMLElement;
+      expect(v.HasUnsavedChanges).toBe(false);
+      el.focus();
+      const text = el.innerText ?? el.textContent ?? '';
+      const html = el.innerHTML;
+      el.innerText = 'Temporary';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(v.HasUnsavedChanges).toBe(true);
+      el.innerText = text;
+      el.innerHTML = html;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new FocusEvent('blur'));
+      expect(v.HasUnsavedChanges).toBe(false);
+    },
+  );
+
+  it('C04 preserves an untouched Markdown table on blur', () => {
+    const deck = makeThreeSlideDeck();
+    const source = '|Q|USD|\n|---|---|\n|Q1|42|';
+    deck.Slides[0].Regions = [{ RegionID: 'r', Kind: 'rich-text', Label: '', MarkdownContent: source }];
+    const f = makeDeckFixture({ customDeck: deck });
+    const el = query(f, '[data-testid="editable-region-content-r"]')!;
+    el.dispatchEvent(new FocusEvent('blur'));
+    expect(f.componentInstance.ActiveSlide.Regions[0].MarkdownContent).toBe(source);
+  });
+
+  it('C04 preserves cell boundaries, escaped pipes and formatting after table edits', () => {
+    const deck = denseDeck();
+    deck.Slides[0].Regions[0].MarkdownContent = '|Q|USD|\n|---|---:|\n|**Q1**|42|';
+    const f = makeDeckFixture({ customDeck: deck });
+    const el = query(f, '[data-testid="editable-region-content-detail"]')!;
+    el.dispatchEvent(new FocusEvent('focus'));
+    el.querySelector('td:last-child')!.textContent = '43 | 44';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur'));
+    const source = f.componentInstance.ActiveSlide.Regions[0].MarkdownContent;
+    expect(source).toMatch(/\|\s*Q\s*\|\s*USD\s*\|\n\|---\|---:\|/);
+    expect(source).toContain('**Q1**');
+    expect(source).toContain('43 \\| 44');
+    expect(f.componentInstance.RenderRegionHtml(source)).toContain('43 | 44');
+  });
+
+  it.each([1, 3])('C08 preserves Bob’s concurrent slide 2 edit when Alice repairs slide 1 (client %i)', aliceID => {
+    const f = makeDeckFixture({ customDeck: denseDeck() });
+    const viewer = f.componentInstance;
+    const alice = viewer.CollaborationSession!;
+    const bob = new DocumentCollaborationSession('shared', '', { id: 'bob', name: 'Bob' });
+    try {
+      alice.Doc.clientID = aliceID;
+      bob.Doc.clientID = 2;
+      Y.applyUpdate(bob.Doc, Y.encodeStateAsUpdate(alice.Doc), 'remote');
+      const original = viewer.Deck;
+      const edited = { ...original.Slides[1], Title: 'Bob edited slide 2' };
+      const changes: string[] = [];
+      alice.Doc.getMap<string>('slidesById').observe(event => changes.push(...event.keysChanged));
+      viewer.Repair('split');
+      const repaired = viewer.Deck.Slides.slice(0, 2);
+      expect(viewer.Deck.Slides.length).toBe(original.Slides.length + 1);
+      expect.soft(changes.sort()).toEqual(repaired.map(s => s.SlideID).sort());
+      expect.soft(alice.ContentText.toString()).toEqual(alice.GetContent());
+      bob.UpdateSlideInDeck(edited);
+      const updateA = Y.encodeStateAsUpdate(alice.Doc);
+      const updateB = Y.encodeStateAsUpdate(bob.Doc);
+      Y.applyUpdate(alice.Doc, updateB, 'remote');
+      Y.applyUpdate(bob.Doc, updateA, 'remote');
+      expect(alice.ContentText.toString()).toBe(alice.GetContent());
+      expect(bob.ContentText.toString()).toBe(bob.GetContent());
+      expect(() => JSON.parse(alice.ContentText.toString())).not.toThrow();
+      const convergedA = SlideDeckEngine.Instance.ParseDeckSpec(alice.GetContent());
+      const convergedB = SlideDeckEngine.Instance.ParseDeckSpec(bob.GetContent());
+      expect(convergedA.Slides.find(s => s.SlideID === edited.SlideID)?.Title).toBe(edited.Title);
+      expect(convergedB.Slides).toEqual(convergedA.Slides);
+      expect(convergedA.Slides[1].SlideID).toBe(repaired[1].SlideID);
+    } finally {
+      bob.Destroy();
+    }
+  });
+
+  it('H02 refuses to shift a downstream locked slide during split', () => {
+    const deck = denseDeck();
+    deck.Slides[1].Locked = true;
+    deck.Slides[1].LockedByUserID = 'someone-else';
+    const viewer = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const before = SlideDeckEngine.Instance.SerializeDeckSpec(viewer.Deck);
+    viewer.Repair('split');
+    expect(SlideDeckEngine.Instance.SerializeDeckSpec(viewer.Deck)).toBe(before);
+    expect(viewer.StatusBannerMessage).toMatch(/locked/i);
+  });
+
+  it('H02 isolates a repair from typing on both sides of undo and redo', () => {
+    const viewer = makeDeckFixture({ customDeck: denseDeck() }).componentInstance;
+    viewer.OnSpeakerNotesChange('Typing immediately before repair');
+    const before = viewer.Deck.Slides;
+    viewer.Repair('split');
+    const after = viewer.Deck.Slides;
+    expect(after).toHaveLength(before.length + 1);
+    viewer.OnSpeakerNotesChange('Typing immediately after repair');
+    viewer.UndoDeck();
+    expect(viewer.Deck.Slides).toEqual(after);
+    viewer.UndoDeck();
+    expect(viewer.Deck.Slides).toEqual(before);
+    viewer.RedoDeck();
+    expect(viewer.Deck.Slides).toEqual(after);
+  });
+
+  it('H03 previews targeted movement before preserving the primary comment anchor', () => {
+    const f = makeDeckFixture({ customDeck: denseDeck() });
+    const viewer = f.componentInstance;
+    const id = viewer.ActiveSlide.SlideID;
+    viewer.OnFocusSlideElement(id, 'detail');
+    const preview = query(f, '[data-testid="slide-overflow-repair-bar"]')!;
+    expect(preview.textContent).toContain('Distribute across 2 slides');
+    expect(preview.textContent).toContain('Move supporting detail to speaker notes');
+    expect(preview.textContent).toContain('Second paragraph.');
+    viewer.Repair('split');
+    expect(viewer.ActiveSlide.SlideID).toBe(id);
+    expect(viewer.ActiveSlide.Regions[0].RegionID).toBe('detail');
+    expect(viewer.PendingAnchorKey).toBe(id + ':detail');
+  });
+
+  it('H03 never moves unrelated body text for headline overflow', () => {
+    const deck = denseDeck();
+    deck.Slides[0].Title = 'A'.repeat(150);
+    deck.Slides[0].Regions[0].MarkdownContent = 'Point. Detail.';
+    const viewer = makeDeckFixture({ customDeck: deck }).componentInstance;
+    const before = viewer.Deck;
+    expect(viewer.CanRepair('spill-to-notes')).toBe(false);
+    viewer.Repair('split');
+    viewer.Repair('spill-to-notes');
+    expect(viewer.Deck).toBe(before);
+  });
+
+  it('H04 keeps non-Latin composition intact through Enter and attempted navigation', async () => {
+    const f = makeDeckFixture({ customDeck: denseDeck() });
+    const viewer = f.componentInstance;
+    const heading = query(f, '[data-testid="editable-slide-title"]') as HTMLElement;
+    const blur = vi.spyOn(heading, 'blur');
+    const count = viewer.Deck.Slides.length;
+    const [first, next] = viewer.Deck.Slides;
+    const earlyEnter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true });
+    viewer.OnInlineHeadingEnter(earlyEnter);
+    expect(earlyEnter.defaultPrevented).toBe(false);
+    heading.focus();
+    heading.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    heading.innerText = '東京';
+    heading.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true, bubbles: true });
+    heading.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(blur).not.toHaveBeenCalled();
+    viewer.SelectSlide(next.SlideID);
+    viewer.Repair('split');
+    viewer.SetWorkspaceMode('source');
+    await viewer.EnterPresentationMode('presenter');
+    expect(viewer.ActiveSlideID).toBe(first.SlideID);
+    expect(viewer.WorkspaceMode).toBe('edit');
+    expect(viewer.Deck.Slides).toHaveLength(count);
+    heading.innerText = '東京会議';
+    heading.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京会議' }));
+    viewer.SelectSlide(next.SlideID);
+    expect(viewer.ActiveSlideID).toBe(next.SlideID);
+    expect(viewer.Deck.Slides[0].Title).toBe('東京会議');
+  });
+
+  it('C14 rejects a numeric title without replacing the active deck', () => {
+    const viewer = makeDeckFixture().componentInstance;
+    viewer.SetWorkspaceMode('source');
+    const previous = viewer.Deck;
+    viewer.OnRawDeckJsonTextChange('{"Slides":[{"Title":42}]}');
+    expect(viewer.ApplyRawJsonSource()).toBe(false);
+    expect(viewer.RawJsonErrorMessage).toContain('Slides[0].Title must be a string');
+    expect(viewer.Deck).toBe(previous);
+    expect(viewer.WorkspaceMode).toBe('source');
+  });
+});
+
+function chartFixture() {
+    const customDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Visual Fidelity Deck', 'deck-dom-vis');
+    customDeck.AspectRatio = '4:3';
+    customDeck.Slides[0].Title = '';
+    customDeck.Slides[0].Subtitle = '';
+    customDeck.Slides[0].Regions = [
+      {
+        RegionID: 'reg-chart-1',
+        Label: 'Quarterly Chart',
+        Kind: 'mj-block',
+        MarkdownContent: '',
+        BlockSpec: {
+          BlockID: 'blk-svg-chart',
+          Kind: 'EntityView',
+          Mode: 'Frozen',
+          Title: 'Revenue Bar Chart',
+          EntityName: 'MJ: Artifacts',
+          DisplayMode: 'chart',
+          ChartType: 'bar',
+          FrozenSnapshot: {
+            EntityName: 'MJ: Artifacts',
+            Columns: [
+              { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
+              { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
+            ],
+            Rows: [
+              { Quarter: 'Q1', ARR: 120 },
+              { Quarter: 'Q2', ARR: 185 },
+            ],
+            TotalRowCount: 2,
+            FrozenAt: '2026-11-15T10:00:00.000Z',
+            FrozenByUserID: 'u-1',
+            FrozenByUserName: 'Alice',
+            SecurityWarningAcknowledged: true,
+          },
+        },
+      },
+      {
+        RegionID: 'reg-img-1',
+        Label: 'Safe Image',
+        Kind: 'image',
+        MarkdownContent: '',
+        ImageUrl: 'https://cdn.example.com/diagram.png',
+        ImageAlt: 'Architecture Diagram',
+      },
+      {
+        RegionID: 'reg-tbl-1',
+        Label: 'Pipe Table',
+        Kind: 'table',
+        MarkdownContent: '| Item | Status |\n|---|---|\n| Auth | Complete |',
+      },
+    ];
+
+    const chartUser = new UserInfo();
+    chartUser.ID = 'u-1';
+    chartUser.Name = 'Alice';
+    const artifactsEntity = new EntityInfo({
+      ID: 'e-art-1',
+      Name: 'MJ: Artifacts',
+      DisplayName: 'Artifacts',
+      SchemaName: '__mj',
+      BaseTable: 'Artifact',
+      Fields: [
+        { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
+        { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
+      ],
+    });
+    const chartProvider = {
+      CurrentUser: chartUser,
+      Entities: [artifactsEntity],
+      EntityByName: (n: string) => (n === 'MJ: Artifacts' ? artifactsEntity : undefined),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+
+    return { customDeck, chartProvider };
+}
+
+function popup(viewer: SlideDeckArtifactViewerComponent) {
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  Object.defineProperty(frame.contentWindow, 'ResizeObserver', {
+    value: class { observe() {} disconnect() {} },
+  });
+  vi.spyOn(window, 'open').mockReturnValue(frame.contentWindow);
+  viewer.OpenAudienceStageWindow();
+  return frame;
+}
+
+describe('Slides display boundaries', () => {
+  it('C01 withholds denied SVG on stage, miniature, Present and Audience', async () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    const region = viewer.ActiveSlide.Regions[0];
+    const decision = vi.spyOn(viewer, 'IsSnapshotVerified').mockReturnValue(true);
+    expect(viewer.ChartHtml(region.BlockSpec!, region)).not.toBe('');
+    decision.mockReturnValue(false);
+    expect.soft(viewer.ChartHtml(region.BlockSpec!, region)).toBe('');
+    viewer.PreVerifiedFrozenSnapshots = { [region.BlockSpec!.BlockID]: { Verified: false } };
+    f.detectChanges();
+    expect.soft(query(f, 'svg.mj-slide-chart-svg')).toBeNull();
+    await viewer.EnterPresentationMode('present');
+    f.detectChanges();
+    const frame = popup(viewer);
+    try {
+      expect(query(f, '.mj-slide-canvas-stage svg.mj-slide-chart-svg')).toBeNull();
+      expect(query(f, '.mj-slide-canvas-stage')?.textContent).toMatch(/unverified|restricted/i);
+      expect(frame.contentDocument?.querySelector('svg.mj-slide-chart-svg')).toBeNull();
+    } finally { frame.remove(); }
+  });
+
+  it('M01 maps public guest provenance to two independent approvals in one region', () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const first = customDeck.Slides[0];
+    const region = first.Regions[0];
+    const blocks = [region.BlockSpec!, { ...region.BlockSpec!, BlockID: 'extra' }];
+    region.MarkdownContent = blocks.map(block => SerializeDocumentBlock(block)).join('\n');
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    viewer.GuestSnapshotMode = true;
+    const provenance = blocks.map(block => ({
+      TargetType: 'SlideRegion' as const, TargetID: region.RegionID, BlockID: block.BlockID,
+      SlideID: first.SlideID, RegionID: region.RegionID, SnapshotVerified: true,
+      FrozenByUserName: 'Alice', FrozenAt: '2026-01-01',
+    }));
+    const keys = blocks.map(block => [first.SlideID, region.RegionID, block.BlockID].join(':'));
+    viewer.PreVerifiedFrozenSnapshots = MapGuestSnapshotDecisions(provenance);
+    const context = () => viewer['collectExportVerificationContext'](viewer.Deck);
+    expect(context().VerifiedBlockIds).toEqual(new Set(keys));
+    viewer.PreVerifiedFrozenSnapshots = MapGuestSnapshotDecisions([...provenance, { ...provenance[1], SnapshotVerified: false }]);
+    expect(context().VerifiedBlockIds).toEqual(new Set([keys[0]]));
+    expect(context().DeniedBlockIds.has(keys[1])).toBe(true);
+    viewer.PreVerifiedFrozenSnapshots = { [first.SlideID + ':' + region.RegionID]: { Verified: true } };
+    expect(context().VerifiedBlockIds.size).toBe(0);
+  });
+
+  it('C02 confines guest decisions to the approved occurrence and checks all directives', async () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const first = customDeck.Slides[0];
+    first.Layout = 'TitleAndBody';
+    first.Regions = [first.Regions[0]];
+    const region = first.Regions[0];
+    const second = structuredClone(first);
+    second.SlideID = 'other';
+    second.Regions[0].BlockSpec!.FrozenSnapshot!.Rows[0].Quarter = 'Withheld';
+    const extra = { ...second.Regions[0].BlockSpec!, BlockID: 'extra' };
+    second.Regions[0].MarkdownContent = SerializeDocumentBlock(extra);
+    customDeck.Slides = [first, second];
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    const key = first.SlideID + ':' + region.RegionID + ':' + region.BlockSpec!.BlockID;
+    viewer.PreVerifiedFrozenSnapshots = {
+      [key]: { Verified: true },
+      ['other:' + region.RegionID + ':extra']: { Verified: false },
+    };
+    const context = viewer['collectExportVerificationContext'](viewer.Deck);
+    expect(context.VerifiedBlockIds).toEqual(new Set([key]));
+    expect(context.DeniedBlockIds.has('other:' + region.RegionID + ':extra')).toBe(true);
+    await viewer.EnterPresentationMode('presenter');
+    const frame = popup(viewer);
+    try {
+      f.detectChanges();
+      expect(query(f, '.mj-slide-canvas-stage svg.mj-slide-chart-svg')).toBeTruthy();
+      expect(frame.contentDocument?.querySelector('.mj-slide-chart-svg')).toBeTruthy();
+      viewer.SelectSlide(second.SlideID);
+      f.detectChanges();
+      expect(query(f, '.mj-slide-canvas-stage svg.mj-slide-chart-svg')).toBeNull();
+      expect(frame.contentDocument?.body.textContent).not.toContain('Withheld');
+    } finally { frame.remove(); }
+  });
+
+  it.each(['denial', 'failure'])('C03 clears stage, audience and cached rows on permission %s', async reason => {
+    const { customDeck, chartProvider } = chartFixture();
+    const perms = { ArtifactID: 'art-slide-dom-1', CanRead: true, CanEdit: true, CanShare: true,
+      CanDelete: true, Source: 'Owner' as const, Reason: 'Owner' };
+    const check = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer').mockResolvedValue(perms);
+    const f = makeDeckFixture({ customDeck, readonly: true, provider: chartProvider });
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    await viewer.EnterPresentationMode('presenter');
+    f.detectChanges();
+    const frame = popup(viewer);
+    try {
+      const title = viewer.DisplayedSlide.Title;
+      expect(frame.contentDocument?.querySelector('.mj-slide-scene')).toBeTruthy();
+      expect(frame.contentDocument?.body.textContent).toContain(title);
+      if (reason === 'failure') check.mockRejectedValueOnce(new Error('offline'));
+      else check.mockResolvedValueOnce({ ...perms, CanRead: false });
+      await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({ ArtifactID: perms.ArtifactID });
+      f.detectChanges();
+      expect.soft(viewer['blockResultsByBlockId'].size).toBe(0);
+      expect.soft(viewer.PresentationFrozenDeck).toBeNull();
+      expect.soft(query(f, '.mj-slide-scene')).toBeNull();
+      expect.soft(frame.contentDocument?.querySelector('.mj-slide-scene')).toBeNull();
+      const freeze = vi.spyOn(SlideDeckEngine.Instance, 'FreezeDeckLiveBlocksForPresentation');
+      await viewer.EnterPresentationMode('present');
+      expect(viewer.IsPresentationActive).toBe(false);
+      expect(freeze).not.toHaveBeenCalled();
+      expect(() => viewer.OnExportPdf()).toThrow(/access/i);
+    } finally { frame.remove(); }
+  });
+
+  it('C07 keeps block qualifications, ordered directives and photo captions', () => {
+    const { customDeck } = chartFixture();
+    const [region, image, other] = customDeck.Slides[0].Regions;
+    region.MarkdownContent = 'Totals exclude returns.';
+    image.MarkdownContent = 'Photo caption';
+    other.Kind = 'rich-text';
+    other.MarkdownContent = 'Before\n\n' + SerializeDocumentBlock({ ...region.BlockSpec!, BlockID: 'embedded' }) + '\n\nAfter';
+    const f = makeDeckFixture({ customDeck });
+    const stage = query(f, '.mj-slide-canvas-stage')!;
+    expect(stage.querySelector('.mj-slide-live-block-box')).toBeTruthy();
+    expect(stage.textContent).toContain('Totals exclude returns.');
+    expect(stage.querySelector('.mj-photo-caption')?.textContent).toContain('Photo caption');
+    const body = stage.querySelector('[data-region-id="reg-tbl-1"]')!;
+    expect(body.querySelector('.mj-slide-live-block-box')).toBeTruthy();
+    expect(body.textContent).toMatch(/Before[\s\S]*After/);
+  });
+
+  it('C09 paginates locked tables in Present without changing the editor', async () => {
+    const deck = makeThreeSlideDeck();
+    const first = deck.Slides[0];
+    first.Layout = 'TitleAndBody';
+    first.Locked = true;
+    first.Regions = [{ RegionID: 'r', Label: '', Kind: 'table',
+      MarkdownContent: '|Q|USD|\n|---|---|\n' + Array.from({ length: 100 }, (_, i) => '|Row' + i + '|42|').join('\n') }];
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewer = f.componentInstance;
+    const original = JSON.stringify(viewer.Deck);
+    expect(query(f, '[data-testid="slide-overflow-repair-bar"]')?.textContent).toMatch(/continuation/i);
+    await viewer.EnterPresentationMode('presenter');
+    expect(viewer.ActiveDeckForDisplay.Slides.length).toBeGreaterThan(deck.Slides.length);
+    const last = viewer.ActiveDeckForDisplay.Slides.find(s => s.Regions[0].MarkdownContent.includes('Row99'))!;
+    viewer.SelectSlide(last.SlideID);
+    f.detectChanges();
+    expect(query(f, '.mj-slide-canvas-stage')?.textContent).toContain('Row99');
+    viewer.ExitPresentationMode();
+    expect(JSON.stringify(viewer.Deck)).toEqual(original);
+  });
+
+  it('H01 rejects reverse-resolution A to B to A requests', async () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const region = customDeck.Slides[0].Regions[0];
+    const block = region.BlockSpec!;
+    block.Mode = 'Live';
+    delete block.FrozenSnapshot;
+    block.ExtraFilter = 'A';
+    const completions: Array<(result: DocumentBlockExecutionResult) => void> = [];
+    vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(() =>
+      new Promise(resolve => completions.push(resolve)));
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    const slide = viewer.ActiveSlide;
+    const live = slide.Regions[0].BlockSpec!;
+    for (const filter of ['B', 'A']) {
+      live.ExtraFilter = filter;
+      viewer.SelectSlide(slide.SlideID);
+    }
+    expect(completions).toHaveLength(3);
+    for (const [i, complete] of Array.from(completions.entries()).reverse()) {
+      complete({ BlockID: live.BlockID, Kind: live.Kind, Mode: 'Live', Success: true,
+        Columns: [{ Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' }], Rows: [{ ARR: i }], TotalRowCount: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(viewer.GetDisplayRowsForBlock(live).Rows).toEqual([{ ARR: 2 }]);
+    expect(viewer.PreviewPlan(slide, viewer.Deck).Slide.Regions[0].BlockSpec?.FrozenSnapshot?.Rows).toEqual([{ ARR: 2 }]);
+  });
+
+  it('H01 discards changed offscreen results without invalidating unrelated miniatures', async () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const first = customDeck.Slides[0];
+    const live = first.Regions[0].BlockSpec!;
+    live.Mode = 'Live';
+    delete live.FrozenSnapshot;
+    vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue({
+      BlockID: live.BlockID, Kind: live.Kind, Mode: 'Live', Success: true, TotalRowCount: 1,
+      Columns: [{ Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' }], Rows: [{ ARR: 125 }],
+    });
+    const f = makeDeckFixture({ customDeck, provider: chartProvider });
+    const viewer = f.componentInstance;
+    await f.whenStable();
+    viewer.SelectSlide(viewer.Deck.Slides[2].SlideID);
+    const revision = viewer.SlideRevision(viewer.ActiveSlide);
+    const next = structuredClone(viewer.Deck);
+    next.Slides[0].Regions[0].BlockSpec!.ExtraFilter = 'other';
+    viewer['receiveSessionContent'](SlideDeckEngine.Instance.SerializeDeckSpec(next));
+    const plan = viewer.PreviewPlan(viewer.Deck.Slides[0], viewer.Deck);
+    expect(plan.Slide.Regions[0].BlockSpec?.FrozenSnapshot).toBeUndefined();
+    expect(viewer.SlideRevision(viewer.ActiveSlide)).toBe(revision);
+  });
+
+  it('C03 cancels pending presentation when read access disappears mid-query', async () => {
+    const { customDeck, chartProvider } = chartFixture();
+    const live = customDeck.Slides[0].Regions[0].BlockSpec!;
+    live.Mode = 'Live';
+    delete live.FrozenSnapshot;
+    const perms = { ArtifactID: 'art-slide-dom-1', CanRead: true, CanEdit: true, CanShare: true,
+      CanDelete: true, Source: 'Owner' as const, Reason: 'Owner' };
+    const check = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer').mockResolvedValue(perms);
+    let finish!: (result: DocumentBlockExecutionResult) => void;
+    vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const f = makeDeckFixture({ customDeck, readonly: true, provider: chartProvider });
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    const presenting = viewer.EnterPresentationMode('presenter');
+    check.mockResolvedValue({ ...perms, CanRead: false });
+    await ArtifactPermissionEngine.Instance.NotifyPermissionsChanged({ ArtifactID: perms.ArtifactID });
+    await presenting;
+    finish({ BlockID: live.BlockID, Kind: live.Kind, Mode: 'Live', Success: true,
+      Columns: [], Rows: [{ ARR: 99 }], TotalRowCount: 1 });
+    await Promise.resolve();
+    expect(viewer['blockResultsByBlockId'].size).toBe(0);
+    expect(viewer.IsPresentationActive).toBe(false);
+  });
+
+  it('H14 keeps unfinished edits private until returning to Edit', async () => {
+    const f = makeDeckFixture();
+    const viewer = f.componentInstance;
+    const slide = viewer.ActiveSlide;
+    viewer.OpenSuggestEditForRegion(slide.SlideID, slide.Regions[0].RegionID, 'Private review');
+    viewer.SuggestEditDraftText = 'Unpublished';
+    expect(viewer.SuggestEditTarget).toBeTruthy();
+    await viewer.EnterPresentationMode('presenter');
+    const frame = popup(viewer);
+    try {
+      for (const mode of ['presenter', 'present'] as const) {
+        await viewer.EnterPresentationMode(mode);
+        f.detectChanges();
+        expect(query(f, '.mj-slide-suggest-composer')).toBeNull();
+        expect(frame.contentDocument?.body.textContent).not.toContain('Unpublished');
+      }
+      viewer.ExitPresentationMode();
+      f.detectChanges();
+      expect(query(f, '.mj-slide-suggest-composer')).toBeTruthy();
+      expect(viewer.SuggestEditDraftText).toBe('Unpublished');
+    } finally { frame.remove(); }
+  });
+});
+
+describe('Slide scene parity', () => {
+  it.each(['auto','fixed'] as const)('H05 shares measured group steps under %s typography', async policy => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides[0].Visual = { FitPolicy: policy };
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewer = f.componentInstance;
+    const stage = query(f, '.mj-slide-canvas-stage')!;
+    const owner = stage.querySelector<HTMLElement>('[data-fit-group]')!;
+    const region = owner.querySelector<HTMLElement>('[data-fit-box]') ?? owner;
+    const group = owner.dataset.fitGroup!;
+    for (const box of Array.from(stage.querySelectorAll<HTMLElement>('*'))) {
+      Object.defineProperties(box, {
+        clientWidth: { value: 100 }, clientHeight: { value: 100 },
+        scrollHeight: { get: () => box === region && Number(owner.style.getPropertyValue('--fit') || 1) > 0.85 ? 101 : 80 },
+      });
+    }
+    viewer.AutoFit();
+    f.detectChanges();
+    const expected = policy === 'fixed' ? '1' : '0.85';
+    expect(owner.style.getPropertyValue('--fit')).toBe(expected);
+    const selector = '[data-fit-group="' + group + '"]';
+    expect(query(f, 'mj-slide-miniature ' + selector)?.getAttribute('style')).toContain('--fit:' + expected);
+    await viewer.EnterPresentationMode('presenter');
+    f.detectChanges();
+    const frame = popup(viewer);
+    try {
+      expect(frame.contentDocument?.querySelector<HTMLElement>(selector)?.style.getPropertyValue('--fit')).toBe(expected);
+    } finally { frame.remove(); }
+  });
+
+  it('H06 uses accessible foreground tokens for fit telemetry', () => {
+    makeDeckFixture();
+    const styles = document.head.textContent!;
+    expect(styles).toMatch(/\.mj-fit-status[^{}]*\{\s*color:\s*var\(--mj-status-success-text\)/);
+    expect(styles).toMatch(/\.mj-fit-status\.risk[^{}]*\{[^}]*var\(--mj-status-warning-text\)/);
+  });
+
+  it('H07 shows named Quadrant axes and separates Blank subtitle from master', () => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides[0].Layout = 'Quadrant';
+    deck.Slides[0].Visual = { AxisLabels: { Vertical: 'Impact', Horizontal: 'Time' } };
+    Object.assign(deck.Slides[1], { Layout: 'Blank', Title: '', Subtitle: 'Supporting detail' });
+    const f = makeDeckFixture({ customDeck: deck });
+    expect(query(f, '.mj-slide-canvas-stage .mj-vertical')?.textContent).toContain('Impact');
+    expect(query(f, '.mj-slide-canvas-stage .mj-axis:not(.mj-vertical)')?.textContent).toContain('Time');
+    f.componentInstance.SelectSlide(deck.Slides[1].SlideID);
+    f.detectChanges();
+    const geometry = f.componentInstance.ActiveRenderPlan.Geometry;
+    expect(geometry.Subtitle!.Y).toBeGreaterThanOrEqual(geometry.Master!.Y + geometry.Master!.Height);
+    expect(query(f, '.mj-slide-canvas-stage .mj-premise')?.getAttribute('style')).toContain(geometry.Subtitle!.Y + 'px');
+  });
+
+  it('M01 leaves nested keys alone and reorders focused cards', () => {
+    const f = makeDeckFixture({ customDeck: makeThreeSlideDeck() });
+    const viewer = f.componentInstance;
+    const id = viewer.Deck.Slides[1].SlideID;
+    const card = query(f, '[data-testid="filmstrip-slide-' + id + '"]') as HTMLElement;
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    card.querySelector('button')!.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false);
+    card.scrollIntoView = vi.fn();
+    card.focus();
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }));
+    f.detectChanges();
+    expect(viewer.Deck.Slides[0].SlideID).toBe(id);
+    expect(card.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('M02 replays identical motion without changing canvas scale and honors reduced motion', () => {
+    const deck = makeThreeSlideDeck();
+    for (const slide of deck.Slides) slide.Transition = 'slide';
+    const f = makeDeckFixture({ customDeck: deck });
+    const motion = query(f, '.mj-stage-motion') as HTMLElement;
+    const canvas = motion.parentElement!;
+    canvas.style.transform = 'scale(2)';
+    motion.animate = vi.fn();
+    for (const slide of deck.Slides.slice(1, 3)) {
+      f.componentInstance.SelectSlide(slide.SlideID);
+      f.detectChanges();
+    }
+    expect(motion.animate).toHaveBeenCalledTimes(2);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    f.componentInstance.SelectSlide(deck.Slides[0].SlideID);
+    f.detectChanges();
+    expect(motion.animate).toHaveBeenCalledTimes(2);
+    expect(canvas.style.transform).toBe('scale(2)');
+  });
+
+  it('L01 describes polish without promising motion', () => {
+    const f = makeDeckFixture();
+    expect(query(f, '[data-testid="polish-slide-btn"]')?.getAttribute('title')).toMatch(/layout and typography/i);
+  });
+
+  it('shows Optimal when measured DOM and output preflight fit cleanly, and Overflow Risk on genuine overflow', () => {
+    const deck = makeThreeSlideDeck();
+    deck.Slides[0].Layout = 'KpiStrip';
+    deck.Slides[0].Title = 'FY2026 Financial Performance Snapshot';
+    deck.Slides[0].Regions = Array.from({ length: 4 }, (_, i) => ({
+      RegionID: `kpi-${i + 1}`,
+      Kind: 'big-number' as const,
+      Label: `KPI ${i + 1}`,
+      BigNumberLabel: `Consolidated Operating Metric Label Number ${i + 1}`, // 44 chars (>28 editorial target) but fits cleanly!
+      BigNumberValue: '$6.85M',
+      BigNumberDelta: '+10.6% YoY',
+      MarkdownContent: 'Revenue outperformed budget across core programs.'
+    }));
+    const f = makeDeckFixture({ customDeck: deck });
+    const viewer = f.componentInstance;
+    const stage = query(f, '.mj-slide-canvas-stage')!;
+    let overflowing = false;
+    for (const box of Array.from(stage.querySelectorAll<HTMLElement>('*'))) {
+      Object.defineProperties(box, {
+        clientWidth: { value: 240, configurable: true },
+        clientHeight: { value: 140, configurable: true },
+        scrollWidth: { value: 240, configurable: true },
+        scrollHeight: { get: () => (overflowing ? 180 : 110), configurable: true },
+      });
+    }
+    viewer.AutoFit();
+    f.detectChanges();
+    expect(viewer.OutputAdvisory).toBe('');
+    expect(viewer.HasOverflowRisk).toBe(false);
+    expect(viewer.FitLabel).toBe('✓ Optimal · 0 Overflow');
+    expect(query(f, '[data-testid="slide-overflow-repair-bar"]')).toBeNull();
+
+    // Genuine measured DOM overflow still triggers Overflow Risk and displays the repair bar.
+    overflowing = true;
+    viewer.AutoFit();
+    f.detectChanges();
+    expect(viewer.HasOverflowRisk).toBe(true);
+    expect(viewer.FitLabel).toBe('⚠ Overflow Risk');
+    expect(query(f, '[data-testid="slide-overflow-repair-bar"]')).not.toBeNull();
+  });
+
+  it.each([
+    { label: 'light theme on dark cover', bg: '#FFFFFF', expectPlate: true },
+    { label: 'dark theme on dark cover', bg: '#0E1A2B', expectPlate: false },
+  ])('applies light logo backing plate accurately for $label', ({ bg, expectPlate }) => {
+    const logoUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const customDeck = makeThreeSlideDeck();
+    customDeck.Theme = { ...customDeck.Theme, BackgroundColor: bg, LogoDataUri: logoUri, LogoVariants: undefined };
+    const f = makeDeckFixture({ customDeck });
+    if (expectPlate) {
+      expect(query(f, '.mj-slide-canvas-stage .mj-logo-plate.mj-logo-plate-light img.deck-master-logo')).not.toBeNull();
+    } else {
+      expect(query(f, '.mj-slide-canvas-stage .mj-logo-plate')).toBeNull();
+      expect(query(f, '.mj-slide-canvas-stage img.deck-master-logo')).not.toBeNull();
+    }
   });
 });

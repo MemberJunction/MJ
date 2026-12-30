@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0194-rubrics-app-catalog-navigation.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,rubrics",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "5657BA2E-DDE4-4D09-B157-E7E43982957C"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.574Z",
+    "checksum": "f454fac01f7e77ded289f7bb8d8137bbe70a56cd28dee3a24a6ec88d5250f2af"
   }
 }

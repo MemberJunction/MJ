@@ -14,6 +14,7 @@ import {
     OmittedTableColumns,
     OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { BuildMetadataSupportObjectsSQL } from './metadataSupportObjects';
@@ -34,6 +35,7 @@ import {
 import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import path from 'path';
 import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL, PostgreSQLStoredExpression } from './computedColumnChange';
 import { ExecuteWithFallback } from './viewFallback';
@@ -2048,15 +2050,20 @@ $$ LANGUAGE sql STABLE;
     }
 
     public getHierarchyMetaFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_hierarchy_meta`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_hierarchy_meta');
     }
 
     public getDescendantsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_descendants`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_descendants');
     }
 
     public getAncestorsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_ancestors`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_ancestors');
+    }
+
+    /** `fn_<table>_<field>`, the shared stem of an entity field's hierarchy function names. */
+    protected HierarchyFunctionPrefix(entity: EntityInfo, field: EntityFieldInfo): string {
+        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}`;
     }
 
     /** @inheritdoc */
@@ -2154,7 +2161,7 @@ $$ LANGUAGE sql STABLE;
      * is consistent with how downstream views are emitted.
      */
     public getRootIDFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
-        return `fn_${this.toSnakeCase(entity.BaseTable)}_${this.toSnakeCase(field.Name)}_get_root_id`;
+        return FitPGIdentifier(this.HierarchyFunctionPrefix(entity, field), '_get_root_id');
     }
 
     /** @inheritdoc */
@@ -2868,22 +2875,138 @@ END $$`;
 
     /** @inheritdoc */
     getViewExistsSQL(): string {
-        return `SELECT 1 FROM information_schema.views WHERE table_name = @ViewName AND table_schema = @SchemaName`;
+        // Query pg_catalog so both regular views ('v') and materialized views ('m') are recognized,
+        // matching getViewColumnsSQL() which introspects both relation kinds.
+        return `SELECT 1
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = @SchemaName
+  AND c.relname = @ViewName
+  AND c.relkind IN ('v', 'm')`;
+    }
+
+    /** @inheritdoc */
+    get ViewColumnsReportNullability(): boolean {
+        return false;
     }
 
     /** @inheritdoc */
     getViewColumnsSQL(schema: string, viewName: string): string {
-        return `SELECT
-    column_name AS "FieldName",
-    data_type AS "Type",
-    COALESCE(character_maximum_length, 0) AS "Length",
-    COALESCE(numeric_precision, 0) AS "Precision",
-    COALESCE(numeric_scale, 0) AS "Scale",
-    CASE WHEN is_nullable = 'YES' THEN TRUE ELSE FALSE END AS "AllowsNull"
-FROM information_schema.columns
-WHERE table_schema = '${schema}'
-  AND table_name = '${viewName}'
-ORDER BY ordinal_position`;
+        const safeSchema = schema.replace(/'/g, "''");
+        const safeView = viewName.replace(/'/g, "''");
+        // Query pg_catalog using the exact same MJ-canonical Type/Length/Precision/Scale mapping as
+        // vwSQLColumnsAndEntityFields so virtual entities keep cross-platform SQL-Server-compatible
+        // EntityField metadata (e.g. 'uniqueidentifier' length 16, 'nvarchar', 'datetimeoffset', 'bit')
+        // instead of raw PostgreSQL information_schema names ('uuid', 'character varying', etc.).
+        // M13: Recursively unwind domain-over-domain chains (typtype = 'd') carrying forward the first
+        // non-default typmod down to the root non-domain base type.
+        // L3: Decode PostgreSQL's signed 11-bit numeric scale so negative scales (e.g. numeric(3,-2))
+        // map to -2 rather than unsigned 2046.
+        return `WITH RECURSIVE domain_chain AS (
+    SELECT
+        t.oid AS orig_oid,
+        t.oid AS cur_oid,
+        t.typname AS cur_typname,
+        t.typtype AS cur_typtype,
+        t.typbasetype AS next_oid,
+        t.typtypmod AS eff_typmod
+    FROM pg_catalog.pg_type t
+    UNION ALL
+    SELECT
+        dc.orig_oid,
+        parent.oid AS cur_oid,
+        parent.typname AS cur_typname,
+        parent.typtype AS cur_typtype,
+        parent.typbasetype AS next_oid,
+        COALESCE(NULLIF(dc.eff_typmod, -1), parent.typtypmod) AS eff_typmod
+    FROM domain_chain dc
+    JOIN pg_catalog.pg_type parent ON parent.oid = dc.next_oid
+    WHERE dc.cur_typtype = 'd'
+      AND dc.next_oid <> 0
+),
+resolved_types AS (
+    SELECT
+        orig_oid,
+        cur_typname AS base_typname,
+        eff_typmod AS domain_typmod
+    FROM domain_chain
+    WHERE cur_typtype <> 'd' OR next_oid = 0
+)
+SELECT
+    a.attname AS "FieldName",
+    CASE rt.base_typname
+        WHEN 'varchar'     THEN 'nvarchar'
+        WHEN 'text'        THEN 'nvarchar'
+        WHEN 'bpchar'      THEN 'nchar'
+        WHEN 'char'        THEN 'nchar'
+        WHEN 'uuid'        THEN 'uniqueidentifier'
+        WHEN 'bool'        THEN 'bit'
+        WHEN 'timestamptz' THEN 'datetimeoffset'
+        WHEN 'timestamp'   THEN 'datetime'
+        WHEN 'int4'        THEN 'int'
+        WHEN 'int2'        THEN 'smallint'
+        WHEN 'int8'        THEN 'bigint'
+        WHEN 'numeric'     THEN 'decimal'
+        WHEN 'float8'      THEN 'float'
+        WHEN 'float4'      THEN 'real'
+        WHEN 'bytea'       THEN 'varbinary'
+        WHEN 'jsonb'       THEN 'nvarchar'
+        WHEN 'json'        THEN 'nvarchar'
+        ELSE rt.base_typname::text
+    END AS "Type",
+    CASE
+        WHEN rt.base_typname IN ('varchar', 'bpchar', 'char') THEN
+            CASE WHEN tm.eff_typmod = -1 THEN -1 ELSE (tm.eff_typmod - 4) * 2 END
+        WHEN rt.base_typname IN ('text', 'bytea', 'jsonb', 'json') THEN -1
+        WHEN rt.base_typname = 'uuid'        THEN 16
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'timestamptz' THEN 10
+        WHEN rt.base_typname = 'timestamp'   THEN 8
+        WHEN rt.base_typname = 'numeric' THEN
+            CASE
+                WHEN tm.eff_typmod = -1 THEN 17
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 9  THEN 5
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 19 THEN 9
+                WHEN (((tm.eff_typmod - 4) >> 16) & 65535) <= 28 THEN 13
+                ELSE 17
+            END
+        ELSE a.attlen::integer
+    END AS "Length",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN ((tm.eff_typmod - 4) >> 16) & 65535
+        WHEN rt.base_typname = 'numeric'     THEN 38
+        WHEN rt.base_typname = 'int4'        THEN 10
+        WHEN rt.base_typname = 'int2'        THEN 5
+        WHEN rt.base_typname = 'int8'        THEN 19
+        WHEN rt.base_typname = 'timestamptz' THEN 34
+        WHEN rt.base_typname = 'timestamp'   THEN 23
+        WHEN rt.base_typname = 'bool'        THEN 1
+        WHEN rt.base_typname = 'float8'      THEN 53
+        WHEN rt.base_typname = 'float4'      THEN 24
+        ELSE 0
+    END AS "Precision",
+    CASE
+        WHEN rt.base_typname = 'numeric' AND tm.eff_typmod <> -1 THEN
+            CASE WHEN ((tm.eff_typmod - 4) & 2047) >= 1024
+                THEN ((tm.eff_typmod - 4) & 2047) - 2048
+                ELSE (tm.eff_typmod - 4) & 2047
+            END
+        WHEN rt.base_typname = 'timestamptz' THEN 7
+        WHEN rt.base_typname = 'timestamp'   THEN 3
+        ELSE 0
+    END AS "Scale",
+    NOT a.attnotnull AS "AllowsNull"
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+JOIN resolved_types rt ON rt.orig_oid = a.atttypid
+CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(a.atttypmod, -1), rt.domain_typmod) AS eff_typmod
+) tm
+WHERE n.nspname = '${safeSchema}'
+  AND c.relname = '${safeView}'
+  AND c.relkind IN ('v', 'm', 'r', 'p', 'f')
+ORDER BY a.attnum`;
     }
 
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
@@ -3402,8 +3525,12 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
      * because node-pg's simple query protocol would then abort the whole
      * batch on the first failure; running them separately gives a per-routine
      * error signal. Phase 3 installs the full-text objects, whose search
-     * function returns the base view's rowtype and so depends on phase 1.
-     * Phase 4 applies view-level GRANTs.
+     * Phase 3 installs the full-text objects, whose search function returns
+     * the base view's rowtype and so depends on phase 1. Phase 4 creates the
+     * entity's foreign-key and soft-PK indexes, one statement at a time;
+     * ownership/privilege errors log a warning and continue, while other failed
+     * indexes are reported (phase `indexes`) without skipping phase 5, the
+     * view-level GRANTs.
      */
     override async executeEntityPhased(opts: {
         entity: EntityInfo;
@@ -3413,6 +3540,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         crudUpdateSQL: string;
         crudDeleteSQL: string;
         ftsSQL: string;
+        indexStatements?: ReadonlyArray<string>;
         viewPermSQL: string;
         viewProbeSQL?: string | null;
         willRegenerate?: Set<string>;
@@ -3506,7 +3634,16 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 }
             }
 
-            // ── Phase 4: view permissions ────────────────────────────────
+            // ── Phase 4: indexes ─────────────────────────────────────────
+            // CodeGen generated these and wrote them to the index file, but no
+            // phase ran them on PostgreSQL, so FK and soft-PK indexes were never
+            // created (#5217). Each statement runs on its own so one bad index
+            // does not stop the rest. Ownership/privilege errors on tables owned
+            // by another role (e.g. Open App installers) warn and continue; other
+            // failures are reported without skipping the permissions phase.
+            const indexFailure = await this.RunIndexPhase(client, opts.entity, opts.indexStatements ?? []);
+
+            // ── Phase 5: view permissions ────────────────────────────────
             if (opts.viewPermSQL && opts.viewPermSQL.trim()) {
                 try {
                     await client.query(opts.viewPermSQL);
@@ -3519,9 +3656,84 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 }
             }
 
+            if (indexFailure) {
+                return { success: false, phase: 'indexes', error: indexFailure };
+            }
             return { success: true, phase: null };
         } finally {
             client.release();
+        }
+    }
+
+    /**
+     * Runs the entity's index statements one at a time (`CREATE INDEX IF NOT EXISTS`, so a rerun is
+     * a no-op), then reports any index on the entity's table that PostgreSQL marks invalid
+     * (`pg_index.indisvalid = false`, left behind by an interrupted build): `IF NOT EXISTS` skips
+     * such an index forever, so it needs a manual `REINDEX`.
+     *
+     * PostgreSQL requires table ownership to run `CREATE INDEX` (even with `IF NOT EXISTS`), so on
+     * installer-owned Open App tables a privilege error (`42501` / `must be owner of`) is logged as
+     * a warning rather than failing the entity. Returns an error only for non-privilege failures.
+     */
+    protected async RunIndexPhase(client: PGQueryable, entity: EntityInfo, statements: ReadonlyArray<string>): Promise<Error | null> {
+        const runnable = statements.filter(statement => statement.trim().length > 0);
+        if (runnable.length === 0) {
+            return null;
+        }
+        const failures: string[] = [];
+        for (const statement of runnable) {
+            try {
+                await client.query(statement);
+            } catch (e) {
+                const message = e instanceof Error ? e.message : String(e);
+                if (this.isIndexPrivilegeError(e, message)) {
+                    LogWarning(
+                        `Skipped index creation on ${entity.SchemaName}.${entity.BaseTable} due to table ownership/privileges: ${message}`
+                    );
+                } else {
+                    failures.push(message);
+                }
+            }
+        }
+        await this.ReportInvalidIndexes(client, entity);
+        if (failures.length === 0) {
+            return null;
+        }
+        return new Error(
+            `${failures.length} of ${runnable.length} index statement(s) failed on ${entity.SchemaName}.${entity.BaseTable}: ${failures.join('; ')}`
+        );
+    }
+
+    /** Returns true when a PostgreSQL error indicates insufficient table ownership/privileges (`42501`). */
+    private isIndexPrivilegeError(error: unknown, message: string): boolean {
+        const pgCode = typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        return pgCode === '42501' || /must be owner of|permission denied/i.test(message);
+    }
+
+    /** Logs a warning naming each invalid index on the entity's table. Never throws. */
+    protected async ReportInvalidIndexes(client: PGQueryable, entity: EntityInfo): Promise<void> {
+        try {
+            const result = await client.query(
+                `SELECT c.relname AS "IndexName"
+                   FROM pg_index i
+                   JOIN pg_class c ON c.oid = i.indexrelid
+                   JOIN pg_class t ON t.oid = i.indrelid
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                  WHERE n.nspname = '${EscapeSQLString(entity.SchemaName)}'
+                    AND t.relname = '${EscapeSQLString(entity.BaseTable)}'
+                    AND i.indisvalid = false`
+            );
+            const names = (result.rows ?? []).map(row => String((row as { IndexName?: unknown }).IndexName));
+            if (names.length > 0) {
+                LogWarning(
+                    `Invalid index(es) on ${entity.SchemaName}.${entity.BaseTable}: ${names.join(', ')}. ` +
+                    `CREATE INDEX IF NOT EXISTS skips an existing invalid index; run REINDEX INDEX on each to rebuild it.`
+                );
+            }
+        } catch (e) {
+            LogWarning(`Could not check for invalid indexes on ${entity.SchemaName}.${entity.BaseTable}: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -3600,7 +3812,12 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         // relatedFieldsSelect does NOT have a leading comma for the first field (starts with "\n    Field...").
         // `alias.*` unless the view leaves out a column of the base table, in which case the others
         // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
-        let select = this.baseTableSelectList(context.entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
+        let select = this.baseTableSelectList(
+            context.entity,
+            alias,
+            OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
+        );
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
         if (context.rootFieldsSelect) select += context.rootFieldsSelect;
@@ -4308,9 +4525,9 @@ END $$;`;
         const scopeFilter = entityIDs && entityIDs.length > 0
             ? `AND sf."EntityID" IN (${entityIDs.map(id => `'${id}'`).join(',')})`
             : '';
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // H13/M9: Match excludeSchemas case-insensitively and honor `%` wildcards (with literal `_` escaped)
+        // via the shared schema exclusion predicate builder.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true).trimStart();
         return `
 WITH fk_all AS (
    SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema",
@@ -4443,8 +4660,9 @@ ORDER BY "EntityID", "Sequence";
         qs: (schema: string, name: string) => string,
         excludeSchemas?: string[]
     ): string {
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID" AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')}))`
+        const excludePredicate = BuildExcludeSchemasSQLPredicate('e."SchemaName"', excludeSchemas, true);
+        const schemaFilter = excludePredicate
+            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID"${excludePredicate})`
             : '';
         return `
 UPDATE ${qs(mjCoreSchema, 'EntityField')} vf
@@ -4469,4 +4687,24 @@ WHERE vf."IsVirtual" = true
 `;
     }
 
+}
+
+/** PostgreSQL's identifier limit (NAMEDATALEN - 1). Longer names are silently truncated. */
+export const PG_MAX_IDENTIFIER_LENGTH = 63;
+
+/**
+ * `prefix + suffix` when it fits PostgreSQL's 63-character identifier limit; otherwise the suffix is
+ * kept whole and the prefix's tail is replaced with `_` plus the first 8 hex characters of a SHA-256
+ * of the full name. PostgreSQL truncates a longer name silently, so `fn_<long table>_<field>_get_descendants`
+ * and `..._get_ancestors` could truncate to the same name and overwrite each other (#5541). The hash
+ * keeps each fitted name distinct and stable across runs; a name that already fits is unchanged.
+ */
+export function FitPGIdentifier(prefix: string, suffix: string): string {
+    const full = `${prefix}${suffix}`;
+    if (full.length <= PG_MAX_IDENTIFIER_LENGTH) {
+        return full;
+    }
+    const hash = createHash('sha256').update(full).digest('hex').substring(0, 8);
+    const keep = Math.max(0, PG_MAX_IDENTIFIER_LENGTH - suffix.length - hash.length - 1);
+    return `${prefix.substring(0, keep)}_${hash}${suffix}`;
 }

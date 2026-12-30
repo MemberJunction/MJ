@@ -1,5 +1,6 @@
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { NormalizeUUID, ordinalCompare } from '@memberjunction/global';
+import { BuildExcludeSchemasSQLPredicate } from './schema-filters';
 
 /**
  * Unique keys as column sets (#4536).
@@ -51,6 +52,14 @@ export interface UniqueKeySetChanges {
 function schemaFilterSQL(dialect: SQLDialect, excludeSchemas: string[]): string {
    if (excludeSchemas.length === 0) {
       return '';
+   }
+   const isPostgres = dialect.PlatformKey === 'postgresql';
+   if (isPostgres || excludeSchemas.some(s => s.includes('%'))) {
+      return BuildExcludeSchemasSQLPredicate(
+         `e.${dialect.QuoteIdentifier('SchemaName')}`,
+         excludeSchemas,
+         isPostgres,
+      ).trimStart();
    }
    const list = excludeSchemas.map(s => dialect.QuoteStringLiteral(s)).join(', ');
    return `AND e.${dialect.QuoteIdentifier('SchemaName')} NOT IN (${list})`;

@@ -123,10 +123,11 @@ vi.mock('@memberjunction/ai', () => {
     GeneratedImage: MockGeneratedImage,
     BaseRealtimeModel: MockBaseRealtimeModel,
     BaseEmbeddings: class {},
-    // GeminiDecision and GeminiSpeechToText (re-exported from ../index) extend these; this suite never calls them.
+    // GeminiDecision, GeminiSpeechToText, and GeminiAudioGenerator (re-exported from ../index) extend these; this suite never calls them.
     BaseDecision: class {},
     BaseHostedSystemOneDecision: class {},
     BaseSpeechToText: class {},
+    BaseTextToSpeech: class {},
     NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
   };
 });
@@ -887,6 +888,15 @@ describe('GeminiLLM — generation config by model version', () => {
 
   afterEach(() => {
     warn.mockRestore();
+  });
+
+  it('passes a preview output budget through to both generation paths even with higher format defaults', async () => {
+    const params = { model: 'gemini-4-pro', responseFormat: 'JSON', maxOutputTokens: 37,
+      modelSpecificResponseFormat: { maxOutputTokens: 4096 } };
+    await run(params);
+    await runStreaming(params);
+    expect(requestConfig().maxOutputTokens).toBe(37);
+    expect(sendMessageStream.mock.calls[0][0].config.maxOutputTokens).toBe(37);
   });
 
   describe('models before Gemini 3.6 — sampling unchanged', () => {

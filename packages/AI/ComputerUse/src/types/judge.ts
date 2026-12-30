@@ -173,6 +173,11 @@ export class StepRecord {
      * failure classification. App-agnostic — derived from pixels only.
      */
     public ScreenshotHash: string = '';
+    /**
+     * True when the post-action screenshot decoded to the exact same RGBA pixels
+     * as the pre-action screenshot. Undefined when either frame was not captured.
+     */
+    public PostActionScreenshotIdentical?: boolean;
     /** The controller's reasoning for this step */
     public ControllerReasoning: string = '';
     /** Browser actions the controller requested */
@@ -224,12 +229,18 @@ export class StepRecord {
  /** Browser diagnostics captured during this step (console errors, failed requests, crashes). */
     public Diagnostics: BrowserDiagnosticEvent[] = [];
     /**
-     * Interactive elements the extractor found this step when element grounding
-     * is on — role/name/selector/bbox for each. Empty when grounding is
-     * off. The raw material that makes ClickElement/TypeIntoElement traces
-     * replayable and self-healable.
+     * Pre-action elements observed by the controller or replay engine. Resolve
+     * action indices and click coordinates against this snapshot only, since
+     * an action can remove an element or change the meaning of its index.
+     * Empty when element grounding is off.
      */
     public InteractiveElements: InteractiveElement[] = [];
+    /**
+     * Elements observed after this step's actions for checkpoints, goal
+     * postconditions and DOM assertions. Fall back to {@link InteractiveElements}
+     * only when no refresh was captured. An empty array is a valid end state.
+     */
+    public PostActionInteractiveElements?: InteractiveElement[];
     /**
      * Set when a multi-action batch stopped before running every requested action
      * — e.g. "executed 3/5 actions, stopped: url-changed". Surfaced to the

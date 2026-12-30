@@ -23,6 +23,9 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { CompositeKey, EntityInfo, Metadata } from '@memberjunction/core';
 
+import type { DiagramDocument } from '@memberjunction/diagram-core';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { DatabaseDesignerEngine } from '../services/database-designer.engine.js';
 import { DatabaseDesignerService } from '../services/database-designer.service.js';
 import { DatabaseModifyComponent } from './modify/database-modify.component.js';
@@ -542,6 +545,27 @@ export class DatabaseDesignerDashboardComponent extends BaseDashboard implements
         }
         this.navigationService.OpenEntityRecord('MJ: Entities', CompositeKey.FromID(candidate.ID));
         return { Success: true };
+    }
+
+    private isSavingEditableDiagram = false;
+
+    public async OnSaveAsEditableDiagram(doc: DiagramDocument): Promise<void> {
+        if (this.isSavingEditableDiagram) return;
+        this.isSavingEditableDiagram = true;
+        try {
+            const created = await CreateEditableDiagramArtifactInLibrary({
+                Title: doc.Title || 'Database Designer — Editable ERD',
+                Document: doc,
+                Provider: this.ProviderToUse,
+                CurrentUser: this.ProviderToUse.CurrentUser,
+            });
+            this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+            MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+        } finally {
+            this.isSavingEditableDiagram = false;
+        }
     }
 }
 

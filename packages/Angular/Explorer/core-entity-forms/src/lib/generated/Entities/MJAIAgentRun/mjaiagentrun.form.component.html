@@ -440,7 +440,7 @@
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="TestRunID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -1177,6 +1177,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJSplitTestRunObservations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessages"
+        SectionName="Inbox Messages"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','InitiatedByAgentRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','InitiatedByAgentRunID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digests Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigests"
+        SectionName="Record Digests"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigests')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digests','AgentRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digests','AgentRunID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigests')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigests', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

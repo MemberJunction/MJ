@@ -5,7 +5,9 @@ import fse from 'fs-extra';
 import * as path from 'path';
 import { minimatch } from 'minimatch';
 import fastGlob from 'fast-glob';
+import { FindAgentConfigurationConflicts } from '../lib/agent-configuration-conflicts';
 import { IsEntityFieldCreateAllowedField, IsEntityFieldEntityName, RecordFieldNames } from '../lib/entity-field-names';
+import { RecordClaimKey } from '../lib/record-claim-key';
 import { RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import {
   ValidationResult,
@@ -564,6 +566,8 @@ export class ValidationService {
       await this.validateFieldValue(fieldValue, fieldInfo, entityInfo, filePath, parentContext, ownerContext);
     }
 
+    this.warnAgentConfigurationConflicts(fields, entityInfo, filePath);
+
     // Check for required fields — only for NEW records. An existing record
     // (identified by a primaryKey block) already has values persisted in the
     // DB for any NOT-NULL field; metadata files routinely set only a subset of
@@ -626,6 +630,24 @@ export class ValidationService {
           suggestion: `Add "${field.Name}" to the fields object`,
         });
       }
+    }
+  }
+
+  /** Warns when an agent's column and its `Configuration` key disagree, because push can store only one of them. */
+  private warnAgentConfigurationConflicts(fields: Record<string, unknown>, entityInfo: EntityInfo, filePath: string): void {
+    const conflicts = FindAgentConfigurationConflicts(entityInfo.Name, fields, filePath, (left, right) => this.jsonValuesEqual(left, right));
+    for (const conflict of conflicts) {
+      this.addWarning({
+        type: 'validation',
+        severity: 'warning',
+        entity: entityInfo.Name,
+        field: conflict.Column,
+        file: filePath,
+        message:
+          `Field "${conflict.Column}" is ${this.formatClaimValue(conflict.ColumnValue)}, but "${conflict.ConfigurationKey}" in "Configuration" is ` +
+          `${this.formatClaimValue(conflict.ConfigurationValue)}. They are the same setting, so push stores only one of the two values`,
+        suggestion: `Set it only in "Configuration", or give both the same value`,
+      });
     }
   }
 
@@ -806,7 +828,7 @@ export class ValidationService {
       Line: this.recordStartLines.get(entityData),
       Fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {},
     };
-    const claimKey = `${entityName}:${JSON.stringify(entityData.primaryKey)}`;
+    const claimKey = RecordClaimKey(entityName, entityData.primaryKey);
     const claims = this.claimedPrimaryKeys.get(claimKey) ?? [];
     for (const earlier of claims) {
       const conflictingFields = Object.keys(claim.Fields).filter(

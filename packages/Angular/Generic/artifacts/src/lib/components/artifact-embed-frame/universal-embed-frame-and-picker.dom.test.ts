@@ -1,4 +1,5 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
@@ -14,10 +15,12 @@ import {
 } from '@memberjunction/core';
 import {
   ArtifactPermissionEngine,
+  DocumentLiveBlockEngine,
   MJArtifactVersionEntity,
   MJUserViewEntityExtended,
   type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
+import { CompareSnapshotRows } from '@memberjunction/artifacts-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import type {
@@ -54,10 +57,14 @@ class StubEntityViewerComponent {
   @Input() Entity: EntityInfo | null = null;
   @Input() ViewEntity: MJUserViewEntityExtended | null = null;
   @Input() ViewTypeID: string | null = null;
+  @Input() ViewTypeConfigs: ArtifactEmbedFrameComponent['EmbeddedViewTypeConfigs'] = null;
   @Input() ExtraFilter?: string;
   @Input() AutoSaveView = false;
   @Input() ShowRecycleBin = false;
   @Input() Config: Record<string, unknown> = {};
+  @Output() DataLoadStarted = new EventEmitter<void>();
+  @Output() DataLoadError = new EventEmitter<Error>();
+  @Output() DataLoaded = new EventEmitter<{ loadedRowCount: number }>();
   @Output() RecordOpened = new EventEmitter<unknown>();
 }
 
@@ -91,6 +98,9 @@ class StubQueryViewerComponent {
   @Input() ShowToolbar = true;
   @Input() PersistState = false;
   @Input() PersistParameters = false;
+  @Output() QueryStart = new EventEmitter<void>();
+  @Output() QueryError = new EventEmitter<Error>();
+  @Output() QueryComplete = new EventEmitter<{ Results: Array<{ Name: string }> }>();
   @Output() EntityLinkClick = new EventEmitter<unknown>();
 
   public get SerializedParams(): string {
@@ -101,11 +111,13 @@ class StubQueryViewerComponent {
 @Component({
   standalone: true,
   selector: 'mj-react-component',
-  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''" [attr.data-has-provider]="Provider ? 'true' : 'false'"></div>`,
+  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''" [attr.data-has-provider]="Provider ? 'true' : 'false'" [attr.data-component-props]="ComponentProps ? (ComponentProps | json) : ''"></div>`,
+  imports: [CommonModule],
 })
 class StubReactComponent {
   @Input() Provider: IMetadataProvider | null = null;
   @Input() component: { name?: string; code?: string } | null = null;
+  @Input() ComponentProps: Record<string, unknown> | null = null;
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
 }
 
@@ -232,6 +244,74 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(viewerEl.getAttribute('data-view-type-id')).toBe('vt-pivot');
     expect(query(f, '[data-testid="embed-frame-type-badge"]')?.textContent?.trim()).toBe('Pivot');
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Live');
+    const viewer = () => f.debugElement.query(By.directive(StubEntityViewerComponent)).injector.get(StubEntityViewerComponent);
+    const stale = viewer();
+    const completed = vi.fn();
+    f.componentInstance.ViewerCompleted.subscribe(completed);
+    f.componentRef.setInput('RefreshTrigger', 2);
+    await vi.waitFor(() => {
+      f.detectChanges();
+      const refreshed = query(f, '[data-testid="stub-entity-viewer"]');
+      expect(refreshed).not.toBeNull();
+      expect(refreshed).not.toBe(viewerEl);
+    });
+    stale.DataLoaded.emit({ loadedRowCount: 3 });
+    expect(completed).not.toHaveBeenCalled();
+    viewer().DataLoaded.emit({ loadedRowCount: 3 });
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 3 }));
+    stale.DataLoadError.emit(new Error('Superseded'));
+    expect(completed).toHaveBeenCalledTimes(1);
+    viewer().DataLoadStarted.emit();
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, Loading: true });
+    viewer().DataLoadError.emit(new Error('Page failed'));
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, ErrorMessage: 'Page failed' });
+    viewer().DataLoaded.emit({ loadedRowCount: 0 });
+    expect(completed).toHaveBeenLastCalledWith(expect.objectContaining({ Generation: 2, RowCount: 0 }));
+  });
+
+  it.each([true, false])('applies compact defaults without mutating saved view configs (explicit options %s)', async explicit => {
+    const { provider, ordersEntity } = createMockProvider();
+    const saved = {
+      Chart: {
+        chartType: 'combo', categoryField: 'Month', valueField: 'Revenue',
+        ...(explicit ? { showPeakCallouts: false, showReferenceLine: false, legendPosition: 'bottom' } : {}),
+      },
+      'vt-pivot': { rowFields: ['Region'], ...(explicit ? { hideEmptyRows: false } : {}) },
+    };
+    const original = JSON.stringify(saved);
+    const view = Object.create(MJUserViewEntityExtended.prototype) as MJUserViewEntityExtended;
+    Object.defineProperties(view, {
+      ID: { value: 'view-orders-chart' }, Name: { value: 'Orders' }, EntityID: { value: ordersEntity.ID },
+      ViewTypeID: { value: 'vt-chart' }, DisplayStateObject: { value: { viewTypeConfigs: saved } },
+    });
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [CommonModule, FormsModule, MJButtonDirective, StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent, StubQueryViewerComponent],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider, ViewEntity: view, ShowHeader: false, Compact: true,
+        Spec: { SourceKind: 'user_view', TargetId: 'view-orders-chart', DisplayMode: 'live' },
+      },
+    });
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(query(f, '[data-testid="stub-entity-viewer"]')).not.toBeNull();
+    });
+    const viewer = f.debugElement.query(de => de.componentInstance instanceof StubEntityViewerComponent)
+      .injector.get(StubEntityViewerComponent);
+    const configs = viewer.ViewTypeConfigs;
+    expect(configs?.find(entry => entry.viewTypeId === 'vt-chart')?.config).toMatchObject({
+      categoryField: 'Month', valueField: 'Revenue', hideSummaryVisually: true,
+      legendPosition: explicit ? 'bottom' : 'top', showPeakCallouts: !explicit, showReferenceLine: !explicit,
+    });
+    f.componentInstance.OnViewTypeOverrideSelect('Pivot');
+    f.detectChanges();
+    expect(viewer.ViewTypeID).toBe('vt-pivot');
+    expect(viewer.ViewTypeConfigs).toBe(configs);
+    expect(configs?.find(entry => entry.viewTypeId === 'vt-pivot')?.config).toMatchObject({
+      rowFields: ['Region'], hideToolbarTitle: true, hideEmptyRows: !explicit,
+    });
+    expect(JSON.stringify(saved)).toBe(original);
   });
 
   it('delegates artifact embeds to <mj-artifact-type-plugin-viewer> respecting VersionId pinning', async () => {
@@ -328,6 +408,61 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     const qv = query(f, '[data-testid="stub-query-viewer"]') as HTMLElement | null;
     expect(qv).not.toBeNull();
     expect(qv?.getAttribute('data-query-id')).toBe(queryUuid);
+    const viewer = () => f.debugElement.query(By.directive(StubQueryViewerComponent)).injector.get(StubQueryViewerComponent);
+    const stale = viewer();
+    const completed = vi.fn();
+    f.componentInstance.ViewerCompleted.subscribe(completed);
+    f.componentRef.setInput('RefreshTrigger', 2);
+    await vi.waitFor(() => {
+      f.detectChanges();
+      const refreshed = query(f, '[data-testid="stub-query-viewer"]');
+      expect(refreshed).not.toBeNull();
+      expect(refreshed).not.toBe(qv);
+    });
+    stale.QueryComplete.emit({ Results: [{ Name: 'West' }] });
+    expect(completed).not.toHaveBeenCalled();
+    viewer().QueryComplete.emit({ Results: [{ Name: 'West' }] });
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 1 }));
+    stale.QueryStart.emit();
+    stale.QueryError.emit(new Error('Superseded'));
+    expect(completed).toHaveBeenCalledTimes(1);
+    viewer().QueryStart.emit();
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, Loading: true });
+
+    const child = f.debugElement.query(By.directive(StubQueryViewerComponent));
+    child.triggerEventHandler('QueryError', new Error('Refresh failed'));
+    f.detectChanges();
+
+    expect(completed).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        Generation: 2,
+        ErrorMessage: 'Refresh failed',
+      }),
+    );
+    viewer().QueryComplete.emit({ Results: [] });
+    expect(completed).toHaveBeenLastCalledWith(expect.objectContaining({ Generation: 2, RowCount: 0 }));
+    child.triggerEventHandler('QueryComplete', { Success: false, ErrorMessage: 'No access', Results: [] });
+    expect(completed).toHaveBeenLastCalledWith({ Generation: 2, ErrorMessage: 'No access' });
+  });
+
+  it('rejects live dashboard parts explicitly without falling back to an artifact', () => {
+    const { provider, runViewSpy } = createMockProvider();
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [CommonModule, FormsModule, MJButtonDirective, StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent, StubQueryViewerComponent, StubReactComponent],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: { Provider: provider, Spec: {
+        SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile', DisplayMode: 'live',
+      } },
+    });
+    f.detectChanges();
+    expect(query(f, '[data-testid="embed-error-state"]')?.textContent).toContain('dashboard parts are unsupported');
+    expect(query(f, '[data-testid="embed-frame-type-badge"]')?.textContent).toContain('Dashboard Part');
+    expect(runViewSpy).not.toHaveBeenCalled();
+    const opened = vi.fn();
+    f.componentInstance.OpenInTabRequested.subscribe(opened);
+    f.componentInstance.OnOpenInTabClick();
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ DashboardID: 'dash', DashboardPartID: 'tile' }));
   });
 
   it('blocks circular embeds via MJ_EMBEDDED_ARTIFACT_ANCESTORS and enforces MJ_MAX_EMBED_DEPTH = 3', () => {
@@ -435,6 +570,10 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Presentation Frozen');
     expect(query(f, '[data-testid="embed-snapshot-chart"]')).not.toBeNull();
     expect(query(f, '[data-testid="embed-snapshot-verified"]')?.textContent).toContain('Verified HMAC');
+    f.componentRef.setInput('ShowSnapshotBar', false);
+    f.detectChanges();
+    expect(query(f, '.mj-embed-frame__snapshot-bar')).toBeNull();
+    expect(query(f, '[data-testid="embed-snapshot-chart"]')).not.toBeNull();
   });
 
   it('emits DisplayModeChanged, ViewTypeOverrideChanged, OpenInTabRequested, and RemoveRequested', () => {
@@ -657,7 +796,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(f.componentInstance.IsLoading).toBe(false);
   });
 
-  it('P1 #7: frozen Chart, Kanban, and Pivot honor signed DisplayState and compute full 7x1=7 Pivot totals BEFORE capping columns', () => {
+  function frozenChartFixture() {
     const { provider } = createMockProvider();
 
     // 1. Frozen Chart honoring signed DisplayState (avg Margin by Region, NOT sum of Sales by Name)
@@ -711,11 +850,173 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     });
     f.detectChanges();
 
+    return { f, provider, chartSnap };
+  }
+
+  it('uses the authenticated legacy Orders binding to compare hidden primary keys', () => {
+    const { provider, chartSnap } = frozenChartFixture();
+    const engine = DocumentLiveBlockEngine.Instance;
+    const legacy = {
+      ...chartSnap,
+      EntityName: undefined,
+      Binding: { SourceTargetID: 'orders' },
+      Columns: [{ Name: 'Region', DisplayName: 'Region' }],
+      Rows: [{ OrderNo: 'A', Region: 'West' }],
+      TotalRowCount: 1,
+    };
+    vi.spyOn(provider, 'EntityByName').mockReturnValue(new EntityInfo({
+      Name: 'Orders',
+      Fields: [{ Name: 'OrderNo', IsPrimaryKey: true, Type: 'nvarchar' }],
+    }));
+    const projected = engine.ProjectFrozenSnapshotForViewer(
+      { Kind: 'EntityView', EntityName: 'Orders', FrozenSnapshot: legacy },
+      provider.CurrentUser, provider,
+    );
+    const snapshot = projected.Snapshot!;
+    const diff = CompareSnapshotRows(
+      snapshot,
+      { ...snapshot, Rows: [{ OrderNo: 'B', Region: 'West' }] },
+      engine.GetSnapshotPrimaryKeyFields(snapshot, provider),
+    );
+    expect.soft(diff.Complete && diff.UnchangedRows === 1).toBe(false);
+    expect(snapshot.EntityName).toBe('Orders');
+    expect(diff).toMatchObject({ Complete: true, AddedRows: 1, RemovedRows: 1 });
+    expect(engine.GetSnapshotPrimaryKeyFields(legacy, provider)).toEqual(['OrderNo']);
+  });
+
+  it('P1 #7: frozen Chart, Kanban, and Pivot honor signed DisplayState and compute full 7x1=7 Pivot totals BEFORE capping columns', () => {
+    const { f, chartSnap } = frozenChartFixture();
     const bars = f.componentInstance.FrozenChartBars;
     expect(bars.map((b) => ({ Label: b.Label, Value: b.Value }))).toEqual([
       { Label: 'West', Value: 50 },
       { Label: 'East', Value: 20 },
     ]);
+
+    f.componentInstance.FrozenSnapshot = {
+      ...chartSnap,
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [{
+          viewTypeId: 'vt-chart',
+          config: {
+            chartType: 'combo', categoryField: 'Region', valueField: 'Sales', op: 'sum',
+            secondaryValueField: 'Margin', secondaryOp: 'avg',
+          },
+        }],
+      }),
+    };
+    const west = f.componentInstance.FrozenChartBars.find(bar => bar.Label === 'West');
+    expect(west?.Value).toBe(3000);
+    f.detectChanges();
+    expect(query(f, '.mj-chart-combo-dot[data-category="West"]')?.getAttribute('aria-label')).toContain('50');
+    expect(query(f, '.mj-chart-reference-line')).not.toBeNull();
+    const v = f.componentInstance;
+    const combo = v.FrozenSnapshot!;
+
+    v.FrozenSnapshot = {
+      ...combo,
+      Rows: [combo.Rows[0], { Region: 'East', Margin: 20 }],
+      TotalRowCount: 2,
+    };
+    expect.soft(v.FrozenAnalyticsWarning).toContain('Sales');
+    v.FrozenSnapshot = {
+      ...combo,
+      Rows: [combo.Rows[0], { Region: 'East', Margin: 20, Sales: null }],
+      TotalRowCount: 2,
+    };
+    expect(v.FrozenAnalyticsWarning).toBeNull();
+
+    v.FrozenSnapshot = {
+      ...combo,
+      ViewTypeID: 'vt-grid',
+      ViewTypeName: 'Grid',
+      ViewTypeOverride: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          { viewTypeId: 'Chart', config: { chartType: 'bar', categoryField: 'Region', valueField: 'Margin' } },
+          {
+            viewTypeId: 'aaaaaaaa-1111-4111-8111-111111111111',
+            config: {
+              chartType: 'combo', categoryField: 'Region', valueField: 'Sales', secondaryValueField: 'Margin',
+              op: 'sum', secondaryOp: 'avg',
+            },
+          },
+        ],
+      }),
+    };
+    f.detectChanges();
+    expect.soft(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+
+    v.FrozenSnapshot = {
+      ...combo, ViewTypeID: 'vt-grid', ViewTypeName: 'Grid', ViewTypeOverride: 'Pivot',
+      DisplayState: JSON.stringify({ viewTypeConfigs: {
+        Pivot: { rowFields: ['Region'], values: [{ field: 'Margin', op: 'sum' }] },
+        'bbbbbbbb-1111-4111-8111-111111111111': { rowFields: ['Region'], values: [{ field: 'Sales', op: 'sum' }] },
+      } }),
+    };
+    expect.soft(v.FrozenPivotMatrix?.RawGrandTotal).toBe(8000);
+    v.FrozenSnapshot = { ...v.FrozenSnapshot, Rows: [combo.Rows[0], { Region: 'East', Margin: 20 }], TotalRowCount: 2 };
+    expect.soft(v.FrozenAnalyticsWarning).toContain('Sales');
+
+    v.FrozenSnapshot = {
+      ...combo,
+      ViewTypeID: 'vt-grid',
+      ViewTypeName: 'Grid',
+      ViewTypeOverride: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          { viewTypeId: 'vt-grid', config: {} },
+          {
+            viewTypeId: 'vt-chart',
+            config: {
+              chartType: 'combo',
+              categoryField: 'Region',
+              valueField: 'Sales',
+              op: 'sum',
+              secondaryValueField: 'Margin',
+              secondaryOp: 'avg',
+            },
+          },
+        ],
+      }),
+    };
+    f.detectChanges();
+    expect.soft(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+
+    v.FrozenSnapshot = { ...combo, TotalRowCount: 4 };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-bar')).toBeNull();
+    const warning = () => query(f, '[data-testid="frozen-analytics-incomplete-warning"]');
+    expect(warning()?.textContent).toContain('Snapshot contains 3 of 4 rows');
+    expect(v.FrozenChartBars).toEqual([]);
+    for (const missing of ['Sales', 'Margin', 'Region']) {
+      v.FrozenSnapshot = {
+        ...combo,
+        Columns: combo.Columns.filter(column => column.Name !== missing),
+        Rows: combo.Rows.map(row => {
+          const copy = { ...row };
+          delete copy[missing];
+          return copy;
+        }),
+      };
+      f.detectChanges();
+      expect(query(f, '.mj-chart-bar')).toBeNull();
+      expect(warning()?.textContent).toContain(missing);
+    }
+
+    v.FrozenSnapshot = { ...combo, Columns: combo.Columns.filter(column => column.Name !== 'Sales') };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-combo-dot')).not.toBeNull();
+    v.FrozenSnapshot = { ...combo, Rows: [{ Region: 'West', Margin: 40 }], TotalRowCount: 1 };
+    f.detectChanges();
+    expect(warning()?.textContent).toContain('Sales');
+
+    f.componentInstance.FrozenSnapshot = {
+      ...combo,
+      Rows: [...chartSnap.Rows, { OrderName: 'O4', Region: 'North', Sales: 1500, Margin: 90 }],
+      TotalRowCount: 4,
+    };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-peak-callout')).not.toBeNull();
 
     // 2. Frozen Kanban honoring signed DisplayState (groupByField: 'Owner', titleField: 'OrderName', summaryField: 'Sales', wipLimits)
     const kanbanSnap: FrozenBlockSnapshot = {
@@ -800,8 +1101,53 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(pivot?.Rows[0].RawTotal).toBe(7);
     expect(pivot?.Rows[0].Total).toBe('7');
     expect(pivot?.RawGrandTotal).toBe(7);
-    expect(query(f, '[data-testid="embed-pivot-more-cols"]')?.textContent?.trim()).toBe('+1 more col');
-    expect(query(f, '[data-testid="embed-pivot-row-total"]')?.textContent?.trim()).toBe('7');
+    const root = f.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('tbody .mj-pivot-cell')).toHaveLength(7);
+    expect(query(f, '.mj-pivot-row-total')?.textContent?.trim()).toBe('7');
+
+    const host = root.querySelector<HTMLElement>('[data-testid="embed-snapshot-pivot"]')!;
+    const cell = host.querySelector('.mj-pivot-cell');
+    const scroller = host.querySelector<HTMLElement>('.mj-pivot-scroll')!;
+    scroller.scrollTop = 100;
+    v.FrozenSnapshot = { ...pivotSnap, Rows: pivotSnap.Rows.map(row => ({ ...row })) };
+    v.Spec = { ...v.Spec! };
+    f.detectChanges();
+    expect(root.querySelector('[data-testid="embed-snapshot-pivot"]')).toBe(host);
+    expect(root.querySelector('.mj-pivot-cell')).toBe(cell);
+    expect(root.querySelector('.mj-pivot-scroll')).toBe(scroller);
+    expect(scroller.scrollTop).toBe(100);
+
+    v.FrozenSnapshot = {
+      ...pivotSnap, ViewTypeID: 'vt-grid', ViewTypeName: 'Grid', ViewTypeOverride: 'Pivot',
+      DisplayState: JSON.stringify({ viewTypeConfigs: {
+        'vt-grid': {}, 'vt-pivot': { rowFields: ['Region'], values: [{ field: 'Profit', op: 'sum' }] },
+      } }),
+    };
+    f.detectChanges();
+    expect(warning()?.textContent).toContain('Profit');
+    expect(v.FrozenPivotMatrix).toBeNull();
+    v.FrozenSnapshot = { ...pivotSnap, TotalRowCount: 8 };
+    f.detectChanges();
+    expect(query(f, '.mj-pivot-cell')).toBeNull();
+    expect(warning()?.textContent).toContain('7 of 8 rows');
+
+    f.componentInstance.FrozenSnapshot = {
+      ...pivotSnap,
+      Columns: [...pivotSnap.Columns, { Name: 'Cost', DisplayName: 'Cost', Type: 'number' }],
+      Rows: [
+        { Region: 'North', Month: 'M1', Units: 0, Cost: null },
+        { Region: 'South', Month: 'M2', Units: 3, Cost: 25 },
+      ],
+      TotalRowCount: 2,
+      DisplayState: JSON.stringify({ viewTypeConfigs: [{ viewTypeId: 'vt-pivot', config: {
+        rowFields: ['Region'], columnFields: ['Month'],
+        values: [{ field: 'Units', op: 'sum' }, { field: 'Cost', op: 'avg', format: 'currency' }],
+      } }] }),
+    };
+    f.detectChanges();
+    const values = Array.from(root.querySelectorAll('tbody .mj-pivot-cell .mj-pivot-cell-value'), el => el.textContent);
+    expect(values).toEqual(['0', '—', '—', '—', '—', '—', '3', '$25.00']);
+    expect(f.componentInstance.FrozenPivotMatrix?.Rows[0].Cells).toEqual(['0', '—', '—', '—']);
   });
 
   it('P1 #15: loads component_spec from MJ: Components into <mj-react-component>, forwards MappedParameters, and resolves name-only queries', async () => {
@@ -860,6 +1206,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
       inputs: {
         Provider: provider,
         Spec: { SourceKind: 'component_spec', TargetId: compId, DisplayMode: 'live' },
+        QueryParameters: { CompanyID: 'comp-1', ForecastRunID: 'run-1' },
       },
     });
 
@@ -870,6 +1217,11 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(fComp, '[data-testid="stub-react-component"]')?.getAttribute('data-component-name')).toBe(
       'ExecutiveScorecard',
     );
+    const forwardedProps = JSON.parse(
+      query(fComp, '[data-testid="stub-react-component"]')?.getAttribute('data-component-props') || '{}',
+    ) as { Parameters?: Record<string, unknown>; Input?: Record<string, unknown> };
+    expect(forwardedProps.Parameters).toEqual({ CompanyID: 'comp-1', ForecastRunID: 'run-1' });
+    expect(forwardedProps.Input).toEqual({ CompanyID: 'comp-1', ForecastRunID: 'run-1' });
     expect(queriedEntities).toContain('MJ: Components');
     expect(queriedEntities).not.toContain('MJ: Artifacts');
     expect(queriedEntities).not.toContain('MJ: Artifact Versions');
@@ -1015,6 +1367,9 @@ describe('UniversalEmbedPickerComponent (<mj-universal-embed-picker>)', () => {
     });
     expect(emitted[0].EntityName).toBe('Orders');
     expect(emitted[0].ViewTypeName).toBe('Chart');
+    f.componentInstance.SelectItem({ ...sampleCatalog[0], SourceKind: 'dashboard_part', DashboardID: 'dash', DashboardPartID: 'tile' });
+    f.componentInstance.OnConfirm();
+    expect(emitted[1].Spec).toMatchObject({ SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile' });
   });
 
   it('registers /embed and /view slash commands in DocumentCollaborationService', () => {
@@ -1116,6 +1471,11 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     expect(mockSheet.NewLiveTableViewID).toBe('view-q3-orders');
     expect(mockSheet.NewLiveTableViewName).toBe('Q3 Wholesale Orders');
     expect(mockSheet.NewLiveTableEntityName).toBe('Orders');
+    mockSheet.OnSheetUniversalEmbedSelected({
+      Spec: { SourceKind: 'dashboard_part', TargetId: 'dash', DashboardPartID: 'tile', DisplayMode: 'live' }, Label: 'Dashboard',
+    });
+    expect(mockSheet.ActiveSheet.EmbeddedArtifacts).toHaveLength(1);
+    expect(mockSheet.StatusBannerMessage).toMatch(/cannot embed dashboard parts/i);
   });
 
   it('Slides: OnSlideUniversalEmbedSelected embeds User View on slide region and PresentationMode auto-switches to snapshot', () => {
@@ -1124,6 +1484,10 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     const mockSlides = Object.create(SlideDeckArtifactViewerComponent.prototype) as SlideDeckArtifactViewerComponent;
     Object.defineProperty(mockSlides, 'IsEditable', { get: () => true });
     Object.assign(mockSlides, {
+      providerIds: new WeakMap(),
+      providerSequence: 0,
+      pageIndexes: new WeakMap(),
+      loadedBlockSpecs: new Map(),
       Deck: deck,
       WorkspaceMode: 'edit',
       ShowUniversalEmbedPicker: false,
@@ -1168,6 +1532,16 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     // In Presentation mode -> auto-switched to snapshot!
     mockSlides.WorkspaceMode = 'present';
     expect(mockSlides.GetEmbedSpecForSlideBlock(updatedRegion.BlockSpec!).DisplayMode).toBe('snapshot');
+    mockSlides.WorkspaceMode = 'edit';
+    mockSlides.OpenUniversalEmbedPicker(updatedRegion);
+    const spec: EmbedContractSpec = {
+      SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile', DisplayMode: 'live',
+    };
+    mockSlides.OnSlideUniversalEmbedSelected({ Spec: spec, Label: 'Dashboard' });
+    const inserted = mockSlides.Deck.Slides[0].Regions.find(r => r.RegionID === updatedRegion.RegionID)!.BlockSpec!;
+    expect(inserted).toMatchObject({ Kind: 'DashboardPart', DashboardID: 'dash', DashboardPartID: 'tile' });
+    expect(inserted.ArtifactID).toBeUndefined();
+    expect(mockSlides.GetEmbedSpecForSlideBlock(inserted)).toMatchObject(spec);
   });
 
   it('P1 #5 & P1 #6: Docs, Slides, and Sheets route Frozen Snapshot picker selection through acknowledged server freeze workflow before committing, and memoize ancestor Sets', async () => {
@@ -1247,6 +1621,10 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     Object.defineProperty(mockSlides, 'IsEditable', { get: () => true });
     Object.defineProperty(mockSlides, 'ActiveSlide', { get: () => mockSlides.Deck.Slides[0] });
     Object.assign(mockSlides, {
+      providerIds: new WeakMap(),
+      providerSequence: 0,
+      pageIndexes: new WeakMap(),
+      loadedBlockSpecs: new Map(),
       Deck: deck,
       ShowUniversalEmbedPicker: true,
       targetUniversalEmbedRegionID: slideRegion.RegionID,

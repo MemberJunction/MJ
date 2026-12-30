@@ -166,6 +166,9 @@ describe('recordAccessTriggerCompiler', () => {
         const taskPg = CompileHierarchyClosureTriggerDDL(taskHier, 'postgresql');
         expect(taskPg.DDL).toContain('SECURITY DEFINER');
         expect(taskPg.DDL).toContain('OWNER TO "mj_rls_bypass"');
+        expect(taskPg.DDL).toContain('has_schema_privilege(');
+        expect(taskPg.DDL).toContain('GRANT CREATE ON SCHEMA');
+        expect(taskPg.DDL).toContain('REVOKE CREATE ON SCHEMA');
         expect(taskPg.DDL).toContain('(n."Visibility" <> \'Private\')');
         expect(taskPg.DDL).toContain('WITH RECURSIVE phys_anc AS');
         // B2: pg_advisory_xact_lock must execute BEFORE phys_anc and BEFORE IS DISTINCT FROM short-circuit
@@ -284,6 +287,9 @@ describe('recordAccessTriggerCompiler', () => {
         const dealPg = CompileEntityAccessPolicyTriggerDDL(validatedDealPolicies, 'postgresql');
         expect(dealPg.DDL).toContain('BOOL_OR(u."CanRead")');
         expect(dealPg.DDL).toContain('NULL::uuid AS "PrincipalID"');
+        expect(dealPg.DDL).toContain('has_schema_privilege(');
+        expect(dealPg.DDL).toContain('GRANT CREATE ON SCHEMA');
+        expect(dealPg.DDL).toContain('REVOKE CREATE ON SCHEMA');
 
         // Composite PK TeamJoin source
         const teamJoinValidated = ValidateEntityAccessPolicyMetadata(
@@ -685,5 +691,154 @@ describe('recordAccessTriggerCompiler', () => {
         expect(failRes.Success).toBe(false);
         expect(failRes.ContainmentEntitiesSynced).toEqual([]);
         expect(task.HasContainmentClosure).toBe(false);
+    });
+
+    it('compiles and reconciles count-only SECURITY DEFINER / EXECUTE AS drift probe helper across PG and SQL Server with strict least-privilege grants and warm-twice idempotency', async () => {
+        const ragEntity = new EntityInfo({
+            ID: '33333333-3333-4333-8333-333333333301',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+        });
+        const acrEntity = new EntityInfo({
+            ID: 'F6B17CA4-F2D6-47E7-9F97-7B3D1C183826',
+            Name: 'MJ: Access Control Rules',
+            SchemaName: '__mj',
+            BaseTable: 'AccessControlRule',
+            BaseView: 'vwAccessControlRules',
+        });
+        const empEntity = new EntityInfo({
+            ID: 'D5238F34-2837-EF11-86D4-6045BDEE16E6',
+            Name: 'MJ: Employees',
+            SchemaName: '__mj',
+            BaseTable: 'Employee',
+            BaseView: 'vwEmployees',
+        });
+        const ucaEntity = new EntityInfo({
+            ID: '33333333-3333-4333-8333-333333333309',
+            Name: 'MJ: User Connected Accounts',
+            SchemaName: '__mj',
+            BaseTable: 'UserConnectedAccount',
+            BaseView: 'vwUserConnectedAccounts',
+            EntityFields: [
+                { ID: 'uca-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'uca-2', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, Sequence: 2 },
+            ],
+        });
+        const ucaPolicy: EntityAccessPolicyInput = {
+            EntityID: ucaEntity.ID,
+            Name: 'User Connected Accounts - Owner User',
+            PolicyKind: 'Owner',
+            TargetRecordField: 'ID',
+            PrincipalSourceType: 'User',
+            PrincipalIDField: 'UserID',
+            DefaultMaxVisibilityTier: 0,
+            InheritUpHierarchy: false,
+            PropagatesToLinked: true,
+            CanRead: true,
+            CanUpdate: true,
+            CanDelete: true,
+            CanShare: false,
+            IsActive: true,
+            Sequence: 1,
+        };
+        const entities = [ragEntity, acrEntity, empEntity, ucaEntity];
+
+        // 1. PostgreSQL SECURITY DEFINER helper owned by mj_rls_bypass
+        const pgPlan = CompileDeclarativeRecordAccessPlan({
+            Entities: entities,
+            AccessPolicies: [ucaPolicy],
+            Platform: 'postgresql',
+            CoreSchema: '__mj',
+            BypassRoleName: 'mj_rls_bypass',
+        });
+        expect(pgPlan.ValidationErrors).toEqual([]);
+        expect(pgPlan.DriftProbeHelper).toBeDefined();
+        const pgHelper = pgPlan.DriftProbeHelper!;
+        expect(pgHelper.ObjectName).toBe('fn_mj_rls_check_record_access_drift');
+        expect(pgHelper.DDL).toContain('CREATE OR REPLACE FUNCTION "__mj"."fn_mj_rls_check_record_access_drift"()');
+        expect(pgHelper.DDL).toContain('SECURITY DEFINER');
+        expect(pgHelper.DDL).toContain('#variable_conflict use_column');
+        expect(pgHelper.DDL).toContain('SET search_path = pg_catalog, "__mj", pg_temp');
+        expect(pgHelper.DDL).toContain('@mj-rls-drift-probe-hash:');
+        expect(pgHelper.DDL).toContain('OWNER TO "mj_rls_bypass"');
+        expect(pgHelper.DDL).toContain('REVOKE ALL ON FUNCTION "__mj"."fn_mj_rls_check_record_access_drift"() FROM PUBLIC;');
+        expect(pgHelper.DDL).toContain('GRANT SELECT ON "__mj"."RecordAccessGrant" TO "mj_rls_bypass"');
+        expect(pgHelper.DDL).toContain('GRANT SELECT ON "__mj"."RecordHierarchyClosure" TO "mj_rls_bypass"');
+        expect(pgHelper.DDL).toContain('GRANT SELECT ON "__mj"."UserConnectedAccount" TO "mj_rls_bypass"');
+        expect(pgHelper.DDL).toContain("'cdp_UI', 'cdp_Developer', 'cdp_Integration'");
+        // Never grant table SELECT directly to cdp_* or PUBLIC
+        expect(pgHelper.DDL).not.toMatch(/GRANT SELECT ON .+ TO "?cdp_/i);
+        expect(pgHelper.DDL).not.toMatch(/GRANT SELECT ON .+ TO PUBLIC/i);
+
+        // 2. SQL Server WITH EXECUTE AS N'mj_rls_trigger_exec' helper
+        const ssPlan = CompileDeclarativeRecordAccessPlan({
+            Entities: entities,
+            AccessPolicies: [ucaPolicy],
+            Platform: 'sqlserver',
+            CoreSchema: '__mj',
+        });
+        expect(ssPlan.ValidationErrors).toEqual([]);
+        expect(ssPlan.DriftProbeHelper).toBeDefined();
+        const ssHelper = ssPlan.DriftProbeHelper!;
+        expect(ssHelper.ObjectName).toBe('sp_mj_rls_check_record_access_drift');
+        expect(ssHelper.DDL).toContain('CREATE OR ALTER PROCEDURE [__mj].[sp_mj_rls_check_record_access_drift]');
+        expect(ssHelper.DDL).toContain("WITH EXECUTE AS N'mj_rls_trigger_exec'");
+        expect(ssHelper.DDL).toContain('@mj-rls-drift-probe-hash:');
+        expect(ssHelper.DDL).toContain('REVOKE EXECUTE ON [__mj].[sp_mj_rls_check_record_access_drift] FROM [public];');
+        expect(ssHelper.DDL).toContain('GRANT SELECT ON [__mj].[RecordAccessGrant] TO [mj_rls_trigger_exec];');
+        expect(ssHelper.DDL).toContain('GRANT SELECT ON [__mj].[UserConnectedAccount] TO [mj_rls_trigger_exec];');
+        expect(ssHelper.DDL).toContain('INSERT INTO @Results');
+        // SQL Server forbids CTEs inside derived tables
+        expect(ssHelper.DDL).not.toContain('FROM (WITH ');
+        expect(ssHelper.DDL).not.toMatch(/GRANT SELECT ON .+ TO \[cdp_/i);
+
+        // 3. Warm-twice idempotency in ReconcileDeclarativeRecordAccess (PostgreSQL)
+        let liveHelperSrc: string | null = null;
+        const appliedBatches: string[] = [];
+        const mockPgConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    appliedBatches.push(sql);
+                    if (sql.includes('fn_mj_rls_check_record_access_drift')) {
+                        liveHelperSrc = sql;
+                    }
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('fn_mj_rls_check_record_access_drift') && sql.includes('pg_proc')) {
+                    return { recordset: liveHelperSrc ? [{ helper_src: liveHelperSrc }] : [] };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const coldRes = await ReconcileDeclarativeRecordAccess({
+            Entities: entities,
+            AccessPolicies: [ucaPolicy],
+            Platform: 'postgresql',
+            Conn: mockPgConn,
+            CoreSchema: '__mj',
+        });
+        expect(coldRes.Success).toBe(true);
+        expect(coldRes.DriftProbeHelperApplied).toBe(true);
+        expect(coldRes.DriftProbeHelperSkippedUnchanged).toBe(false);
+
+        appliedBatches.length = 0;
+        const warmRes = await ReconcileDeclarativeRecordAccess({
+            Entities: entities,
+            AccessPolicies: [ucaPolicy],
+            Platform: 'postgresql',
+            Conn: mockPgConn,
+            CoreSchema: '__mj',
+        });
+        expect(warmRes.Success).toBe(true);
+        expect(warmRes.DriftProbeHelperApplied).toBe(false);
+        expect(warmRes.DriftProbeHelperSkippedUnchanged).toBe(true);
+        expect(appliedBatches.some((b) => b.includes('fn_mj_rls_check_record_access_drift'))).toBe(false);
     });
 });

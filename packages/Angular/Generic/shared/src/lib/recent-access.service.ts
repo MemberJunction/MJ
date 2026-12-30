@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { IMetadataProvider, Metadata, RunView, CompositeKey, LogError, EntityRecordNameInput } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, CompositeKey, LogError, EntityRecordNameInput, IsSharedAnonymousUserID } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { MJUserRecordLogEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BehaviorSubject, Observable } from 'rxjs';
@@ -93,6 +93,11 @@ export class RecentAccessService {
   ): Promise<void> {
     try {
       const md = this.Provider;
+      // Every anonymous magic-link visitor signs in as one shared user, whose log rows would be
+      // read back by every other visitor; such a session keeps no access log.
+      if (IsSharedAnonymousUserID(md.CurrentUser?.ID)) {
+        return;
+      }
       const entityInfo = md.Entities.find(e => e.Name === entityName);
       if (!entityInfo) {
         console.warn(`RecentAccessService: Entity "${entityName}" not found in metadata`);

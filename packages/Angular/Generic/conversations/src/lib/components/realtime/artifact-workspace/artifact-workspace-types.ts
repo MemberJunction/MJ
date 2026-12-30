@@ -13,6 +13,12 @@ export const COLLABORATIVE_ARTIFACT_TYPES: ReadonlySet<string> = new Set([
   'presentation',
   'whiteboard diagram',
   'whiteboard',
+  'diagram',
+  'workflow',
+  'media',
+  'image production',
+  'video production',
+  'audio production',
 ]);
 
 export const COLLABORATIVE_ARTIFACT_DRIVERS: ReadonlySet<string> = new Set([
@@ -20,6 +26,10 @@ export const COLLABORATIVE_ARTIFACT_DRIVERS: ReadonlySet<string> = new Set([
   'spreadsheetartifactviewerplugin',
   'slidedeckartifactviewerplugin',
   'whiteboardartifactviewerplugin',
+  'diagramartifactviewerplugin',
+  'workflowartifactviewerplugin',
+  'mediastudioviewerplugin',
+  'videoproductionviewerplugin',
 ]);
 
 /**
@@ -53,7 +63,16 @@ export function IsComponentArtifactDescriptor(
   return normalizedType === 'component' || normalizedDriver === 'componentartifactviewerplugin';
 }
 
-export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';
+export type ArtifactSelectionDomain =
+  | 'document'
+  | 'spreadsheet'
+  | 'slides'
+  | 'whiteboard'
+  | 'diagram'
+  | 'workflow'
+  | 'media';
+
+export type DiagramSelectionElementKind = 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
 
 export interface ArtifactSelectionAnchor {
   domain: ArtifactSelectionDomain;
@@ -65,6 +84,20 @@ export interface ArtifactSelectionAnchor {
   slideNumber?: number;
   slideId?: string;
   elementId?: string;
+  pageId?: string;
+  elementKind?: DiagramSelectionElementKind;
+  point?: { x: number; y: number };
+  mediaKind?: 'image' | 'video' | 'audio';
+  beatId?: string;
+  lineId?: string;
+  startOffsetTicks?: number;
+  endOffsetTicks?: number;
+  variantId?: string;
+  renditionId?: string;
+  regionX?: number;
+  regionY?: number;
+  regionWidth?: number;
+  regionHeight?: number;
 }
 
 export interface ArtifactSelectionDelta {
@@ -77,13 +110,27 @@ export interface ArtifactSelectionDelta {
 export type ArtifactWorkspaceViewMode = 'edit' | 'suggest' | 'diff' | 'present';
 
 export interface ArtifactViewerNavigationAnchor {
+  AnchorType?: 'DocBlock' | 'SheetRange' | 'SlideRegion' | 'TimelineRange' | 'ImageRegion';
   Sheet?: string;
   Range?: string;
   SlideNumber?: number;
   SlideID?: string;
   ElementID?: string;
+  PageID?: string;
+  ElementKind?: DiagramSelectionElementKind;
+  Point?: { X: number; Y: number };
   Heading?: string;
   BlockID?: string;
+  BeatID?: string;
+  LineID?: string;
+  StartOffsetTicks?: number;
+  EndOffsetTicks?: number;
+  VariantID?: string;
+  RenditionID?: string;
+  RegionX?: number;
+  RegionY?: number;
+  RegionWidth?: number;
+  RegionHeight?: number;
   HighlightMs?: number;
 }
 

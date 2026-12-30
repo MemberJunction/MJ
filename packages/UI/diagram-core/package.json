@@ -1,0 +1,84 @@
+{
+  "name": "@memberjunction/diagram-core",
+  "version": "6.3.0-edge.7",
+  "description": "Framework-agnostic L0/L1 Lucidchart/Visio diagramming engine and interactive DOM/SVG canvas controller: A* obstacle-avoiding orthogonal routing, curved/straight connectors, label-aware hierarchical layout, alignment/distribution/snap guides, swimlanes/groups, undo/redo history, and SVG/Mermaid/JSON export.",
+  "type": "module",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./dom": "L1",
+    "./formats": "L0",
+    "./layout-job": "L0"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
+    "./diagram-canvas.css": "./styles/diagram-canvas.css",
+    "./standalone.css": "./styles/standalone.css",
+    "./styles/*": "./styles/*",
+    "./formats": {
+      "types": "./dist/formats/index.d.ts",
+      "default": "./dist/formats/index.js"
+    },
+    "./presets": {
+      "types": "./dist/presets/index.d.ts",
+      "default": "./dist/presets/index.js"
+    },
+    "./layout-job": {
+      "types": "./dist/layout-job.d.ts",
+      "default": "./dist/layout-job.js"
+    }
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit && tsc -p tsconfig.dom.json --noEmit"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Diagram",
+    "Flowchart",
+    "OrthogonalRouting",
+    "AutoLayout",
+    "Swimlanes",
+    "SVG",
+    "Mermaid",
+    "L0",
+    "L1"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.8",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
+    "saxes": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

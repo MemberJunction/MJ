@@ -174,4 +174,141 @@ describe('an adoption never closes a loop', () => {
         await committerOver(looping.entity, 'ROW-1', { C: 'D', D: 'C' }).CommitChild(rowChild(true), { ContentSourceID: 'S1', ParentID: 'C' }, 'ExtractionStatus', 'Complete');
         expect(looping.stored.ParentID).toBeNull();
     });
+
+    it('never creates a ParentID cycle when two concurrent adoptions target mutually referencing top-level items', async () => {
+        const db: Record<string, Record<string, unknown>> = {
+            A: {
+                ID: 'A',
+                URL: 'https://x.test/a',
+                Checksum: HASH,
+                ParentID: null,
+                ExtractionStatus: 'Complete',
+                TaggingStatus: 'Complete',
+                SegmentationStatus: 'Complete',
+                EmbeddingStatus: 'Complete',
+            },
+            B: {
+                ID: 'B',
+                URL: 'https://x.test/b',
+                Checksum: HASH,
+                ParentID: null,
+                ExtractionStatus: 'Complete',
+                TaggingStatus: 'Complete',
+                SegmentationStatus: 'Complete',
+                EmbeddingStatus: 'Complete',
+            },
+        };
+
+        const makeProvider = () => ({
+            RunView: async (params: { ExtraFilter: string; Fields?: string[] }) => {
+                // Yield so concurrent callers interleave across async boundaries.
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                if (params.Fields?.includes('ParentID')) {
+                    const id = /ID\s*=\s*'([^']+)'/.exec(params.ExtraFilter)?.[1] ?? '';
+                    return id in db ? { Success: true, Results: [{ ID: id, ParentID: db[id].ParentID }] } : { Success: true, Results: [] };
+                }
+                if (params.ExtraFilter.includes("DeleteStatus='Pending'")) {
+                    return { Success: true, Results: [] };
+                }
+                const url = /URL\s*=\s*'([^']+)'/.exec(params.ExtraFilter)?.[1] ?? '';
+                const matched = Object.values(db).find((row) => row.URL === url);
+                return { Success: true, Results: matched ? [{ ID: matched.ID }] : [] };
+            },
+            GetEntityObject: async () => {
+                const draft: Record<string, unknown> = {};
+                const target: Record<string, unknown> = {
+                    Fields: ITEM_FIELDS.map((Name) => ({ Name })),
+                    InnerLoad: async (ck: { KeyValuePairs: { Value: string }[] }) => {
+                        const row = db[ck.KeyValuePairs[0].Value];
+                        if (!row) return false;
+                        Object.assign(draft, row);
+                        return true;
+                    },
+                    Save: async () => {
+                        await new Promise((resolve) => setTimeout(resolve, 5));
+                        db[draft.ID as string] = { ...draft };
+                        return true;
+                    },
+                    NewRecord: () => {},
+                };
+                return new Proxy(target, {
+                    get: (t, prop: string) => (prop in t ? t[prop] : draft[prop]),
+                    set: (t, prop: string, value: unknown) => {
+                        if (prop in t) t[prop] = value;
+                        else draft[prop] = value;
+                        return true;
+                    },
+                });
+            },
+        });
+
+        const childB = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/b'));
+        childB.SetExtension('Pipeline', 'checksum', HASH);
+        const childA = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/a'));
+        childA.SetExtension('Pipeline', 'checksum', HASH);
+
+        const committer1 = new WorkingRecordCommitter(makeProvider() as never, {} as never);
+        const committer2 = new WorkingRecordCommitter(makeProvider() as never, {} as never);
+
+        await Promise.all([
+            committer1.CommitChild(childB, { ContentSourceID: 'S1', ParentID: 'A' }, 'ExtractionStatus', 'Complete'),
+            committer2.CommitChild(childA, { ContentSourceID: 'S1', ParentID: 'B' }, 'ExtractionStatus', 'Complete'),
+        ]);
+
+        const formsCycle = db.A.ParentID === 'B' && db.B.ParentID === 'A';
+        expect(formsCycle).toBe(false);
+        expect(db.A.ParentID === 'B' || db.B.ParentID === 'A').toBe(true);
+    });
+
+    it('reverts a newly formed ParentID cycle post-save when an external writer creates the reverse link concurrently', async () => {
+        const parents: Record<string, string | null> = { A: null, B: null };
+        let saveCount = 0;
+        const stored: Record<string, unknown> = {
+            ID: 'B',
+            URL: 'https://x.test/b',
+            Checksum: HASH,
+            ParentID: null,
+            ExtractionStatus: 'Complete',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+        };
+        const target: Record<string, unknown> = {
+            Fields: ITEM_FIELDS.map((Name) => ({ Name })),
+            InnerLoad: async () => true,
+            Save: async () => {
+                saveCount++;
+                parents.B = stored.ParentID as string | null;
+                // Simulate another process committing A.ParentID = 'B' concurrently with B's first save.
+                if (saveCount === 1) {
+                    parents.A = 'B';
+                }
+                return true;
+            },
+            NewRecord: () => {},
+        };
+        const entity = new Proxy(target, {
+            get: (t, prop: string) => (prop in t ? t[prop] : stored[prop]),
+            set: (t, prop: string, value: unknown) => {
+                if (prop in t) t[prop] = value;
+                else stored[prop] = value;
+                return true;
+            },
+        });
+
+        const childB = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/b'));
+        childB.SetExtension('Pipeline', 'checksum', HASH);
+
+        const result = await committerOver(entity, 'B', parents).CommitChild(
+            childB,
+            { ContentSourceID: 'S1', ParentID: 'A' },
+            'ExtractionStatus',
+            'Complete',
+        );
+
+        expect(stored.ParentID).toBeNull();
+        expect(parents.B).toBeNull();
+        expect(saveCount).toBe(2);
+        expect(result.ColumnsWritten).not.toContain('ParentID');
+    });
 });

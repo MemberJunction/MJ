@@ -1,7 +1,7 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJAuthBase } from '../mjexplorer-auth-base.service';
-import { BehaviorSubject, Observable, Subject, catchError, filter, from, map, of, throwError, takeUntil, take } from 'rxjs';
+import { BehaviorSubject, Observable, ReplaySubject, catchError, filter, from, map, of, throwError, takeUntil, take } from 'rxjs';
 import { MsalBroadcastService, MsalService, MSAL_INSTANCE, MSAL_GUARD_CONFIG, MSAL_INTERCEPTOR_CONFIG, MsalGuard } from '@azure/msal-angular';
 import { AccountInfo, AuthenticationResult } from '@azure/msal-common';
 import { CacheLookupPolicy, ClientAuthError, InteractionRequiredAuthError, InteractionStatus, PublicClientApplication, InteractionType, BrowserAuthError } from '@azure/msal-browser';
@@ -29,9 +29,10 @@ export class MJMSALProvider extends MJAuthBase implements OnDestroy {
   static readonly PROVIDER_TYPE = 'msal';
   readonly type = MJMSALProvider.PROVIDER_TYPE;
 
-  private readonly _destroying$ = new Subject<void>();
+  private readonly _destroying$ = new ReplaySubject<void>(1);
   private readonly _initializationCompleted$ = new BehaviorSubject<boolean>(false);
   private _initPromise: Promise<void> | null = null;
+  private _isDestroyed = false;
   /** Timestamp when a refresh-token exchange failed during token extraction, avoiding redundant 30s iframe hangs. */
   private _silentRefreshFailedAt: number | null = null;
 
@@ -160,21 +161,36 @@ export class MJMSALProvider extends MJAuthBase implements OnDestroy {
   // ============================================================================
 
   async initialize(): Promise<void> {
+    if (this._isDestroyed) {
+      return;
+    }
     if (this._initPromise) {
       return this._initPromise;
     }
 
-    this._initPromise = this._performInitialization();
-    return this._initPromise;
+    const initPromise = this._performInitialization().catch((err) => {
+      if (this._initPromise === initPromise) {
+        this._initPromise = null;
+      }
+      throw err;
+    });
+    this._initPromise = initPromise;
+    return initPromise;
   }
 
   private async _performInitialization(): Promise<void> {
     console.debug('[MSAL] Starting initialization...');
     await this.Auth.instance.initialize();
+    if (this._isDestroyed) {
+      return;
+    }
     console.debug('[MSAL] MSAL instance initialized');
 
     // Handle redirect immediately after initialization
     const redirectResponse = await this.Auth.instance.handleRedirectPromise();
+    if (this._isDestroyed) {
+      return;
+    }
     console.debug('[MSAL] Redirect response:', redirectResponse ? 'Found' : 'None');
 
     if (redirectResponse && redirectResponse.account) {
@@ -679,6 +695,9 @@ export class MJMSALProvider extends MJAuthBase implements OnDestroy {
   // ============================================================================
 
   private async ensureInitialized(): Promise<void> {
+    if (this._isDestroyed) {
+      return;
+    }
     if (!this._initPromise) {
       await this.initialize();
     } else if (!this._initializationCompleted$.value) {
@@ -811,6 +830,10 @@ export class MJMSALProvider extends MJAuthBase implements OnDestroy {
   // ============================================================================
 
   ngOnDestroy(): void {
+    if (this._isDestroyed) {
+      return;
+    }
+    this._isDestroyed = true;
     this._destroying$.next();
     this._destroying$.complete();
     this._initPromise = null;

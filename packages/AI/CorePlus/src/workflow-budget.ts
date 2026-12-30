@@ -12,14 +12,15 @@
 import type { AgentTreeBudget } from './agent-types';
 
 /** Dimension breached by a whole-workflow or root-tree execution limit. */
-export type WorkflowBudgetDimension = 'CostUsd' | 'WallClockMs' | 'Tokens' | 'Steps';
+export type WorkflowBudgetDimension = 'CostUsd' | 'WallClockMs' | 'Tokens' | 'Steps' | 'PayloadBytes';
 
 /** Machine-readable diagnostic code emitted on workflow/tree limit breach. */
 export type WorkflowBudgetBreachCode =
     | 'WORKFLOW_COST_LIMIT_EXCEEDED'
     | 'WORKFLOW_DURATION_LIMIT_EXCEEDED'
     | 'WORKFLOW_TOKEN_LIMIT_EXCEEDED'
-    | 'WORKFLOW_STEP_LIMIT_EXCEEDED';
+    | 'WORKFLOW_STEP_LIMIT_EXCEEDED'
+    | 'WORKFLOW_PAYLOAD_LIMIT_EXCEEDED';
 
 /** Execution layer that detected or attributed the budget breach. */
 export type WorkflowBudgetSourceScope = 'Workflow' | 'TaskGraph' | 'AgentTree';
@@ -86,6 +87,7 @@ export interface CreateWorkflowBudgetOptions {
     MaxTreeTokens?: number;
     MaxTreeCost?: number;
     MaxTreeDurationMs?: number;
+    MaxTreePayloadBytes?: number;
     WorkflowMaxCostUsd?: number;
     WorkflowMaxDurationMs?: number;
     WorkflowStartedAtMs?: number;
@@ -196,7 +198,8 @@ export function CreateWorkflowBudget(
         effectiveCost !== undefined ||
         effectiveDuration !== undefined ||
         options.MaxTreeSteps !== undefined ||
-        options.MaxTreeTokens !== undefined;
+        options.MaxTreeTokens !== undefined ||
+        options.MaxTreePayloadBytes !== undefined;
     const shouldCreateAbort = options.CreateAbortController ?? hasCaps;
 
     const initialCost =
@@ -211,12 +214,14 @@ export function CreateWorkflowBudget(
         ...(options.MaxTreeTokens !== undefined ? { maxTreeTokens: options.MaxTreeTokens } : {}),
         ...(options.MaxTreeCost !== undefined ? { maxTreeCost: options.MaxTreeCost } : {}),
         ...(options.MaxTreeDurationMs !== undefined ? { maxTreeDurationMs: options.MaxTreeDurationMs } : {}),
+        ...(options.MaxTreePayloadBytes !== undefined ? { maxTreePayloadBytes: options.MaxTreePayloadBytes } : {}),
         ...(options.WorkflowMaxCostUsd !== undefined ? { workflowMaxCostUsd: options.WorkflowMaxCostUsd } : {}),
         ...(options.WorkflowMaxDurationMs !== undefined ? { workflowMaxDurationMs: options.WorkflowMaxDurationMs } : {}),
         workflowStartedAtMs: startedAtMs,
         totalSteps: 0,
         totalTokens: 0,
         totalCost: initialCost,
+        peakPayloadBytes: 0,
         cumulativeCostUsd: initialCost,
         startedAtMs,
         lastUpdatedAtMs: startedAtMs,
@@ -245,6 +250,12 @@ export function SynchronizeWorkflowBudget(
     if (budget.maxTreeDurationMs === undefined && overrides.MaxTreeDurationMs !== undefined) {
         budget.maxTreeDurationMs = overrides.MaxTreeDurationMs;
     }
+    if (budget.maxTreePayloadBytes === undefined && overrides.MaxTreePayloadBytes !== undefined) {
+        budget.maxTreePayloadBytes = overrides.MaxTreePayloadBytes;
+    }
+    if (budget.peakPayloadBytes === undefined) {
+        budget.peakPayloadBytes = 0;
+    }
     if (budget.workflowMaxCostUsd === undefined && overrides.WorkflowMaxCostUsd !== undefined) {
         budget.workflowMaxCostUsd = overrides.WorkflowMaxCostUsd;
     }
@@ -267,7 +278,8 @@ export function SynchronizeWorkflowBudget(
         ResolveEffectiveWorkflowCostCap(budget) !== undefined ||
         ResolveEffectiveWorkflowDurationCapMs(budget) !== undefined ||
         budget.maxTreeSteps !== undefined ||
-        budget.maxTreeTokens !== undefined;
+        budget.maxTreeTokens !== undefined ||
+        budget.maxTreePayloadBytes !== undefined;
     if (!budget.abortController && (overrides.CreateAbortController || hasCaps)) {
         budget.abortController = new AbortController();
     }
@@ -301,6 +313,21 @@ export function ComputeWorkflowBudgetHeadroom(
         ...(costCap !== undefined ? { RemainingCostUsd: Math.max(0, costCap - cumulativeCostUsd) } : {}),
         ...(durationCap !== undefined ? { RemainingWallClockMs: Math.max(0, durationCap - elapsedWallClockMs) } : {}),
     };
+}
+
+function formatPayloadBytesLabel(bytes: number): string {
+    if (!Number.isFinite(bytes)) {
+        return '>V8 max string length';
+    }
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+    const kib = bytes / 1024;
+    if (kib < 1024) {
+        return `${kib.toFixed(1)} KiB`;
+    }
+    const mib = kib / 1024;
+    return `${mib.toFixed(2)} MiB`;
 }
 
 function stampBreach(
@@ -440,6 +467,34 @@ export function EvaluateWorkflowBudgetCaps(
             ...(context.TaskID ? { BreachingTaskID: context.TaskID } : {}),
             Reason: reason,
         });
+    }
+
+    if (
+        budget.maxTreePayloadBytes != null &&
+        Number.isFinite(budget.maxTreePayloadBytes) &&
+        budget.maxTreePayloadBytes >= 0
+    ) {
+        const peakBytes = budget.peakPayloadBytes ?? 0;
+        if (peakBytes >= budget.maxTreePayloadBytes) {
+            const reason =
+                budget.breachedReason ??
+                `Agent tree payload byte budget exceeded (${formatPayloadBytesLabel(peakBytes)}/${formatPayloadBytesLabel(budget.maxTreePayloadBytes)} peak payload across tree)`;
+            return stampBreach(budget, {
+                Code: 'WORKFLOW_PAYLOAD_LIMIT_EXCEEDED',
+                Dimension: 'PayloadBytes',
+                Limit: budget.maxTreePayloadBytes,
+                CumulativeCostUsd: headroom.CumulativeCostUsd,
+                ElapsedWallClockMs: headroom.ElapsedWallClockMs,
+                WorkflowStartedAtMs: startedAtMs,
+                BreachedAtMs: nowMs,
+                CurrentValue: peakBytes,
+                SourceScope: sourceScope,
+                ...(context.AgentName ? { BreachingAgentName: context.AgentName } : {}),
+                ...(context.RunID ? { BreachingRunID: context.RunID } : {}),
+                ...(context.TaskID ? { BreachingTaskID: context.TaskID } : {}),
+                Reason: reason,
+            });
+        }
     }
 
     if (budget.breachedReason) {

@@ -35,20 +35,20 @@ describe('Core MJ world-modules registry', () => {
         }
     });
 
-    it('accounts for all 26 packages/IntegrationTests/world/*.mjs files with zero orphans or duplicates', () => {
+    it('accounts for all 27 packages/IntegrationTests/world/*.mjs files with zero orphans or duplicates', () => {
         const diskFiles = readdirSync(WORLD_DIR)
             .filter(f => f.endsWith('.mjs'))
             .sort();
         const registeredFiles = CORE_MJ_WORLD_MODULES.map(m => m.FileName).sort();
         const ids = WORLD_MODULES.map(m => m.Id);
 
-        expect(diskFiles).toHaveLength(26);
-        expect(new Set(ids).size).toBe(26);
+        expect(diskFiles).toHaveLength(27);
+        expect(new Set(ids).size).toBe(27);
         expect(registeredFiles).toEqual(diskFiles);
     });
 
     it('supports lookup, listing, and conflict rejection on duplicate IDs with different filenames', () => {
-        expect(ListWorldModules().length).toBeGreaterThanOrEqual(26);
+        expect(ListWorldModules().length).toBeGreaterThanOrEqual(27);
         const webStudio = GetWorldModule('core-mj/web-studio-seed');
         expect(webStudio?.HasCliEntrypoint).toBe(true);
         expect(webStudio?.SeedFunctionName).toBe('SeedWebStudioWorld');
@@ -69,7 +69,7 @@ describe('Core MJ world-modules registry', () => {
         ).toThrow(/already registered/);
     });
 
-    it('requires deterministic RFC-4122 UUIDs on all 26 modules and flags dynamic or non-RFC-4122 fixtures', () => {
+    it('requires deterministic RFC-4122 UUIDs on all 27 modules and flags dynamic or non-RFC-4122 fixtures', () => {
         expect(CORE_MJ_WORLD_MODULES.every(m => m.RequiresDeterministicUuids === true)).toBe(true);
 
         const findings = ListWorldModulesWithUuidFindings();
@@ -85,7 +85,7 @@ describe('Core MJ world-modules registry', () => {
         }
 
         const compliantCount = CORE_MJ_WORLD_MODULES.filter(m => m.UuidAuditStatus === 'compliant').length;
-        expect(compliantCount).toBe(21);
+        expect(compliantCount).toBe(22);
     });
 
     it('runs a world module with noTeardown semantics and captures record output metadata', async () => {

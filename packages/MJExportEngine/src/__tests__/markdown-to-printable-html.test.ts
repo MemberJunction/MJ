@@ -99,7 +99,7 @@ describe('ConvertMarkdownToPrintableHtml', () => {
         const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Status', { LiveBlockNote: 'Open the document in MJ Explorer to see live data.' });
 
         expect(html).toContain(
-            '<div class="mj-print-block"><h3>Open orders</h3><p><em>Live MJ Block (SavedQuery)</em></p><p><em>Open the document in MJ Explorer to see live data.</em></p></div>',
+            '<div class="mj-print-block"><h3>Open orders</h3><p><em>Live MJ Block (SavedQuery)</em></p><p><em>Live block result unavailable. Refresh the block before exporting.</em></p><p><em>Open the document in MJ Explorer to see live data.</em></p></div>',
         );
     });
 
@@ -124,7 +124,12 @@ describe('ConvertMarkdownToPrintableHtml', () => {
             },
         };
 
-        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Members');
+        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Members', {
+            VerifyFrozenSnapshot: () => true,
+            ProjectFrozenSnapshot: () => ({
+                Allowed: true, Snapshot: block.FrozenSnapshot!, Rows: block.FrozenSnapshot!.Rows, Columns: block.FrozenSnapshot!.Columns,
+            }),
+        });
 
         expect(html).toContain('<h3>Members</h3>');
         expect(html).toContain('<thead><tr><th>Member Name</th><th>City</th></tr></thead><tbody><tr><td>Ana &lt;A&gt;</td><td>Oslo</td></tr></tbody>');
@@ -172,6 +177,7 @@ describe('ConvertMarkdownToPrintableHtml', () => {
 
         const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Members', {
             ContextUser: viewer,
+            VerifyFrozenSnapshot: () => true,
             Provider: provider,
         });
 
@@ -236,15 +242,20 @@ describe('ConvertMarkdownToPrintableHtml', () => {
             },
         };
         const expectedBase64 = Buffer.from(RasterizeBlockDiagramToPng(projectedBlock)).toString('base64');
-        const unprojectedBase64 = Buffer.from(RasterizeBlockDiagramToPng(blockA)).toString('base64');
+        const unprojectedBase64 = Buffer.from(RasterizeBlockDiagramToPng(blockA, undefined, {
+            BlockID: blockA.BlockID, Kind: blockA.Kind, Mode: blockA.Mode, Success: true,
+            Columns: blockA.FrozenSnapshot!.Columns, Rows: blockA.FrozenSnapshot!.Rows, TotalRowCount: 2,
+        })).toString('base64');
         expect(expectedBase64).not.toBe(unprojectedBase64);
 
         const htmlA = await ConvertMarkdownToPrintableHtml(blockDirective(blockA), 'Members', {
             ContextUser: viewer,
+            VerifyFrozenSnapshot: () => true,
             Provider: provider,
         });
         const htmlB = await ConvertMarkdownToPrintableHtml(blockDirective(blockB), 'Members', {
             ContextUser: viewer,
+            VerifyFrozenSnapshot: () => true,
             Provider: provider,
         });
 
@@ -282,6 +293,7 @@ describe('ConvertMarkdownToPrintableHtml', () => {
 
         const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Secret', {
             ContextUser: viewer,
+            VerifyFrozenSnapshot: () => true,
             Provider: emptyProvider,
         });
 

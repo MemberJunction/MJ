@@ -1,3 +1,4 @@
+import { ComputeDiagramRevision, ParseDiagramJson } from '@memberjunction/diagram-core';
 import { createHash } from 'node:crypto';
 import { CleanAndParseJSON, EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, IMetadataProvider, IRunViewProvider, LimitsConfigResolver, LogError, RunView, UserInfo } from '@memberjunction/core';
@@ -12,8 +13,10 @@ import {
   MJArtifactVersionEntity,
   MJFileEntity,
   SpreadsheetEngine,
+  SYNTHESIS_TARGET_TYPE_NAME_MAP,
   XlsxOpenXmlAdapter,
 } from '@memberjunction/core-entities';
+import { NormalizeSynthesisTargetKindSafe } from './artifact-tools/media-tool-helpers';
 import { FileStorageEngine } from '@memberjunction/storage';
 import { FormatArtifactWorkspaceToolDocs, RenderArtifactWorkspaceToolDocs } from './helpers/agent-doc-templates';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -22,7 +25,6 @@ import { AIRerankerRunner } from '@memberjunction/ai-reranker';
 import {
   ArtifactJsonValue,
   ArtifactToolArgs,
-  ArtifactToolExecutionContext,
   ArtifactToolResult,
   BaseArtifactToolLibrary,
   GovernedRunArtifactSummary,
@@ -40,10 +42,21 @@ import {
   FormatAgentActionSummary,
   GetArtifactLiveContentReaderHook,
   GetArtifactLiveMutationHook,
-  MUTATING_ARTIFACT_TOOL_NAMES,
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import {
+  MergeArtifactEntriesTrust,
+  PrevalidateGovernedToolInvocation,
+  ResolveArtifactCreationTrust,
+  RestoreStoredArtifactSuggestions,
+  SnapshotStoredArtifactSuggestionsForArtifact,
+  ValidatePostExecutionToolMutation,
+} from './artifact-tools/governed-artifact-dispatch-helper';
+import { ResolveValidatedToolDefinition } from './artifact-tools/artifact-inheritance-policy';
+import { ExecuteOpenWorkflowDraftTool, MatchesArtifactId } from './artifact-tools/workflow-draft-tool-handler';
+import { AGENT_MANAGER_METADATA_ID } from './artifact-tools/workflow-visual-tools';
+import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
 import {
@@ -82,9 +95,11 @@ export interface ArtifactToolManagerOptions {
   /** Metadata/entity provider used to query and save `MJ: Artifact Versions`. */
   provider?: IMetadataProvider;
   /** Lazy accessor for the active agent run (resolved after Phase 1 initialization). */
-  getAgentRun?: () => { ID?: string; Agent?: string | null } | null | undefined;
+  getAgentRun?: () => { ID?: string; AgentID?: string | null; Agent?: string | null } | null | undefined;
   /** Explicit `MJ: AI Agent Runs` ID for D5 version attribution. */
   agentRunId?: string;
+  /** Explicit trusted `MJ: AI Agents` ID for Workflow Agent Manager attribution (§4.1). */
+  agentId?: string;
   /** Explicit agent display name for D5 version attribution (`"Edited by <agentName>"`). */
   agentName?: string;
   /** Whether always-on artifact workspace tools are exposed even when no artifacts are attached yet. */
@@ -93,6 +108,8 @@ export interface ArtifactToolManagerOptions {
   getRunTaint?: () => ActiveRunTaint | undefined;
   /** Out-of-band server flag confirming the human user acknowledged the RLS/FLS snapshot freeze warning (`B7`). */
   allowFreezeFromUserConfirmation?: boolean;
+  /** Optional cancellation signal propagated from the owning agent run to long-running artifact tools. */
+  cancellationToken?: AbortSignal;
 }
 
 /**
@@ -208,16 +225,16 @@ export class ArtifactToolManager {
   private nextAlphaIndex = 0;
   private contextUser?: UserInfo;
   private provider?: IMetadataProvider;
-  private getAgentRun?: () => { ID?: string; Agent?: string | null } | null | undefined;
+  private getAgentRun?: () => { ID?: string; AgentID?: string | null; Agent?: string | null } | null | undefined;
   private getRunTaint?: () => ActiveRunTaint | undefined;
   private agentRunId?: string;
+  private agentId?: string;
   private agentName?: string;
   private workspaceEnabled = false;
   private allowFreezeFromUserConfirmation = false;
+  private cancellationToken?: AbortSignal;
   private touchedArtifacts: Map<string, GovernedRunArtifactSummary> = new Map();
   private enteredPresenceArtifactIds: Set<string> = new Set();
-
-  private static readonly MUTATING_TOOL_NAMES: ReadonlySet<string> = MUTATING_ARTIFACT_TOOL_NAMES;
 
   private static readonly STRUCTURAL_SPREADSHEET_TOOLS: ReadonlySet<string> = STRUCTURAL_SPREADSHEET_TOOLS;
 
@@ -247,9 +264,11 @@ export class ArtifactToolManager {
       this.getRunTaint = options.getRunTaint;
     }
     this.agentRunId = options?.agentRunId;
+    this.agentId = options?.agentId;
     this.agentName = options?.agentName;
     this.workspaceEnabled = options?.workspaceEnabled ?? Boolean(options?.contextUser || inputArtifacts.length > 0);
     this.allowFreezeFromUserConfirmation = options?.allowFreezeFromUserConfirmation === true;
+    this.cancellationToken = options?.cancellationToken;
     for (const artifact of inputArtifacts) {
       this.RegisterArtifact(artifact);
     }
@@ -359,11 +378,9 @@ export class ArtifactToolManager {
     this.contextUser = undefined;
     this.provider = undefined;
     this.getAgentRun = undefined;
-    this.agentRunId = undefined;
-    this.agentName = undefined;
+    this.agentRunId = undefined; this.agentName = undefined; this.cancellationToken = undefined;
     this.workspaceEnabled = false;
-    this.touchedArtifacts.clear();
-    this.enteredPresenceArtifactIds.clear();
+    this.touchedArtifacts.clear(); this.enteredPresenceArtifactIds.clear();
   }
 
   /** Whether any artifacts are attached/registered in the session */
@@ -640,6 +657,10 @@ export class ArtifactToolManager {
       }
     }
     if (this.IsWorkspaceEnabled()) {
+      const resolvedAgentId = this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined;
+      if (this.agentName === 'Agent Manager' && resolvedAgentId && UUIDsEqual(resolvedAgentId, AGENT_MANAGER_METADATA_ID)) {
+        names.add('create_workflow_draft');
+      }
       names.add('create_artifact');
       names.add('open_artifact');
       names.add('list_workspace_artifacts');
@@ -875,6 +896,7 @@ export class ArtifactToolManager {
   async ExecuteSingleToolCall(call: ArtifactToolCall): Promise<StoredToolResult> {
     const startedAt = Date.now();
 
+    if (call.tool === 'create_workflow_draft') return this.handleWorkflowDraft(call, startedAt);
     if (call.tool === 'create_artifact') {
       return this.handleCreateArtifactTool(call, startedAt);
     }
@@ -925,27 +947,39 @@ export class ArtifactToolManager {
     call: ArtifactToolCall,
     startedAt: number,
   ): Promise<StoredToolResult> {
-      const isMutatingTool = ArtifactToolManager.MUTATING_TOOL_NAMES.has(call.tool);
       const sanitizedInput = this.sanitizeToolInput(call.input);
-      const toolDef = targetEntry.library.GetToolList().find((def) => def.name === call.tool);
+
+      const makeDenied = (errorMessage: string): StoredToolResult => {
+        const stored: StoredToolResult = {
+          artifactId: call.artifactId,
+          tool: call.tool,
+          input: sanitizedInput,
+          result: { success: false, data: null, errorMessage },
+          timestamp: new Date(),
+          durationMs: Date.now() - startedAt,
+        };
+        this.toolResults.push(stored);
+        return stored;
+      };
+
+      if (targetEntry.artifactId && (!this.contextUser || !this.provider)) {
+        return makeDenied('Permission denied: authenticated contextUser and provider are required to access a persisted artifact.');
+      }
+
+      const isReloadTool = call.tool === 'reload_artifact';
+      const resolvedDef = isReloadTool ? undefined : ResolveValidatedToolDefinition(targetEntry.library, call.tool);
+      const toolDef = resolvedDef?.Definition;
+      if (!isReloadTool && !toolDef) {
+        return makeDenied(resolvedDef?.ErrorMessage ?? `Tool '${call.tool}' is not defined or has an invalid classification.`);
+      }
+      const isMutatingTool = toolDef ? toolDef.Mutates : false;
       if (toolDef?.inputSchema) {
-        const schemaErrors = ValidateJsonAgainstSchemaSubset(
-          sanitizedInput,
-          toolDef.inputSchema as JsonSchemaSubset,
-          '$'
-        );
+        const schemaErrors = ValidateJsonAgainstSchemaSubset(sanitizedInput, toolDef.inputSchema as JsonSchemaSubset, '$');
         if (schemaErrors.length > 0) {
           const validationStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: { validationErrors: schemaErrors },
-              errorMessage: `Invalid parameters for tool '${call.tool}': ${schemaErrors.join('; ')}`,
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
+            artifactId: call.artifactId, tool: call.tool, input: sanitizedInput,
+            result: { success: false, data: { validationErrors: schemaErrors }, errorMessage: `Invalid parameters for tool '${call.tool}': ${schemaErrors.join('; ')}` },
+            timestamp: new Date(), durationMs: Date.now() - startedAt,
           };
           this.toolResults.push(validationStored);
           return validationStored;
@@ -955,61 +989,41 @@ export class ArtifactToolManager {
         | Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>
         | undefined;
 
-      // 1. Permission check before any tool execution (Blocker 2, Lower #4 fail-closed on missing context)
+      const activeRunIdForAuth = this.agentRunId ?? this.getAgentRun?.()?.ID;
+      const activeAgentIdForAuth = this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined;
+      const activeAgentNameForAuth = this.agentName ?? this.getAgentRun?.()?.Agent ?? undefined;
+
+      // 1. Permission check before any tool execution (Blocker 2, Lower #4 fail-closed on missing context, §4.1/§4.3)
       if (targetEntry.artifactId) {
-        if (!this.contextUser || !this.provider) {
-          const missingCtxStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: authenticated contextUser and provider are required to access a persisted artifact.',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(missingCtxStored);
-          return missingCtxStored;
-        }
         resolvedPerms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
-          this.provider,
+          this.provider!,
           targetEntry.artifactId,
-          this.contextUser,
+          this.contextUser!,
         );
-        if (isMutatingTool && !resolvedPerms.CanEdit) {
-          const deniedStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have edit access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedStored);
-          return deniedStored;
+      }
+      if (isReloadTool) {
+        if (resolvedPerms && !resolvedPerms.CanRead) {
+          return makeDenied('Permission denied: user does not have read access to this artifact');
         }
-        if (!isMutatingTool && !resolvedPerms.CanRead) {
-          const deniedStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have read access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedStored);
-          return deniedStored;
-        }
+      } else if (toolDef) {
+        const auth = PrevalidateGovernedToolInvocation({
+          Library: targetEntry.library,
+          ToolName: call.tool,
+          LeafTypeName: targetEntry.typeName,
+          Permissions: resolvedPerms,
+          Context: {
+            contextUser: this.contextUser,
+            actorUserId: this.contextUser?.ID,
+            isEditor: resolvedPerms ? resolvedPerms.CanEdit : true,
+            provider: this.provider,
+            artifactId: targetEntry.artifactId,
+            agentRunId: activeRunIdForAuth,
+            agentId: activeAgentIdForAuth,
+            agentName: activeAgentNameForAuth,
+          },
+          Mode: 'session',
+        });
+        if (!auth.Allowed) return makeDenied(auth.ErrorMessage ?? 'Permission denied.');
       }
 
       // 1b. Handle universal reload_artifact recovery tool (Round 3 Item 9)
@@ -1091,21 +1105,26 @@ export class ArtifactToolManager {
         });
       }
 
+      const suggestionSnapshot = SnapshotStoredArtifactSuggestionsForArtifact(targetEntry.artifactId);
+      let suggestionCommitted = false;
       try {
       const ownerUserId = await this.resolveEntryOwnerUserId(targetEntry);
       // Wrap InvokeTool so any exception inside a handler becomes a structured
       // error result instead of propagating up to the agent loop.
-      const toolContext: ArtifactToolExecutionContext = {
+      const toolContext: SlideDeckToolContext = {
         contextUser: this.contextUser,
         actorUserId: this.contextUser?.ID,
         ownerUserId,
-        isEditor: resolvedPerms?.CanEdit,
+        isEditor: resolvedPerms ? resolvedPerms.CanEdit : true,
         provider: this.provider,
         artifactId: targetEntry.artifactId,
         agentRunId: activeRunIdForCall,
+        agentId: activeAgentIdForAuth,
         agentName: activeAgentNameForCall,
         resolveArtifactId: (idOrAlpha: string) => this.ResolveArtifactUuid(idOrAlpha),
         resolveVersionId: (idOrAlpha: string) => this.ResolveArtifactVersionUuid(idOrAlpha),
+        cancellationToken: this.cancellationToken,
+        ResolveChartRefs: (id, version) => this.resolveSlideChartRefs(id, version),
       };
       let result: ArtifactToolResult;
       try {
@@ -1135,22 +1154,14 @@ export class ArtifactToolManager {
       const hasConfigPatchMutation = Boolean(rawConfigurationPatch);
 
       if (resultObj && (hasContentMutation || hasConfigPatchMutation)) {
-        if (resolvedPerms && !resolvedPerms.CanEdit) {
-          const deniedMutation: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have edit access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedMutation);
-          return deniedMutation;
-        }
+        const postMutationErr = ValidatePostExecutionToolMutation({
+          ToolName: call.tool,
+          Definition: toolDef,
+          HasContentMutation: hasContentMutation,
+          HasConfigPatchMutation: hasConfigPatchMutation,
+          Permissions: resolvedPerms,
+        });
+        if (postMutationErr) return makeDenied(postMutationErr);
         if (!isMutatingTool && targetEntry.artifactId && this.contextUser && this.provider) {
           const lateConflict = await this.checkConcurrentDatabaseModification(targetEntry);
           if (lateConflict) {
@@ -1741,17 +1752,12 @@ export class ArtifactToolManager {
             : undefined;
       }
 
-      const stored: StoredToolResult = {
-        artifactId: call.artifactId,
-        tool: call.tool,
-        input: sanitizedInput,
-        result: storedResult,
-        timestamp: new Date(),
-        durationMs: Date.now() - startedAt,
-      };
+      if (storedResult.success) suggestionCommitted = true;
+      const stored: StoredToolResult = { artifactId: call.artifactId, tool: call.tool, input: sanitizedInput, result: storedResult, timestamp: new Date(), durationMs: Date.now() - startedAt };
       this.toolResults.push(stored);
       return stored;
       } finally {
+        if (!suggestionCommitted) RestoreStoredArtifactSuggestions(suggestionSnapshot);
         if (presenceEmittedWorking && presenceArtifactId && this.contextUser) {
           const postLocation =
             ExtractAgentTargetLocation(call.tool, sanitizedInput, settledContent, targetEntry.typeName, settledData) ??
@@ -2732,6 +2738,23 @@ export class ArtifactToolManager {
     return { operations: ops.length > 0 ? ops : undefined };
   }
 
+  private async handleWorkflowDraft(call: ArtifactToolCall, startedAt: number): Promise<StoredToolResult> {
+    const out = await ExecuteOpenWorkflowDraftTool(call.input, {
+      WorkspaceEnabled: this.IsWorkspaceEnabled(),
+      ContextUser: this.contextUser,
+      Provider: this.provider,
+      AgentId: this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined,
+      AgentName: this.agentName,
+      AgentRunId: this.agentRunId ?? this.getAgentRun?.()?.ID,
+      InheritedTrust: this.resolveCreationTrust(),
+      FindExistingAlphaId: (id) => [...this.artifacts.values()].find((e) => MatchesArtifactId(e.artifactId, id))?.alphaId,
+      RegisterArtifact: (artifact) => this.RegisterArtifact(artifact),
+      GetAvailableToolNames: (alphaId) => this.artifacts.get(alphaId)?.library.GetToolList().map((t) => t.name),
+      RecordTouchedSummary: (summary) => this.recordTouchedArtifactSummary(summary),
+    });
+    return this.recordToolResult(call, startedAt, out.Result, out.Trust);
+  }
+
   private async handleCreateArtifactTool(
     call: ArtifactToolCall,
     startedAt: number,
@@ -2878,13 +2901,43 @@ export class ArtifactToolManager {
     const initialResults: Array<{ tool: string; data: ArtifactToolResult['data'] }> = [];
     if (parsedInitOps.operations && registeredEntry) {
       let workingContent: string | Buffer = registeredEntry.content;
+      const isDiagramCreate = normalizedTypeName.trim().toLowerCase() === 'diagram';
+      const computeDiagRev = (content: string | Buffer): string | null => {
+        if (!isDiagramCreate) return null;
+        const raw = Buffer.isBuffer(content) ? content.toString('utf8') : String(content ?? '');
+        try {
+          return ComputeDiagramRevision(ParseDiagramJson(raw));
+        } catch {
+          return null;
+        }
+      };
+      let stagedDiagramHash = computeDiagRev(workingContent);
       for (const op of parsedInitOps.operations) {
-        const opRes = await registeredEntry.library.InvokeTool(
-          op.tool,
-          op.input ?? {},
-          workingContent,
-          { artifactId: alphaId },
-        );
+        const opDef = ResolveValidatedToolDefinition(registeredEntry.library, op.tool);
+        if (!opDef.Definition) {
+          this.artifacts.delete(alphaId);
+          return this.recordToolResult(call, startedAt, {
+            success: false,
+            data: null,
+            errorMessage: opDef.ErrorMessage ?? `Initial operation '${op.tool}' is not permitted.`,
+          });
+        }
+        let opInput: ArtifactToolArgs = op.input ? { ...op.input } : {};
+        const reqFields = (opDef.Definition.inputSchema as { required?: unknown } | undefined)?.required;
+        if (isDiagramCreate && stagedDiagramHash && Array.isArray(reqFields) && reqFields.includes('expectedRevisionHash')) {
+          opInput = { ...opInput, expectedRevisionHash: stagedDiagramHash };
+        }
+        const opRes = await registeredEntry.library.InvokeTool(op.tool, opInput, workingContent, {
+          artifactId: alphaId,
+          contextUser: this.contextUser,
+          actorUserId: this.contextUser?.ID,
+          isEditor: true,
+          provider: this.provider,
+          agentRunId: activeRunId,
+          agentId: this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined,
+          agentName: activeAgentName,
+          cancellationToken: this.cancellationToken,
+        });
         if (!opRes.success) {
           this.artifacts.delete(alphaId);
           return this.recordToolResult(call, startedAt, {
@@ -2899,6 +2952,7 @@ export class ArtifactToolManager {
             : undefined;
         if (typeof dataObj?.updatedContent === 'string') {
           workingContent = dataObj.updatedContent;
+          stagedDiagramHash = computeDiagRev(workingContent) ?? stagedDiagramHash;
         }
         initialResults.push({ tool: op.tool, data: opRes.data });
       }
@@ -3087,6 +3141,19 @@ export class ArtifactToolManager {
     );
   }
 
+  /** Called lazily by the slide tool after validating read access to the target artifact. */
+  private async resolveSlideChartRefs(artifactId: string, versionId?: string | null) {
+    for (const entry of this.artifacts.values()) {
+      if (!UUIDsEqual(entry.artifactId, artifactId) || (versionId && !UUIDsEqual(entry.versionId, versionId))) continue;
+      const source = this.entryToSynthesisSourceInput(entry);
+      return ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts;
+    }
+    // A pinned historical version must not be checked against the current workbook.
+    if (versionId) throw new Error('The pinned workbook chart catalog is unavailable.');
+    const { source } = await this.loadExternalReadableArtifact(artifactId);
+    return source ? ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts : [];
+  }
+
   private entryToSynthesisSourceInput(entry: ArtifactEntry): ArtifactSynthesisSourceInput {
     return {
       ArtifactID: entry.artifactId || entry.alphaId,
@@ -3250,13 +3317,15 @@ export class ArtifactToolManager {
     startedAt: number,
   ): Promise<StoredToolResult> {
     const input = call.input ?? {};
-    const targetKind = ArtifactSynthesisEngine.Instance.NormalizeTargetKind(
-      typeof input['targetKind'] === 'string' ? input['targetKind'] : 'presentation',
-    );
+    const normalizedTarget = NormalizeSynthesisTargetKindSafe(input['targetKind']);
+    if (!normalizedTarget.TargetKind) {
+      return this.recordToolResult(call, startedAt, { success: false, data: null, errorMessage: normalizedTarget.ErrorMessage });
+    }
+    const targetKind = normalizedTarget.TargetKind;
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
         ? input['title'].trim()
-        : `Synthesized ${targetKind === 'presentation' ? 'Presentation' : targetKind === 'spreadsheet' ? 'Spreadsheet' : 'Document'}`;
+        : `Synthesized ${SYNTHESIS_TARGET_TYPE_NAME_MAP[targetKind]}`;
     const goal = typeof input['goal'] === 'string' ? input['goal'].trim() : '';
     const customDescription =
       typeof input['description'] === 'string' && input['description'].trim()
@@ -3391,7 +3460,7 @@ export class ArtifactToolManager {
           RawOutput: rawContentStr,
           FallbackTitle: title,
           AllowedSourceArtifactIds: allowedIds,
-          AvailableChartRefs: availableCharts,
+          AvailableChartRefs: linkChartsAndRanges ? availableCharts : [],
         })
       : ArtifactSynthesisEngine.Instance.BuildDeterministicFallbackSynthesis(
           digests,
@@ -3871,57 +3940,18 @@ export class ArtifactToolManager {
     return GovernedArtifactService.Instance.ResolveLibrary(typeName, toolLibraryClass);
   }
 
-  /**
-   * Resolves the highest-severity trust boundary across source artifacts so cross-artifact tools
-   * (`list_workspace_artifacts`, `create_synthesized_artifact`) preserve taint instead of laundering
-   * `'Untrusted'` / `'SemiTrusted'` data into `'Trusted'` outputs.
-   */
   private mergeEntriesTrust(entries: Iterable<ArtifactEntry>): {
     trustLevel?: ArtifactEntry['trustLevel'];
     sourceName?: string;
   } {
-    let highest: ArtifactEntry['trustLevel'] | undefined;
-    let sourceName: string | undefined;
-    for (const entry of entries) {
-      if (entry.trustLevel === 'Untrusted') {
-        return {
-          trustLevel: 'Untrusted',
-          ...(entry.sourceName
-            ? { sourceName: entry.sourceName }
-            : entry.name
-              ? { sourceName: `artifact:${entry.name}` }
-              : {}),
-        };
-      }
-      if (entry.trustLevel === 'SemiTrusted' && highest == null) {
-        highest = 'SemiTrusted';
-        sourceName = entry.sourceName ?? (entry.name ? `artifact:${entry.name}` : undefined);
-      }
-    }
-    if (!highest) {
-      return {};
-    }
-    return {
-      trustLevel: highest,
-      ...(sourceName ? { sourceName } : {}),
-    };
+    return MergeArtifactEntriesTrust(entries);
   }
 
   private resolveCreationTrust(sourceEntries?: Iterable<ArtifactEntry>): {
     trustLevel?: ArtifactEntry['trustLevel'];
     sourceName?: string;
   } {
-    const fromEntries = sourceEntries ? this.mergeEntriesTrust(sourceEntries) : {};
-    const runTaint = this.getRunTaint?.();
-    if (!runTaint || fromEntries.trustLevel === 'Untrusted') {
-      return fromEntries;
-    }
-    if (runTaint.TrustLevel === 'Untrusted') {
-      return { trustLevel: 'Untrusted', sourceName: runTaint.SourceName };
-    }
-    return fromEntries.trustLevel === 'SemiTrusted'
-      ? fromEntries
-      : { trustLevel: 'SemiTrusted', sourceName: runTaint.SourceName };
+    return ResolveArtifactCreationTrust(sourceEntries, this.getRunTaint?.());
   }
 
   private withEntryTrust(

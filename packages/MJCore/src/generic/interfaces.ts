@@ -495,6 +495,25 @@ export class EntitySaveOptions {
     OnValidated?: (entity: BaseEntity) => void;
 
     /**
+     * Server-side database-provider-only opt-in allowing trusted internal server engines (such as
+     * `SplitTestEngine` recording `MJ: Engagement Events`) to create a record on an entity whose
+     * `AllowCreateAPI` is `false` (where external GraphQL mutations are disabled).
+     *
+     * Strictly honored ONLY when `ProviderToUse.ProviderType === ProviderType.Database` and
+     * `!EntityInfo.VirtualEntity`. Never bypasses role `CanCreate`, API-key scope, Create
+     * field-level security, Create RLS, validation, hooks, or stored-procedure authorization.
+     */
+    AllowServerInternalCreate?: boolean = false;
+
+    /**
+     * Server-side database-provider-only opt-in allowing trusted internal server engines (such as
+     * post-commit privacy erasure/consent scrubbing on `MJ: Engagement Events`) to update a record
+     * on an entity whose `AllowUpdateAPI` is `false`. Strictly honored ONLY when
+     * `ProviderToUse.ProviderType === ProviderType.Database` and `!EntityInfo.VirtualEntity`.
+     */
+    AllowServerInternalUpdate?: boolean = false;
+
+    /**
      * When true, the save skips writing a Record Change (audit) row even when the entity has
      * `TrackRecordChanges` on.
      *

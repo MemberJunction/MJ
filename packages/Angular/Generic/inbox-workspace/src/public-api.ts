@@ -1,0 +1,49 @@
+/**
+ * @memberjunction/ng-inbox-workspace — L3A MJ-bound Unified Inbox workspace and Embedded Record Timeline.
+ */
+
+export {
+  DEFAULT_INBOX_PAGE_SIZE,
+  InboxRemoteDataAdapter,
+  MapAccountHealth,
+  MapAccountScope,
+  MapChannelCategory,
+  MapEntityLinkState,
+  MapOutboxState,
+  MapThreadStatus,
+  ParseSlotContributionsJSON,
+  RuleModelToServerJson,
+  ServerRuleRowToModel,
+  type InboxAccountRow,
+  type InboxChannelTypeRow,
+  type InboxEntityLinkRow,
+  type InboxMessageRow,
+  type InboxRuleRow,
+  type InboxThreadRow,
+  type InboxThreadSummaryRow,
+  type ReanchoredInboxLinkRow,
+  type ServerInboxRuleActions,
+  type ServerInboxRuleConditions,
+  type SharedSnapshotSummaryRow,
+} from './lib/inbox-remote-adapter';
+export {
+  MJInboxConnectedWorkspaceComponent,
+  type InboxWorkspaceNotificationEvent,
+} from './lib/mj-inbox-connected-workspace.component';
+export {
+  MJInboxRecordTimelineComponent,
+  TimelineThreadOpenRequestedEventArgs,
+} from './lib/mj-inbox-record-timeline.component';
+export {
+  BuildInboxViewCacheKey,
+  INBOX_PREFETCH_PAGE_SIZE,
+  InboxEngine,
+  type InboxCachedViewSnapshot,
+  type InboxPrefetchedPage,
+} from './lib/inbox-engine';
+export type { InboxDocumentUrlProvider } from './lib/inbox-document-preview';
+export {
+  MJInboxSchedulingPanelComponent,
+  type InboxSchedulingNotificationEvent,
+  type InboxSchedulingSubView,
+} from './lib/mj-inbox-scheduling-panel.component';

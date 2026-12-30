@@ -1,3 +1,4 @@
+import { UUIDsEqual } from '@memberjunction/global';
 /**
  * Calendar events tied to MemberJunction records.
  *
@@ -66,6 +67,37 @@ export type LinkedEventKey = CalendarCredentialSource & {
 
 export type UpdateLinkedEventParams = LinkedEventKey & { Changes: Partial<CalendarEventInput> };
 export type CancelLinkedEventParams = LinkedEventKey & { Comment?: string };
+
+/**
+ * Attaches an ALREADY-EXISTING external calendar event to a MemberJunction record without creating
+ * a new provider event, modifying attendees, or sending invitations.
+ */
+export type AttachExistingEventParams = CalendarCredentialSource & {
+    /** The `MJ: Communication Providers` name, e.g. 'Microsoft Graph', 'Gmail', or 'Local JSON'. */
+    ProviderName: string;
+    /** Whose calendar owns the existing event. */
+    Target: CalendarTarget;
+    /** The provider's external ID for the existing event. */
+    ExternalEventID: string;
+    /** Optional recurring series master ID when known. */
+    ExternalSeriesID?: string | null;
+    /** Optional iCalendar UID when known. */
+    ICalUID?: string | null;
+    /** The MJ entity name to associate with the event. */
+    EntityName: string;
+    /** Primary key of the MJ record to associate. */
+    RecordKey: CompositeKey;
+    /** When true, loads the event from the provider first to verify existence and refresh UID/series. Default false for pre-verified callers. */
+    VerifyWithProvider?: boolean;
+};
+
+/** Input for batch-loading active `MJ: Calendar Event Links` for one or more calendar events. */
+export type ListLinksForEventsParams = {
+    ProviderName: string;
+    Target: CalendarTarget;
+    ExternalEventIDs?: string[];
+    ICalUIDs?: string[];
+};
 
 export type LinkedEventResult = {
     Success: boolean;
@@ -164,6 +196,139 @@ export class CalendarEventLinks {
         } catch (err) {
             return { Success: false, ErrorMessage: this.describe('CreateLinkedEvent', err) };
         }
+    }
+
+    /**
+     * Attaches an already-existing external calendar event to an MJ record idempotently.
+     * NEVER calls `CreateEvent`, modifies attendees, or sends mail.
+     */
+    public async AttachExistingEvent(params: AttachExistingEventParams, contextUser: UserInfo): Promise<LinkedEventResult> {
+        try {
+            const refusal = CalendarTargetError('AttachExistingEvent', params.Target);
+            const entity = this.md.EntityByName(params.EntityName);
+            const externalId = params.ExternalEventID?.trim();
+            if (refusal || !entity) return { Success: false, ErrorMessage: refusal ?? `Entity '${params.EntityName}' not found.` };
+            if (!externalId) return { Success: false, ErrorMessage: 'AttachExistingEvent requires a non-empty ExternalEventID.' };
+
+            const prepared = await this.prepare(params.ProviderName, params, contextUser);
+            let verifiedEvent: CalendarEvent | undefined;
+            if (params.VerifyWithProvider) {
+                const fetched = await prepared.Provider.GetEvent(
+                    { Target: params.Target, ExternalEventID: externalId },
+                    prepared.Credentials
+                );
+                if (!fetched.Success || !fetched.Event) {
+                    return { Success: false, ErrorMessage: fetched.ErrorMessage ?? `Event '${externalId}' could not be verified on ${params.ProviderName}.` };
+                }
+                verifiedEvent = fetched.Event;
+            }
+
+            const calendarID = params.Target.CalendarID?.trim() || null;
+            const recordId = params.RecordKey.ToCompactURLSegment();
+            const existing = await this.loadLinks(
+                [
+                    `CommunicationProviderID='${EscapeSQLString(prepared.ProviderID)}'`,
+                    `AccountIdentifier='${EscapeSQLString(params.Target.Identifier.trim())}'`,
+                    calendarID ? `CalendarID='${EscapeSQLString(calendarID)}'` : 'CalendarID IS NULL',
+                    `ExternalEventID='${EscapeSQLString(externalId)}'`,
+                    `EntityID='${EscapeSQLString(entity.ID)}'`,
+                    `RecordID='${EscapeSQLString(recordId)}'`,
+                    `Status='Active'`,
+                ].join(' AND '),
+                contextUser
+            );
+            if (existing.length > 0) {
+                return { Success: true, Link: existing[0], Event: verifiedEvent };
+            }
+
+            const link = await this.md.GetEntityObject<MJCalendarEventLinkEntity>(LINK_ENTITY, contextUser);
+            link.CommunicationProviderID = prepared.ProviderID;
+            link.AccountIdentifier = params.Target.Identifier.trim();
+            link.CalendarID = calendarID;
+            link.ExternalEventID = verifiedEvent?.ExternalEventID || externalId;
+            link.ExternalSeriesID = verifiedEvent?.SeriesID ?? params.ExternalSeriesID ?? null;
+            link.ICalUID = verifiedEvent?.ICalUID ?? params.ICalUID ?? null;
+            link.EntityID = entity.ID;
+            link.RecordID = recordId;
+            link.Status = 'Active';
+            link.LastSyncedAt = new Date();
+            if (!(await link.Save())) {
+                const concurrentExisting = await this.loadLinks(
+                    [
+                        `CommunicationProviderID='${EscapeSQLString(prepared.ProviderID)}'`,
+                        `AccountIdentifier='${EscapeSQLString(params.Target.Identifier.trim())}'`,
+                        calendarID ? `CalendarID='${EscapeSQLString(calendarID)}'` : 'CalendarID IS NULL',
+                        `ExternalEventID='${EscapeSQLString(verifiedEvent?.ExternalEventID || externalId)}'`,
+                        `EntityID='${EscapeSQLString(entity.ID)}'`,
+                        `RecordID='${EscapeSQLString(recordId)}'`,
+                        `Status='Active'`,
+                    ].join(' AND '),
+                    contextUser
+                );
+                if (concurrentExisting.length > 0) {
+                    return { Success: true, Link: concurrentExisting[0], Event: verifiedEvent };
+                }
+                return { Success: false, ErrorMessage: `Failed saving calendar event link: ${link.LatestResult?.CompleteMessage ?? 'unknown error'}` };
+            }
+            const postSaveMatches = await this.loadLinks(
+                [
+                    `CommunicationProviderID='${EscapeSQLString(prepared.ProviderID)}'`,
+                    `AccountIdentifier='${EscapeSQLString(params.Target.Identifier.trim())}'`,
+                    calendarID ? `CalendarID='${EscapeSQLString(calendarID)}'` : 'CalendarID IS NULL',
+                    `ExternalEventID='${EscapeSQLString(verifiedEvent?.ExternalEventID || externalId)}'`,
+                    `EntityID='${EscapeSQLString(entity.ID)}'`,
+                    `RecordID='${EscapeSQLString(recordId)}'`,
+                    `Status='Active'`,
+                ].join(' AND '),
+                contextUser
+            );
+            if (postSaveMatches.length > 1) {
+                const sorted = [...postSaveMatches].sort((a, b) => a.ID.localeCompare(b.ID));
+                const canonical = sorted[0]!;
+                if (!UUIDsEqual(link.ID, canonical.ID)) {
+                    link.Status = 'Cancelled';
+                    await link.Save();
+                }
+                return { Success: true, Link: canonical, Event: verifiedEvent };
+            }
+            return { Success: true, Link: link, Event: verifiedEvent };
+        } catch (err) {
+            return { Success: false, ErrorMessage: this.describe('AttachExistingEvent', err) };
+        }
+    }
+
+    /**
+     * Batch-loads active `MJ: Calendar Event Links` matching the supplied provider/account and
+     * external event IDs or iCalendar UIDs, avoiding N+1 queries when assembling calendar grids or
+     * Meeting Prep Dossiers.
+     */
+    public async ListLinksForEvents(
+        params: ListLinksForEventsParams,
+        contextUser: UserInfo
+    ): Promise<MJCalendarEventLinkEntity[]> {
+        const refusal = CalendarTargetError('ListLinksForEvents', params.Target);
+        if (refusal) return [];
+        const extIds = [...new Set((params.ExternalEventIDs ?? []).map((id) => id.trim()).filter(Boolean))];
+        const icalUids = [...new Set((params.ICalUIDs ?? []).map((id) => id.trim()).filter(Boolean))];
+        if (extIds.length === 0 && icalUids.length === 0) return [];
+
+        const prepared = await this.prepare(params.ProviderName, {}, contextUser);
+        const calendarID = params.Target.CalendarID?.trim() || null;
+        const matchClauses: string[] = [];
+        if (extIds.length > 0) {
+            matchClauses.push(`ExternalEventID IN (${extIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+        }
+        if (icalUids.length > 0) {
+            matchClauses.push(`ICalUID IN (${icalUids.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+        }
+        const filter = [
+            `CommunicationProviderID='${EscapeSQLString(prepared.ProviderID)}'`,
+            `AccountIdentifier='${EscapeSQLString(params.Target.Identifier.trim())}'`,
+            calendarID ? `CalendarID='${EscapeSQLString(calendarID)}'` : 'CalendarID IS NULL',
+            `Status='Active'`,
+            `(${matchClauses.join(' OR ')})`,
+        ].join(' AND ');
+        return this.loadLinks(filter, contextUser);
     }
 
     /** Changes the record's event in its calendar (attendees get the update) and refreshes the link. */

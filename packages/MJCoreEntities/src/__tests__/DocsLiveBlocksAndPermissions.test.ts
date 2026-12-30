@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { RunDocumentExportPreflight, SerializeDocumentBlock } from '@memberjunction/artifacts-core';
 import { EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, RunView, type RunViewParameters, type RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJGlobal } from '@memberjunction/global';
@@ -1361,6 +1362,45 @@ describe('Security & Hardening Regression Coverage (SavedQuery, Component, Artif
     }
   });
 
+  it.each([
+    ['Excel Spreadsheet', '{}', false],
+    ['Excel Spreadsheet', 'a,b', false],
+    ['Excel Spreadsheet', '{"Worksheets":[{"Cells":{"A1":42}}]}', false],
+    ['Whiteboard', '42', false],
+    ['Whiteboard', '{"elements":[null]}', false],
+    ['Whiteboard', '{"items":[]}', true],
+    ['Excel Spreadsheet', '{"Worksheets":[{"Name":"Data","Cells":{"A1":{"RawValue":42}}}]}', true],
+  ] as const)('validates direct inline %s content %s before strict export', async (ArtifactType, Content, valid) => {
+    const spec: DocumentBlockSpec = {
+      BlockID: 'inline', Kind: 'Artifact', Mode: 'Live', EmbedMode: 'Inline', ArtifactType,
+      ArtifactID: 'aaaa5555-5555-4555-8555-555555555555',
+    };
+    const provider = { Entities: [] } as Partial<IMetadataProvider> as IMetadataProvider;
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: spec.ArtifactID!, CanRead: true, CanEdit: false, CanDelete: false,
+      CanShare: false, Source: 'ArtifactPermission', Reason: 'Allowed for test',
+    });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunViews: vi.fn().mockResolvedValue([
+        { Success: true, Results: [{ ID: spec.ArtifactID, Type: ArtifactType, Name: 'Budget' }] },
+        { Success: true, Results: [{ ArtifactID: spec.ArtifactID, Content, VersionNumber: 2 }] },
+      ]),
+    } as Pick<RunView, 'RunViews'> as RunView);
+    try {
+      const result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, actorUser, provider);
+      const report = RunDocumentExportPreflight(SerializeDocumentBlock(spec), {
+        Strict: true, LiveBlockResults: new Map([[spec.BlockID, result]]),
+      });
+      expect.soft(result.Success).toBe(valid);
+      expect.soft(report.StrictFailed).toBe(!valid);
+      if (!valid) expect(result.ArtifactContent).toBeUndefined();
+      else if (ArtifactType === 'Whiteboard') expect(result.ArtifactContent).toBe(Content);
+      else expect(result.Rows).toEqual([{ Worksheet: 'Data', Address: 'A1', Value: 42 }]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('ArtifactDocumentBlock slices target SheetChartID without leaking raw workbook JSON, fails closed on missing slice, and rejects ContentMode=File', async () => {
     const block = new ArtifactDocumentBlock();
     const artifactId = 'aaaa5555-5555-4555-8555-555555555555';
@@ -1916,6 +1956,13 @@ describe('Security & Hardening Regression Coverage (SavedQuery, Component, Artif
       expect(mainThreadSyncEvalCount).toBe(0);
       expect(syncEvalSpy.mock.calls.length).toBeGreaterThanOrEqual(0);
       expect(res.ArtifactContent).toContain('Q1');
+      const inline = await DocumentLiveBlockEngine.Instance.ExecuteBlock({
+        BlockID: 'inline-iso', Kind: 'Artifact', Mode: 'Live', EmbedMode: 'Inline',
+        ArtifactID: artifactId, ArtifactType: 'Excel Spreadsheet', SheetChartID: 'chart-iso-1',
+      }, actorUser, provider);
+      expect(inline.Success).toBe(true);
+      expect(inline.Rows).toEqual(res.Rows);
+      expect(inline.ArtifactContent).toBe(res.ArtifactContent);
     } finally {
       SetSpreadsheetWorkerIsolationRequired(false);
       RegisterSpreadsheetWorkerRunner(null);

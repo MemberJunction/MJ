@@ -125,21 +125,21 @@
     ]
   },
   {
-    "AppName": "Video Studio",
+    "AppName": "Media Studio",
     "DashboardOrResource": "VideoStudioProductionsResource",
     "RequiredTestIds": [
       "REG-MJ-0213"
     ]
   },
   {
-    "AppName": "Video Studio",
+    "AppName": "Media Studio",
     "DashboardOrResource": "VideoStudioArchetypesResource",
     "RequiredTestIds": [
       "REG-MJ-0214"
     ]
   },
   {
-    "AppName": "Video Studio",
+    "AppName": "Media Studio",
     "DashboardOrResource": "VideoStudioBrandKitsResource",
     "RequiredTestIds": [
       "REG-MJ-0215"

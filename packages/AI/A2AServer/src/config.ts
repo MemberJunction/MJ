@@ -6,6 +6,10 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import {
+  IsPIIDecisionModel, IsValidPIIEntityType, IsValidPIIPolicyProfile, PIIPolicyConfigurationError,
+  PIIProtectionEngine, PIIRedactionOperatorRegistry, PIIScrubPolicy, type IPIIDecisionModel, type PIIOperatorType,
+} from '@memberjunction/pii-protection';
 import { DEFAULT_SERVER_CONFIG } from '@memberjunction/server';
 
 const explorer = cosmiconfigSync('mj');
@@ -35,7 +39,24 @@ const a2aServerAgentCapabilitySchema = z.object({
   cancel: z.boolean().optional().default(false),
 });
 
+const piiScrubbingSchema = z.object({
+  enabled: z.boolean().default(false),
+  // Trusted runtime dependencies from the host configuration only, never client input.
+  engine: z.instanceof(PIIProtectionEngine).optional(),
+  stage2Model: z.custom<IPIIDecisionModel>(IsPIIDecisionModel, 'Invalid Stage-2 decision model').optional(),
+  profile: z.string().refine(IsValidPIIPolicyProfile, 'Invalid PII profile').optional(),
+  mode: z.string().refine(
+    (value): value is PIIOperatorType => PIIRedactionOperatorRegistry.CreateDefault().Has(value),
+    'Invalid PII operator'
+  ).optional(),
+  entityTypes: z.array(z.string().refine(IsValidPIIEntityType, 'Invalid PII entity type')).optional(),
+  allowPaths: z.array(z.string()).optional(),
+  forceRedactPaths: z.array(z.string()).optional(),
+});
+
 const a2aServerInfoSchema = z.object({
+  /** Scrub entity values only after field projection. Use `**.Field` to match records and view rows. */
+  piiScrubbing: piiScrubbingSchema.optional(),
   port: z.coerce.number().optional().default(3200),
   entityCapabilities: z.array(a2aServerEntityCapabilitySchema).optional(),
   agentCapabilities: z.array(a2aServerAgentCapabilitySchema).optional(),
@@ -116,9 +137,12 @@ export function LoadConfig(): ConfigInfo {
   // Validate the merged configuration
   const configParsing = configInfoSchema.safeParse(mergedConfig);
   if (!configParsing.success) {
+    const piiIssue = configParsing.error.issues.find(issue => issue.path.includes('piiScrubbing'));
+    if (piiIssue) throw new PIIPolicyConfigurationError(`Configuration validation failed for piiScrubbing. ${piiIssue.message}`);
     LogError('Error parsing config file', '', JSON.stringify(configParsing.error.issues, null, 2));
     throw new Error('Configuration validation failed');
   }
+  PIIScrubPolicy.FromSettings(configParsing.data.a2aServerSettings?.piiScrubbing);
   return configParsing.data;
 }
 

@@ -36,6 +36,7 @@ export interface PivotConfig {
   Values: readonly PivotValueConfig[];
   BlankLabel?: string;
   ShowSubtotals?: boolean;
+  HideEmptyRows?: boolean;
   CollapsedRowKeys?: readonly string[];
   DateBuckets?: Readonly<Record<string, ChartDateBucket>>;
   SortDirection?: 'asc' | 'desc';
@@ -92,6 +93,7 @@ export interface PivotTableProjection {
   MetricBounds: Readonly<Record<string, PivotMetricBounds>>;
   MetricBoundsByIndex: PivotMetricBounds[];
   TotalInputRecords: number;
+  HasEmptyRows?: boolean;
   OmittedFlsFields: string[];
 }
 
@@ -151,6 +153,7 @@ function hydrateProjection(display: DisplayPivotTableProjection): PivotTableProj
     MetricBounds: metricBounds,
     MetricBoundsByIndex: display.MetricBoundsByIndex,
     TotalInputRecords: display.TotalInputRecords,
+    HasEmptyRows: display.HasEmptyRows,
     OmittedFlsFields: display.OmittedFlsFields,
   };
 }

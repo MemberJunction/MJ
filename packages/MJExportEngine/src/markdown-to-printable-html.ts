@@ -4,11 +4,12 @@
  * MJ Explorer. It holds no scripts and loads nothing from outside the page.
  */
 
-import type { DocumentBlockSpec } from '@memberjunction/core-entities';
+import { IsProtectedDiagramArtifactBlock } from '@memberjunction/artifacts-core';
+import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
+import { ResolveProtectedDiagramEmbedForExport } from './diagram-embed-export.js';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import { IsHtmlCommentLine } from './markdown-export';
 import {
-  IsFrozenSnapshotVerified,
   IsHorizontalRuleLine,
   IsMarkdownTableStart,
   ParseMarkdownDocumentLines,
@@ -16,7 +17,8 @@ import {
   ParseMarkdownListItem,
   ReadFencedCode,
   ReadMarkdownTable,
-  ResolveExportFrozenSnapshot,
+  PrepareViewerExport,
+  type ViewerBlockResolver,
   SplitInlineMarkdown,
   type BlockRows,
   type FrozenSnapshotViewerOptions,
@@ -51,7 +53,8 @@ const PAGE_CONTENT_SECURITY_POLICY = "default-src 'none'; img-src data:; style-s
  * @returns The HTML page
  */
 export async function ConvertMarkdownToPrintableHtml(markdown: string, title: string, options?: PrintableHtmlOptions): Promise<string> {
-  const body = buildPrintableBody(markdown, options);
+  const prepared = PrepareViewerExport(markdown, options);
+  const body = buildPrintableBody(prepared.Markdown, prepared.Resolve, options);
   const orientation = options?.Orientation === 'landscape' ? 'landscape' : 'portrait';
   return [
     '<!DOCTYPE html>',
@@ -84,7 +87,7 @@ function buildPrintCss(orientation: 'portrait' | 'landscape'): string {
 }
 
 /** The HTML elements of the document, one per line. */
-function buildPrintableBody(markdown: string, options?: PrintableHtmlOptions): string {
+function buildPrintableBody(markdown: string, resolve: ViewerBlockResolver, options?: PrintableHtmlOptions): string {
   const { Lines: lines, BlockByStartLine: blockByStartLine } = ParseMarkdownDocumentLines(markdown);
   const isBlockStart = (lineIdx: number): boolean => blockByStartLine.has(lineIdx + 1);
   const parts: string[] = [];
@@ -92,7 +95,7 @@ function buildPrintableBody(markdown: string, options?: PrintableHtmlOptions): s
   while (lineIdx < lines.length) {
     const blockSeg = blockByStartLine.get(lineIdx + 1);
     if (blockSeg?.BlockSpec) {
-      parts.push(buildBlockHtml(blockSeg.BlockSpec, options));
+      parts.push(buildBlockHtml(blockSeg.BlockSpec, resolve, options));
       lineIdx = blockSeg.EndLine;
       continue;
     }
@@ -208,37 +211,46 @@ function markdownTableHtml(table: MarkdownTable): string {
 }
 
 /** An MJ block: its title, its mode or artifact type, its picture, and its rows or the live block note. */
-function buildBlockHtml(block: DocumentBlockSpec, options?: PrintableHtmlOptions): string {
+function buildBlockHtml(block: DocumentBlockSpec, resolve: ViewerBlockResolver, options?: PrintableHtmlOptions): string {
   const parts = [`<h3>${escapeHtml(block.Title || block.EntityName || block.QueryName || block.Kind)}</h3>`];
-  parts.push(block.Kind === 'Artifact' ? `<p>Embedded ${escapeHtml(block.ArtifactType?.trim() || 'Whiteboard')} Artifact</p>` : blockBadgeHtml(block));
-  const resolved = ResolveExportFrozenSnapshot(block, options);
-  if (resolved.Restricted) {
+  const { Block: safe, Result, Issue } = resolve(block);
+  if (block.Kind === 'Artifact') {
+    parts.push(`<p>Embedded ${escapeHtml(block.ArtifactType?.trim() || 'Whiteboard')} Artifact</p>`);
+  } else if (safe.FrozenSnapshot) {
+    const snap = safe.FrozenSnapshot;
+    parts.push(`<p><em>Frozen snapshot (${escapeHtml(snap.FrozenAt)} by ${escapeHtml(snap.FrozenByUserName || snap.FrozenByUserID)})</em></p>`);
+  } else if (block.Mode === 'Frozen') {
     parts.push('<p><em>Frozen snapshot restricted.</em></p>');
-    return `<div class="mj-print-block">${parts.join('')}</div>`;
+  } else {
+    parts.push(`<p><em>Live MJ Block (${escapeHtml(block.Kind)})</em></p>`);
   }
-  const effectiveBlock: DocumentBlockSpec = resolved.Snapshot ? { ...block, FrozenSnapshot: resolved.Snapshot } : block;
-  const picture = blockPictureHtml(effectiveBlock);
-  if (picture) {
-    parts.push(picture);
+  if (Issue) parts.push(`<p><em>${escapeHtml(Issue.Message)}</em></p>`);
+  if (IsProtectedDiagramArtifactBlock(block)) {
+    const resolved = ResolveProtectedDiagramEmbedForExport(safe, Result, {
+      HostArtifactID: options?.HostArtifactID,
+      Strict: options?.Strict,
+      VerifyFrozenSnapshot: options?.VerifyFrozenSnapshot,
+    });
+    if (resolved.SvgMarkup) {
+      const caption = resolved.SummaryLines.join(' · ');
+      parts.push(
+        `<figure class="mj-print-diagram" role="img" aria-label="${escapeHtml(block.Title || resolved.LeafType || 'Diagram')}">` +
+        `${resolved.SvgMarkup}` +
+        (caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : '') +
+        `</figure>`,
+      );
+    } else if (!Issue && resolved.BlockedReason) {
+      parts.push(`<p><em>${escapeHtml(resolved.BlockedReason)}</em></p>`);
+    }
+  } else if (Result) {
+    parts.push(blockPictureHtml(safe, Result));
   }
-  if (block.Kind !== 'Artifact' && resolved.Snapshot && Array.isArray(resolved.Snapshot.Columns) && resolved.Snapshot.Columns.length > 0) {
-    parts.push(blockRowsTableHtml(resolved.Snapshot.Columns, Array.isArray(resolved.Snapshot.Rows) ? resolved.Snapshot.Rows : []));
+  if (block.Kind !== 'Artifact' && Result?.Columns.length) {
+    parts.push(blockRowsTableHtml(Result.Columns, Result.Rows));
   } else if (block.Kind !== 'Artifact' && block.Mode !== 'Frozen' && options?.LiveBlockNote) {
     parts.push(`<p><em>${escapeHtml(options.LiveBlockNote)}</em></p>`);
   }
   return `<div class="mj-print-block">${parts.join('')}</div>`;
-}
-
-/** The mode line of a data block: live, frozen with its date and user, or an unverified snapshot warning. */
-function blockBadgeHtml(block: DocumentBlockSpec): string {
-  if (block.Mode !== 'Frozen') {
-    return `<p><em>Live MJ Block (${escapeHtml(block.Kind)})</em></p>`;
-  }
-  if (!IsFrozenSnapshotVerified(block)) {
-    return '<p><em>WARNING: Unverified frozen snapshot — integrity signature missing or invalid.</em></p>';
-  }
-  const frozenBy = block.FrozenSnapshot?.FrozenByUserName ? ` by ${escapeHtml(block.FrozenSnapshot.FrozenByUserName)}` : '';
-  return `<p><em>Frozen snapshot (${escapeHtml(block.FrozenSnapshot?.FrozenAt || '')}${frozenBy})</em></p>`;
 }
 
 /** The rows of a block as `<table>`, with the column display names as headers. */
@@ -249,13 +261,13 @@ function blockRowsTableHtml(columns: ReadonlyArray<{ Name: string; DisplayName?:
 }
 
 /** The PNG picture of a chart or whiteboard block as a `data:` image, or an empty string. */
-function blockPictureHtml(block: DocumentBlockSpec): string {
+function blockPictureHtml(block: DocumentBlockSpec, result: DocumentBlockExecutionResult): string {
   if (!IsVisualDiagramOrChartBlock(block)) {
     return '';
   }
   let pngBytes: Uint8Array;
   try {
-    pngBytes = RasterizeBlockDiagramToPng(block);
+    pngBytes = RasterizeBlockDiagramToPng(block, undefined, result);
   } catch {
     return '';
   }

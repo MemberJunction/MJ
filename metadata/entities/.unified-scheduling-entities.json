@@ -1,0 +1,194 @@
+[
+  {
+    "_comments": [
+      "Server-mediated access only (Opus 5.6 C4): UI-role users MUST NOT read or write raw scheduling rows directly via GraphQL, which would expose OwnerOnly projections, account emails, or invitee details across users. All user access is mediated by Inbox Scheduling Remote Operations, Governed AI Agent Actions, and BookingEdgeRouter."
+    ],
+    "fields": {
+      "Name": "MJ: Calendar Availability Accounts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.175Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Calendar Availability Projections"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.188Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Availability Schedules"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Availability Schedules&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.204Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Availability Schedules"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Scheduling Host Pools"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Scheduling Host Pools&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.223Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Scheduling Host Pools"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Scheduling Host Pool Members"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Scheduling Host Pool Members&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.254Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Scheduling Host Pool Members"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Scheduling Event Types"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Scheduling Event Types&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.273Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Scheduling Event Types"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Scheduling Bookings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Scheduling Bookings&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:46:37.291Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Scheduling Bookings"
+    }
+  }
+]

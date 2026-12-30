@@ -134,6 +134,29 @@ export class ArtifactIconService {
         const typeName = 'ArtifactType' in artifact ? artifact.ArtifactType : artifact.Type;
         const type = typeName?.toLowerCase() || '';
 
+        // Media Production & File artifacts
+        if (type === 'image production') {
+            return 'fa-solid fa-wand-magic-sparkles';
+        }
+        if (type === 'video production') {
+            return 'fa-solid fa-clapperboard';
+        }
+        if (type === 'audio production') {
+            return 'fa-solid fa-microphone-lines';
+        }
+        if (type === 'media') {
+            return 'fa-solid fa-photo-film';
+        }
+        if (type === 'image') {
+            return 'fa-solid fa-image';
+        }
+        if (type === 'video') {
+            return 'fa-solid fa-video';
+        }
+        if (type === 'audio') {
+            return 'fa-solid fa-volume-high';
+        }
+
         // Code or JSON artifacts
         if (type.includes('code') || type === 'json') {
             return 'fa-file-code';

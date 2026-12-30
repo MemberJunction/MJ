@@ -39,6 +39,7 @@ import { DeclaredColumnGraph } from "./declaredColumns"
 import { RecordReadCheckGeneration } from "./dataHooks"
 import { ImpersonationEntityPolicy } from "./impersonationEntityPolicy"
 import type { IDeclaredColumnSource } from "./JSONType-interfaces/IEntityFieldConfiguration"
+import { IsProtectedEncryptedField } from "./protectedEncryptedFields"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -1740,6 +1741,8 @@ export class EntityFieldInfo extends BaseInfo {
      * - Behavior depends on SendEncryptedValue
      * - Use for secrets like API keys that should never leave the server
      *
+     * Always false for the fields {@link IsProtectedEncryptedField} names, whatever the row says.
+     *
      * @default false (secure by default)
      */
     AllowDecryptInAPI: boolean = false;
@@ -2819,6 +2822,25 @@ export class EntityFieldInfo extends BaseInfo {
      */
     public SetOwningEntity(entity: EntityInfo): void {
         this._owningEntity = entity;
+        // A row built without the `Entity` view column is only identifiable from here.
+        this.lockProtectedEncryptionFlags(entity?.Name);
+    }
+
+    /**
+     * Holds a protected secret's flags at their safe values, whatever the row says: neither its
+     * plaintext nor its ciphertext goes to a client. `Encrypt` stays on while the field has a key,
+     * so clearing that flag alone cannot expose the field either; a field that was never set up for
+     * encryption is left as it is, because turning it on without a key would refuse every save.
+     */
+    private lockProtectedEncryptionFlags(entityName: string | null | undefined): void {
+        if (!IsProtectedEncryptedField(entityName, this.Name)) {
+            return;
+        }
+        this.AllowDecryptInAPI = false;
+        this.SendEncryptedValue = false;
+        if (this.EncryptionKeyID) {
+            this.Encrypt = true;
+        }
     }
 
     private matchesIndexField(indexField: EntityIndexFieldInfo): boolean {
@@ -3013,6 +3035,7 @@ export class EntityFieldInfo extends BaseInfo {
         super();
         if (initData) {
             this.copyInitData(initData, entityFieldChildKeys);
+            this.lockProtectedEncryptionFlags(this.Entity);
 
             // Lazy-construct EntityFieldValueInfo objects — stash raw data now,
             // construct typed instances on first access via the getter.
@@ -6142,6 +6165,44 @@ export class EntityInfo extends BaseInfo {
             console.log(err)
             return null;
         }
+    }
+
+    /**
+     * Evaluates role-level entity permissions (`Allow` / `Deny` with Deny-wins semantics) WITHOUT
+     * folding the entity-level `AllowCreateAPI`/`AllowUpdateAPI`/`AllowDeleteAPI` flags.
+     *
+     * Used strictly by server-side `BaseEntity.CheckPermissions` when `AllowServerInternalCreate`
+     * or `AllowServerInternalUpdate` is opted in on a `ProviderType.Database` provider.
+     */
+    public GetUserRolePermissions(user: UserInfo): EntityUserPermissionInfo {
+        const _ = user.UserRoles; // preserve throw-on-null behavior
+        const userRoleIds = getUserRoleIdSet(user);
+        const perms = this.Permissions;
+        const allow = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
+        const deny = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
+
+        if (userRoleIds.size > 0) {
+            for (let j: number = 0; j < perms.length; j++) {
+                const ep: EntityPermissionInfo = perms[j];
+                const normRoleId = ep.NormalizedRoleID;
+                if (normRoleId && userRoleIds.has(normRoleId)) {
+                    const bucket = ep.IsDeny ? deny : allow;
+                    bucket.CanCreate = bucket.CanCreate || !!ep.CanCreate;
+                    bucket.CanRead   = bucket.CanRead   || !!ep.CanRead;
+                    bucket.CanUpdate = bucket.CanUpdate || !!ep.CanUpdate;
+                    bucket.CanDelete = bucket.CanDelete || !!ep.CanDelete;
+                }
+            }
+        }
+
+        const userPermission: EntityUserPermissionInfo = new EntityUserPermissionInfo();
+        userPermission.CanCreate = Boolean(allow.CanCreate && !deny.CanCreate);
+        userPermission.CanRead   = Boolean(allow.CanRead && !deny.CanRead);
+        userPermission.CanUpdate = Boolean(allow.CanUpdate && !deny.CanUpdate);
+        userPermission.CanDelete = Boolean(allow.CanDelete && !deny.CanDelete);
+        userPermission.Entity = this;
+        userPermission.User = user;
+        return userPermission;
     }
 
     /**

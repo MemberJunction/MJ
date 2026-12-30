@@ -14,6 +14,7 @@ export type SplitTestSurfaceKind =
   | 'Checkout'
   | 'Custom'
   | 'Email'
+  | 'Form'
   | 'Page'
   | 'Prompt'
   | 'Tour';

@@ -282,5 +282,14 @@ export const SAFE_FORMULA_HELPERS: ReadonlyMap<string, SafeHelperFn> = new Map<s
     ['LEN', lengthOfValue],
 ]);
 
+/**
+ * The helpers that can hand back one of their own arguments unchanged, and which arguments. Every other
+ * helper builds a new string, number or boolean. Add a helper here if it can return what it was given.
+ */
+export const PASS_THROUGH_FORMULA_HELPERS: ReadonlyMap<string, <T>(args: readonly T[]) => readonly T[]> = new Map([
+    ['COALESCE', args => args],
+    ['IF', args => args.slice(1, 3)],
+]);
+
 /** Ordered list of all AST-safe formula helper function names for UI chips & AI prompts. */
 export const SAFE_FORMULA_HELPER_NAMES: readonly string[] = Array.from(SAFE_FORMULA_HELPERS.keys());

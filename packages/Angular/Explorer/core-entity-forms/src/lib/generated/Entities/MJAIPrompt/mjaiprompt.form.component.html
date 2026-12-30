@@ -498,11 +498,20 @@
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="TimeoutMS"
             Type="number"
             [EditMode]="EditMode"
             [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="RedactionModeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -1233,6 +1242,106 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies (Default Triage Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultTriagePromptID"
+        SectionName="Inbox Governance Policies (Default Triage Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultTriagePromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultTriagePromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultTriagePromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultTriagePromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultTriagePromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies (Default Draft Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultDraftPromptID"
+        SectionName="Inbox Governance Policies (Default Draft Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultDraftPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultDraftPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultDraftPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultDraftPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultDraftPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies (Default Entity Link Prompt ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePoliciesDefaultEntityLinkPromptID"
+        SectionName="Inbox Governance Policies (Default Entity Link Prompt ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePoliciesDefaultEntityLinkPromptID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','DefaultEntityLinkPromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','DefaultEntityLinkPromptID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePoliciesDefaultEntityLinkPromptID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePoliciesDefaultEntityLinkPromptID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypes"
+        SectionName="Record Digest Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Types','PromptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Types','PromptID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypes', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

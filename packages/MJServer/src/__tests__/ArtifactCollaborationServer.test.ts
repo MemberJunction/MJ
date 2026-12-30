@@ -148,6 +148,104 @@ function createTestUser(id: string, name: string, email: string): UserInfo {
     return u;
 }
 
+it('M04 extracts identical serialized content from a legacy room missing UpdatedAt', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const doc = new Y.Doc();
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    deck.UpdatedAt = '2020-01-01T00:00:00Z';
+    const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+    doc.getText('content').insert(0, raw);
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    const meta = doc.getMap<string>('deckMeta');
+    meta.delete('UpdatedAt');
+    meta.delete('StructuredInitialized');
+
+    const first = server['extractRoomSerializedContent'](doc);
+    const second = server['extractRoomSerializedContent'](doc);
+    expect(second).toBe(first);
+    expect(SlideDeckEngine.Instance.ParseDeckSpec(first).UpdatedAt).toBe(deck.UpdatedAt);
+    expect(SlideDeckEngine.Instance.InitializeCollaborativeDeck(doc)).toBe(true);
+    expect(meta.get('UpdatedAt')).toBe(deck.UpdatedAt);
+    expect(server['extractRoomSerializedContent'](doc)).toBe(first);
+    doc.destroy();
+});
+
+it('H01 extracts a blank presentation from an initialized empty slide map during compaction', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const doc = new Y.Doc();
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    const raw = SlideDeckEngine.Instance.SerializeDeckSpec(deck);
+    doc.getText('content').insert(0, raw);
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    doc.getMap('slidesById').clear();
+    doc.getMap('deckMeta').set('Title', 'Updated');
+    const content = server['extractRoomSerializedContent'](doc);
+    expect(server.DeserializeWorkingStateBytesToContent(Y.encodeStateAsUpdate(doc))).toBe(content);
+    const extracted = SlideDeckEngine.Instance.ParseDeckSpec(content);
+    expect(extracted.Title).toBe('Updated');
+    expect(extracted.Slides).toHaveLength(1);
+    expect(extracted.Slides[0]).toMatchObject({ Layout: 'Blank', Title: '' });
+
+    // An unrelated metadata merge based on the old seed must keep the concurrent deletion.
+    server['syncSlideDeckStructuresIfPresent'](doc, JSON.stringify({ ...deck, Subtitle: 'Concurrent edit' }), {
+        baselineContent: raw, preserveConcurrentAdditions: true,
+    });
+    expect(doc.getMap('slidesById').size).toBe(0);
+    expect(doc.getArray('slideOrder').length).toBe(0);
+    const merged = SlideDeckEngine.Instance.ParseDeckSpec(server['extractRoomSerializedContent'](doc));
+    expect(merged.Title).toBe('Updated');
+    expect(merged.Subtitle).toBe('Concurrent edit');
+    doc.destroy();
+});
+
+it('preserves concurrent deletion despite renumbering', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const e = SlideDeckEngine.Instance;
+    const d = e.CreateDefaultDeck();
+    d.Slides = d.Slides.slice(0, 2);
+
+    const raw = e.SerializeDeckSpec(d);
+    const doc = new Y.Doc();
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+
+    doc.getMap('slidesById').delete(d.Slides[1].SlideID);
+    doc.getArray('slideOrder').delete(1, 1);
+
+    server['syncSlideDeckStructuresIfPresent'](
+        doc,
+        e.SerializeDeckSpec({ ...d, Slides: [d.Slides[1]] }),
+        { baselineContent: raw, preserveConcurrentAdditions: true }
+    );
+
+    const result = server['extractRoomSerializedContent'](doc);
+    expect(e.ParseDeckSpec(result).Slides[0].Layout).toBe('Blank');
+    expect(doc.getMap('slidesById').size).toBe(0);
+    expect(doc.getArray('slideOrder').length).toBe(0);
+    doc.destroy();
+});
+
+it('keeps live edits on renumbered slides while applying incoming content edits', () => {
+    const server = ArtifactCollaborationServer.Instance;
+    const engine = SlideDeckEngine.Instance;
+    const deck = engine.CreateDefaultDeck();
+    const raw = engine.SerializeDeckSpec(deck);
+    const doc = new Y.Doc();
+    server['syncSlideDeckStructuresIfPresent'](doc, raw);
+    const [, second, third] = deck.Slides;
+    doc.getMap('slidesById').set(second.SlideID, JSON.stringify({ ...second, Title: 'Live' }));
+    server['syncSlideDeckStructuresIfPresent'](
+        doc,
+        engine.SerializeDeckSpec({ ...deck, Slides: [second, { ...third, Title: 'Incoming' }] }),
+        { baselineContent: raw, preserveConcurrentAdditions: true }
+    );
+    const result = engine.ParseDeckSpec(server['extractRoomSerializedContent'](doc));
+    expect(result.Slides).toMatchObject([
+        { SlideID: second.SlideID, SlideNumber: 1, Title: 'Live' },
+        { SlideID: third.SlideID, SlideNumber: 2, Title: 'Incoming' }
+    ]);
+    doc.destroy();
+});
+
 describe('ArtifactCollaborationServer server watermarks drop BaseVersionText once compacted', () => {
     type WatermarkRecorder = {
         recordServerWatermark(room: {
@@ -317,9 +415,10 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     const artifactId = '11111111-2222-3333-4444-555555555555';
 
     let httpServer: HttpServer;
-    let wsPort: number;
+    let listener: Promise<number> | undefined;
     let workingStates: Map<string, MockStoredWorkingState>;
     let versions: MockStoredVersion[];
+    let mockArtifactType: string;
     let permissionTable: Map<string, MockPermissionMapEntry>;
     let resolvePermissionsSpy: ReturnType<typeof vi.spyOn>;
     let aiConfigSpy: ReturnType<typeof vi.spyOn>;
@@ -365,6 +464,21 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                     Success: true,
                     Results: sorted.length > 0 ? [sorted[0]] : [],
                     TotalRowCount: sorted.length
+                };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: artifactId,
+                            Type: mockArtifactType,
+                            UserID: editorUser.ID,
+                            DelegateEntityID: null,
+                            DelegateRecordID: null
+                        }
+                    ],
+                    TotalRowCount: 1
                 };
             }
             return { Success: true, Results: [], TotalRowCount: 0 };
@@ -510,6 +624,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
 
     beforeEach(async () => {
         workingStates = new Map();
+        mockArtifactType = 'Markdown';
         versions = [
             {
                 ID: 'ver-1',
@@ -572,13 +687,20 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
             }
         });
 
-        await new Promise<void>((resolve) => {
+        listener = undefined;
+    });
+
+    // Pure room, merge and persistence tests use no socket. Bind only for real WebSocket clients
+    // and propagate a bind error directly instead of hanging every setup hook until its timeout.
+    function socketPort(): Promise<number> {
+        return listener ??= new Promise<number>((resolve, reject) => {
+            httpServer.once('error', reject);
             httpServer.listen(0, '127.0.0.1', () => {
-                wsPort = (httpServer.address() as AddressInfo).port;
-                resolve();
+                httpServer.off('error', reject);
+                resolve((httpServer.address() as AddressInfo).port);
             });
         });
-    });
+    }
 
     afterEach(async () => {
         aiConfigSpy.mockRestore();
@@ -591,12 +713,13 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         ArtifactCollaborationServer.Instance.SetTicketHmacSecret(null);
         ArtifactCollaborationServer.Instance.SetTicketReplayStore(null);
         DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+        if (!httpServer.listening) return;
         await new Promise<void>((resolve) => {
             httpServer.close(() => resolve());
         });
     });
 
-    function connectYjsClient(userId: string, customArtifactId?: string): Promise<{
+    async function connectYjsClient(userId: string, customArtifactId?: string): Promise<{
         ws: WsClient;
         doc: Y.Doc;
         awareness: awarenessProtocol.Awareness;
@@ -604,6 +727,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         controlFrames: CollaborationControlFrame[];
         waitForText: (expectedSubstring: string, timeoutMs?: number) => Promise<void>;
     }> {
+        const wsPort = await socketPort();
         return new Promise((resolve, reject) => {
             const doc = new Y.Doc();
             const awareness = new awarenessProtocol.Awareness(doc);
@@ -1021,6 +1145,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('synchronizes concurrent per-slide Yjs edits (slidesById Y.Map) and slide reordering (slideOrder Y.Array) with zero data loss (Wave 2 Accept #1)', async () => {
+        mockArtifactType = 'Presentation';
         // Seed version 1 with a 3-slide presentation deck JSON
         const initialDeck = {
             SchemaVersion: '1.0',
@@ -1182,6 +1307,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('synchronizes concurrent row insertions (worksheetsById) and formula edits (sheetCellsByCoord) over Yjs so every formula points where it did (Wave 3 Accept #1)', async () => {
+        mockArtifactType = 'Excel Spreadsheet';
         const sheetEngine = SpreadsheetEngine.Instance;
         const wb = sheetEngine.CreateEmptyWorkbook('Q1 Collaborative Budget', ['Operating'], 12, 6);
         const ws = wb.Worksheets[0];
@@ -1268,6 +1394,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('mints single-use collaboration tickets via MintArtifactCollaborationTicket and rejects ticket replay with 401 (A3)', async () => {
+        const wsPort = await socketPort();
         // Use real ticket/header auth rather than the test override
         ArtifactCollaborationServer.Instance.SetAuthResolverOverride(null);
 
@@ -1336,6 +1463,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('rejects ?token= and ?apiKey= query-string secrets with 401 and enforces Origin allowlist with 403 (A3, C6)', async () => {
+        const wsPort = await socketPort();
         // Even with auth override active, ?token= and ?apiKey= in query string must be rejected unconditionally
         const queryTokenStatus = await new Promise<number>((resolve) => {
             const ws = new WsClient(
@@ -1681,6 +1809,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('authenticates HTTP-header WebSocket upgrades with distinct system/user API keys, passes dataSources, and enforces artifact:read / artifact:edit scopes (A3, C4)', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
         server.SetAuthResolverOverride(null);
         const fakeDataSources = [{ type: 'Read-Write' }] as unknown as DataSourceInfo[];
@@ -1760,6 +1889,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('retries CompactRoomToArtifactVersion on concurrent VersionNumber save conflict and cascades permission revocation to delegated child rooms (C2, C5)', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
 
         // 1. Test retry on VersionNumber conflict
@@ -1864,6 +1994,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('preserves CRDT item lineage across Save Version -> room disposal -> client reconnect with zero paragraph duplication (Blocker 1)', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
         server.SetIdleRoomTtlMs(25);
 
@@ -2915,7 +3046,22 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
                         TotalRowCount: loadedVersions.length
                     };
                 }
-                return { Success: true, Results: [], TotalRowCount: 0 };
+                if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: artifactId,
+                            Type: mockArtifactType,
+                            UserID: editorUser.ID,
+                            DelegateEntityID: null,
+                            DelegateRecordID: null
+                        }
+                    ],
+                    TotalRowCount: 1
+                };
+            }
+            return { Success: true, Results: [], TotalRowCount: 0 };
             }) as IMetadataProvider['RunView']
         };
 
@@ -4625,6 +4771,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('R7-5: broadcasts observable merge-conflict WebSocket control frames across ApplyServerContentMutation, checkAndReconcileLatestDatabaseVersion, and cold room hydration', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
 
         // 1. ApplyServerContentMutation + checkAndReconcileLatestDatabaseVersion on live room
@@ -5588,6 +5735,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('R8-2e (R1): treats Version Restore ("Restored from ...") as authoritative across live rooms (mid-word human typing), ApplyServerContentMutation, and cold hydration', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
         const restoreArtId = 'e8020000-0000-4000-8000-000000000005';
         const v1Clean = '# Product Spec\n\nCanonical v1 specification.\n';
@@ -6456,6 +6604,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
     });
 
     it('R10-2 Reconnect after Restore: preserves awareness, avoids duplication, and converges cleanly', async () => {
+        const wsPort = await socketPort();
         const server = ArtifactCollaborationServer.Instance;
         const reconnectArtId = 'e8100000-0000-4000-8000-000000000001';
         permissionTable.set(reconnectArtId, { CanRead: true, CanEdit: true });
@@ -7821,6 +7970,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         };
 
         it('R15-3: deck rollback reverts the agent slide and keeps a slide a human edited during the save', async () => {
+            mockArtifactType = 'Presentation';
             const server = ArtifactCollaborationServer.Instance;
             const artifactId = 'a1500000-0000-4000-8000-000000000003';
             const v1 = makeDeck(['One', 'Two', 'Three']);
@@ -7863,6 +8013,7 @@ describe('ArtifactCollaborationServer (WebSocket Yjs CRDT Sync, Permissions, Che
         });
 
         it('R15-3b: a slide the agent changed and a human then edited keeps the human edit', async () => {
+            mockArtifactType = 'Presentation';
             const server = ArtifactCollaborationServer.Instance;
             const artifactId = 'a1500000-0000-4000-8000-000000000004';
             const v1 = makeDeck(['One', 'Two', 'Three']);

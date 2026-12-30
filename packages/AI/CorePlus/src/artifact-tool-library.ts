@@ -55,18 +55,115 @@ export interface ArtifactToolExecutionContext {
     artifactId?: string;
     /** Active `MJ: AI Agent Runs` UUID when invoked inside an agent run. */
     agentRunId?: string;
+    /** Trusted `MJ: AI Agents` UUID of the agent invoking the tool (never supplied by untrusted tool input). */
+    agentId?: string;
     /** Display name of the agent invoking the tool. */
     agentName?: string;
     /** Resolves a session-scoped alpha short-ID (e.g. `"D"`) or UUID string to its real `MJ: Artifacts` UUID. */
     resolveArtifactId?: (idOrAlpha: string) => string | undefined;
     /** Resolves a session-scoped alpha short-ID (e.g. `"E"`) or UUID string to its real `MJ: Artifact Versions` UUID. */
     resolveVersionId?: (idOrAlpha: string) => string | undefined;
+    /** Optional cancellation signal propagated from the owning agent run or host request. */
+    cancellationToken?: AbortSignal;
 }
+
+/**
+ * Required authorization capability class for an artifact tool definition (§4.1).
+ * - `'read'`: Pure read/inspection/export with zero persistent effects (`Mutates: false`).
+ * - `'edit'`: Mutates artifact content, locks, or accepts/rejects tracked suggestions (`Mutates: true`).
+ * - `'comment'`: Creates or replies to an anchored comment thread (`Mutates: true`).
+ * - `'propose'`: Creates a non-destructive Suggest-Mode proposal (`Mutates: true`).
+ * - `'resolve-thread'`: Resolves or reopens an anchored comment thread (`Mutates: true`).
+ * - `'create-draft'`: Creates or opens a visible draft artifact (`Mutates: true`).
+ */
+export type ArtifactToolPermission =
+    | 'read'
+    | 'edit'
+    | 'comment'
+    | 'propose'
+    | 'resolve-thread'
+    | 'create-draft';
+
+/** Closed set of valid {@link ArtifactToolPermission} values for runtime validation. */
+export const VALID_ARTIFACT_TOOL_PERMISSIONS: ReadonlySet<ArtifactToolPermission> = new Set<ArtifactToolPermission>([
+    'read',
+    'edit',
+    'comment',
+    'propose',
+    'resolve-thread',
+    'create-draft',
+]);
 
 export interface ArtifactToolDefinition {
     name: string;
     description: string;
     inputSchema: ArtifactToolArgs;
+    /** True when invoking the tool can produce any persistent effect (content edit, draft creation, comment, proposal, or review). */
+    Mutates: boolean;
+    /** Minimum permission class required to authorize this tool. Must be `'read'` iff `Mutates === false`. */
+    Permission: ArtifactToolPermission;
+}
+
+export interface ArtifactToolDefinitionValidationResult {
+    Valid: boolean;
+    ErrorMessage?: string;
+}
+
+/**
+ * Validates that an {@link ArtifactToolDefinition} carries an explicit boolean `Mutates`
+ * flag and a consistent {@link ArtifactToolPermission} discriminator (§4.1).
+ * Rejects missing, unknown, or contradictory pairs (no fallback to read for unknown tools).
+ */
+export function ValidateArtifactToolDefinition(
+    def: Partial<ArtifactToolDefinition> | null | undefined
+): ArtifactToolDefinitionValidationResult {
+    if (!def || typeof def !== 'object') {
+        return { Valid: false, ErrorMessage: 'Artifact tool definition must be an object.' };
+    }
+    const name = typeof def.name === 'string' ? def.name.trim() : '';
+    if (!name) {
+        return { Valid: false, ErrorMessage: 'Artifact tool definition requires a non-empty name.' };
+    }
+    if (typeof def.Mutates !== 'boolean') {
+        return {
+            Valid: false,
+            ErrorMessage: `Artifact tool "${name}" is missing required boolean Mutates classification.`,
+        };
+    }
+    if (
+        typeof def.Permission !== 'string' ||
+        !VALID_ARTIFACT_TOOL_PERMISSIONS.has(def.Permission as ArtifactToolPermission)
+    ) {
+        return {
+            Valid: false,
+            ErrorMessage: `Artifact tool "${name}" has missing or invalid Permission "${String(def.Permission)}".`,
+        };
+    }
+    if (def.Permission === 'read' && def.Mutates !== false) {
+        return {
+            Valid: false,
+            ErrorMessage: `Artifact tool "${name}" has contradictory classification: Permission "read" requires Mutates=false.`,
+        };
+    }
+    if (def.Permission !== 'read' && def.Mutates !== true) {
+        return {
+            Valid: false,
+            ErrorMessage: `Artifact tool "${name}" has contradictory classification: Permission "${def.Permission}" requires Mutates=true.`,
+        };
+    }
+    return { Valid: true };
+}
+
+/** Throws if any definition in the catalog has a missing or contradictory classification. */
+export function AssertValidArtifactToolDefinitions(
+    definitions: ReadonlyArray<ArtifactToolDefinition>
+): void {
+    for (const def of definitions) {
+        const result = ValidateArtifactToolDefinition(def);
+        if (!result.Valid) {
+            throw new Error(result.ErrorMessage ?? 'Invalid artifact tool definition.');
+        }
+    }
 }
 
 export interface ArtifactToolResult {
@@ -77,12 +174,23 @@ export interface ArtifactToolResult {
 
 export abstract class BaseArtifactToolLibrary {
     /**
+     * When `true`, stops artifact-type inheritance chain traversal at this library so generic
+     * ancestor libraries (such as `JSONToolLibrary` on the `JSON` parent type) are not merged
+     * alongside domain-specific semantic tools. Defaults to `false`.
+     */
+    public get OverridesInheritedToolLibraries(): boolean {
+        return false;
+    }
+
+    /**
      * Returns the full tool list for this library — the base `get_full` plus
      * whatever subclass-specific tools the subclass declares. Final: subclasses
      * should override `getSubclassToolList()` rather than this method.
      */
     public GetToolList(): ArtifactToolDefinition[] {
-        return [this.getFullToolDefinition(), ...this.getSubclassToolList()];
+        const definitions = [this.getFullToolDefinition(), ...this.getSubclassToolList()];
+        AssertValidArtifactToolDefinitions(definitions);
+        return definitions;
     }
 
     /**
@@ -145,6 +253,8 @@ export abstract class BaseArtifactToolLibrary {
             description:
                 'Returns the full artifact content. Text is returned utf-8 verbatim; binary content is base64-encoded. Use this when partial-access tools (search, slice, etc.) are not sufficient.',
             inputSchema: { type: 'object', properties: {}, required: [] },
+            Mutates: false,
+            Permission: 'read',
         };
     }
 

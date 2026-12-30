@@ -111,6 +111,7 @@
             [pendingArtifactVersionNumber]="pendingArtifactVersionNumber"
             (conversationRenamed)="onConversationRenamed($event)"
             (openEntityRecord)="onOpenEntityRecord($event)"
+            (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
             (navigationRequest)="onNavigationRequest($event)"
             (taskClicked)="onTaskClicked($event)"
             (artifactLinkClicked)="onArtifactLinkNavigation($event)"
@@ -171,6 +172,7 @@
     [isOpen]="isArtifactShareModalOpen"
     [artifact]="artifactToShare"
     [currentUser]="currentUser"
+    [Provider]="ProviderToUse"
     (saved)="onArtifactShared()"
     (cancelled)="onArtifactShareModalClose()">
   </mj-artifact-share-modal>

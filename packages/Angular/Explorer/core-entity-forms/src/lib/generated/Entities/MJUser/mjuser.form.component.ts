@@ -199,7 +199,30 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
             { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false },
             { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false },
-            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
+            { sectionKey: 'mJInboxThreadsOwnerUserID', sectionName: 'Inbox Threads (Owner User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxThreadsAssignedUserID', sectionName: 'Inbox Threads (Assigned User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxCategories', sectionName: 'Inbox Categories', isExpanded: false },
+            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false },
+            { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false },
+            { sectionKey: 'mJInboxRules', sectionName: 'Inbox Rules', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
+            { sectionKey: 'mJInboxMessagesOwnerUserID', sectionName: 'Inbox Messages (Owner User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false },
+            { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false },
+            { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
+            { sectionKey: 'mJSchedulingHostPools', sectionName: 'Scheduling Host Pools', isExpanded: false },
+            { sectionKey: 'mJCalendarAvailabilityProjections', sectionName: 'Calendar Availability Projections', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsRequestedByUserID', sectionName: 'Record Digests (Requested By User ID)', isExpanded: false },
+            { sectionKey: 'mJRecordDigestsBuiltAsUserID', sectionName: 'Record Digests (Built As User ID)', isExpanded: false },
+            { sectionKey: 'mJSchedulingBookings', sectionName: 'Scheduling Bookings', isExpanded: false },
+            { sectionKey: 'mJRecordDigestRequests', sectionName: 'Record Digest Requests', isExpanded: false },
+            { sectionKey: 'mJSchedulingEventTypes', sectionName: 'Scheduling Event Types', isExpanded: false },
+            { sectionKey: 'mJRecordDigestEpoches', sectionName: 'Record Digest Epoches', isExpanded: false },
+            { sectionKey: 'mJSchedulingHostPoolMembers', sectionName: 'Scheduling Host Pool Members', isExpanded: false },
+            { sectionKey: 'mJAvailabilitySchedules', sectionName: 'Availability Schedules', isExpanded: false },
+            { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
+            { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }
         ]);
     }
 }

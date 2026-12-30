@@ -976,6 +976,13 @@ export class GeminiLLM extends BaseLLM {
             this.warnToolsWithJsonModeOnce(modelName);
         }
 
+        // Apply the caller's budget after provider-specific defaults so a format override cannot raise it.
+        if (params.maxOutputTokens != null) {
+            const configured = modelOptions.maxOutputTokens;
+            modelOptions.maxOutputTokens = typeof configured === 'number' && configured > 0
+                ? Math.min(configured, params.maxOutputTokens)
+                : params.maxOutputTokens;
+        }
         if (params.stopSequences != null && params.stopSequences.length > 0) {
             modelOptions.stopSequences = params.stopSequences;
         }
@@ -1800,3 +1807,6 @@ export * from './geminiDecision';
 
 // Export speech-to-text driver
 export * from './models/geminiSpeechToText';
+
+// Export text-to-speech driver
+export * from './models/geminiAudio';

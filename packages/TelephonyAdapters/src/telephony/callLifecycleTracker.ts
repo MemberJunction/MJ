@@ -33,6 +33,9 @@ export const DEFAULT_MAX_CALL_SECONDS = 1800;
  */
 const START_DEADLINE_MS = 60_000;
 
+/** Maximum number of pre-attach tombstones kept to prevent unbounded growth. */
+const MAX_TOMBSTONES = 5_000;
+
 /** The pieces of a live bridge session needed to stop it. */
 export interface TrackedSession {
     /** The `MJ: AI Agent Session Bridges` row id the engine knows the session by. */
@@ -52,6 +55,11 @@ export type CallEndRequestReason = 'carrier-status' | 'answering-machine' | 'max
 /** Lifecycle of a tracked call. */
 type CallState = 'starting' | 'live' | 'end-requested';
 
+/** Terminal state recorded when a call ends before {@link CallLifecycleTracker.Attach} runs. */
+type CallTombstone =
+    | { Kind: 'released' }
+    | { Kind: 'end-requested'; StopReason: BridgeDisconnectReason };
+
 interface TrackedCall {
     State: CallState;
     Session?: TrackedSession;
@@ -65,7 +73,9 @@ interface TrackedCall {
  */
 export class CallLifecycleTracker {
     private readonly calls = new Map<string, TrackedCall>();
+    private readonly tombstones = new Map<string, CallTombstone>();
     private readonly maxCallMs: number;
+    private disposed = false;
 
     /**
      * @param stopSession How to stop a session (inject a fake in tests).
@@ -84,15 +94,19 @@ export class CallLifecycleTracker {
      * races the session start be remembered rather than dropped.
      */
     public Begin(callKey: string): void {
-        if (this.calls.has(callKey)) {
+        if (this.disposed || this.calls.has(callKey)) {
             return;
         }
+        this.tombstones.delete(callKey);
         const call: TrackedCall = { State: 'starting' };
         call.Timer = setTimeout(() => {
             call.Timer = undefined;
-            if (call.State !== 'live') {
+            if (call.State === 'starting') {
                 LogError(`[Telephony] call ${callKey} never produced a live session within ${START_DEADLINE_MS / 1000}s; forgetting it.`);
                 this.calls.delete(callKey);
+            } else if (call.State === 'end-requested') {
+                this.calls.delete(callKey);
+                this.recordTombstone(callKey, { Kind: 'end-requested', StopReason: call.PendingStopReason ?? 'HostEnded' });
             }
         }, START_DEADLINE_MS);
         (call.Timer as { unref?: () => void }).unref?.();
@@ -101,10 +115,26 @@ export class CallLifecycleTracker {
 
     /**
      * Attaches the live session to its call and arms the max-duration timer. If an end was requested while the
-     * session was still starting, the session is stopped immediately instead.
+     * session was still starting (or the tracker was disposed), the session is stopped immediately instead.
+     * If the call was already released/failed before attaching, the call is not resurrected.
      */
     public async Attach(callKey: string, session: TrackedSession): Promise<void> {
-        const call = this.calls.get(callKey) ?? { State: 'starting' as CallState };
+        if (this.disposed) {
+            await this.stopSessionSafely(callKey, session, 'HostEnded');
+            return;
+        }
+        const existing = this.calls.get(callKey);
+        if (!existing) {
+            const tombstone = this.tombstones.get(callKey);
+            if (tombstone) {
+                this.tombstones.delete(callKey);
+                if (tombstone.Kind === 'end-requested') {
+                    await this.stopSessionSafely(callKey, session, tombstone.StopReason);
+                }
+                return;
+            }
+        }
+        const call = existing ?? { State: 'starting' as CallState };
         this.calls.set(callKey, call);
         if (call.Timer) {
             clearTimeout(call.Timer); // the start-deadline timer — superseded by the max-duration timer below
@@ -142,11 +172,17 @@ export class CallLifecycleTracker {
 
     /** The session ended by some other route (hang-up, remote end): forget the call and cancel its timer. */
     public Release(callKey: string): void {
+        if (this.disposed) {
+            return;
+        }
         const call = this.calls.get(callKey);
         if (call?.Timer) {
             clearTimeout(call.Timer);
         }
         this.calls.delete(callKey);
+        if (!call || call.State !== 'live') {
+            this.recordTombstone(callKey, { Kind: 'released' });
+        }
     }
 
     /** The session failed to start: forget the call and cancel its timer. */
@@ -161,15 +197,29 @@ export class CallLifecycleTracker {
 
     /** Cancels every timer and forgets every call (service shutdown). */
     public Dispose(): void {
+        this.disposed = true;
         for (const call of this.calls.values()) {
             if (call.Timer) {
                 clearTimeout(call.Timer);
             }
         }
         this.calls.clear();
+        this.tombstones.clear();
     }
 
     // ── internals ────────────────────────────────────────────────────────────────
+
+    /** Stores a bounded tombstone so late Attach calls cannot resurrect or drop pre-attach state. */
+    private recordTombstone(callKey: string, tombstone: CallTombstone): void {
+        this.tombstones.delete(callKey);
+        if (this.tombstones.size >= MAX_TOMBSTONES) {
+            const oldest = this.tombstones.keys().next().value;
+            if (oldest !== undefined) {
+                this.tombstones.delete(oldest);
+            }
+        }
+        this.tombstones.set(callKey, tombstone);
+    }
 
     /** Arms the one-shot timer that ends the call at the cap. Always cleared via {@link Release}. */
     private armMaxDurationTimer(callKey: string, call: TrackedCall): void {
@@ -192,8 +242,13 @@ export class CallLifecycleTracker {
         if (!call.Session) {
             return;
         }
+        await this.stopSessionSafely(callKey, call.Session, reason);
+    }
+
+    /** Invokes stopSession and logs any failure without throwing. */
+    private async stopSessionSafely(callKey: string, session: TrackedSession, reason: BridgeDisconnectReason): Promise<void> {
         try {
-            await this.stopSession(call.Session, reason);
+            await this.stopSession(session, reason);
         } catch (err) {
             LogError(`[Telephony] failed to stop the session for call ${callKey}: ${err instanceof Error ? err.message : String(err)}`);
         }

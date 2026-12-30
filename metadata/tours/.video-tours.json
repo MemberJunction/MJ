@@ -4,7 +4,7 @@
       "Name": "Brand Kits & Reusable Scene Archetypes",
       "TourKey": "video.brand-kits",
       "Description": "Establish brand palettes, typography, logos, and intros/outros with Brand Kits, and standardize narrative pacing with parameterized Video Archetypes.",
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RunInAuthenticatedHosts": true,
       "Status": "Draft",
       "EstimatedMinutes": 3,
@@ -13,11 +13,11 @@
       "AllowAgentActions": false,
       "Goal": {
         "Type": "Navigation",
-        "Application": "Video Studio",
-        "Description": "User reviews Brand Kits and reusable Video Archetypes in Video Studio."
+        "Application": "Media Studio",
+        "Description": "User reviews Brand Kits and reusable Scene Archetypes in Media Studio."
       },
       "StartLocation": {
-        "Application": "Video Studio"
+        "Application": "Media Studio"
       }
     },
     "primaryKey": {
@@ -41,7 +41,7 @@
             "Placement": "Center",
             "Mode": "Show",
             "Prepare": {
-              "ApplicationName": "Video Studio",
+              "ApplicationName": "Media Studio",
               "DriverClass": "VideoStudioBrandKitsResource"
             },
             "Completion": {
@@ -164,7 +164,7 @@
       "Name": "Video Storyboards & Render Pipeline",
       "TourKey": "video.productions-render",
       "Description": "Compose production briefs and storyboards, bind saved-query data and brand assets, and inspect versioned cloud render outputs.",
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RunInAuthenticatedHosts": true,
       "Status": "Draft",
       "EstimatedMinutes": 3,
@@ -173,11 +173,11 @@
       "AllowAgentActions": false,
       "Goal": {
         "Type": "Navigation",
-        "Application": "Video Studio",
+        "Application": "Media Studio",
         "Description": "User explores the Productions gallery, Production Brief composer, and render output viewer."
       },
       "StartLocation": {
-        "Application": "Video Studio"
+        "Application": "Media Studio"
       }
     },
     "primaryKey": {
@@ -192,7 +192,7 @@
             "Sequence": 1,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
             "Title": "From Brief to Rendered Video",
-            "Body": "Video Studio guides productions from an initial topic brief through beat-by-beat storyboard composition, data and asset binding, and cloud video rendering.",
+            "Body": "Media Studio guides productions from an initial topic brief through beat-by-beat storyboard composition, data and asset binding, and cloud media rendering.",
             "Configuration": {
               "Variant": "welcome",
               "PrimaryButtonText": "Explore Productions",
@@ -201,7 +201,7 @@
             "Placement": "Center",
             "Mode": "Show",
             "Prepare": {
-              "ApplicationName": "Video Studio",
+              "ApplicationName": "Media Studio",
               "DriverClass": "VideoStudioProductionsResource"
             },
             "Completion": {
@@ -225,7 +225,7 @@
             "Sequence": 2,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
             "Title": "Starting a Production & Scene Timing",
-            "Body": "Click New production to open the Video Studio drawer, pick an archetype, target aspect ratios, duration bounds, voiceover/captions, and a Brand Kit.",
+            "Body": "Click New production to open the Media Studio drawer, pick an archetype, target aspect ratios, duration bounds, voiceover/captions, and a Brand Kit.",
             "Configuration": {
               "ShowProgress": true
             },
@@ -317,7 +317,7 @@
             "TourID": "@parent:ID",
             "TriggerType": "FirstVisit",
             "Configuration": {
-              "Application": "Video Studio"
+              "Application": "Media Studio"
             },
             "Delivery": "Offer",
             "CooldownDays": 30,

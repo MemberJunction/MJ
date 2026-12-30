@@ -19,6 +19,7 @@
 import type { TaskGraphIsolationLevel } from '@memberjunction/core';
 import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
+import type { WorkflowDiagramOverlay } from '@memberjunction/workflow-studio-core';
 import { RewriteDecisionReferences } from './decision-conditions';
 import { ReadFlowDecisionStepConfiguration } from './flow-decision-step';
 import { DetectCycle, type TaskGraphEdge, type TaskGraphNode } from '@memberjunction/graph';
@@ -79,10 +80,11 @@ export type FlowCompilerPath = {
 };
 
 /** Everything the compiler cannot derive from the graph itself. */
-/** Stored in AIAgent.TypeConfiguration. Path IDs are remapped on AgentSpecSync insert. */
+/** Stored in AIAgent.TypeConfiguration. Path and diagram IDs are remapped on AgentSpecSync insert. */
 export type IFlowAgentTypeConfiguration = Pick<TaskGraphSpec,
     'failurePolicy' | 'failureSemantics' | 'traversalMode' | 'workflowBudget' | 'limitsOverride' | 'dispatch' | 'queueTopic'> & {
     paths?: Record<string, Pick<TaskGraphDependency, 'exclusiveGroup' | 'sequence' | 'dependencyType'>>;
+    diagram?: WorkflowDiagramOverlay;
 };
 
 export type FlowStepSettings = {
@@ -94,6 +96,8 @@ export type FlowStepSettings = {
     isFinallyStep?: boolean;
     joinMode?: TaskNodeBase['joinMode'];
     compensation?: TaskGraphNodeConfigMap['Action']['compensation'];
+    /** The standalone step editor can request rollback without writing the parent agent row. */
+    failurePolicy?: TaskGraphSpec['failurePolicy'];
     policy?: NodeExecutionPolicy;
     subGraph?: true | TaskGraphNodeConfigMap['Agent']['subGraph'];
 };
@@ -257,7 +261,7 @@ export function CompileFlowToTaskGraph(
             // path. The dispatcher's default is the opposite, so every compiled flow says so.
             ...(finallyTasks.length ? { finallyTasks } : {}),
             failureSemantics: config.failureSemantics ?? 'edges',
-            failurePolicy: config.failurePolicy,
+            failurePolicy: compiledSteps.some(requestsRollback) ? 'CompensateCompleted' : config.failurePolicy,
             traversalMode: config.traversalMode ?? options.TraversalMode,
             workflowBudget: config.workflowBudget,
             limitsOverride: config.limitsOverride,
@@ -268,6 +272,13 @@ export function CompileFlowToTaskGraph(
         Errors: [],
         Excluded: excluded,
     };
+}
+
+function requestsRollback(step: FlowCompilerStep): boolean {
+    if (step.StepType !== 'Action') return false;
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    return settings.failurePolicy === 'CompensateCompleted' &&
+        !!(settings.compensation?.compensationActionId || settings.compensation?.compensationActionName);
 }
 
 /** The step columns the Decision key check reads. `MJAIAgentStepEntity` satisfies it as-is. */

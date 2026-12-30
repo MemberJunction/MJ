@@ -416,4 +416,145 @@ describe('LibraryCreationService — Connected Drive ACL pre-checks and >100 ite
 
     expect(uploadSpy).not.toHaveBeenCalled();
   });
+
+  it('resolves artifact types and builds valid MediaProjectSpec starter content for Image, Video, and Audio Productions', () => {
+    const service = createCreationService();
+    const mediaTypes: MJArtifactTypeEntity[] = [
+      {
+        ID: '9C9A7647-DD70-401C-B323-A761DCEA99AF',
+        Name: 'Image Production',
+        ContentType: 'application/vnd.mj.image-production+json',
+        DriverClass: 'MediaStudioViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+      {
+        ID: '2E23F219-E790-4A77-9C86-CB19C711B71E',
+        Name: 'Video Production',
+        ContentType: 'application/vnd.mj.video-production+json',
+        DriverClass: 'VideoProductionViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+      {
+        ID: 'F7D4983B-D947-47AE-AB1C-68E8A5D94D47',
+        Name: 'Audio Production',
+        ContentType: 'application/vnd.mj.audio-production+json',
+        DriverClass: 'MediaStudioViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+    ];
+
+    expect(service.FindStarterArtifactType('image_production', mediaTypes)?.Name).toBe('Image Production');
+    expect(service.FindStarterArtifactType('video_production', mediaTypes)?.Name).toBe('Video Production');
+    expect(service.FindStarterArtifactType('audio_production', mediaTypes)?.Name).toBe('Audio Production');
+
+    const imgSpec = JSON.parse(service.BuildStarterContent('image_production', 'Launch Hero')) as {
+      MediaKind: string;
+      Title: string;
+      Image: { CreativeBrief: { StylePreset: string } };
+    };
+    expect(imgSpec.MediaKind).toBe('image');
+    expect(imgSpec.Title).toBe('Launch Hero');
+    expect(imgSpec.Image.CreativeBrief.StylePreset).toBe('editorial');
+
+    const vidSpec = JSON.parse(service.BuildStarterContent('video_production', 'Board Film')) as {
+      MediaKind: string;
+      Title: string;
+      Video: { Brief: { Formats: string[] } };
+    };
+    expect(vidSpec.MediaKind).toBe('video');
+    expect(vidSpec.Title).toBe('Board Film');
+    expect(vidSpec.Video.Brief.Formats).toContain('16:9');
+
+    const audSpec = JSON.parse(service.BuildStarterContent('audio_production', 'Weekly Brief')) as {
+      MediaKind: string;
+      Title: string;
+      Audio: { Brief: { FormatStyle: string } };
+    };
+    expect(audSpec.MediaKind).toBe('audio');
+    expect(audSpec.Title).toBe('Weekly Brief');
+    expect(audSpec.Audio.Brief.FormatStyle).toBe('briefing');
+  });
+
+  it('seeds Video, Audio, and Image MediaProjectSpec starter content with custom creative brief, Brand Kit, format, and duration', () => {
+    const service = createCreationService();
+    const kitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const videoSpec = JSON.parse(
+      service.BuildStarterContent('video_production', 'Q4 Member Highlights', {
+        Prompt: 'Create a 45-second energetic recap of Q4 coaching milestones with KPI callouts',
+        Audience: 'ICF Board of Directors',
+        BrandKitID: kitId,
+        ArchetypeID: 'arch-1',
+        ArchetypeName: 'KPI Showcase',
+        VideoFormat: '9:16',
+        VideoDurationSeconds: 45,
+      }),
+    ) as {
+      BrandKitID: string;
+      Video: {
+        Archetype?: { ArchetypeID?: string; Name: string };
+        Brief: {
+          OneSentence: string;
+          Audience: string;
+          Purpose: string;
+          TargetDurationTicks: number;
+          Formats: string[];
+        };
+      };
+    };
+    expect(videoSpec.BrandKitID).toBe(kitId);
+    expect(videoSpec.Video.Brief.OneSentence).toContain('45-second energetic recap');
+    expect(videoSpec.Video.Brief.Audience).toBe('ICF Board of Directors');
+    expect(videoSpec.Video.Brief.TargetDurationTicks).toBe(45_000);
+    expect(videoSpec.Video.Brief.Formats).toEqual(['9:16']);
+    expect(videoSpec.Video.Archetype).toEqual({ ArchetypeID: 'arch-1', Name: 'KPI Showcase' });
+
+    const audioSpec = JSON.parse(
+      service.BuildStarterContent('audio_production', 'Chapter Briefing', {
+        Prompt: 'Summarize renewal trends and upcoming certification cohorts',
+        Audience: 'Regional Leaders',
+        BrandKitID: kitId,
+        AudioFormatStyle: 'podcast',
+        AudioOutputFormat: 'wav',
+      }),
+    ) as {
+      BrandKitID: string;
+      Audio: {
+        OutputFormat: string;
+        Brief: { Objective: string; Audience: string; FormatStyle: string };
+      };
+    };
+    expect(audioSpec.BrandKitID).toBe(kitId);
+    expect(audioSpec.Audio.Brief.Objective).toContain('renewal trends');
+    expect(audioSpec.Audio.Brief.FormatStyle).toBe('podcast');
+    expect(audioSpec.Audio.OutputFormat).toBe('wav');
+
+    const imgSpec = JSON.parse(
+      service.BuildStarterContent('image_production', 'Summit Hero', {
+        Prompt: 'Editorial sunlit atrium banner for the global coaching summit',
+        Audience: 'Conference Attendees',
+        BrandKitID: kitId,
+        ImageStylePreset: 'photorealistic',
+        ImageAspectRatio: '4:5',
+        ImageOutputFormat: 'webp',
+      }),
+    ) as {
+      BrandKitID: string;
+      Image: {
+        CreativeBrief: {
+          Objective: string;
+          Subject: string;
+          Audience: string;
+          StylePreset: string;
+          AspectRatio: string;
+          OutputFormat: string;
+        };
+      };
+    };
+    expect(imgSpec.BrandKitID).toBe(kitId);
+    expect(imgSpec.Image.CreativeBrief.Objective).toContain('sunlit atrium');
+    expect(imgSpec.Image.CreativeBrief.StylePreset).toBe('photorealistic');
+    expect(imgSpec.Image.CreativeBrief.AspectRatio).toBe('4:5');
+    expect(imgSpec.Image.CreativeBrief.OutputFormat).toBe('webp');
+  });
 });

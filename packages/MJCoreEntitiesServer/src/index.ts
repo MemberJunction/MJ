@@ -34,14 +34,17 @@ export * from './custom/seededMetadataPush';
 export * from './custom/MJArtifactEntityServer.server';
 export * from './custom/MJArtifactWorkingStateEntityServer.server';
 export * from './custom/MJArtifactVersionEntityServer.server';
+export * from './custom/videoProductionFileLinks.js';
 export * from './custom/MJArtifactVersionAttributeEntityServer.server';
 export * from './custom/MJArtifactPermissionEntityServer.server';
+export * from './custom/MJArtifactRenditionEntityServer.server';
 export * from './custom/MJCollectionEntityServer.server';
 export * from './custom/MJCollectionPermissionEntityServer.server';
 export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
 export * from './custom/AIAgentNoteReadSecurityHook';
+export * from './custom/InboxZeroBypassReadSecurityHook';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
@@ -149,6 +152,7 @@ export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
 export * from './custom/MJRubricCriterionEntityServer.server';
 export * from './custom/MJRubricCriterionLevelEntityServer.server';
+export * from './custom/MJRubricCriterionExampleEntityServer.server';
 export * from './custom/MJRubricBandEntityServer.server';
 export * from './custom/MJRubricEvaluationEntityServer.server';
 export * from './custom/MJRubricEvaluationScoreEntityServer.server';
@@ -159,6 +163,8 @@ export * from './custom/rubrics/evaluationSubmit';
 export * from './custom/rubrics/scaleFreeze';
 export * from './custom/MJInteractionEventEntityServer.server';
 export * from './custom/MJFileEntityServer.server';
+export * from './custom/MJFileEntityRecordLinkEntityServer.server';
+export * from './custom/MJAIAgentRunMediaEntityServer.server';
 export * from './custom/MJMLPredictionUnitEntityServer.server';
 export * from './custom/MJMLEvaluationProtocolEntityServer.server';
 export * from './custom/MJSplitTestAIGuards.server';
@@ -189,6 +195,7 @@ export * from './custom/GraphProposalRecordChangesHelper';
 export * from './custom/GraphMetricTriggerGuards.server';
 export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
+export * from './custom/personalGraphAgentBindingGuard';
 export * from './custom/GraphRecordChangesReadSecurityHook';
 export * from './custom/MJContentSourceEntityServer.server';
 export * from './custom/MJContentSourceTypeEntityServer.server';
@@ -211,6 +218,7 @@ export {
     ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
+    RegisterRestrictedRenditionServerUserResolver,
     RegisterWorkingStateContentDeserializer,
     type WorkingStateContentDeserializer
 } from './custom/ArtifactSecurityHookHelpers';
@@ -235,7 +243,10 @@ export {
     type SafeOAuthFetchOptions
 } from './custom/safeOAuthFetch';
 
-import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
+import {
+    RegisterArtifactPostRunViewProtectedEntityRegistry,
+    RegisterRestrictedRenditionServerUserResolver
+} from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
 import { RegisterUserConnectedAccountReadSecurityHook } from './custom/MJUserConnectedAccountEntityServer.server';
 import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUserConnectedAccountTokenEntityServer.server';
@@ -248,6 +259,7 @@ import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOpera
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
 // guards even if MJServer's explicit bootstrap helper has not been called yet.
 RegisterArtifactPostRunViewProtectedEntityRegistry();
+RegisterRestrictedRenditionServerUserResolver();
 // Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
 // wall-clock-timed worker_threads Worker by default (R6-1).
 RegisterSpreadsheetServerWorkerRunner();
@@ -258,3 +270,4 @@ RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
+export * from './custom/MJRecordArtifactEntityServer.server';

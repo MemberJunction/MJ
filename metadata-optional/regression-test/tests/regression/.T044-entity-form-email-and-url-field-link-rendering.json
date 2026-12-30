@@ -34,8 +34,7 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t044-entity-form-email-and-url-field-link-rendering.json"
+      }
     },
     "Status": "Active",
     "Tags": "P2,regression,form",
@@ -52,7 +51,7 @@
     "ID": "E9FD01B7-CF62-4E87-B545-F5EAF492CB80"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.800Z",
-    "checksum": "bd74384d2b547919c854c9335f0baedfd0c561a11c107cad3864fd420e4bc850"
+    "lastModified": "2026-12-27T00:23:09.579Z",
+    "checksum": "5eee62071aa098f4a87897d37377b95e3e638198ca5bf9dcbfeca1577025366f"
   }
 }

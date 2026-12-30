@@ -1,5 +1,5 @@
 import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
-         ParallelChatCompletionsCallbacks, GetAIAPIKey,
+         ParallelChatCompletionsCallbacks, GetAIAPIKey, FormatCredentialValuesForAIDriver,
          EmbedTextResult,
          EmbedTextParams,
          EmbedContentParams,
@@ -756,8 +756,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * @param provider - Optional metadata provider override
      */
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        // If already loaded and not forcing refresh, return immediately
-        if (this._loaded && !forceRefresh) {
+        // Require both server-side and base metadata to be loaded before short-circuiting so a
+        // partial AIEngineBase load failure (where Base.Loaded remains false) retries on next call.
+        if (this.Loaded && !forceRefresh) {
             return;
         }
         return this._load.Run(forceRefresh === true, () => this.innerLoad(forceRefresh, contextUser, provider));
@@ -778,7 +779,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * given AIEngineBase is registered as deferred at startup.
      */
     public async EnsureLoaded(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        if (this._loaded) return;
+        if (this.Loaded) return;
         await this.Config(false, contextUser, provider);
     }
 
@@ -799,7 +800,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             // Agent/action metadata may have changed on reload — drop the agent base-catalog cache.
             this.ClearAgentBaseCatalogCache();
 
-            this._loaded = true;
+            this._loaded = this.Base.Loaded;
         } catch (error) {
             LogError(error);
             throw error;
@@ -1237,19 +1238,26 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
 
                 const vendor = this.VendorsByID?.get(NormalizeUUID(modelVendor.VendorID));
                 if (vendor?.CredentialTypeID) {
-                    const defaultCred = CredentialEngine.Instance.Credentials.find(c =>
+                    const defaultCreds = CredentialEngine.Instance.Credentials.filter(c =>
                         UUIDsEqual(c.CredentialTypeID, vendor.CredentialTypeID) &&
                         c.IsDefault === true &&
                         c.IsActive === true &&
                         CredentialEngine.Instance.GetExpirationStatus(c).usable
                     );
-                    if (defaultCred) {
-                        const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
-                            credentialId: defaultCred.ID,
-                            contextUser,
-                            subsystem: 'AIEngine',
-                        });
-                        return JSON.stringify(resolved.values);
+                    for (const defaultCred of defaultCreds) {
+                        try {
+                            const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
+                                credentialId: defaultCred.ID,
+                                contextUser,
+                                subsystem: 'AIEngine',
+                            });
+                            const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                            if (formatted) {
+                                return formatted;
+                            }
+                        } catch {
+                            continue;
+                        }
                     }
                 }
             }
@@ -1277,7 +1285,10 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
                     contextUser,
                     subsystem: 'AIEngine',
                 });
-                return JSON.stringify(resolved.values);
+                const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                if (formatted) {
+                    return formatted;
+                }
             } catch {
                 continue;
             }

@@ -232,6 +232,24 @@ describe('ErrorAnalyzer', () => {
             expect(info.providerErrorCode).toBe('rate_limit_exceeded');
         });
 
+        it.each([
+            { message: 'Bad Request', code: 400 },
+            { message: '{"error":{"code":400,"message":"Bad Request"}}' },
+            { message: 'SDK error: {"code":400}' },
+        ])('returns a string code for a numeric provider error in %j', error => {
+            expect(ErrorAnalyzer.AnalyzeError(error).providerErrorCode).toBe('400');
+        });
+
+        it('preserves zero codes and the original casing of named codes', () => {
+            expect(ErrorAnalyzer.AnalyzeError({ code: 0 }).providerErrorCode).toBe('0');
+            expect(ErrorAnalyzer.AnalyzeError({ errorCode: 'Invalid_Model' }).providerErrorCode).toBe('Invalid_Model');
+        });
+
+        it.each(['', NaN, Infinity, true, { value: 400 }])('ignores an invalid provider code %j', code => {
+            expect(ErrorAnalyzer.AnalyzeError({ code }).providerErrorCode).toBeUndefined();
+            expect(ErrorAnalyzer.AnalyzeError({ message: JSON.stringify({ error: { code } }) }).providerErrorCode).toBeUndefined();
+        });
+
         it('should handle context_length_exceeded provider error code', () => {
             const error = {
                 message: 'Some error',

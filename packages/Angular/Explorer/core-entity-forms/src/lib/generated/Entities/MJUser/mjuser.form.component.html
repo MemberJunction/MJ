@@ -4720,6 +4720,581 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Inbox Threads (Owner User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxThreadsOwnerUserID"
+        SectionName="Inbox Threads (Owner User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxThreadsOwnerUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Threads','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Threads','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxThreadsOwnerUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxThreadsOwnerUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Threads (Assigned User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxThreadsAssignedUserID"
+        SectionName="Inbox Threads (Assigned User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxThreadsAssignedUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Threads','AssignedUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Threads','AssignedUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxThreadsAssignedUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxThreadsAssignedUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Categories Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxCategories"
+        SectionName="Inbox Categories"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxCategories')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Categories','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Categories','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxCategories')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxCategories', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Entity Links Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxEntityLinks"
+        SectionName="Inbox Entity Links"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxEntityLinks')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Entity Links','ResolvedForUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Entity Links','ResolvedForUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxEntityLinks')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxEntityLinks', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxAccounts"
+        SectionName="Inbox Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Accounts','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Accounts','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Rules Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxRules"
+        SectionName="Inbox Rules"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxRules')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Rules','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Rules','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxRules')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxRules', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Governance Policies Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxGovernancePolicies"
+        SectionName="Inbox Governance Policies"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxGovernancePolicies')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Governance Policies','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Governance Policies','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxGovernancePolicies')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxGovernancePolicies', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Messages (Owner User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessagesOwnerUserID"
+        SectionName="Inbox Messages (Owner User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessagesOwnerUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessagesOwnerUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessagesOwnerUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Messages (Send Authorized By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessagesSendAuthorizedByUserID"
+        SectionName="Inbox Messages (Send Authorized By User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessagesSendAuthorizedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','SendAuthorizedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','SendAuthorizedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessagesSendAuthorizedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessagesSendAuthorizedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Artifact Renditions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJArtifactRenditions"
+        SectionName="Artifact Renditions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJArtifactRenditions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Artifact Renditions','RequestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Artifact Renditions','RequestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJArtifactRenditions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJArtifactRenditions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestTypes"
+        SectionName="Record Digest Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Types','RunAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Types','RunAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Host Pools Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingHostPools"
+        SectionName="Scheduling Host Pools"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingHostPools')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Host Pools','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Host Pools','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingHostPools')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingHostPools', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Calendar Availability Projections Section -->
+    <mj-collapsible-panel
+        SectionKey="mJCalendarAvailabilityProjections"
+        SectionName="Calendar Availability Projections"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJCalendarAvailabilityProjections')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Calendar Availability Projections','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Calendar Availability Projections','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJCalendarAvailabilityProjections')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJCalendarAvailabilityProjections', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digests (Requested By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestsRequestedByUserID"
+        SectionName="Record Digests (Requested By User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestsRequestedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digests','RequestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digests','RequestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestsRequestedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestsRequestedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digests (Built As User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestsBuiltAsUserID"
+        SectionName="Record Digests (Built As User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestsBuiltAsUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digests','BuiltAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digests','BuiltAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestsBuiltAsUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestsBuiltAsUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Bookings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingBookings"
+        SectionName="Scheduling Bookings"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingBookings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Bookings','OrganizerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Bookings','OrganizerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingBookings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingBookings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Requests Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestRequests"
+        SectionName="Record Digest Requests"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestRequests')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Requests','RequestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Requests','RequestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestRequests')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestRequests', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Event Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingEventTypes"
+        SectionName="Scheduling Event Types"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingEventTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Event Types','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Event Types','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingEventTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingEventTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digest Epoches Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigestEpoches"
+        SectionName="Record Digest Epoches"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigestEpoches')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digest Epoches','AdvancedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digest Epoches','AdvancedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigestEpoches')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigestEpoches', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scheduling Host Pool Members Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSchedulingHostPoolMembers"
+        SectionName="Scheduling Host Pool Members"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSchedulingHostPoolMembers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scheduling Host Pool Members','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scheduling Host Pool Members','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJSchedulingHostPoolMembers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSchedulingHostPoolMembers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Availability Schedules Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAvailabilitySchedules"
+        SectionName="Availability Schedules"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAvailabilitySchedules')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Availability Schedules','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Availability Schedules','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJAvailabilitySchedules')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAvailabilitySchedules', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Processes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordProcesses"
+        SectionName="Record Processes"
+        Icon="fa-solid fa-cogs"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordProcesses')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Processes','RunAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Processes','RunAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordProcesses')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordProcesses', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Calendar Availability Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJCalendarAvailabilityAccounts"
+        SectionName="Calendar Availability Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJCalendarAvailabilityAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Calendar Availability Accounts','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Calendar Availability Accounts','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJCalendarAvailabilityAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJCalendarAvailabilityAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         
