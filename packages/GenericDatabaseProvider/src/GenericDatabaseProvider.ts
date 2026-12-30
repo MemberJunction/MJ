@@ -4606,6 +4606,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         });
     }
 
+    protected static renderReadQuery(...args: Parameters<typeof RenderPipeline.Run>): RenderResult {
+        try {
+            return RenderPipeline.Run(...args);
+        } catch (error) {
+            if (error instanceof Error && !IsClientSafeRefusal(error)) {
+                if (/^(?:Referenced query not found: "[^"\n]+"|Parameter validation failed: |Unknown parameter: '[^'\n]+'|Required parameter '[^'\n]+' is missing)/.test(error.message)) {
+                    throw MarkClientSafeRefusal(error);
+                }
+                const boolIdx = error.message.indexOf('Invalid boolean: ');
+                if (boolIdx >= 0) {
+                    const marker = '(expected true, false, 1 or 0)';
+                    const markerIdx = error.message.indexOf(marker, boolIdx);
+                    const lineEnd = error.message.indexOf('\n', boolIdx);
+                    if (markerIdx > boolIdx && (lineEnd < 0 || markerIdx < lineEnd)) {
+                        throw MarkClientSafeRefusal(new Error(error.message.slice(boolIdx, markerIdx + marker.length)));
+                    }
+                }
+            }
+            throw error;
+        }
+    }
+
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         // Route ad-hoc SQL queries to dedicated handler
         if (params.SQL) {
@@ -4884,7 +4906,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const max = limits.QueryRows(params.MaxRows, contextUser);
         const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
-        const rendered = RenderPipeline.Run(params.SQL!, {
+        const rendered = GenericDatabaseProvider.renderReadQuery(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
             RequireReadStatement: true,
@@ -5001,7 +5023,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         parameters?: Record<string, string>,
         contextUser?: UserInfo,
     ): { finalSQL: string; appliedParameters: Record<string, string>; renderResult: RenderResult } {
-        const result = RenderPipeline.Run(
+        const result = GenericDatabaseProvider.renderReadQuery(
             query.GetPlatformSQL(this.PlatformKey),
             {
                 Platform: this.PlatformKey as DatabasePlatform,
@@ -5197,7 +5219,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // while RenderContext expects MJQueryParameterEntity[] (core-entities).
         // Both share the structural shape the processor needs (Name, DataType, IsRequired).
         const paramDefs = spec.ParameterDefinitions as MJQueryParameterEntity[] | undefined;
-        const result = RenderPipeline.Run(
+        const result = GenericDatabaseProvider.renderReadQuery(
             spec.SQL,
             {
                 Platform: this.PlatformKey as DatabasePlatform,
