@@ -38,3 +38,4 @@ export * from './engines/calendar-layout.engine.js';
 export * from './engines/calendar-conflict.engine.js';
 export * from './engines/calendar-capability.engine.js';
 export * from './engines/calendar-icf-fixtures.js';
+export * from './engines/agent-inbox-provenance.engine.js';

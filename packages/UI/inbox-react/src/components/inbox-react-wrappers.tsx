@@ -52,6 +52,7 @@ export interface MJInboxWorkspaceHandle {
   ApplyNavigationState: (state: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     SelectedThreadID?: string | null;
   }) => void;
   GetLayoutPrefs: () => InboxWorkspaceLayoutPrefs | null;

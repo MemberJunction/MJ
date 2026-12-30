@@ -69,6 +69,9 @@ import {
 } from './scheduling/index.js';
 import {
   InboxGetViewCountsServerOperation,
+  InboxCheckAgentEmailAvailabilityServerOperation,
+  type InboxCheckAgentEmailAvailabilityInput,
+  type InboxCheckAgentEmailAvailabilityOutput,
   InboxSearchRecipientsServerOperation,
 } from './operations/inbox-remote-operations.js';
 
@@ -114,6 +117,7 @@ export function LoadInboxServer(): void {
   void SemanticSpanEntityResolver;
   LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
+  void InboxCheckAgentEmailAvailabilityServerOperation;
   void InboxSearchRecipientsServerOperation;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;

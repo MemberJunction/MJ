@@ -2093,7 +2093,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (111 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2127,6 +2127,7 @@ import {
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
@@ -4141,6 +4142,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
     InboxDeleteUserViewServerOperation,
@@ -4174,11 +4176,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
-    InboxNotifySpaceGrantRevokedServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
@@ -4338,7 +4340,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1939;
+export const CLASS_REGISTRATIONS_COUNT = 1940;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

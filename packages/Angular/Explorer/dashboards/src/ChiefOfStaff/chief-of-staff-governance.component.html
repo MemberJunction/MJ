@@ -323,6 +323,11 @@
                                             <i class="fa-solid fa-check"></i> Default Chat Agent
                                         </span>
                                     }
+                                    @if (IsSelectedAgentPaused) {
+                                        <span class="cos-pill cos-pill--warn" data-testid="agent-paused-pill">
+                                            <i class="fa-solid fa-pause"></i> Paused
+                                        </span>
+                                    }
                                 </div>
                                 @if (SelectedAgentEntity?.Description) {
                                     <p class="cos-agent-hero__desc">{{ SelectedAgentEntity?.Description }}</p>
@@ -331,6 +336,31 @@
                         </div>
 
                         <div class="cos-agent-hero__actions">
+                            <button
+                                mjButton
+                                [variant]="IsSelectedAgentPaused ? 'primary' : 'outline'"
+                                size="sm"
+                                type="button"
+                                [disabled]="IsTogglingPause || IsSelectedAgentDisabled"
+                                [title]="IsSelectedAgentDisabled ? 'Agent policy is disabled — re-enable in Advanced Settings' : ''"
+                                data-testid="agent-pause-toggle"
+                                (click)="ToggleSelectedAgentPause()">
+                                <i class="fa-solid" [class.fa-play]="IsSelectedAgentPaused" [class.fa-pause]="!IsSelectedAgentPaused"></i>
+                                {{ IsSelectedAgentPaused ? 'Resume Agent' : 'Pause Agent' }}
+                            </button>
+
+                            @if (SelectedAgentInboxAccount) {
+                                <button
+                                    mjButton
+                                    variant="outline"
+                                    size="sm"
+                                    type="button"
+                                    data-testid="agent-open-inbox-btn"
+                                    (click)="OpenSelectedAgentInbox()">
+                                    <i class="fa-solid fa-inbox"></i> Open Inbox
+                                </button>
+                            }
+
                             @if (CanSetSelectedAsDefaultChatAgent) {
                                 <button
                                     mjButton
@@ -387,6 +417,52 @@
                         </div>
                     </div>
 
+                    <!-- Simple / Advanced Mode Toggle -->
+                    <div class="cos-view-mode-bar" data-testid="agent-view-mode-toggle">
+                        <div class="cos-view-mode-segmented" role="group" aria-label="Agent view mode">
+                            <button
+                                type="button"
+                                class="cos-view-mode-btn"
+                                [class.cos-view-mode-btn--active]="ViewMode === 'simple'"
+                                [attr.aria-pressed]="ViewMode === 'simple'"
+                                data-testid="agent-mode-simple-btn"
+                                (click)="SetViewMode('simple')">
+                                <i class="fa-solid fa-sparkles" aria-hidden="true"></i> Simple Overview
+                            </button>
+                            <button
+                                type="button"
+                                class="cos-view-mode-btn"
+                                [class.cos-view-mode-btn--active]="ViewMode === 'advanced'"
+                                [attr.aria-pressed]="ViewMode === 'advanced'"
+                                data-testid="agent-mode-advanced-btn"
+                                (click)="SetViewMode('advanced')">
+                                <i class="fa-solid fa-sliders" aria-hidden="true"></i> Advanced Settings
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (ViewMode === 'simple') {
+                        <mj-chief-of-staff-simple-agent-view
+                            [Provider]="ProviderToUse"
+                            [AgentID]="SelectedAgentID"
+                            [AgentName]="SelectedAgentName"
+                            [AgentEmail]="SelectedAgentEntity?.EmailAddress ?? null"
+                            [IsOwnedDerived]="IsSelectedAgentOwnedDerived"
+                            [PolicyEntity]="PolicyEntity"
+                            [PolicyChannelRows]="PolicyChannelRows"
+                            [PendingApprovalCount]="Metrics.PendingApprovalCount"
+                            [IsPaused]="IsSelectedAgentPaused"
+                            [IsTogglingPause]="IsTogglingPause"
+                            [RequireApprovalForExternalComms]="DraftPolicy.RequireApprovalForExternalComms"
+                            (OpenInboxRequested)="OpenSelectedAgentInbox($event)"
+                            (OpenAdvancedTabRequested)="OnOpenAdvancedFromSimple($event)"
+                            (TogglePauseRequested)="ToggleSelectedAgentPause()"
+                            (AgentInboxAccountResolved)="OnAgentInboxAccountResolved($event)"
+                            (EmailSaved)="OnSimpleEmailSaved($event)"
+                            (RulesUpdated)="OnSimpleRulesUpdated()"
+                            (BannerMessage)="OnSimpleBannerMessage($event)">
+                        </mj-chief-of-staff-simple-agent-view>
+                    } @else {
                     <!-- Accessible 4 Sub-Tabs -->
                     <div class="cos-subtabs" role="tablist" aria-label="Agent configuration sections">
                         <button
@@ -1510,6 +1586,7 @@
                                 </section>
                             </div>
                         }
+                    }
                     }
                 }
             </section>

@@ -1,0 +1,339 @@
+<div class="cos-simple-grid" data-testid="agent-simple-view">
+    <!-- Card 1: How do people reach it? -->
+    <article class="cos-simple-card" data-testid="agent-simple-card-reach">
+        <header class="cos-simple-card__head">
+            <div class="cos-simple-card__title-group">
+                <span class="cos-simple-card__icon" aria-hidden="true">
+                    <i class="fa-solid fa-envelope-open-text"></i>
+                </span>
+                <div>
+                    <h3 class="cos-simple-card__title">How do people reach it?</h3>
+                    <p class="cos-simple-card__sub">Direct email address and SMS phone line</p>
+                </div>
+            </div>
+            @if (IsOwnedDerived && !EmailEditorOpen) {
+                <button
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid="agent-simple-edit-email-btn"
+                    (click)="OpenEmailEditor()">
+                    <i class="fa-solid fa-pen"></i> Edit
+                </button>
+            }
+        </header>
+
+        <div class="cos-simple-card__body">
+            @if (!EmailEditorOpen) {
+                <div class="cos-reach-row">
+                    <span class="cos-reach-row__label">
+                        <i class="fa-solid fa-envelope" aria-hidden="true"></i> Email
+                    </span>
+                    @if (EffectiveEmailAddress) {
+                        <span class="cos-reach-row__value" data-testid="agent-simple-email-value">{{ EffectiveEmailAddress }}</span>
+                    } @else {
+                        <span class="cos-reach-row__empty">No dedicated email address assigned yet</span>
+                    }
+                </div>
+
+                <div class="cos-reach-row">
+                    <span class="cos-reach-row__label">
+                        <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i> SMS / Phone
+                    </span>
+                    @if (AgentPhoneNumbers.length > 0) {
+                        <span class="cos-reach-row__value">{{ AgentPhoneNumbers.join(', ') }}</span>
+                    } @else {
+                        <span class="cos-reach-row__empty">Not connected</span>
+                    }
+                </div>
+
+                @if (AgentInboxAccount) {
+                    <div class="cos-reach-footer">
+                        <span class="cos-simple-badge cos-simple-badge--ok">
+                            <i class="fa-solid fa-inbox" aria-hidden="true"></i> Dedicated Agent Inbox active
+                        </span>
+                        <button
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            type="button"
+                            data-testid="agent-simple-card-open-inbox-btn"
+                            (click)="OnOpenInboxClick()">
+                            Open Inbox <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                        </button>
+                    </div>
+                }
+            } @else {
+                <div class="cos-email-picker" data-testid="agent-email-picker">
+                    <label class="cos-email-picker__label" for="agent-email-local-input">Choose an email address</label>
+                    <div class="cos-email-picker__row">
+                        <input
+                            id="agent-email-local-input"
+                            type="text"
+                            class="cos-email-picker__input"
+                            data-testid="agent-email-local-input"
+                            [value]="EmailLocalPartDraft"
+                            (input)="OnEmailLocalPartInput($event)"
+                            placeholder="pepper-alex"
+                            autocomplete="off" />
+                        <span class="cos-email-picker__domain">&#64;{{ EmailDomainDraft }}</span>
+                        <button
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            type="button"
+                            [disabled]="IsCheckingEmail"
+                            data-testid="agent-email-check-btn"
+                            (click)="CheckEmailAvailability()">
+                            {{ IsCheckingEmail ? 'Checking...' : 'Check' }}
+                        </button>
+                    </div>
+
+                    @if (EmailCheckResult) {
+                        <div
+                            class="cos-email-picker__status"
+                            [class.cos-email-picker__status--ok]="EmailCheckResult.Available"
+                            [class.cos-email-picker__status--error]="!EmailCheckResult.Available"
+                            data-testid="agent-email-availability-status">
+                            <i
+                                class="fa-solid"
+                                [class.fa-circle-check]="EmailCheckResult.Available"
+                                [class.fa-circle-exclamation]="!EmailCheckResult.Available"
+                                aria-hidden="true"></i>
+                            <span>{{ EmailCheckResult.Message }}</span>
+                        </div>
+
+                        @if (!EmailCheckResult.Available && EmailCheckResult.Suggestions.length > 0) {
+                            <div class="cos-email-picker__suggestions" data-testid="agent-email-suggestions">
+                                <span class="cos-email-picker__suggestions-label">Try one of these:</span>
+                                <div class="cos-email-picker__chips">
+                                    @for (s of EmailCheckResult.Suggestions; track s) {
+                                        <button
+                                            type="button"
+                                            class="cos-suggestion-chip"
+                                            (click)="ApplyEmailSuggestion(s)">
+                                            {{ s }}
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    }
+
+                    <div class="cos-email-picker__actions">
+                        <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!CanSaveEmailDraft"
+                            data-testid="agent-email-save-btn"
+                            (click)="SaveAgentEmailAddress()">
+                            {{ IsSavingEmail ? 'Saving...' : 'Save Address' }}
+                        </button>
+                        <button
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            type="button"
+                            (click)="CloseEmailEditor()">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+    </article>
+
+    <!-- Card 2: Who can ask it to do things? -->
+    <article class="cos-simple-card" data-testid="agent-simple-card-who">
+        <header class="cos-simple-card__head">
+            <div class="cos-simple-card__title-group">
+                <span class="cos-simple-card__icon" aria-hidden="true">
+                    <i class="fa-solid fa-user-shield"></i>
+                </span>
+                <div>
+                    <h3 class="cos-simple-card__title">Who can ask it to do things?</h3>
+                    <p class="cos-simple-card__sub">Start private with ready-made safety presets</p>
+                </div>
+            </div>
+            @if (!PresetEditorOpen) {
+                <button
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid="agent-simple-edit-who-btn"
+                    (click)="OpenPresetEditor()">
+                    <i class="fa-solid fa-sliders"></i> Presets
+                </button>
+            }
+        </header>
+
+        <div class="cos-simple-card__body">
+            @if (!PresetEditorOpen) {
+                <div class="cos-audience-summary">
+                    <span class="cos-simple-badge cos-simple-badge--info" data-testid="agent-simple-audience-headline">
+                        {{ PlainEnglishSummary.AudienceHeadline }}
+                    </span>
+                    <p class="cos-simple-copy">{{ PlainEnglishSummary.AudienceDetail }}</p>
+                </div>
+                <div class="cos-safety-note">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                    <span>
+                        {{
+                            RequireApprovalForExternalComms
+                                ? 'External replies always wait for your approval before sending.'
+                                : 'Review external send permissions in Advanced Governance.'
+                        }}
+                    </span>
+                </div>
+            } @else {
+                <div class="cos-preset-picker" data-testid="agent-preset-picker">
+                    @for (preset of Presets; track preset.PresetKey) {
+                        <button
+                            type="button"
+                            class="cos-preset-option"
+                            [class.cos-preset-option--selected]="SelectedPresetKey === preset.PresetKey"
+                            [attr.data-testid]="'agent-preset-' + preset.PresetKey"
+                            (click)="SelectPreset(preset.PresetKey)">
+                            <span class="cos-preset-option__title">{{ preset.Title }}</span>
+                            <span class="cos-preset-option__sub">{{ preset.Subtitle }}</span>
+                        </button>
+                    }
+
+                    <div class="cos-preset-preview" data-testid="agent-preset-preview">
+                        <div class="cos-preset-preview__heading">Preview before enabling</div>
+                        <p class="cos-preset-preview__text">{{ SelectedPreset.AllowedSummary }}</p>
+                        <div class="cos-preset-preview__meta">
+                            <span>Audience: {{ SelectedPreset.AudienceLabel }}</span>
+                            <span>External auto-sends: 0 (approval required)</span>
+                            <span>Daily cap: ${{ SelectedPreset.DefaultDailySpendCapUSD }}/day</span>
+                        </div>
+                    </div>
+
+                    <div class="cos-email-picker__actions">
+                        <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            [disabled]="IsApplyingPreset"
+                            data-testid="agent-preset-apply-btn"
+                            (click)="ApplySelectedPreset()">
+                            {{ IsApplyingPreset ? 'Applying...' : 'Apply Preset' }}
+                        </button>
+                        <button
+                            mjButton
+                            variant="flat"
+                            size="sm"
+                            type="button"
+                            (click)="ClosePresetEditor()">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+    </article>
+
+    <!-- Card 3: What can it do for them? -->
+    <article class="cos-simple-card" data-testid="agent-simple-card-what">
+        <header class="cos-simple-card__head">
+            <div class="cos-simple-card__title-group">
+                <span class="cos-simple-card__icon" aria-hidden="true">
+                    <i class="fa-solid fa-list-check"></i>
+                </span>
+                <div>
+                    <h3 class="cos-simple-card__title">What can it do for them?</h3>
+                    <p class="cos-simple-card__sub">Plain-English summary of active channel rules</p>
+                </div>
+            </div>
+            <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="agent-simple-edit-what-btn"
+                (click)="OnOpenAdvancedClick('governance')">
+                <i class="fa-solid fa-pen"></i> Edit
+            </button>
+        </header>
+
+        <div class="cos-simple-card__body">
+            <ul class="cos-plain-rules-list" data-testid="agent-simple-rules-list">
+                @for (sentence of PlainEnglishSummary.Sentences; track sentence) {
+                    <li class="cos-plain-rules-list__item">
+                        <i class="fa-solid fa-check cos-plain-rules-list__check" aria-hidden="true"></i>
+                        <span>{{ sentence }}</span>
+                    </li>
+                }
+            </ul>
+        </div>
+    </article>
+
+    <!-- Card 4: What has it done lately? -->
+    <article class="cos-simple-card" data-testid="agent-simple-card-activity">
+        <header class="cos-simple-card__head">
+            <div class="cos-simple-card__title-group">
+                <span class="cos-simple-card__icon" aria-hidden="true">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                </span>
+                <div>
+                    <h3 class="cos-simple-card__title">What has it done lately?</h3>
+                    <p class="cos-simple-card__sub">Recent inbox activity, approvals, and held items</p>
+                </div>
+            </div>
+            <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="agent-simple-view-approvals-btn"
+                (click)="OnOpenAdvancedClick('activity')">
+                Approvals
+            </button>
+        </header>
+
+        <div class="cos-simple-card__body">
+            <div class="cos-activity-stats">
+                <div class="cos-activity-stat">
+                    <span class="cos-activity-stat__value" data-testid="agent-stat-handled">{{ HandledMessageCount }}</span>
+                    <span class="cos-activity-stat__label">Handled</span>
+                </div>
+                <div class="cos-activity-stat">
+                    <span class="cos-activity-stat__value" data-testid="agent-stat-approvals">{{ PendingApprovalCount }}</span>
+                    <span class="cos-activity-stat__label">Pending Approval</span>
+                </div>
+                <div class="cos-activity-stat">
+                    <span class="cos-activity-stat__value" data-testid="agent-stat-held">{{ HeldMessageCount }}</span>
+                    <span class="cos-activity-stat__label">Held / Quarantined</span>
+                </div>
+            </div>
+
+            @if (RecentActivity.length > 0) {
+                <ul class="cos-recent-list" data-testid="agent-simple-recent-list">
+                    @for (item of RecentActivity; track item.ThreadID) {
+                        <li class="cos-recent-item">
+                            <div class="cos-recent-item__copy">
+                                <span class="cos-recent-item__subject">{{ item.Subject }}</span>
+                                <span class="cos-recent-item__meta">{{ item.SenderName }}</span>
+                            </div>
+                            <span
+                                class="cos-simple-badge"
+                                [class.cos-simple-badge--ok]="item.StatusTone === 'ok'"
+                                [class.cos-simple-badge--warn]="item.StatusTone === 'warn'"
+                                [class.cos-simple-badge--danger]="item.StatusTone === 'danger'"
+                                [class.cos-simple-badge--info]="item.StatusTone === 'info'">
+                                {{ item.StatusLabel }}
+                            </span>
+                        </li>
+                    }
+                </ul>
+            } @else {
+                <p class="cos-simple-copy">No recent Agent Inbox messages yet.</p>
+            }
+        </div>
+    </article>
+</div>

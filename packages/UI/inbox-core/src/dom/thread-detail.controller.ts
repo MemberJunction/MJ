@@ -34,6 +34,7 @@ import {
   InboxMediaPlaybackCoordinator,
 } from '../engines/media-attachment-cache.engine.js';
 import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
+import { BuildInboxMessageProvenance } from '../engines/agent-inbox-provenance.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
@@ -176,6 +177,8 @@ export interface InboxThreadDetailControllerOptions {
   LoadingThread?: boolean;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
+  /** When viewing an Agent-owned inbox, display name of the owning AI Agent for provenance badges. */
+  AgentAccountName?: string | null;
   /** Connected channel type metadata for provider-capability-driven rendering. */
   ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
   /** Known tag names across workspace threads/categories powering instant search in the tag picker popover. */
@@ -3331,6 +3334,9 @@ export class MJInboxThreadDetailController {
       const forceExpanded =
         isLatest ||
         Boolean(message.IsDraft) ||
+        message.TrustState === 'Quarantined' ||
+        message.SanitizerStatus === 'Held' ||
+        message.SanitizerStatus === 'Flagged' ||
         (message.OutboxState !== undefined && message.OutboxState !== 'None' && message.OutboxState !== 'Sent');
       const override = this.messageExpandedOverrides.get(message.ID.toLowerCase());
       const isExpanded = override ?? (forceExpanded || grouped || timeline);
@@ -3679,7 +3685,31 @@ export class MJInboxThreadDetailController {
     ) {
       return this.buildPendingStatusBanner(doc, message);
     }
-    return null;
+    return this.buildMessageQuarantineBanner(doc, message);
+  }
+
+  private buildMessageQuarantineBanner(
+    doc: Document,
+    message: InboxMessageModel,
+  ): HTMLElement | null {
+    const provenance = BuildInboxMessageProvenance(message, this.options.AgentAccountName);
+    if (!provenance.IsQuarantined || !provenance.QuarantineTitle) return null;
+    const qBanner = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner');
+    qBanner.setAttribute('role', 'alert');
+    qBanner.dataset['testid'] = 'inbox-msg-quarantine-banner';
+    const qIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved mj-inbox-quarantine-banner__icon');
+    qIcon.setAttribute('aria-hidden', 'true');
+    const qCopy = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner__body');
+    const qTitleEl = CreateEl(doc, 'strong', 'mj-inbox-quarantine-banner__title');
+    qTitleEl.textContent = provenance.QuarantineTitle;
+    qCopy.appendChild(qTitleEl);
+    if (provenance.QuarantineDetail) {
+      const qDetailEl = CreateEl(doc, 'span', 'mj-inbox-quarantine-banner__detail');
+      qDetailEl.textContent = provenance.QuarantineDetail;
+      qCopy.appendChild(qDetailEl);
+    }
+    qBanner.append(qIcon, qCopy);
+    return qBanner;
   }
 
   private handleCopyMessageText(doc: Document, plainText: string): void {
@@ -3953,6 +3983,58 @@ export class MJInboxThreadDetailController {
     headRight.appendChild(time);
     head.append(author, headRight);
     card.appendChild(head);
+
+    const provenance = BuildInboxMessageProvenance(message, this.options.AgentAccountName);
+    if (provenance.IsQuarantined && provenance.QuarantineTitle) {
+      const qBanner = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner');
+      qBanner.setAttribute('role', 'alert');
+      qBanner.dataset['testid'] = 'inbox-msg-quarantine-banner';
+      const qIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved mj-inbox-quarantine-banner__icon');
+      qIcon.setAttribute('aria-hidden', 'true');
+      const qCopy = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner__body');
+      const qTitleEl = CreateEl(doc, 'strong', 'mj-inbox-quarantine-banner__title');
+      qTitleEl.textContent = provenance.QuarantineTitle;
+      qCopy.appendChild(qTitleEl);
+      if (provenance.QuarantineDetail) {
+        const qDetailEl = CreateEl(doc, 'span', 'mj-inbox-quarantine-banner__detail');
+        qDetailEl.textContent = provenance.QuarantineDetail;
+        qCopy.appendChild(qDetailEl);
+      }
+      qBanner.append(qIcon, qCopy);
+      card.appendChild(qBanner);
+    }
+
+    if (provenance.ShowProvenanceStrip) {
+      const strip = CreateEl(doc, 'div', 'mj-inbox-provenance-strip');
+      strip.dataset['testid'] = 'inbox-msg-provenance-strip';
+      if (provenance.HandledSummary) {
+        const handledChip = CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--agent');
+        handledChip.dataset['testid'] = 'inbox-msg-agent-handled';
+        const botIcon = CreateEl(doc, 'i', 'fa-solid fa-robot');
+        botIcon.setAttribute('aria-hidden', 'true');
+        handledChip.append(botIcon, doc.createTextNode(` ${provenance.HandledSummary}`));
+        strip.appendChild(handledChip);
+      }
+      if (provenance.RuleLabel) {
+        const ruleChip = CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--rule', provenance.RuleLabel);
+        ruleChip.dataset['testid'] = 'inbox-msg-rule-label';
+        strip.appendChild(ruleChip);
+      }
+      if (provenance.TrustBadge) {
+        const trustChip = CreateEl(
+          doc,
+          'span',
+          `mj-inbox-provenance-chip mj-inbox-provenance-chip--${provenance.TrustBadge.Tone}`,
+          provenance.TrustBadge.Label,
+        );
+        trustChip.dataset['testid'] = 'inbox-msg-trust-badge';
+        strip.appendChild(trustChip);
+      }
+      for (const note of provenance.SanitizerNotes) {
+        strip.appendChild(CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--warn', note));
+      }
+      card.appendChild(strip);
+    }
 
     if (isNotSent) {
       card.appendChild(this.buildNotSentBanner(doc, thread, message, isCancelled));

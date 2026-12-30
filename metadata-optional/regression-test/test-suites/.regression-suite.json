@@ -3490,6 +3490,17 @@
         "primaryKey": {
           "ID": "ECF02BCF-9C49-4BFA-80A8-67F91BB5D36A"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T204 - Agent Inboxes Navigation And Simple My Agents Overview",
+          "Sequence": 235,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "BDB4545C-195A-4B73-A781-EA7E1D9EDDF4"
+        }
       }
     ]
   },

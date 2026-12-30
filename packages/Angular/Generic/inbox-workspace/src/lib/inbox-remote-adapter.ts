@@ -232,6 +232,8 @@ export type InboxAccountRow = Omit<
     | 'IsActive'
     | 'SyncPolicyJSON'
     | 'ChannelType'
+    | 'AgentID'
+    | 'Agent'
   >,
   'LastSyncedAt' | 'SyncPolicyJSON'
 > & {
@@ -332,6 +334,12 @@ export type InboxMessageRow = Omit<
     | 'OutboxState'
     | 'OutboxSendsAt'
     | 'OutboxError'
+    | 'TrustState'
+    | 'SanitizerStatus'
+    | 'SanitizerSummaryJSON'
+    | 'AgentHandledAt'
+    | 'AgentHandledByRunID'
+    | 'RuleEvaluationJSON'
     | '__mj_CreatedAt'
   >,
   'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
@@ -1644,6 +1652,7 @@ export class InboxRemoteDataAdapter {
   public async LoadWorkspaceData(options?: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     Limit?: number;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
@@ -1651,7 +1660,14 @@ export class InboxRemoteDataAdapter {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
     } = {
-      ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
+      ...this.buildListThreadsInput(
+        view,
+        options?.ChannelTypeID ?? null,
+        0,
+        options?.Limit,
+        false,
+        options?.AccountID ?? null,
+      ),
       IncludeViewCounts: true,
     };
 
@@ -1808,12 +1824,13 @@ export class InboxRemoteDataAdapter {
     limit = DEFAULT_INBOX_PAGE_SIZE,
     includeViewCounts = false,
     hasAttachmentsOnly = false,
+    accountID: string | null = null,
   ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
     const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
     } = {
-      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly),
+      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly, accountID),
       ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
     };
     const res = await new InboxListThreadsOperation().Execute(baseInput, { provider: this.provider });
@@ -3046,9 +3063,9 @@ export class InboxRemoteDataAdapter {
   }
 
   /** Execute server-side search via `Inbox.Search` using real `ThreadSummariesJSON` sender data. */
-  public async SearchThreads(query: string): Promise<InboxSearchResultItem[]> {
+  public async SearchThreads(query: string, accountID?: string | null): Promise<InboxSearchResultItem[]> {
     const res = await new InboxSearchOperation().Execute(
-      { Query: query, Limit: DEFAULT_SEARCH_LIMIT },
+      { Query: query, Limit: DEFAULT_SEARCH_LIMIT, ...(accountID ? { AccountID: accountID } : {}) },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) return [];
@@ -4193,9 +4210,11 @@ export class InboxRemoteDataAdapter {
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
     hasAttachmentsOnly = false,
+    accountID: string | null = null,
   ) {
     return {
       ChannelTypeID: channelTypeID ?? undefined,
+      AccountID: accountID ?? undefined,
       Status:
         view === 'archive'
           ? 'Archived'
@@ -5067,6 +5086,8 @@ export class InboxRemoteDataAdapter {
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
       ...(rawLookback !== undefined ? { SyncLookbackDays: rawLookback } : {}),
       ...(rawMaxLookback !== undefined ? { MaxSyncLookbackDays: rawMaxLookback } : {}),
+      ...(row.AgentID ? { AgentID: row.AgentID } : {}),
+      ...(row.Agent ? { AgentName: row.Agent } : {}),
     };
   }
 
@@ -5316,6 +5337,12 @@ export class InboxRemoteDataAdapter {
         }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
       ...(meetingInvite ? { MeetingInvite: meetingInvite } : {}),
+      ...(row.TrustState ? { TrustState: row.TrustState } : {}),
+      ...(row.SanitizerStatus ? { SanitizerStatus: row.SanitizerStatus } : {}),
+      ...(row.SanitizerSummaryJSON ? { SanitizerSummaryJSON: row.SanitizerSummaryJSON } : {}),
+      ...(row.AgentHandledAt ? { AgentHandledAt: toIsoString(row.AgentHandledAt) || null } : {}),
+      ...(row.AgentHandledByRunID ? { AgentHandledByRunID: row.AgentHandledByRunID } : {}),
+      ...(row.RuleEvaluationJSON ? { RuleEvaluationJSON: row.RuleEvaluationJSON } : {}),
     };
   }
 

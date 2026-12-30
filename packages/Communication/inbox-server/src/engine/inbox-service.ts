@@ -90,6 +90,7 @@ import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
 } from '@memberjunction/ai-core-plus';
+import { BuildAgentEmailSuggestions, ValidateAgentEmailLocalPart } from '@memberjunction/ai-core-plus';
 import type {
   MJAIAgentRequestEntity,
   MJAIAgentUserPolicyEntity,
@@ -8182,6 +8183,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Limit?: number;
       IncludeInactiveAccounts?: boolean;
       IncludeViewCounts?: boolean;
+      /** When true, include Agent-owned accounts (`AgentID IS NOT NULL`) in combined views (default false). */
+      IncludeAgentAccounts?: boolean;
       /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
       TrustedAgentID?: string | null;
     },
@@ -8224,9 +8227,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
     }
 
+    const excludeInactive = !filters.AccountID && !filters.IncludeInactiveAccounts;
+    // Slice 1E: Exclude Agent-owned inboxes from default Combined View ("All Inboxes") unless explicitly selected.
+    const excludeAgentOwned = !filters.AccountID && !filters.IncludeAgentAccounts && !filters.TrustedAgentID;
     const inactiveAccountIds =
-      !filters.AccountID && !filters.IncludeInactiveAccounts
-        ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs)
+      excludeInactive || excludeAgentOwned
+        ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs, {
+            ExcludeInactive: excludeInactive,
+            ExcludeAgentOwned: excludeAgentOwned,
+          })
         : new UUIDSet();
 
     let allowedAccountIds: string[] | null = agentAllowedIds ? [...agentAllowedIds] : null;
@@ -8327,6 +8336,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         AccountID: filters.AccountID,
         ChannelTypeID: filters.ChannelTypeID,
         IncludeInactiveAccounts: filters.IncludeInactiveAccounts,
+        IncludeAgentAccounts: filters.IncludeAgentAccounts,
         TrustedAgentID: filters.TrustedAgentID,
       });
       return { Threads: [], ThreadSummaries: [], TotalCount: 0, ViewCounts: viewCounts };
@@ -8442,6 +8452,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             AccountID: filters.AccountID,
             ChannelTypeID: filters.ChannelTypeID,
             IncludeInactiveAccounts: filters.IncludeInactiveAccounts,
+            IncludeAgentAccounts: filters.IncludeAgentAccounts,
             TrustedAgentID: filters.TrustedAgentID,
           })
         : Promise.resolve(undefined),
@@ -8467,6 +8478,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       AccountID?: string;
       ChannelTypeID?: string;
       IncludeInactiveAccounts?: boolean;
+      IncludeAgentAccounts?: boolean;
       TrustedAgentID?: string | null;
     } = {},
   ): Promise<InboxViewCountsSummary> {
@@ -8480,6 +8492,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       AccountID?: string;
       ChannelTypeID?: string;
       IncludeInactiveAccounts?: boolean;
+      IncludeAgentAccounts?: boolean;
       TrustedAgentID?: string | null;
     } = {},
     precomputedExclusions?: InboxDriverAccessExclusions,
@@ -8511,9 +8524,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return empty;
     }
 
+    const excludeInactive = !filters.AccountID && !filters.IncludeInactiveAccounts;
+    // Slice 1E: Exclude Agent-owned inboxes from default Combined View ("All Inboxes") unless explicitly selected.
+    const excludeAgentOwned = !filters.AccountID && !filters.IncludeAgentAccounts && !filters.TrustedAgentID;
     const inactiveAccountIds =
-      !filters.AccountID && !filters.IncludeInactiveAccounts
-        ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs)
+      excludeInactive || excludeAgentOwned
+        ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs, {
+            ExcludeInactive: excludeInactive,
+            ExcludeAgentOwned: excludeAgentOwned,
+          })
         : new UUIDSet();
 
     let allowedAccountIds: string[] | null = agentAllowedIds ? [...agentAllowedIds] : null;
@@ -8930,42 +8949,184 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     user: UserInfo,
     authorizedSharedIds: ReadonlyArray<string>,
+    options?: { ExcludeInactive?: boolean; ExcludeAgentOwned?: boolean },
   ): Promise<UUIDSet> {
+    const excludeInactive = options?.ExcludeInactive ?? true;
+    const excludeAgentOwned = options?.ExcludeAgentOwned ?? false;
     const out = new UUIDSet();
+    if (!excludeInactive && !excludeAgentOwned) return out;
     const rv = RunView.FromMetadataProvider(provider);
-    const ownRes = await rv.RunView<{ ID: string; IsActive?: boolean }>(
+    const shouldExclude = (r: { ID?: string; IsActive?: boolean; AgentID?: string | null }): boolean =>
+      Boolean(r.ID) &&
+      ((excludeInactive && r.IsActive === false) || (excludeAgentOwned && Boolean(r.AgentID)));
+    const ownRes = await rv.RunView<{ ID: string; IsActive?: boolean; AgentID?: string | null }>(
       {
         EntityName: 'MJ: Inbox Accounts',
-        Fields: ['ID', 'IsActive'],
+        Fields: ['ID', 'IsActive', 'AgentID'],
         ExtraFilter: '',
         ResultType: 'simple',
       },
       user,
     );
-    if (ownRes.Success) {
-      for (const r of ownRes.Results) {
-        if (r.ID && r.IsActive === false) out.Add(r.ID);
-      }
+    if (!ownRes.Success) {
+      throw new Error(`Failed to classify inbox accounts for view filtering: ${ownRes.ErrorMessage ?? 'unknown error'}`);
+    }
+    for (const r of ownRes.Results) {
+      if (shouldExclude(r)) out.Add(r.ID);
     }
     if (authorizedSharedIds.length > 0) {
       const systemUser = await this.resolveSystemUser(provider, user);
-      const sharedRes = await rv.RunView<{ ID: string; IsActive?: boolean }>(
+      const sharedRes = await rv.RunView<{ ID: string; IsActive?: boolean; AgentID?: string | null }>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'IsActive'],
+          Fields: ['ID', 'IsActive', 'AgentID'],
           ExtraFilter:
             `ID IN (${authorizedSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
           ResultType: 'simple',
         },
         systemUser,
       );
-      if (sharedRes.Success) {
-        for (const r of sharedRes.Results) {
-          if (r.ID && r.IsActive === false) out.Add(r.ID);
-        }
+      if (!sharedRes.Success) {
+        throw new Error(`Failed to classify shared inbox accounts for view filtering: ${sharedRes.ErrorMessage ?? 'unknown error'}`);
+      }
+      for (const r of sharedRes.Results) {
+        if (shouldExclude(r)) out.Add(r.ID);
       }
     }
     return out;
+  }
+
+  /**
+   * Non-enumerating email availability check for agent addresses.
+   * Validates syntax + reserved-name blocklist and checks org-wide uniqueness across
+   * `MJ: AI Agents.EmailAddress` and `MJ: AI Bridge Agent Identities` without ever
+   * revealing which user or agent owns a taken address.
+   */
+  public async CheckAgentEmailAvailability(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      LocalPart: string;
+      Domain: string;
+      ExcludeAgentID?: string | null;
+    },
+  ): Promise<{
+    Available: boolean;
+    NormalizedAddress: string | null;
+    Reason?: 'invalid' | 'reserved' | 'taken';
+    Message: string;
+    Suggestions: string[];
+  }> {
+    const cleanDomain = (input.Domain ?? '').trim().toLowerCase().replace(/^@+/, '');
+    if (!cleanDomain || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(cleanDomain)) {
+      return {
+        Available: false,
+        NormalizedAddress: null,
+        Reason: 'invalid',
+        Message: 'Configure a valid agent email domain before checking availability.',
+        Suggestions: [],
+      };
+    }
+
+    const validation = ValidateAgentEmailLocalPart(input.LocalPart);
+    if (!validation.Valid) {
+      return {
+        Available: false,
+        NormalizedAddress: null,
+        Reason: validation.Reason ?? 'invalid',
+        Message: validation.Message ?? 'Invalid email name.',
+        Suggestions: BuildAgentEmailSuggestions(input.LocalPart || 'assistant', user.Name, cleanDomain),
+      };
+    }
+
+    const normalizedAddress = `${validation.NormalizedLocalPart}@${cleanDomain}`;
+    const systemUser = await this.resolveSystemUser(provider, user);
+    const rv = RunView.FromMetadataProvider(provider);
+    let authorizedExcludeAgentId: string | null = null;
+    const rawExcludeId = input.ExcludeAgentID?.trim() ?? '';
+    if (rawExcludeId) {
+      const isPrivilegedRole = (user.UserRoles ?? []).some((ur) => {
+        const roleName = (ur.Role ?? '').trim().toLowerCase();
+        return roleName === 'administrator' || roleName === 'agent administrator' || roleName === 'system';
+      });
+      if (isPrivilegedRole) {
+        authorizedExcludeAgentId = rawExcludeId;
+      } else {
+        const ownerCheck = await rv.RunView<{ ID: string; OwnerUserID?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'OwnerUserID'],
+            ExtraFilter: `ID = '${EscapeSQLString(rawExcludeId)}'`,
+            ResultType: 'simple',
+            MaxRows: 1,
+          },
+          systemUser,
+        );
+        const match = ownerCheck.Success ? ownerCheck.Results[0] : null;
+        if (match?.OwnerUserID && UUIDsEqual(match.OwnerUserID, user.ID)) {
+          authorizedExcludeAgentId = rawExcludeId;
+        }
+      }
+    }
+    const excludeClause = authorizedExcludeAgentId
+      ? ` AND ID <> '${EscapeSQLString(authorizedExcludeAgentId)}'`
+      : '';
+    const excludeAgentClause = authorizedExcludeAgentId
+      ? ` AND AgentID <> '${EscapeSQLString(authorizedExcludeAgentId)}'`
+      : '';
+
+    const [agentRes, identityRes] = await Promise.all([
+      rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: AI Agents',
+          Fields: ['ID'],
+          ExtraFilter: `LOWER(EmailAddress) = '${EscapeSQLString(normalizedAddress)}'${excludeClause}`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        systemUser,
+      ),
+      rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: AI Bridge Agent Identities',
+          Fields: ['ID'],
+          ExtraFilter: `IdentityType = 'Email' AND LOWER(IdentityValue) = '${EscapeSQLString(normalizedAddress)}'${excludeAgentClause}`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        systemUser,
+      ),
+    ]);
+
+    if (!agentRes.Success || !identityRes.Success) {
+      return {
+        Available: false,
+        NormalizedAddress: normalizedAddress,
+        Reason: 'taken',
+        Message: 'Unable to verify availability right now. Please try again.',
+        Suggestions: [],
+      };
+    }
+
+    const isTaken = (agentRes.Results?.length ?? 0) > 0 || (identityRes.Results?.length ?? 0) > 0;
+    if (isTaken) {
+      return {
+        Available: false,
+        NormalizedAddress: normalizedAddress,
+        Reason: 'taken',
+        Message: `${normalizedAddress} is not available. Try one of the suggestions below.`,
+        Suggestions: BuildAgentEmailSuggestions(validation.NormalizedLocalPart, user.Name, cleanDomain).filter(
+          (s) => s !== normalizedAddress,
+        ),
+      };
+    }
+
+    return {
+      Available: true,
+      NormalizedAddress: normalizedAddress,
+      Message: `${normalizedAddress} is available.`,
+      Suggestions: [],
+    };
   }
 
 
@@ -8982,6 +9143,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     filters: {
       AccountID?: string;
+      IncludeAgentAccounts?: boolean;
       Status?: string;
       CategoryID?: string;
       Priority?: string;
@@ -9065,8 +9227,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     );
 
     const now = new Date();
+    const excludeAgentOwned = !filters.AccountID && !filters.IncludeAgentAccounts && !filters.TrustedAgentID;
     const inactiveAccountIds = !filters.AccountID
-      ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs)
+      ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs, {
+          ExcludeInactive: true,
+          ExcludeAgentOwned: excludeAgentOwned,
+        })
       : new UUIDSet();
     const commonClauses: string[] = [`DeletionState = 'Active'`];
     if (inactiveAccountIds.Size > 0) {
@@ -21339,6 +21505,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       LastSyncError: null,
       LastSyncedAt: account.LastSyncedAt,
       IsActive: account.IsActive,
+      AgentID: account.AgentID ?? null,
+      Agent: account.Agent ?? null,
       __mj_CreatedAt: account.__mj_CreatedAt,
       __mj_UpdatedAt: account.__mj_UpdatedAt,
     });

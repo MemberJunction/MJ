@@ -214,6 +214,7 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
 export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
   HasAttachmentsOnly?: boolean;
   IncludeViewCounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 /** Extended output for `Inbox.ListThreads` carrying authoritative independent per-view counts. */
@@ -246,6 +247,7 @@ export interface InboxGetViewCountsInput {
   AccountID?: string;
   ChannelTypeID?: string;
   IncludeInactiveAccounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 export interface InboxGetViewCountsOutput {
@@ -270,6 +272,7 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
       AccountID: input.AccountID,
       ChannelTypeID: input.ChannelTypeID,
       IncludeInactiveAccounts: input.IncludeInactiveAccounts,
+      IncludeAgentAccounts: input.IncludeAgentAccounts,
     });
     return {
       Success: true,
@@ -2126,5 +2129,39 @@ export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation
       CandidatesJSON: JSON.stringify(res.Candidates),
       ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
     };
+  }
+}
+
+export interface InboxCheckAgentEmailAvailabilityInput {
+  LocalPart: string;
+  Domain: string;
+  ExcludeAgentID?: string | null;
+}
+
+export interface InboxCheckAgentEmailAvailabilityOutput {
+  Available: boolean;
+  NormalizedAddress: string | null;
+  Reason?: 'invalid' | 'reserved' | 'taken';
+  Message: string;
+  Suggestions: string[];
+}
+
+/**
+ * Non-enumerating remote operation checking whether an agent email address is valid,
+ * unreserved, and available across the organization.
+ */
+@RegisterClass(BaseRemotableOperation, 'Inbox.CheckAgentEmailAvailability')
+export class InboxCheckAgentEmailAvailabilityServerOperation extends BaseRemotableOperation<
+  InboxCheckAgentEmailAvailabilityInput,
+  InboxCheckAgentEmailAvailabilityOutput
+> {
+  public readonly OperationKey = 'Inbox.CheckAgentEmailAvailability';
+
+  protected override async InternalExecute(
+    input: InboxCheckAgentEmailAvailabilityInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxCheckAgentEmailAvailabilityOutput> {
+    return getSharedInboxService().CheckAgentEmailAvailability(provider, user, input);
   }
 }

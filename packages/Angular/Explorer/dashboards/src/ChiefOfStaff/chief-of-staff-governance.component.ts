@@ -57,6 +57,9 @@ import {
     type UntrustedSendersPolicyDraft,
 } from './chief-of-staff-channel-policy';
 import { BaseChiefOfStaffPage } from './chief-of-staff-page-base';
+import type { SimpleAgentInboxSummary } from './chief-of-staff-simple-agent-view.component';
+
+const INBOX_APPLICATION_ID = '78B0C46C-2E66-4956-9FBF-71B204FEFB68';
 
 export type AgentDetailSubTab = AgentWorkspaceSubTab;
 
@@ -100,7 +103,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
 
     // ── Master-Detail Roster & Sub-Tab State ─────────────────────────────────────────────
     public RosterSearchText = '';
+    /** Default to Simple 1-Page 4-Question view; deep links with `?tab=` automatically open Advanced mode. */
+    public ViewMode: 'simple' | 'advanced' = 'simple';
     public ActiveSubTab: AgentDetailSubTab = 'activity';
+    public IsTogglingPause = false;
+    public SelectedAgentInboxAccount: SimpleAgentInboxSummary | null = null;
     public ShowFiredRoutines = false;
     /** On mobile/tablet (<= 900px), toggles between the full-width Roster list and the Agent Detail pane. */
     public MobileShowingDetail = false;
@@ -385,6 +392,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (tab) {
             this.explicitTabFromQueryParam = tab;
             this.ActiveSubTab = tab;
+            this.ViewMode = 'advanced';
         }
     }
 
@@ -396,6 +404,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (tab) {
             this.explicitTabFromQueryParam = tab;
             this.ActiveSubTab = tab;
+            this.ViewMode = 'advanced';
             // Sync in-memory preferences BEFORE super.OnQueryParamsChanged triggers an agent switch
             // so persisting selectedAgentId does not write a stale activeAgentSubTab and reset the tab.
             this.DashboardPrefs = {
@@ -403,7 +412,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                 activeAgentSubTab: tab,
             };
         }
+        const previousAgentId = this.SelectedAgentID;
         super.OnQueryParamsChanged(params, source);
+        if (!UUIDsEqual(this.SelectedAgentID, previousAgentId)) {
+            this.SelectedAgentInboxAccount = null;
+        }
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
         }
@@ -414,8 +427,12 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public SelectRosterAgent(agent: SelectableGovernanceAgent): void {
+        const previousAgentId = this.SelectedAgentID;
         this.MobileShowingDetail = true;
         this.OnSelectedAgentChange(agent.ID);
+        if (!UUIDsEqual(this.SelectedAgentID, previousAgentId)) {
+            this.SelectedAgentInboxAccount = null;
+        }
         this.cdr.markForCheck();
     }
 
@@ -434,6 +451,121 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public override async OnInstanceArchived(): Promise<void> {
         this.MobileShowingDetail = false;
         await super.OnInstanceArchived();
+    }
+
+    public get IsSelectedAgentPaused(): boolean {
+        const status = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        return status === 'Paused';
+    }
+
+    public get IsSelectedAgentDisabled(): boolean {
+        const status = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        return status === 'Disabled';
+    }
+
+    public SetViewMode(mode: 'simple' | 'advanced'): void {
+        if (this.ViewMode === mode) return;
+        this.ViewMode = mode;
+        if (mode === 'simple') {
+            this.explicitTabFromQueryParam = null;
+            this.UpdateQueryParams({ tab: null });
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnOpenAdvancedFromSimple(tab: AgentDetailSubTab): void {
+        this.ViewMode = 'advanced';
+        this.SetActiveSubTab(tab);
+    }
+
+    public OnAgentInboxAccountResolved(summary: SimpleAgentInboxSummary | null): void {
+        this.SelectedAgentInboxAccount = summary;
+        this.cdr.markForCheck();
+    }
+
+    public async OpenSelectedAgentInbox(explicitAccountId?: string): Promise<void> {
+        const accountId = explicitAccountId ?? this.SelectedAgentInboxAccount?.AccountID;
+        if (!accountId || !this.navigationService) return;
+        await this.navigationService.SwitchToApp(INBOX_APPLICATION_ID, 'Inbox', {
+            account: accountId,
+        });
+    }
+
+    public async ToggleSelectedAgentPause(): Promise<void> {
+        if (this.IsTogglingPause || this.IsSelectedAgentDisabled) return;
+        const targetAgentId = this.SelectedAgentID ?? this.chiefOfStaffAgentId;
+        const targetAgentName = this.SelectedAgentName;
+        if (!targetAgentId) return;
+        const previousStatus: PolicyStatusValue = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        if (previousStatus === 'Disabled') return;
+        const nextStatus: PolicyStatusValue = previousStatus === 'Paused' ? 'Active' : 'Paused';
+        this.IsTogglingPause = true;
+        this.cdr.markForCheck();
+        let entity: MJAIAgentUserPolicyEntity | null = null;
+        let mutatedExistingEntity = false;
+        try {
+            if (this.PolicyEntity && UUIDsEqual(this.PolicyEntity.AgentID, targetAgentId)) {
+                entity = this.PolicyEntity;
+                mutatedExistingEntity = true;
+            } else {
+                entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
+                    'MJ: AI Agent User Policies',
+                    this.ProviderToUse.CurrentUser,
+                );
+                entity.NewRecord();
+                entity.AgentID = targetAgentId;
+                const currentUserId = this.ProviderToUse.CurrentUser?.ID;
+                if (currentUserId) {
+                    entity.UserID = currentUserId;
+                }
+            }
+            entity.Status = nextStatus;
+            const saved = await entity.Save();
+            if (!saved) {
+                if (mutatedExistingEntity) {
+                    entity.Status = previousStatus;
+                }
+                throw new Error(entity.LatestResult?.CompleteMessage ?? 'Failed to update agent pause status.');
+            }
+            // Guard against cross-agent race if user switched agents while Save() was in flight.
+            if (!UUIDsEqual(this.SelectedAgentID ?? this.chiefOfStaffAgentId, targetAgentId)) {
+                return;
+            }
+            this.PolicyEntity = entity;
+            this.DraftPolicy = { ...this.DraftPolicy, Status: nextStatus };
+            this.showBanner(
+                'success',
+                nextStatus === 'Paused'
+                    ? `${targetAgentName} is now paused and will not process incoming messages.`
+                    : `${targetAgentName} is active again.`,
+            );
+            this.publishAgentContext();
+        } catch (err) {
+            if (mutatedExistingEntity && entity) {
+                entity.Status = previousStatus;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', msg);
+        } finally {
+            this.IsTogglingPause = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnSimpleBannerMessage(event: { Style: 'success' | 'error' | 'info'; Text: string }): void {
+        this.showBanner(event.Style === 'error' ? 'error' : 'success', event.Text);
+    }
+
+    public OnSimpleEmailSaved(nextEmail: string): void {
+        const entity = this.SelectedAgentEntity;
+        if (entity) {
+            entity.EmailAddress = nextEmail;
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnSimpleRulesUpdated(): void {
+        void this.LoadPolicyChannelRows();
     }
 
     public SetActiveSubTab(tab: AgentDetailSubTab): void {
@@ -927,6 +1059,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     protected override OnDataLoaded(): void {
         this.PolicyDirty = false;
         this.PersonaDirty = false;
+        this.SelectedAgentInboxAccount = null;
         this.PolicySettingValidationErrors = {};
         this.ConfirmArchiveOpen = false;
         this.syncPersonaDraftFromCache();

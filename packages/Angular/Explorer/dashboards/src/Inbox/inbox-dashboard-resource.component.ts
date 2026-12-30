@@ -65,6 +65,7 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       [DocumentUrls]="DocumentUrls"
       [InitialView]="ActiveView"
       [InitialChannelID]="ActiveChannelID"
+      [InitialAccountID]="ActiveAccountID"
       [InitialThreadID]="SelectedThreadID"
       [SchedulingOpen]="SchedulingOpen"
       [SchedulingSubView]="SchedulingSubView"
@@ -99,6 +100,7 @@ export class InboxDashboardResourceComponent
 
   public ActiveView: InboxViewKey = 'inbox';
   public ActiveChannelID: string | null = null;
+  public ActiveAccountID: string | null = null;
   public SelectedThreadID: string | null = null;
   public SchedulingOpen = false;
   public SchedulingSubView: InboxSchedulingSubView = 'team';
@@ -131,6 +133,7 @@ export class InboxDashboardResourceComponent
     this.workspace?.ApplyNavigationState({
       View: this.ActiveView,
       ChannelTypeID: this.ActiveChannelID,
+      AccountID: this.ActiveAccountID,
       SelectedThreadID: this.SelectedThreadID,
     });
     this.publishAgentContext();
@@ -163,10 +166,12 @@ export class InboxDashboardResourceComponent
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
+    this.ActiveAccountID = args.AccountID ?? null;
     this.SelectedThreadID = args.SelectedThreadID;
     this.UpdateQueryParams({
       view: args.View === 'inbox' ? null : args.View,
       channel: args.ChannelID ?? null,
+      account: args.AccountID ?? null,
       thread: args.SelectedThreadID ?? null,
     });
     this.publishAgentContext();
@@ -206,6 +211,7 @@ export class InboxDashboardResourceComponent
     this.SchedulingSubView = params['schedView']?.trim().toLowerCase() === 'booking' ? 'booking' : 'team';
     this.ActiveView = this.SchedulingOpen ? 'inbox' : ParseInboxViewKey(params['view']);
     this.ActiveChannelID = params['channel']?.trim() || null;
+    this.ActiveAccountID = params['account']?.trim() || null;
     this.SelectedThreadID = params['thread']?.trim() || null;
   }
 
